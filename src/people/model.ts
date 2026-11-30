@@ -98,7 +98,14 @@ export function absorb(u: UnitOfWork, p: Person, other: Person, actor: string, a
       a.fields = Object.keys(a.fields).length ? a.fields : mine.fields
       a.capoScope ??= mine.capoScope
       a.capoOfReferenceId ??= mine.capoOfReferenceId === other.id ? null : mine.capoOfReferenceId
-      Object.assign(mine, { endedOn: at.date, endReason: "Already held in PoliNetwork Auth", change: "end" })
+      // A change still on its way for it no longer settles it: a refused start would bring it back.
+      Object.assign(mine, {
+        endedOn: at.date,
+        endReason: "Already held in PoliNetwork Auth",
+        change: "end",
+        status: mine.status === "sent" ? "applied" : mine.status,
+        commandId: null,
+      })
     }
     a.personId = p.id
   }

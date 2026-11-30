@@ -25,7 +25,8 @@ export const AUTH_CLIENT = "polinetwork-auth"
  * - the event is kept in `common_account_merges` with what changed, and in the audit log.
  *
  * Retries of the same event wait for an attempt still running, then find it applied. Applying the same `{ from, into }`
- * under another `jti` changes nothing more.
+ * under another `jti` changes nothing more, even after `into` was merged into another user: that user stays the one
+ * `from` resolves to.
  */
 export async function applyAccountMerge(
   merge: AccountMerge,
@@ -40,21 +41,26 @@ export async function applyAccountMerge(
     const [done] = await tx.select({ jti: MERGES.jti }).from(MERGES).where(eq(MERGES.jti, merge.jti))
     if (done) return null
     const at = options.now?.() ?? new Date()
+    // `from` was merged before, under another event: what it held moved then, the CIE identity included.
+    const [earlier] = await tx.select({ sub: ALIASES.sub }).from(ALIASES).where(eq(ALIASES.sub, merge.from))
+    // A replayed merge into a user merged since lands on the user that one became.
+    const [later] = await tx.select({ intoSub: ALIASES.intoSub }).from(ALIASES).where(eq(ALIASES.sub, merge.into))
+    const target = { from: merge.from, into: later?.intoSub ?? merge.into }
 
     // A chain of merges points at the last user: what pointed at `from` now points at `into`.
     await tx
       .insert(ALIASES)
-      .values({ sub: merge.from, intoSub: merge.into, mergedAt: at })
-      .onConflictDoUpdate({ target: ALIASES.sub, set: { intoSub: merge.into, mergedAt: at } })
-    await tx.update(ALIASES).set({ intoSub: merge.into }).where(eq(ALIASES.intoSub, merge.from))
+      .values({ sub: target.from, intoSub: target.into, mergedAt: at })
+      .onConflictDoUpdate({ target: ALIASES.sub, set: { intoSub: target.into, mergedAt: at } })
+    await tx.update(ALIASES).set({ intoSub: target.into }).where(eq(ALIASES.intoSub, target.from))
 
     const people = await createPeoplePgStore(tx).transaction(async (u) =>
-      applyPeopleMerge(u, merge, { date: today(at), now: at })
+      applyPeopleMerge(u, target, { date: today(at), now: at })
     )
     const summary: AccountMergeSummary = {
       people,
-      regulations: await applyRegulationsMerge(tx, merge, at),
-      esign: await applyEsignMerge(tx, merge),
+      regulations: await applyRegulationsMerge(tx, target, at),
+      esign: await applyEsignMerge(tx, target, { identity: !earlier }),
     }
     await tx.insert(MERGES).values({ jti: merge.jti, fromSub: merge.from, intoSub: merge.into, appliedAt: at, summary })
     await tx.insert(SCHEMA.COMMON.auditEvents).values({
@@ -62,12 +68,12 @@ export async function applyAccountMerge(
       actorKind: AUDIT_ACTOR_KIND.SERVICE,
       actorClient: AUTH_CLIENT,
       targetType: "idp.user",
-      targetId: merge.from,
-      targetLabel: `Merged into ${merge.into}`,
+      targetId: target.from,
+      targetLabel: `Merged into ${target.into}`,
       reason: "Account merged in PoliNetwork Auth",
       outcome: AUDIT_OUTCOME.SUCCESS,
-      before: { sub: merge.from },
-      after: { sub: merge.into, ...summary },
+      before: { sub: target.from },
+      after: { sub: target.into, ...summary },
     })
     return summary
   })

@@ -131,6 +131,29 @@ describe("An account merge in PoliNetwork Auth", () => {
     expect(current(h, "P-0002")).toEqual([["admin", "applied", "auth"]])
   })
 
+  it("drops a change still on its way for a role the folded automatic record held, even when Auth refuses it", async () => {
+    const h = harness()
+    await h.seed()
+    h.auth.state.before = () => {
+      throw new RoleChangeError(503, "PoliNetwork Auth could not be reached")
+    }
+    await h.service.addTeamMember(master, { teamId: "it", personId: "P-0003", role: "member", since, fields: {} })
+    h.auth.state.before = null
+    h.auth.give("luca-google", "it-member", "Luca Verdi", "2026-09-01")
+    h.advance(DIRECTORY_TTL_MS + 1)
+    await h.service.listPeople(master)
+    expect(h.state().persons["P-0004"]).toMatchObject({ accountSub: "luca-google", createdBy: "auth" })
+
+    expect(await merge(h, "luca-google", "member")).toEqual(["P-0003", "P-0004"])
+    expect(current(h, "P-0003")).toEqual([["team", "applied", "auth"]])
+    h.auth.state.before = () => {
+      throw new RoleChangeError(403, "Not allowed")
+    }
+    await h.service.deliverPending()
+    // The refusal doesn't bring back the assignment the fold ended: the record holds the role once.
+    expect(current(h, "P-0003")).toEqual([["team", "applied", "auth"]])
+  })
+
   it("still sends HR's changes queued for the merged account, which Auth applies to the account it became", async () => {
     // Auth answers directory reads but not role changes, so changes stay queued.
     const unanswered = (h: ReturnType<typeof harness>) => {
@@ -159,6 +182,11 @@ describe("An account merge in PoliNetwork Auth", () => {
     started.auth.state.before = null
     await merge(started, "member", "vice")
     expect(current(started, "P-0003")).toEqual([["team", "sent", "president"]])
+    // Auth's answer is for the account the record had: linking another before it arrives would confirm it there.
+    started.accounts.push({ sub: "luca-new", name: "Luca Verdi", email: null })
+    await expect(
+      started.service.linkAccount(master, { personId: "P-0003", accountId: "luca-new", reason: "Their new account" })
+    ).rejects.toMatchObject({ code: "CONFLICT" })
     await started.service.deliverPending()
     expect(started.auth.held("vice")).toEqual(["it-member"])
     // The record is unlinked: its role waits for the next link, while the record of `vice` shows it from Auth.

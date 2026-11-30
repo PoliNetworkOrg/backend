@@ -366,6 +366,9 @@ export function createPeopleService(options: PeopleOptions) {
   }
   function link(u: UnitOfWork, p: Person, sub: string, actor: string, method: "invite" | "manual", how: string) {
     if (p.accountSub) fail("CONFLICT", p.accountSub === sub ? "Already linked" : "Unlink the existing account first")
+    // Only a record an account merge unlinked can still wait for Auth: its answer, for the account the record had,
+    // settles its roles, and they'd otherwise pass for this account's.
+    if (waiting(u.state, p.id)) fail("CONFLICT", WAITING)
     const other = Object.values(u.state.persons).find((o) => o.id !== p.id && o.accountSub === sub)
     if (other && !automatic(u, other)) fail("CONFLICT", `This account is already linked to ${other.id}`)
     if (other) {

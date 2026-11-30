@@ -1084,9 +1084,13 @@ export function createRegulationsService(deps: RegulationsDeps) {
     const draft = await assignable(viewer, input.draftId)
     if (draft.secret && (await isSecretCreator(draft, input.userId)))
       fail("BAD_REQUEST", "Chi ha creato la bozza segreta ne resta editor.")
+    // `setAssignment` stores the user an old subject was merged into; an account no longer listed keeps its own.
+    const sub = (await directory.find(input.userId))?.id ?? input.userId
     await db
       .delete(assignments)
-      .where(and(eq(assignments.draftId, input.draftId), eq(assignments.userSub, input.userId)))
+      .where(
+        and(eq(assignments.draftId, input.draftId), inArray(assignments.userSub, [...new Set([input.userId, sub])]))
+      )
   }
 
   async function collabTicket(viewer: Viewer, draftId: string): Promise<C.CollabTicket> {

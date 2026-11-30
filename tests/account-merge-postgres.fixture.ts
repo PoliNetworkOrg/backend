@@ -19,6 +19,7 @@ Object.assign(process.env, {
   DB_USER: "seed_test",
   DB_PASS: "seed_test",
   DB_NAME: databaseName,
+  ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   LOG_LEVEL: "silent",
 })
 const { DB } = await import("@/db")
@@ -207,9 +208,21 @@ try {
   assert.deepEqual(again, {
     people: [],
     regulations: { memberships: 0, mergedMemberships: 0, deleghe: 0, revokedDeleghe: 0 },
-    esign: { profile: "kept", signers: 0, jobs: 0 },
+    esign: { profile: "none", signers: 0, jobs: 0 },
   })
   checked.push("a chain of merges resolves to the last user, and the same merge twice is harmless")
+
+  // A replay of the first merge, after a manager reset the identity of the last user: B stays an alias of C, and
+  // the identity doesn't come back.
+  await DB.update(E.profiles).set({ fiscalCode: null, certificateSubject: null }).where(eq(E.profiles.sub, "c-new"))
+  const replay = await applyAccountMerge({ jti: "account-merged-4", from: B.id, into: A.id }, { now: () => now })
+  assert.deepEqual(replay?.people, [])
+  assert.deepEqual(replay?.esign, { profile: "none", signers: 0, jobs: 0 })
+  assert.equal(await resolveSubject(B.id), "c-new")
+  assert.deepEqual((await formerSubjects("c-new")).sort(), [A.id, B.id])
+  const [reset] = await DB.select().from(E.profiles).where(eq(E.profiles.sub, "c-new"))
+  assert.equal(reset?.fiscalCode, null)
+  checked.push("replaying an earlier merge of a chain keeps the last user, and doesn't bind a reset identity again")
 
   console.log(JSON.stringify({ checked }))
 } finally {

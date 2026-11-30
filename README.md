@@ -64,7 +64,8 @@ PoliNetwork Auth can merge two of its users into one: user `from` then no longer
 `into`, and its roles are held by `into`. Auth announces each merge with an `account-merged` Security Event Token on
 `POST /internal/events`, before the access change it causes (auth-kit `docs/contract.md` §3.2). auth-kit verifies it,
 and `src/idp/account-merge.ts` applies it in one transaction, once per `jti`: a retry waits for an attempt still running
-and then finds it applied, and the same `{ from, into }` applied twice changes nothing more.
+and then finds it applied, and the same `{ from, into }` applied twice changes nothing more. A merge into a user that
+was merged since lands on the user it became.
 
 - **Live state keyed on the subject is repointed** to `into`:
   - **People:** a record linked to `from` follows the account to `into`. If `into` has a record too, an automatic one
@@ -72,12 +73,13 @@ and then finds it applied, and the same `{ from, into }` applied twice changes n
     stay apart: `into`'s keeps the link, `from`'s is unlinked, its roles back to `pending`, and it is flagged
     `needs_attention` for HR to merge the two (`linking.attention`; `linking.link` or `linking.dismissAttention`
     clears the flag). Role changes still queued for `from` are sent anyway, since Auth applies them to `into`; a queued
-    unlink is cancelled. Auth's People directory may list merges too (`merged: [{ from, into }]`): People applies them
+    unlink of a record the merge unlinked is cancelled, and the record can be linked again once the others are
+    answered. Auth's People directory may list merges too (`merged: [{ from, into }]`): People applies them
     before the roles, so a directory read that arrives before the event never takes the roles of a merged account.
   - **Regolamenti:** draft memberships (keeping the higher access where both were members) and deleghe (where both hold
     an active one for the same document, the longer-lasting one stays and the other is revoked by "PoliNetwork Auth").
   - **eSign:** pending signatures and open signing jobs. `into` gets `from`'s profile, with the CIE identity bound to
-    it, when it has none.
+    it, when it has none, once: a later event for `from` doesn't bind an identity a manager reset since.
 - **Columns recording who did something** (`*_by`, `actor_sub`, `created_by_sub`, …) keep the old subject. `from` is
   kept in `common_merged_subjects` (a chain of merges points at the last user): names shown for it resolve to `into`,
   and rights that come from having done something (a draft's creator, a comment's author, an eSign request's

@@ -238,6 +238,10 @@ try {
   await service.setAssignment(dir, { draftId: a.id, userId: "commenter", role: "commenter" })
   await rejects(service.setAssignment(editor, { draftId: a.id, userId: "outsider", role: "viewer" }), "FORBIDDEN")
   await rejects(service.setAssignment(dir, { draftId: a.id, userId: "nobody", role: "viewer" }), "NOT_FOUND")
+  // A subject merged into another user is assigned, and removed, as that user.
+  await service.setAssignment(dir, { draftId: a.id, userId: "segretario-google", role: "viewer" })
+  assert.ok((await service.listAssignments(editor, a.id)).some((m) => m.user.id === "segretario"))
+  await service.removeAssignment(dir, { draftId: a.id, userId: "segretario-google" })
   assert.equal((await service.listAssignments(editor, a.id)).length, 3)
   checked.push("the Direttivo creates drafts and assigns any IdP account; others can't")
 
