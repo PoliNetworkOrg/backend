@@ -18,4 +18,20 @@ export const meRouter = createTRPCRouter({
       stale: !(ctx.access?.status().fresh ?? false),
     }
   }),
+
+  /**
+   * The signed-in dashboard user's effective IdP roles (inherited ones included), with their display names, e.g. for
+   * an email signature: Presidente, Direttivo, Capo Admin. Empty while the snapshot is stale.
+   */
+  roles: policy({ user: { scope: SCOPE.admin } }).query(({ ctx }) => {
+    if (ctx.actor.kind !== "user") throw new TRPCError({ code: "FORBIDDEN" })
+    const subject = ctx.access?.subjectBySub(ctx.actor.sub)
+    const index = ctx.access?.current() ?? null
+    const names = new Map(index?.catalog().roles.map((role) => [role.key, role.name]))
+    const keys = index && subject ? index.roles(subject) : []
+    return {
+      roles: keys.map((key) => ({ key, name: names.get(key) ?? key })),
+      stale: !(ctx.access?.status().fresh ?? false),
+    }
+  }),
 })

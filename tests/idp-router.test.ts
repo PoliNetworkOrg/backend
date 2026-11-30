@@ -293,6 +293,8 @@ describe("groups.search", () => {
 describe("tg.access.resolve and me.access", () => {
   const index = {
     permissions: (subject: { sub: string }) => (subject.sub === "usr_mod" ? ["tg:moderate"] : []),
+    roles: (subject: { sub: string }) => (subject.sub === "usr_mod" ? ["direttivo", "presidente"] : []),
+    catalog: () => ({ roles: [{ key: "presidente", name: "Presidente" }], permissions: [] }),
   }
   const access = (fresh: boolean): NonNullable<Context["access"]> => ({
     has: () => fresh,
@@ -342,6 +344,7 @@ describe("tg.access.resolve and me.access", () => {
     const caller = appRouter.createCaller({})
     await expect(caller.tg.access.resolve({ telegramIds: ["123"] })).rejects.toMatchObject({ code: "UNAUTHORIZED" })
     await expect(caller.me.access()).rejects.toMatchObject({ code: "UNAUTHORIZED" })
+    await expect(caller.me.roles()).rejects.toMatchObject({ code: "UNAUTHORIZED" })
   })
 
   it("tells a dashboard user their own permissions", async () => {
@@ -356,6 +359,23 @@ describe("tg.access.resolve and me.access", () => {
       permissions: ["tg:moderate"],
       stale: false,
     })
+  })
+
+  it("tells a dashboard user their own roles, named from the catalog", async () => {
+    const user: Actor = { kind: "user", client: "admin-dashboard", sub: "usr_mod", telegramId: "123" }
+    const caller = (fresh: boolean) =>
+      appRouter.createCaller({
+        auth: { kind: "token", actor: user, scopes: new Set(["backend:admin"]) },
+        access: access(fresh),
+      })
+    expect(await caller(true).me.roles()).toEqual({
+      roles: [
+        { key: "direttivo", name: "direttivo" },
+        { key: "presidente", name: "Presidente" },
+      ],
+      stale: false,
+    })
+    expect(await caller(false).me.roles()).toEqual({ roles: [], stale: true })
   })
 })
 
