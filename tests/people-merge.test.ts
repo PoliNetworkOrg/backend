@@ -193,6 +193,23 @@ describe("An account merge in PoliNetwork Auth", () => {
     expect(current(started, "P-0003")).toEqual([["team", "pending", "president"]])
   })
 
+  it("keeps a role whose end Auth refused after the merge unlinked the record pending for the next link", async () => {
+    const h = harness()
+    await h.seed()
+    await h.service.assignAdmin(master, { personId: "P-0003", since, capoId: null })
+    h.auth.state.before = () => {
+      throw new RoleChangeError(503, "PoliNetwork Auth could not be reached")
+    }
+    await h.service.endAdmin(master, { personId: "P-0003", reason: "Left" })
+    h.auth.state.before = null
+    await merge(h, "member", "vice")
+    h.auth.state.before = () => {
+      throw new RoleChangeError(403, "Not allowed")
+    }
+    await h.service.deliverPending()
+    expect(current(h, "P-0003")).toEqual([["admin", "pending", "president"]])
+  })
+
   it("cancels an unlink still waiting to be sent, since the merge unlinked the record", async () => {
     const h = harness()
     await h.seed()

@@ -1084,8 +1084,8 @@ export function createRegulationsService(deps: RegulationsDeps) {
     const draft = await assignable(viewer, input.draftId)
     if (draft.secret && (await isSecretCreator(draft, input.userId)))
       fail("BAD_REQUEST", "Chi ha creato la bozza segreta ne resta editor.")
-    // `setAssignment` stores the user an old subject was merged into; an account no longer listed keeps its own.
-    const sub = (await directory.find(input.userId))?.id ?? input.userId
+    // `setAssignment` stores the user an old subject was merged into; rows from before the merge keep the old one.
+    const sub = await directory.resolve(input.userId)
     await db
       .delete(assignments)
       .where(

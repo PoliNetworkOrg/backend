@@ -241,6 +241,11 @@ try {
   // A subject merged into another user is assigned, and removed, as that user.
   await service.setAssignment(dir, { draftId: a.id, userId: "segretario-google", role: "viewer" })
   assert.ok((await service.listAssignments(editor, a.id)).some((m) => m.user.id === "segretario"))
+  const stored = await db
+    .select()
+    .from(schema.regulationsAssignments)
+    .where(eq(schema.regulationsAssignments.draftId, a.id))
+  assert.ok(stored.some((m) => m.userSub === "segretario" && m.role === "viewer"))
   await service.removeAssignment(dir, { draftId: a.id, userId: "segretario-google" })
   assert.equal((await service.listAssignments(editor, a.id)).length, 3)
   checked.push("the Direttivo creates drafts and assigns any IdP account; others can't")

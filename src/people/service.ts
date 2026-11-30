@@ -223,11 +223,14 @@ export function createPeopleService(options: PeopleOptions) {
           bumpRevision(u)
           return
         }
+        const p = u.state.persons[command.personId]
         for (const a of Object.values(u.state.assignments).filter((a) => a.commandId === id)) {
           // A refused start never took effect; a refused end leaves the role held.
           if (a.change === "start") Object.assign(a, { endedOn: date(), endReason: "Refused by PoliNetwork Auth" })
           else Object.assign(a, { endedOn: null, endReason: null })
           Object.assign(a, { status: "refused", refusal: failure.message, commandId: null })
+          // A record an account merge unlinked meanwhile: the role it keeps waits for the next link, like the others.
+          if (!a.endedOn && p && !p.accountSub) Object.assign(a, { status: "pending", change: "start", refusal: null })
         }
         log(u, command.personId, command.request.actor, `PoliNetwork Auth refused: ${failure.message}`, now())
         bumpRevision(u)

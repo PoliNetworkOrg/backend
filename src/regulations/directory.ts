@@ -49,6 +49,8 @@ export function createDirectory(
     async person(sub: string): Promise<PersonRef> {
       return (await this.find(sub)) ?? { id: sub, name: sub, email: null }
     },
+    /** The user a subject belongs to now, listed in the directory or not. */
+    resolve: (sub: string) => aliases.resolve(sub),
     /** The subjects merged into this user, which records of what they did may still name. */
     formerSubjects: (sub: string) => aliases.former(sub),
     async search(q: string, limit = 20): Promise<PersonRef[]> {
