@@ -330,6 +330,13 @@
       "when": 1795569986150,
       "tag": "0046_freshman_telegram_groups",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796064884873,
+      "tag": "0047_web_faq_order",
+      "breakpoints": true
     }
   ]
 }
