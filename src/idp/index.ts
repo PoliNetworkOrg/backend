@@ -44,6 +44,8 @@ const peopleDirectory = z.object({
       since: z.record(z.string(), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).optional(),
     })
   ),
+  /** Users merged into another, oldest first, so People never reads the roles before it hears of a merge. */
+  merged: z.array(z.object({ from: z.string(), into: z.string() })).optional(),
 })
 /** The person's bound roles after a role command, as `POST /api/internal/people-roles` answers. */
 const roleResult = z.object({ roles: boundRoles, held: z.array(z.string()), assigned: z.array(z.string()) })
@@ -182,7 +184,8 @@ function configure() {
       audience,
       projection: PROJECTION,
       snapshot,
-      // Before the access change it causes, so People repoints a record before reading a directory without `from`.
+      // Before the access change it causes. People also applies the merges the directory lists, in case it reads one
+      // without `from` first.
       onAccountMerged: async (merge) => {
         await applyAccountMerge(merge)
       },

@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm"
+import { and, eq, inArray, isNull } from "drizzle-orm"
 import { assignments, deleghe } from "@/db/schema/regulations"
 import type { DraftRole, PersonRef } from "./contract"
 import type { RegulationsTx } from "./db"
@@ -48,7 +48,9 @@ export async function applyRegulationsMerge(tx: RegulationsTx, merge: { from: st
       .set({ granteeSub: merge.into, grantee: { ...d.grantee, id: merge.into } })
       .where(eq(deleghe.id, d.id))
   const movedIds = new Set(moved.map((d) => d.id))
-  const held = (await tx.select().from(deleghe).where(eq(deleghe.granteeSub, merge.into))).filter((d) => active(d, now))
+  const held = (await tx.select().from(deleghe).where(eq(deleghe.granteeSub, merge.into)).for("update")).filter((d) =>
+    active(d, now)
+  )
   const revoke: string[] = []
   for (const key of new Set(held.map((d) => d.documentKey))) {
     const same = held.filter((d) => d.documentKey === key)
@@ -57,7 +59,10 @@ export async function applyRegulationsMerge(tx: RegulationsTx, merge: { from: st
     revoke.push(...same.filter((d) => d.id !== keep?.id).map((d) => d.id))
   }
   if (revoke.length)
-    await tx.update(deleghe).set({ revokedAt: now, revokedBy: MERGE_ACTOR }).where(inArray(deleghe.id, revoke))
+    await tx
+      .update(deleghe)
+      .set({ revokedAt: now, revokedBy: MERGE_ACTOR })
+      .where(and(inArray(deleghe.id, revoke), isNull(deleghe.revokedAt)))
 
   return { memberships, mergedMemberships, deleghe: moved.length, revokedDeleghe: revoke.length }
 }

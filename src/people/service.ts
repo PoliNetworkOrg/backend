@@ -268,8 +268,11 @@ export function createPeopleService(options: PeopleOptions) {
         detach(u, p, command.request.actor, command.request.reason.slice(C.UNLINK_REASON.length))
         return
       }
+      // A record unlinked by an account merge while the change was on its way: Auth applied it to the account the
+      // record's was merged into, and the record's current roles wait for its next link like the others.
+      const unlinked = !!p && !p.accountSub
       for (const a of Object.values(u.state.assignments).filter((a) => a.commandId === id))
-        Object.assign(a, { status: "applied", refusal: null, commandId: null })
+        Object.assign(a, { status: unlinked && !a.endedOn ? "pending" : "applied", refusal: null, commandId: null })
       if (command.request.changes.some((c) => c.kind === "capo" && !c.active))
         clearCapoReferences(u, command.personId, command.request.actor, now())
       log(u, command.personId, command.request.actor, `PoliNetwork Auth confirmed: ${command.request.reason}`, now())
@@ -907,7 +910,15 @@ export function createPeopleService(options: PeopleOptions) {
         const invite = inviteFor(u, input.token)
         const p = link(u, find(u.state, invite.personId), v.sub, v.sub, "invite", "Accepted the email invite")
         Object.assign(invite, { revokedAt: null, acceptedAt: now().toISOString(), acceptedBy: v.sub })
-        sendPending(u, ctx, p, (a) => a.assignedBy, "Linked by accepting an invite in People")
+        // An assignment made in Auth (kept by a record an account merge unlinked) has no person to act for it: whoever
+        // sent the invite does.
+        sendPending(
+          u,
+          ctx,
+          p,
+          (a) => (a.assignedBy === "auth" ? invite.sentBy : a.assignedBy),
+          "Linked by accepting an invite in People"
+        )
         return p.id
       })
     },

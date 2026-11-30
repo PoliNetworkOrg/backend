@@ -13,6 +13,8 @@ type Aliases = {
 
 let cache: { at: number; aliases: Aliases } | null = null
 let loading: Promise<Aliases> | null = null
+/** Advances on each invalidation: a read that started before one is never cached. */
+let generation = 0
 
 function index(rows: { sub: string; intoSub: string }[]): Aliases {
   const into = new Map(rows.map((row) => [row.sub, row.intoSub]))
@@ -23,27 +25,34 @@ function index(rows: { sub: string; intoSub: string }[]): Aliases {
 
 async function aliases(): Promise<Aliases> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.aliases
-  loading ??= DB.select({ sub: SCHEMA.COMMON.mergedSubjects.sub, intoSub: SCHEMA.COMMON.mergedSubjects.intoSub })
+  if (loading) return loading
+  const started = generation
+  const load = DB.select({ sub: SCHEMA.COMMON.mergedSubjects.sub, intoSub: SCHEMA.COMMON.mergedSubjects.intoSub })
     .from(SCHEMA.COMMON.mergedSubjects)
     .then((rows) => {
-      cache = { at: Date.now(), aliases: index(rows) }
-      return cache.aliases
+      const fresh = index(rows)
+      if (started === generation) cache = { at: Date.now(), aliases: fresh }
+      return fresh
     })
     .catch((error) => {
       logger.warn({ err: error }, "[IDP] cannot read merged subjects")
+      const last = cache?.aliases ?? index([])
       // Keeps the last answer for a full TTL rather than asking on every call.
-      cache = { at: Date.now(), aliases: cache?.aliases ?? index([]) }
-      return cache.aliases
+      if (started === generation) cache = { at: Date.now(), aliases: last }
+      return last
     })
     .finally(() => {
-      loading = null
+      if (loading === load) loading = null
     })
-  return loading
+  loading = load
+  return load
 }
 
 /** Forgets the cached aliases, after this instance applied a merge. */
 export function invalidateMergedSubjects() {
+  generation += 1
   cache = null
+  loading = null
 }
 
 /** The user a subject belongs to now: itself, unless it was merged into another. */

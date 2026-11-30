@@ -95,7 +95,14 @@ try {
     { sub: "outsider", name: "Olga Outsider", email: null },
     { sub: "delegato", name: "Davide Delegato", email: null },
   ]
-  const directory = createDirectory(async () => people)
+  // Subjects merged into another user in PoliNetwork Auth.
+  const merged: Record<string, string> = { "segretario-google": "segretario" }
+  const directory = createDirectory(async () => people, {
+    aliases: {
+      resolve: async (sub) => merged[sub] ?? sub,
+      former: async (sub) => Object.keys(merged).filter((from) => merged[from] === sub),
+    },
+  })
   const grants: Record<string, string[]> = {
     segretario: [P.read, P.write, P.manage, P.rectify],
     presidente: [P.read, P.write, P.manage],
@@ -459,6 +466,8 @@ try {
 
   // Deleghe and rettifica.
   await rejects(service.createDelega(dir, { userId: "delegato" }), "FORBIDDEN")
+  // Not even through a subject merged into the Segretario's account.
+  await rejects(service.createDelega(seg, { userId: "segretario-google" }), "BAD_REQUEST")
   await rejects(
     service.createDraft(delegato, {
       documentKey: "sample",

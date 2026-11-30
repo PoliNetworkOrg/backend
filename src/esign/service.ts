@@ -104,6 +104,8 @@ export type ServiceOptions = {
   store: EsignStore
   /** Registered IdP users, including people who have not opened Signatures yet. */
   directory?: () => Promise<{ sub: string; name: string; email: string | null }[]>
+  /** The user a subject belongs to now, after account merges in PoliNetwork Auth; itself by default. */
+  resolveSubject?: (sub: string) => Promise<string>
   /** The configured libraries, in the order the dashboard offers them; empty without OneDrive. */
   drives: Drive[]
   mailer: Mailer
@@ -361,8 +363,11 @@ export function createEsignService(options: ServiceOptions) {
     return document
   }
 
+  /** The name of whoever a subject belongs to now, else the name it had. */
   async function profileName(sub: string, fallback = "A PoliNetwork member") {
-    return (await store.getProfile(sub))?.name ?? fallback
+    const live = (await options.resolveSubject?.(sub)) ?? sub
+    const current = live === sub ? null : await store.getProfile(live)
+    return current?.name ?? (await store.getProfile(sub))?.name ?? fallback
   }
 
   async function view(caller: Caller, request: SigningRequest, rules: Rules): Promise<RequestView> {

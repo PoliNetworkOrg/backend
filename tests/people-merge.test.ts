@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { applyAccountMerge } from "@/people/merge"
+import { RoleChangeError } from "@/people/roles"
 import { DIRECTORY_TTL_MS } from "@/people/service"
 import { harness, master, permissions, profile, viewer } from "./people-fixtures"
 
@@ -130,27 +131,114 @@ describe("An account merge in PoliNetwork Auth", () => {
     expect(current(h, "P-0002")).toEqual([["admin", "applied", "auth"]])
   })
 
-  it("cancels changes still waiting to be sent for the account that no longer exists", async () => {
+  it("still sends HR's changes queued for the merged account, which Auth applies to the account it became", async () => {
+    // Auth answers directory reads but not role changes, so changes stay queued.
+    const unanswered = (h: ReturnType<typeof harness>) => {
+      h.auth.state.before = () => {
+        throw new RoleChangeError(503, "PoliNetwork Auth could not be reached")
+      }
+    }
+    const ended = harness()
+    await ended.seed()
+    await ended.service.assignAdmin(master, { personId: "P-0003", since, capoId: null })
+    unanswered(ended)
+    await ended.service.endAdmin(master, { personId: "P-0003", reason: "Left" })
+    ended.auth.state.before = null
+    await merge(ended, "member", "vice")
+    await ended.service.deliverPending()
+    // Auth resolves the old subject: the role is taken back from `vice`.
+    expect(ended.auth.held("vice")).toEqual([])
+    expect(Object.values(ended.state().assignments).map((a) => [a.endedOn, a.status, a.commandId])).toEqual([
+      ["2026-10-18", "applied", null],
+    ])
+
+    const started = harness()
+    await started.seed()
+    unanswered(started)
+    await started.service.addTeamMember(master, { teamId: "it", personId: "P-0003", role: "member", since, fields: {} })
+    started.auth.state.before = null
+    await merge(started, "member", "vice")
+    expect(current(started, "P-0003")).toEqual([["team", "sent", "president"]])
+    await started.service.deliverPending()
+    expect(started.auth.held("vice")).toEqual(["it-member"])
+    // The record is unlinked: its role waits for the next link, while the record of `vice` shows it from Auth.
+    expect(current(started, "P-0003")).toEqual([["team", "pending", "president"]])
+  })
+
+  it("cancels an unlink still waiting to be sent, since the merge unlinked the record", async () => {
     const h = harness()
     await h.seed()
-    await h.service.listPeople(master)
-    h.auth.state.mode = "down"
     await h.service.assignAdmin(master, { personId: "P-0003", since, capoId: null })
-    const [queued] = Object.values(h.state().commands)
-    expect(queued).toMatchObject({ personId: "P-0003", status: "queued" })
+    h.auth.state.before = () => {
+      throw new RoleChangeError(503, "PoliNetwork Auth could not be reached")
+    }
+    await h.service.unlinkAccount(master, { personId: "P-0003", reason: "Wrong person" })
+    h.auth.state.before = null
+    const [queued] = Object.values(h.state().commands).filter((c) => c.status === "queued")
+    expect(queued).toMatchObject({ purpose: "unlink" })
 
-    h.auth.state.mode = "up"
     await merge(h, "member", "vice")
     expect(h.state().commands[queued?.id as string]).toMatchObject({
       status: "refused",
-      error: "Not sent: the account was merged into another in PoliNetwork Auth first",
+      error: "Not sent: the merge in PoliNetwork Auth already unlinked the record",
     })
-    expect(Object.values(h.state().assignments).find((a) => a.personId === "P-0003")).toMatchObject({
-      status: "pending",
-      commandId: null,
-    })
-    await h.service.createPerson(master, profile("Sara", "Neri"))
+    expect(current(h, "P-0003")).toEqual([["admin", "pending", "president"]])
+    await h.service.deliverPending()
     expect(h.auth.state.calls.filter((c) => c.id === queued?.id)).toHaveLength(1)
+    expect(h.auth.held("vice")).toEqual(["admin"])
+  })
+
+  it("applies a merge the directory lists before the event arrives, keeping the record's roles and data", async () => {
+    const h = harness()
+    h.auth.state.listMerges = true
+    await h.seed()
+    await h.service.assignAdmin(master, { personId: "P-0003", since, capoId: null })
+    await h.service.addTeamMember(master, {
+      teamId: "it",
+      personId: "P-0003",
+      role: "member",
+      since,
+      fields: { github: "luca" },
+    })
+    h.auth.merge("member", "luca-google")
+    h.advance(DIRECTORY_TTL_MS + 1)
+    await h.service.listPeople(master)
+
+    expect(Object.keys(h.state().persons)).toEqual(["P-0001", "P-0002", "P-0003"])
+    expect(h.state().persons["P-0003"]?.accountSub).toBe("luca-google")
+    expect(
+      Object.values(h.state().assignments).map((a) => [a.kind, a.endedOn, a.status, a.assignedBy, a.fields])
+    ).toEqual([
+      ["admin", null, "applied", "president", {}],
+      ["team", null, "applied", "president", { github: "luca" }],
+    ])
+    // The event, arriving afterwards, finds nothing left to do; later reads change nothing either.
+    expect(
+      await h.store.transaction(async (u) => applyAccountMerge(u, { from: "member", into: "luca-google" }, at))
+    ).toEqual([])
+    h.advance(DIRECTORY_TTL_MS + 1)
+    await h.service.listPeople(master)
+    expect(h.history().filter((a) => a.text.startsWith("Account merged"))).toHaveLength(1)
+  })
+
+  it("has whoever sends the invite act for roles given in Auth to a record a merge unlinked", async () => {
+    const h = harness()
+    await h.seed()
+    h.auth.give("member", "it-member", "Luca Verdi")
+    h.advance(DIRECTORY_TTL_MS + 1)
+    await h.service.listPeople(master)
+    await merge(h, "member", "vice")
+    expect(current(h, "P-0003")).toEqual([["team", "pending", "auth"]])
+
+    await h.service.updatePerson(master, { id: "P-0003", ...profile("Luca", "Verdi") })
+    await h.service.sendInvite(viewer("vice", permissions), { personId: "P-0003" })
+    const token =
+      Object.values(h.state().mail)
+        .at(-1)
+        ?.text.match(/invite\?token=([A-Za-z0-9_-]{43})/)?.[1] ?? ""
+    await h.service.acceptInvite(viewer("luca-new", ["people:self"]), { token })
+    expect(h.auth.state.calls.at(-1)).toMatchObject({ actor: "vice", sub: "luca-new" })
+    expect(h.state().persons["P-0003"]).toMatchObject({ accountSub: "luca-new", needsAttention: null })
   })
 
   it("changes nothing when the same merge is applied again, or when neither account is linked", async () => {

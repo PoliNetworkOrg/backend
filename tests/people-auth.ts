@@ -37,6 +37,7 @@ export function fakeAuth(roles: BoundRole[] = structuredClone(BOUND)) {
   const names = new Map<string, string>()
   const since = new Map<string, Record<string, string>>()
   const applied = new Set<string>()
+  const merges: { from: string; into: string }[] = []
   const state = {
     mode: "up" as "up" | "down" | "lost",
     refusal: null as { status: number; message: string } | null,
@@ -46,6 +47,8 @@ export function fakeAuth(roles: BoundRole[] = structuredClone(BOUND)) {
     refuse: null as ((command: RoleCommand) => { status: number; message: string } | null) | null,
     calls: [] as RoleCommand[],
     reads: 0,
+    /** Whether the directory lists merges, as Auth's does once it sends them. */
+    listMerges: false,
   }
   const keyOf = (binding: string) => roles.find((r) => r.binding === binding)?.key
   function rolesOf(sub: string) {
@@ -74,6 +77,7 @@ export function fakeAuth(roles: BoundRole[] = structuredClone(BOUND)) {
             assigned: [...keys].sort(),
             since: since.get(sub),
           })),
+        ...(state.listMerges && merges.length ? { merged: structuredClone(merges) } : {}),
       }
     },
     async change(command) {
@@ -82,9 +86,11 @@ export function fakeAuth(roles: BoundRole[] = structuredClone(BOUND)) {
       state.before?.(command)
       const refusal = state.refusal ?? state.refuse?.(command)
       if (refusal) throw new RoleChangeError(refusal.status, refusal.message)
+      // Like Auth, a subject merged into another user names that user.
+      const sub = merges.reduce((current, m) => (m.from === current ? m.into : current), command.sub)
       if (!applied.has(command.id)) {
         applied.add(command.id)
-        const keys = rolesOf(command.sub)
+        const keys = rolesOf(sub)
         for (const change of command.changes) {
           if (change.kind !== "team") {
             const key = keyOf(change.kind)
@@ -104,7 +110,7 @@ export function fakeAuth(roles: BoundRole[] = structuredClone(BOUND)) {
         state.mode = "up"
         throw new RoleChangeError(503, "PoliNetwork Auth sent an unreadable answer")
       }
-      return result(command.sub)
+      return result(sub)
     },
   }
   return {
@@ -123,11 +129,15 @@ export function fakeAuth(roles: BoundRole[] = structuredClone(BOUND)) {
       rolesOf(sub).delete(key)
     },
     held: (sub: string) => [...rolesOf(sub)].sort(),
-    /** Merges user `from` into `into`, as Auth does: `into` gains its roles, and `from` no longer exists. */
+    /**
+     * Merges user `from` into `into`, as Auth does: `into` gains its roles, and `from` no longer exists. The directory
+     * lists the merge while `state.listMerges` is on.
+     */
     merge(from: string, into: string) {
       for (const key of rolesOf(from)) rolesOf(into).add(key)
       held.delete(from)
       since.delete(from)
+      merges.push({ from, into })
     },
   }
 }

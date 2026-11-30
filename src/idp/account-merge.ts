@@ -33,6 +33,9 @@ export async function applyAccountMerge(
 ): Promise<AccountMergeSummary | null> {
   const db = options.db ?? DB
   const summary = await db.transaction(async (tx) => {
+    // A retry waits for an attempt still running, but not past the IdP's delivery timeout: it fails and comes again,
+    // rather than holding a pooled connection for as long as that attempt hangs.
+    await tx.execute(sql`set local lock_timeout = '5s'`)
     await tx.execute(sql`select pg_advisory_xact_lock(198074, 2)`)
     const [done] = await tx.select({ jti: MERGES.jti }).from(MERGES).where(eq(MERGES.jti, merge.jti))
     if (done) return null

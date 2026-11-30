@@ -3,7 +3,10 @@ import type { UnitOfWork } from "./types"
 
 /** Who People's activity names for changes PoliNetwork Auth made. */
 const SYSTEM = "system"
-const CANCELLED = "Not sent: the account was merged into another in PoliNetwork Auth first"
+const UNLINK_CANCELLED = "Not sent: the merge in PoliNetwork Auth already unlinked the record"
+
+/** A merge Auth announced: user `from` became part of `into` and no longer exists. */
+export type AccountMerge = { from: string; into: string }
 
 /**
  * Follows an account merge in PoliNetwork Auth: user `from` became part of user `into` and no longer exists, and Auth
@@ -13,11 +16,23 @@ const CANCELLED = "Not sent: the account was merged into another in PoliNetwork 
  * - Both are linked: an automatic record (made by People for a role given in Auth, untouched since) is folded into
  *   the other, which ends up linked to `into`. Two records made by people stay apart: `into`'s keeps the link, and
  *   `from`'s is unlinked, its roles back to pending, and flagged for HR to merge the two.
+ *
+ * Role changes still queued for `from` stay queued: Auth applies them to `into`, which holds its roles now. An unlink
+ * still queued is cancelled, since the merge unlinked the record already.
+ *
+ * `bump` makes every directory read from before the merge stale, since it still lists `from` with the roles `into`
+ * holds now. The account-merged event bumps always; a directory read that lists the merge itself needn't, unless the
+ * merge changed something.
  */
-export function applyAccountMerge(u: UnitOfWork, merge: { from: string; into: string }, at: Clock): string[] {
+export function applyAccountMerge(u: UnitOfWork, merge: AccountMerge, at: Clock, bump = true): string[] {
   const s = u.state
-  // A directory read from before the merge still lists `from`, with the roles `into` holds now: never apply it.
-  s.counters.roleRevision = (s.counters.roleRevision ?? 0) + 1
+  const changed = repoint(u, merge, at)
+  if (bump || changed.length) s.counters.roleRevision = (s.counters.roleRevision ?? 0) + 1
+  return changed
+}
+
+function repoint(u: UnitOfWork, merge: AccountMerge, at: Clock): string[] {
+  const s = u.state
   const persons = Object.values(s.persons)
   const from = persons.find((p) => p.accountSub === merge.from)
   if (!from) return []
@@ -39,19 +54,18 @@ export function applyAccountMerge(u: UnitOfWork, merge: { from: string; into: st
     return [keep.id, fold.id]
   }
 
-  // Changes still waiting to be sent for `from` were meant for the account it no longer has.
-  const cancelled = new Set<string>()
+  const unlinks = new Set<string>()
   for (const c of Object.values(s.commands))
-    if (c.personId === from.id && c.status === "queued") {
-      Object.assign(c, { status: "refused", error: CANCELLED, answeredAt: at.now.toISOString() })
-      cancelled.add(c.id)
+    if (c.personId === from.id && c.status === "queued" && c.purpose === "unlink") {
+      Object.assign(c, { status: "refused", error: UNLINK_CANCELLED, answeredAt: at.now.toISOString() })
+      unlinks.add(c.id)
     }
-  for (const a of assignmentsOf(s, from.id, true)) {
-    if (!a.endedOn) Object.assign(a, { status: "pending", change: "start", refusal: null, commandId: null })
-    // An ending that was never sent: Auth moved the role to `into`, whose record shows it from the next read.
-    else if (a.commandId && cancelled.has(a.commandId)) Object.assign(a, { status: "applied", commandId: null })
-  }
-  if (cancelled.size) log(u, from.id, SYSTEM, `${CANCELLED}: ${cancelled.size} change(s) cancelled`, at.now)
+  if (unlinks.size) log(u, from.id, SYSTEM, `${UNLINK_CANCELLED}: the unlink was cancelled`, at.now)
+  // Current assignments wait for the next link, except those a queued change is carrying to Auth: its answer settles
+  // them (see `deliver`).
+  for (const a of assignmentsOf(s, from.id, true))
+    if (!a.endedOn && (!a.commandId || unlinks.has(a.commandId)))
+      Object.assign(a, { status: "pending", change: "start", refusal: null, commandId: null })
   Object.assign(from, {
     accountSub: null,
     linkedAt: null,

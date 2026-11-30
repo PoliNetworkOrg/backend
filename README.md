@@ -69,9 +69,11 @@ and then finds it applied, and the same `{ from, into }` applied twice changes n
 - **Live state keyed on the subject is repointed** to `into`:
   - **People:** a record linked to `from` follows the account to `into`. If `into` has a record too, an automatic one
     (made by People for a role given in Auth, untouched since) is folded into the other; two records made by people
-    stay apart: `into`'s keeps the link, `from`'s is unlinked, its roles back to `pending`, its unsent role changes
-    cancelled, and it is flagged `needs_attention` for HR to merge the two (`linking.attention`; `linking.link` or
-    `linking.dismissAttention` clears the flag).
+    stay apart: `into`'s keeps the link, `from`'s is unlinked, its roles back to `pending`, and it is flagged
+    `needs_attention` for HR to merge the two (`linking.attention`; `linking.link` or `linking.dismissAttention`
+    clears the flag). Role changes still queued for `from` are sent anyway, since Auth applies them to `into`; a queued
+    unlink is cancelled. Auth's People directory may list merges too (`merged: [{ from, into }]`): People applies them
+    before the roles, so a directory read that arrives before the event never takes the roles of a merged account.
   - **Regolamenti:** draft memberships (keeping the higher access where both were members) and deleghe (where both hold
     an active one for the same document, the longer-lasting one stays and the other is revoked by "PoliNetwork Auth").
   - **eSign:** pending signatures and open signing jobs. `into` gets `from`'s profile, with the CIE identity bound to

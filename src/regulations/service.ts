@@ -1059,9 +1059,16 @@ export function createRegulationsService(deps: RegulationsDeps) {
     return draft
   }
 
+  /** Whether a subject is the draft's creator, now or before an account merge. */
+  async function isSecretCreator(draft: DraftRow, sub: string) {
+    if (sub === draft.createdBy.id) return true
+    const [creator, user] = await Promise.all([directory.find(draft.createdBy.id), directory.find(sub)])
+    return !!creator && creator.id === (user?.id ?? sub)
+  }
+
   async function setAssignment(viewer: Viewer, input: { draftId: string; userId: string; role: C.DraftRole }) {
     const draft = await assignable(viewer, input.draftId)
-    if (draft.secret && input.userId === draft.createdBy.id)
+    if (draft.secret && (await isSecretCreator(draft, input.userId)))
       fail("BAD_REQUEST", "Chi ha creato la bozza segreta ne resta editor.")
     if (isFinal(draft.state)) fail("PRECONDITION_FAILED", "La bozza è già emanata o pubblicata.")
     const user = await directory.find(input.userId)
@@ -1075,7 +1082,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
 
   async function removeAssignment(viewer: Viewer, input: { draftId: string; userId: string }) {
     const draft = await assignable(viewer, input.draftId)
-    if (draft.secret && input.userId === draft.createdBy.id)
+    if (draft.secret && (await isSecretCreator(draft, input.userId)))
       fail("BAD_REQUEST", "Chi ha creato la bozza segreta ne resta editor.")
     await db
       .delete(assignments)
@@ -1408,6 +1415,8 @@ export function createRegulationsService(deps: RegulationsDeps) {
     if (input.userId === viewer.sub) fail("BAD_REQUEST", "Non puoi delegare te stesso.")
     const grantee = await directory.find(input.userId)
     if (!grantee) fail("NOT_FOUND", "Account non trovato tra quelli di PoliNetwork.")
+    // An account merged into the Segretario's is the Segretario too.
+    if (grantee.id === viewer.sub) fail("BAD_REQUEST", "Non puoi delegare te stesso.")
     if (input.documentKey && (await loadDocument(input.documentKey)).procedure !== "rri")
       fail(
         "BAD_REQUEST",
