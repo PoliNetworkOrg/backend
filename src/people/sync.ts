@@ -1,10 +1,9 @@
 import * as C from "./contract"
-import { clearCapoReferences, current, log, newAssignment, nextPersonId, waiting } from "./model"
+import { type Clock, clearCapoReferences, current, log, newAssignment, nextPersonId, waiting } from "./model"
 import { type Concept, isBound, type RoleDirectory, rolesFor, sinceOf, viewOf } from "./roles"
 import type { BoundRole } from "./rules"
 import type { PeopleState, Person, UnitOfWork } from "./types"
 
-type Clock = { date: string; now: Date }
 const CONCEPTS: Concept[] = ["admin", "capo", ...C.TEAM_IDS.map((team) => `team:${team}` as const)]
 const LABEL = { admin: "admin", capo: "Capo Admin" }
 
@@ -127,6 +126,7 @@ export function syncDirectory(u: UnitOfWork, directory: RoleDirectory, at: Clock
         otherAssociations: [],
         representativeRoles: [],
         representativeOther: null,
+        needsAttention: null,
         accountSub: user.sub,
         linkedAt: stamp,
         linkedBy: "auth",

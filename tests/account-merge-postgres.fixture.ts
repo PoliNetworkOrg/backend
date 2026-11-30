@@ -1,0 +1,219 @@
+import assert from "node:assert/strict"
+import { SQL } from "bun"
+import { eq } from "drizzle-orm"
+
+const port = Number(process.env.SEED_TEST_DB_PORT)
+const admin = new SQL({
+  hostname: "127.0.0.1",
+  port,
+  username: "seed_test",
+  password: "seed_test",
+  database: "postgres",
+})
+const databaseName = `account_merge_test_${process.pid}`
+await admin.unsafe(`CREATE DATABASE ${databaseName}`)
+// `@/db` connects to, and migrates, the database the environment names when it is first imported.
+Object.assign(process.env, {
+  DB_HOST: "127.0.0.1",
+  DB_PORT: String(port),
+  DB_USER: "seed_test",
+  DB_PASS: "seed_test",
+  DB_NAME: databaseName,
+  LOG_LEVEL: "silent",
+})
+const { DB } = await import("@/db")
+const { schema } = await import("@/db/schema")
+const { applyAccountMerge } = await import("@/idp/account-merge")
+const { formerSubjects, resolveSubject } = await import("@/idp/merged-subjects")
+const { userNames } = await import("@/audit/names")
+const { log, newAssignment, newPerson } = await import("@/people/model")
+const { createPeoplePgStore } = await import("@/people/store-pg")
+
+const P = { persons: schema.peoplePersons, assignments: schema.peopleAssignments, activity: schema.peopleActivity }
+const R = {
+  documents: schema.regulationsDocuments,
+  versions: schema.regulationsVersions,
+  drafts: schema.regulationsDrafts,
+  assignments: schema.regulationsAssignments,
+  deleghe: schema.regulationsDeleghe,
+}
+const E = { profiles: schema.profiles, requests: schema.requests, signers: schema.signers }
+const C = { merges: schema.accountMerges, aliases: schema.mergedSubjects, audit: schema.auditEvents }
+
+const checked: string[] = []
+const now = new Date("2026-11-30T10:00:00Z")
+const ref = (id: string, name: string) => ({ id, name, email: null })
+const B = ref("b-google", "Luca (Google)")
+const A = ref("a-aps", "Luca Verdi")
+try {
+  // People: only B's account is linked, to a record with an admin role.
+  const store = createPeoplePgStore(DB)
+  await store.transaction(async (u) => {
+    const p = newPerson(
+      u.state,
+      { firstName: "Luca", lastName: "Verdi", contactEmail: "", phone: "", telegramUsername: "" },
+      "hr",
+      now
+    )
+    p.accountSub = B.id
+    newAssignment(u.state, { personId: p.id, kind: "admin", since: "2026-10-01", assignedBy: "hr", status: "applied" })
+    log(u, p.id, "hr", "Seeded", now)
+  })
+
+  // Regolamenti: B created a secret draft, both are members of another (B as editor, A as viewer), both hold a
+  // delega for the RRI (B's without expiry), and B holds an old revoked one.
+  const doc = { key: "rri", title: "RRI", dir: "rri", entry: "RRI.tex", sources: [], outputs: {}, tagPrefix: "rri" }
+  await DB.insert(R.documents).values(doc)
+  await DB.insert(R.versions).values({
+    id: "v1",
+    documentKey: "rri",
+    label: "v1",
+    files: {},
+    sourceHash: "x",
+    publishedAt: now,
+  })
+  const draft = (id: string, secret: boolean) => ({
+    id,
+    documentKey: "rri",
+    title: id,
+    kind: "modifica" as const,
+    state: "bozza" as const,
+    baseVersionId: "v1",
+    baseFiles: {},
+    secret,
+    createdBy: B,
+    createdAt: now,
+    updatedAt: now,
+    stateChangedAt: now,
+  })
+  await DB.insert(R.drafts).values([draft("draft-secret", true), draft("draft-shared", false)])
+  const member = (draftId: string, user: typeof A, role: "editor" | "viewer", by: typeof A) => ({
+    draftId,
+    userSub: user.id,
+    user,
+    role,
+    assignedBy: by,
+    assignedAt: now,
+  })
+  const segretario = ref("segretario", "Segretario")
+  await DB.insert(R.assignments).values([
+    member("draft-shared", B, "editor", segretario),
+    member("draft-shared", A, "viewer", A),
+    member("draft-secret", B, "editor", B),
+  ])
+  const delega = (id: string, grantee: typeof A, extra: object = {}) => ({
+    id,
+    granteeSub: grantee.id,
+    grantee,
+    documentKey: "rri",
+    grantedBy: segretario,
+    createdAt: now,
+    ...extra,
+  })
+  await DB.insert(R.deleghe).values([
+    delega("delega-b", B),
+    delega("delega-a", A, { expiresAt: new Date("2027-01-31T00:00:00Z") }),
+    delega("delega-b-old", B, { revokedAt: now, revokedBy: segretario }),
+  ])
+
+  // eSign: B signed in with a CIE once, waits to sign one request and signed another.
+  await DB.insert(E.profiles).values({
+    sub: B.id,
+    name: B.name,
+    email: "luca@gmail.com",
+    fiscalCode: "VRDLCU00A01F205X",
+  })
+  const [request] = await DB.insert(E.requests).values({ title: "Verbale", createdBySub: "segretario" }).returning()
+  const signer = (position: number, status: "pending" | "signed") => ({
+    requestId: request?.id as string,
+    position,
+    sub: B.id,
+    name: B.name,
+    places: [],
+    status,
+  })
+  await DB.insert(E.signers).values([signer(0, "signed"), signer(1, "pending")])
+
+  // The event, its retry arriving while it still runs, and a later replay.
+  const merge = { jti: "account-merged-1", from: B.id, into: A.id }
+  const results = await Promise.all([
+    applyAccountMerge(merge, { now: () => now }),
+    applyAccountMerge(merge, { now: () => now }),
+  ])
+  assert.equal(results.filter(Boolean).length, 1)
+  assert.deepEqual(results.find(Boolean), {
+    people: ["P-0001"],
+    regulations: { memberships: 1, mergedMemberships: 1, deleghe: 2, revokedDeleghe: 1 },
+    esign: { profile: "copied", signers: 1, jobs: 0 },
+  })
+  assert.equal(await applyAccountMerge(merge, { now: () => now }), null)
+  assert.equal((await DB.select().from(C.merges)).length, 1)
+  checked.push("an event and its concurrent retry are applied once, and a replay changes nothing")
+
+  const [person] = await DB.select().from(P.persons)
+  assert.equal(person?.accountSub, A.id)
+  const [role] = await DB.select().from(P.assignments)
+  assert.deepEqual([role?.kind, role?.status, role?.endedOn], ["admin", "applied", null])
+  const activity = await DB.select().from(P.activity).where(eq(P.activity.personId, "P-0001"))
+  assert.ok(activity.some((a) => a.text === "Account merged in PoliNetwork Auth: b-google became part of a-aps"))
+  checked.push("People follows the account to the user it was merged into")
+
+  const members = (await DB.select().from(R.assignments)).map((m) => [m.draftId, m.userSub, m.role, m.assignedBy.id])
+  assert.deepEqual(members.sort(), [
+    ["draft-secret", A.id, "editor", B.id],
+    ["draft-shared", A.id, "editor", "segretario"],
+  ])
+  const [secret] = await DB.select().from(R.assignments).where(eq(R.assignments.draftId, "draft-secret"))
+  assert.deepEqual(secret?.user, { ...B, id: A.id })
+  checked.push("draft memberships move, keeping the higher access where both were members")
+
+  const deleghe = await DB.select().from(R.deleghe)
+  const state = (id: string) => deleghe.find((d) => d.id === id)
+  assert.deepEqual([state("delega-b")?.granteeSub, state("delega-b")?.revokedAt], [A.id, null])
+  assert.equal(state("delega-a")?.revokedBy?.id, "auth")
+  assert.equal(state("delega-b-old")?.granteeSub, A.id)
+  assert.equal(state("delega-b-old")?.revokedBy?.id, "segretario")
+  const [draftRow] = await DB.select().from(R.drafts).where(eq(R.drafts.id, "draft-secret"))
+  assert.equal(draftRow?.createdBy.id, B.id)
+  checked.push("deleghe move, one of two for the same document stays, and who did what stays recorded")
+
+  const profiles = await DB.select().from(E.profiles)
+  assert.deepEqual(profiles.map((p) => [p.sub, p.fiscalCode]).sort(), [
+    [A.id, "VRDLCU00A01F205X"],
+    [B.id, "VRDLCU00A01F205X"],
+  ])
+  const signers = await DB.select().from(E.signers)
+  assert.deepEqual(signers.map((s) => [s.position, s.sub]).sort(), [
+    [0, B.id],
+    [1, A.id],
+  ])
+  checked.push("eSign moves pending signatures and copies the bound identity, keeping signed ones")
+
+  assert.equal(await resolveSubject(B.id), A.id)
+  assert.deepEqual(await formerSubjects(A.id), [B.id])
+  const names = await userNames([B.id, A.id, "segretario"])
+  assert.equal(names.get(B.id), names.get(A.id))
+  const [event] = await DB.select().from(C.audit)
+  assert.deepEqual([event?.action, event?.actorKind, event?.targetId], ["people.accountMerged", "service", B.id])
+  checked.push("the old subject resolves to the merged user, and the audit log records the merge")
+
+  // A chain: A is merged into C later. B follows to C, and C's record takes the link.
+  const chain = await applyAccountMerge({ jti: "account-merged-2", from: A.id, into: "c-new" }, { now: () => now })
+  assert.deepEqual(chain?.people, ["P-0001"])
+  assert.equal(await resolveSubject(B.id), "c-new")
+  assert.deepEqual((await formerSubjects("c-new")).sort(), [A.id, B.id])
+  // The same merge under another ID changes nothing more.
+  const again = await applyAccountMerge({ jti: "account-merged-3", from: A.id, into: "c-new" }, { now: () => now })
+  assert.deepEqual(again, {
+    people: [],
+    regulations: { memberships: 0, mergedMemberships: 0, deleghe: 0, revokedDeleghe: 0 },
+    esign: { profile: "kept", signers: 0, jobs: 0 },
+  })
+  checked.push("a chain of merges resolves to the last user, and the same merge twice is harmless")
+
+  console.log(JSON.stringify({ checked }))
+} finally {
+  await DB.$client.close()
+  await admin.unsafe(`DROP DATABASE ${databaseName} WITH (FORCE)`)
+  await admin.close()
+}

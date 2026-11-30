@@ -532,6 +532,11 @@ try {
       ["commenter", false, false, false, false]
     )
     await rejects(service.setAssignment(pres, { draftId: secret.id, userId: "editor", role: "viewer" }), "FORBIDDEN")
+    // The creator's account merged into another in PoliNetwork Auth: the new account still owns the draft.
+    const mergedCreator: Viewer = { ...(await as("direttivo-aps")), formerSubs: ["direttivo"] }
+    const asCreator = await service.getDraft(mergedCreator, secret.id)
+    assert.deepEqual([asCreator.myRole, asCreator.can.reveal, asCreator.can.assign], ["editor", true, true])
+    await rejects(service.getDraft(await as("direttivo-aps"), secret.id), "NOT_FOUND")
     await rejects(service.revealDraft(pres, secret.id), "FORBIDDEN")
     await rejects(service.deleteDraft(pres, secret.id), "FORBIDDEN")
     await rejects(service.removeAssignment(dir, { draftId: secret.id, userId: "direttivo" }), "BAD_REQUEST")

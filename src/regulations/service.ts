@@ -43,7 +43,13 @@ import { strayFiles, strayFilesMessage, strayIssues } from "./sources"
 import { fillSkeleton, placementOf, TemplateError } from "./templates"
 
 /** The signed-in dashboard user. */
-export type Viewer = { sub: string; can: (permission: string) => boolean; person: C.PersonRef }
+export type Viewer = {
+  sub: string
+  can: (permission: string) => boolean
+  person: C.PersonRef
+  /** Subjects merged into the viewer's in PoliNetwork Auth: drafts and comments made under them are the viewer's. */
+  formerSubs?: readonly string[]
+}
 
 type DraftRow = typeof drafts.$inferSelect
 type DocumentRow = typeof documents.$inferSelect
@@ -86,7 +92,9 @@ const day = (value: string | Date) => (value instanceof Date ? value.toISOString
 const ROLE_RANK: Record<C.DraftRole, number> = { viewer: 0, commenter: 1, editor: 2 }
 /** Why a secret draft's procedure can't move. */
 export const SECRET_BLOCK = "La bozza è segreta: rendila visibile prima di avviare la procedura."
-const isCreator = (viewer: Viewer, draft: Pick<DraftRow, "createdBy">) => draft.createdBy.id === viewer.sub
+/** Whether a recorded author is the viewer, now or before an account merge. */
+const isViewer = (viewer: Viewer, sub: string) => sub === viewer.sub || !!viewer.formerSubs?.includes(sub)
+const isCreator = (viewer: Viewer, draft: Pick<DraftRow, "createdBy">) => isViewer(viewer, draft.createdBy.id)
 
 export function createRegulationsService(deps: RegulationsDeps) {
   const { db, directory } = deps
@@ -1262,7 +1270,8 @@ export function createRegulationsService(deps: RegulationsDeps) {
   async function deleteComment(viewer: Viewer, commentId: string) {
     const row = await commentRow(commentId)
     await access(viewer, row.draftId, "commenter")
-    if (row.author.id !== viewer.sub && !viewer.can(P.write)) fail("FORBIDDEN", "Puoi eliminare solo i tuoi commenti.")
+    if (!isViewer(viewer, row.author.id) && !viewer.can(P.write))
+      fail("FORBIDDEN", "Puoi eliminare solo i tuoi commenti.")
     await db.update(comments).set({ deletedAt: now() }).where(eq(comments.id, commentId))
   }
 

@@ -123,5 +123,11 @@ export function fakeAuth(roles: BoundRole[] = structuredClone(BOUND)) {
       rolesOf(sub).delete(key)
     },
     held: (sub: string) => [...rolesOf(sub)].sort(),
+    /** Merges user `from` into `into`, as Auth does: `into` gains its roles, and `from` no longer exists. */
+    merge(from: string, into: string) {
+      for (const key of rolesOf(from)) rolesOf(into).add(key)
+      held.delete(from)
+      since.delete(from)
+    },
   }
 }

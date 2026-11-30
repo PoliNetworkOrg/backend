@@ -13,6 +13,7 @@ import { z } from "zod"
 import { env } from "@/env"
 import { logger } from "@/logger"
 import { type PeopleRoles, RoleChangeError } from "@/people/roles"
+import { applyAccountMerge } from "./account-merge"
 import { authenticate, type RequestAuth } from "./auth"
 import { dbPersistence } from "./persistence"
 
@@ -181,6 +182,10 @@ function configure() {
       audience,
       projection: PROJECTION,
       snapshot,
+      // Before the access change it causes, so People repoints a record before reading a directory without `from`.
+      onAccountMerged: async (merge) => {
+        await applyAccountMerge(merge)
+      },
       onError: report("access events"),
     })
   } else {
