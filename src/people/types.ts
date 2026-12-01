@@ -37,6 +37,8 @@ export type Person = {
   representativeRoles: C.RepresentativeRole[]
   /** The seat, with the `other` role. */
   representativeOther: string | null
+  /** Why HR should look at the record (e.g. after an account merge), or null. */
+  needsAttention: string | null
 }
 
 export type Assignment = {

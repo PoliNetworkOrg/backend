@@ -155,8 +155,8 @@ export function createMemoryStore(): EsignStore {
         .filter(
           (r) =>
             !filter.involving ||
-            r.createdBySub === filter.involving ||
-            r.signers.some((s) => s.sub === filter.involving)
+            filter.involving.includes(r.createdBySub) ||
+            r.signers.some((s) => filter.involving?.includes(s.sub))
         )
         .filter((r) => !filter.awaiting || awaits(r, filter.awaiting))
         .filter((r) => !filter.status || filter.status.includes(r.status))

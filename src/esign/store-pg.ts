@@ -215,12 +215,12 @@ export function createPgStore(db: Db): EsignStore {
       if (filter.involving)
         conditions.push(
           or(
-            eq(requests.createdBySub, filter.involving),
+            inArray(requests.createdBySub, [...filter.involving]),
             exists(
               db
                 .select({ one: sql`1` })
                 .from(signers)
-                .where(and(eq(signers.requestId, requests.id), eq(signers.sub, filter.involving)))
+                .where(and(eq(signers.requestId, requests.id), inArray(signers.sub, [...filter.involving])))
             )
           )
         )
