@@ -75,6 +75,8 @@ export type StoredCommand = {
   answeredAt: string | null
 }
 
+export type InviteRevokeReason = "linked" | "replaced" | "revoked"
+
 export type Invite = {
   id: string
   personId: string
@@ -84,6 +86,8 @@ export type Invite = {
   sentAt: string
   expiresAt: string
   revokedAt: string | null
+  /** Why it closed before being accepted: linked by other means, replaced by a newer invite, or withdrawn. */
+  revokeReason: InviteRevokeReason | null
   acceptedAt: string | null
   acceptedBy: string | null
 }

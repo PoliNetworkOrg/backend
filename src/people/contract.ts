@@ -17,6 +17,63 @@ export type TeamId = z.infer<typeof teamIdSchema>
 const personRefSchema = z.object({ id: z.string(), name: z.string() })
 export type PersonRef = z.infer<typeof personRefSchema>
 
+/**
+ * Why a People call failed, in `error.data.reason` next to a message that says what happened and what to do. The
+ * dashboard and the MCP map the code to their own copy; the message is the backend's default wording.
+ */
+export const PEOPLE_REASONS = [
+  // Invites
+  "invite_invalid",
+  "invite_expired",
+  "invite_used",
+  "invite_replaced",
+  "invite_revoked",
+  "invite_not_open",
+  "no_contact_email",
+  // Linking
+  "record_linked",
+  "account_linked",
+  "record_not_linked",
+  "account_not_found",
+  "self_link",
+  // Access
+  "missing_permission",
+  "not_linked_to_record",
+  "not_team_lead",
+  "no_readable_teams",
+  "not_current_capo",
+  // Records
+  "person_not_found",
+  "id_space_exhausted",
+  "course_invalid",
+  "course_retired",
+  "seat_invalid",
+  "team_field_invalid",
+  "start_in_future",
+  // Assignments
+  "already_admin",
+  "not_admin",
+  "end_capo_first",
+  "admin_first",
+  "already_capo",
+  "not_capo",
+  "capo_invalid",
+  "already_in_team",
+  "not_in_team",
+  "lead_taken",
+  // PoliNetwork Auth
+  "auth_unavailable",
+  "auth_not_configured",
+  "auth_changed",
+  "auth_pending",
+  "auth_refused",
+  "role_ambiguous",
+  "role_unbound",
+  "role_change_forbidden",
+] as const
+export const peopleReasonSchema = z.enum(PEOPLE_REASONS)
+export type PeopleReason = z.infer<typeof peopleReasonSchema>
+
 export const ASSIGNMENT_KINDS = ["admin", "capo", "team"] as const
 export const TEAM_ROLES = ["member", "lead"] as const
 /**
@@ -231,7 +288,14 @@ export const recentLinkSchema = z.object({
 export type RecentLink = z.infer<typeof recentLinkSchema>
 
 /** What the invite landing page shows before the signed-in account confirms. */
-export const invitePreviewSchema = z.object({ personId: z.string(), name: z.string(), expiresOn: z.string() })
+export const invitePreviewSchema = z.object({
+  personId: z.string(),
+  name: z.string(),
+  /** Rome date (YYYY-MM-DD) */
+  expiresOn: z.string(),
+  /** The signed-in account: the record it is already linked to, if another one, so the page warns before linking. */
+  account: z.object({ linkedTo: personRefSchema.nullable() }),
+})
 export type InvitePreview = z.infer<typeof invitePreviewSchema>
 
 export const accountMatchSchema = z.object({

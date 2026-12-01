@@ -1,10 +1,9 @@
-import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { type AuditTargetOf, audit } from "@/audit/option"
 import { SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import * as C from "./contract"
-import { requireGeneral } from "./model"
+import { fail, requireGeneral, requireSelf } from "./model"
 import type { PeopleService } from "./service"
 import type { Viewer } from "./types"
 
@@ -34,7 +33,8 @@ export function createPeopleRouter(people: PeopleService) {
   const user = policy({ user: { scope: SCOPE.admin } })
     .meta(audit.minimal({ target: personTarget }))
     .use(async ({ ctx, next }) => {
-      if (ctx.actor.kind !== "user") throw new TRPCError({ code: "FORBIDDEN" })
+      if (ctx.actor.kind !== "user")
+        fail("FORBIDDEN", "missing_permission", "People is for signed-in people, not for applications.")
       const sub = ctx.actor.sub
       const viewer: Viewer = {
         sub,
@@ -53,7 +53,7 @@ export function createPeopleRouter(people: PeopleService) {
       return next()
     })
   const self = user.use(({ ctx, next }) => {
-    if (!ctx.viewer.can("people:self")) throw new TRPCError({ code: "FORBIDDEN" })
+    requireSelf(ctx.viewer)
     return next()
   })
   const read = admin("people:read")
