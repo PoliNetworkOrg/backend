@@ -40,7 +40,10 @@ type Logger = {
 
 export type SociOptions = {
   store: SociStore
-  directory: Pick<AzureDirectory, "createMember" | "deleteUser" | "findByMail" | "getSociMembers" | "setMemberNumber">
+  directory: Pick<
+    AzureDirectory,
+    "addToSoci" | "createMember" | "deleteUser" | "findByMail" | "getSociMembers" | "removeFromSoci" | "setMemberNumber"
+  >
   /** The Entra-side lock and pending-number cache (`src/azure/member-writes.ts`). */
   writes: {
     serialize: <T>(task: () => Promise<T>) => Promise<T>
@@ -267,6 +270,45 @@ export function createSociService(options: SociOptions) {
       )
   }
 
+  /**
+   * The number an existing account is registered or admitted with: its own when Microsoft 365 holds one (`requested`
+   * must then match), otherwise `requested`, which must be free.
+   */
+  async function numberFor(account: MemberSummary, requested: number | undefined, verb: "register" | "admit") {
+    const accountNumber = parseNumber(account.employeeId)
+    if (accountNumber !== null && requested !== undefined && requested !== accountNumber)
+      fail(
+        "BAD_REQUEST",
+        `The account has member number ${accountNumber}: ${verb} it with that number, then change it.`
+      )
+    const number =
+      accountNumber ??
+      requested ??
+      fail("BAD_REQUEST", "The account has no member number in Microsoft 365: choose one.")
+    await requireFreeNumber(number, { userId: account.id })
+    return { number, accountNumber }
+  }
+
+  /** Writes the number on an account that had none. */
+  async function giveNumber(actor: string, account: MemberSummary, number: number) {
+    const { error } = await directory.setMemberNumber(account.id, number)
+    if (error) {
+      logger.error({ error: safeErrorDetail(error), by: actor, memberId: account.id }, "[soci] number not set")
+      fail("INTERNAL_SERVER_ERROR", "Microsoft 365 refused the member number, see the backend logs.")
+    }
+    writes.rememberNumber(account, number)
+  }
+
+  /** The Soci group, or a refusal: deciding who may join it can't go on without knowing who is in it. */
+  async function requireSociGroup() {
+    return (
+      (await directory.getSociMembers().catch((error) => {
+        logger.error({ error: safeErrorDetail(error) }, "[soci] could not read the Soci group")
+        return null
+      })) ?? fail("PRECONDITION_FAILED", "Microsoft 365 can't be read right now.")
+    )
+  }
+
   async function requireUniqueCodiceFiscale(codiceFiscale: string | null, self?: number) {
     if (!codiceFiscale) return
     const active = await store.activeByCodiceFiscale(codiceFiscale)
@@ -456,36 +498,14 @@ export function createSociService(options: SociOptions) {
       const socio = await writes.serialize(async () => {
         const existing = await store.byObjectId(input.entraObjectId)
         if (existing) fail("CONFLICT", `This account already has a record: socio ${existing.number}.`)
-        const group =
-          (await directory.getSociMembers().catch((error) => {
-            logger.error({ error: safeErrorDetail(error) }, "[soci] could not read the Soci group")
-            return null
-          })) ?? fail("PRECONDITION_FAILED", "Microsoft 365 can't be read right now.")
+        const group = await requireSociGroup()
         const listed = group.find((m) => m.id === input.entraObjectId)
         if (!listed) fail("PRECONDITION_FAILED", "This account isn't in the Soci group in Microsoft 365.")
         const account = (await writes.currentMember(input.entraObjectId)) ?? listed
 
-        const accountNumber = parseNumber(account.employeeId)
-        if (accountNumber !== null && input.number !== undefined && input.number !== accountNumber)
-          fail(
-            "BAD_REQUEST",
-            `The account has member number ${accountNumber}: register it with that number, then change it.`
-          )
-        const number =
-          accountNumber ??
-          input.number ??
-          fail("BAD_REQUEST", "The account has no member number in Microsoft 365: choose one.")
-        await requireFreeNumber(number, { userId: account.id })
+        const { number, accountNumber } = await numberFor(account, input.number, "register")
         await requireUniqueCodiceFiscale(input.details.codiceFiscale)
-
-        if (accountNumber === null) {
-          const { error } = await directory.setMemberNumber(account.id, number)
-          if (error) {
-            logger.error({ error: safeErrorDetail(error), by: actor, memberId: account.id }, "[soci] number not set")
-            fail("INTERNAL_SERVER_ERROR", "Microsoft 365 refused the member number, see the backend logs.")
-          }
-          writes.rememberNumber(account, number)
-        }
+        if (accountNumber === null) await giveNumber(actor, account, number)
 
         const at = now().toISOString()
         // If this fails after the number was set, trying again finds the account with it and goes on.
@@ -519,6 +539,109 @@ export function createSociService(options: SociOptions) {
       })
       logger.info({ by: actor, memberId: socio.entraObjectId, number: socio.number }, "[soci] socio registered")
       return { number: socio.number }
+    },
+
+    /** Looks up one PoliNetwork account by address, and says whether `admitExisting` can take it. */
+    async findAccount(input: C.FindAccountInput): Promise<C.AccountCandidate> {
+      const found = await directory.findByMail(input.mail).catch((error) => {
+        logger.error({ error: safeErrorDetail(error) }, "[soci] could not look up the account")
+        return fail("PRECONDITION_FAILED", "Microsoft 365 can't be read right now.")
+      })
+      if (!found) return { status: "not_found", account: null, socioNumber: null }
+      const account = (await writes.currentMember(found.id)) ?? found
+      const view = {
+        entraObjectId: account.id,
+        displayName: account.displayName,
+        givenName: account.givenName,
+        mail: account.mail,
+        employeeId: account.employeeId,
+      }
+      const record = await store.byObjectId(account.id)
+      if (record) return { status: "has_record", account: view, socioNumber: record.number }
+      const inSoci = (await requireSociGroup()).some((m) => m.id === account.id)
+      return { status: inSoci ? "in_soci" : "admissible", account: view, socioNumber: null }
+    },
+
+    /**
+     * Admits someone who already has a PoliNetwork account: the account joins the Soci group and gets the record, with
+     * the first fee paid as in `admit`. Nothing is created, so no welcome email. A record that can't be written takes
+     * the account out of Soci again, which is safe because it wasn't in it before.
+     */
+    async admitExisting(actor: string, input: C.AdmitExistingInput): Promise<C.AdmitExistingResult> {
+      const socio = await writes.serialize(async () => {
+        const account =
+          (await writes.currentMember(input.entraObjectId)) ??
+          fail("NOT_FOUND", "There is no PoliNetwork account with this ID.")
+        const mailbox = account.mail?.toLowerCase() ?? ""
+        if (!mailbox.endsWith(`@${MAIL_DOMAIN}`))
+          fail("BAD_REQUEST", `Only a PoliNetwork account (@${MAIL_DOMAIN}) can be admitted this way.`)
+        const existing = await store.byObjectId(account.id)
+        if (existing) fail("CONFLICT", `This account already has a record: socio ${existing.number}.`)
+        if ((await requireSociGroup()).some((m) => m.id === account.id))
+          fail(
+            "PRECONDITION_FAILED",
+            "This account is already in the Soci group: register it from the accounts without a record."
+          )
+
+        const { number, accountNumber } = await numberFor(account, input.number, "admit")
+        await requireUniqueCodiceFiscale(input.details.codiceFiscale)
+        if (accountNumber === null) await giveNumber(actor, account, number)
+
+        try {
+          await directory.addToSoci(account.id)
+        } catch (error) {
+          logger.error({ error: safeErrorDetail(error), by: actor, memberId: account.id }, "[soci] not added to Soci")
+          fail("INTERNAL_SERVER_ERROR", "Microsoft 365 refused to add the account to Soci, see the backend logs.")
+        }
+
+        const at = now().toISOString()
+        try {
+          return await store.insert(
+            {
+              number,
+              entraObjectId: account.id,
+              mailbox,
+              displayName: account.displayName ?? `${input.details.firstName} ${input.details.lastName}`,
+              ...detailsOf(input.details),
+              admittedOn: input.admittedOn,
+              endedOn: null,
+              endReason: null,
+              endNote: null,
+              accountState: "active",
+              accountDeletedOn: null,
+              createdBy: actor,
+              createdAt: at,
+              updatedBy: actor,
+              updatedAt: at,
+            },
+            entry(actor, `Admitted with number ${number}; existing account ${mailbox} added to Soci`),
+            [admissionFee(input.admittedOn, actor, at)]
+          )
+        } catch (error) {
+          logger.error({ error: safeErrorDetail(error), by: actor, memberId: account.id }, "[soci] record not written")
+          try {
+            await directory.removeFromSoci(account.id)
+          } catch (cleanupError) {
+            logger.error(
+              { error: safeErrorDetail(cleanupError), memberId: account.id },
+              "[soci] could not take the account out of Soci after the record failed"
+            )
+            fail(
+              "INTERNAL_SERVER_ERROR",
+              `${mailbox} was added to Soci, but its record couldn't be saved and the account couldn't be taken out of Soci again. Contact IT before trying again.`
+            )
+          }
+          fail(
+            "INTERNAL_SERVER_ERROR",
+            "The record couldn't be saved, so the account was taken out of Soci again. Try again."
+          )
+        }
+      })
+      logger.info(
+        { by: actor, memberId: socio.entraObjectId, number: socio.number },
+        "[soci] existing account admitted"
+      )
+      return { number: socio.number, entraObjectId: socio.entraObjectId, mailbox: socio.mailbox }
     },
 
     async update(actor: string, input: C.UpdateInput): Promise<void> {

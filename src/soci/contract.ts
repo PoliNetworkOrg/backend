@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { mailboxSchema } from "@/azure/mailbox"
+import { localPartSchema, MAIL_DOMAIN, mailboxSchema } from "@/azure/mailbox"
 import { codiceFiscaleProblem, matchesBirthDate, normalizeCodiceFiscale } from "./codice-fiscale"
 
 /**
@@ -160,6 +160,42 @@ export const unregisteredSchema = z.object({
 })
 export type Unregistered = z.infer<typeof unregisteredSchema>
 
+/**
+ * Whether an existing PoliNetwork account can be admitted with `members.admitExisting`: `in_soci` is registered from
+ * `members.unregistered` instead, `has_record` already has an entry in the register (`socioNumber`, active or ended).
+ */
+export const ACCOUNT_STATUSES = ["admissible", "in_soci", "has_record", "not_found"] as const
+
+/** A PoliNetwork address, written whole or as the part before `@polinetwork.org`. */
+export const accountMailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .transform((mail) => (mail.endsWith(`@${MAIL_DOMAIN}`) ? mail.slice(0, -MAIL_DOMAIN.length - 1) : mail))
+  .pipe(localPartSchema)
+  .transform((localPart) => `${localPart}@${MAIL_DOMAIN}`)
+
+export const findAccountInputSchema = z.object({ mail: accountMailSchema })
+export type FindAccountInput = z.output<typeof findAccountInputSchema>
+
+export const accountCandidateSchema = z.object({
+  status: z.enum(ACCOUNT_STATUSES),
+  /** Null only when `not_found`. */
+  account: z
+    .object({
+      entraObjectId: z.string(),
+      displayName: z.string().nullable(),
+      givenName: z.string().nullable(),
+      mail: z.string().nullable(),
+      /** The member number Microsoft 365 holds, if any: admitting keeps it. */
+      employeeId: z.string().nullable(),
+    })
+    .nullable(),
+  /** The record's number, when `has_record`. */
+  socioNumber: z.number().nullable(),
+})
+export type AccountCandidate = z.infer<typeof accountCandidateSchema>
+
 // Inputs.
 
 const blankToNull = (value: string | null | undefined) => (value === undefined || value === "" ? null : value)
@@ -234,6 +270,24 @@ export const registerInputSchema = z.object({
   admittedOn: dateSchema,
 })
 export type RegisterInput = z.output<typeof registerInputSchema>
+
+/** Admits someone who already has a PoliNetwork account: the account joins Soci, nothing is created. */
+export const admitExistingInputSchema = z.object({
+  /** A PoliNetwork account outside the Soci group, without a record. */
+  entraObjectId: z.string().min(1).max(128),
+  /** As in `register`: required only when the account has no member number in Microsoft 365. */
+  number: memberNumberSchema.optional(),
+  details: requiredDetailsSchema,
+  admittedOn: dateSchema,
+})
+export type AdmitExistingInput = z.output<typeof admitExistingInputSchema>
+
+export const admitExistingResultSchema = z.object({
+  number: z.number(),
+  entraObjectId: z.string(),
+  mailbox: z.string(),
+})
+export type AdmitExistingResult = z.infer<typeof admitExistingResultSchema>
 
 export const numberInputSchema = z.object({ number: memberNumberSchema })
 export type NumberInput = z.output<typeof numberInputSchema>
