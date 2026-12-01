@@ -59,18 +59,24 @@ export function createRegulationsRouter(
   const emanation = () => extras.emanation ?? fail("PRECONDITION_FAILED", "L'emanazione non è configurata.")
   // Comments, snapshots, deleghe and delibere keep their own authors and text: the audit log keeps only which records a
   // call names, never comment bodies, quotes, merge resolutions, delibere or notes.
+  const viewerOf = async (sub: string, can: (permission: string) => boolean): Promise<Viewer> => ({
+    sub,
+    can,
+    person: await directory.person(sub),
+    formerSubs: await directory.formerSubjects(sub),
+  })
   const user = policy({ user: { scope: SCOPE.admin } })
     .meta(audit.full({ fields: AUDITED_FIELDS }))
     .use(async ({ ctx, next }) => {
       if (ctx.actor.kind !== "user") throw new TRPCError({ code: "FORBIDDEN" })
-      const viewer: Viewer = { sub: ctx.actor.sub, can: ctx.can, person: await directory.person(ctx.actor.sub) }
+      const viewer: Viewer = await viewerOf(ctx.actor.sub, ctx.can)
       return next({ ctx: { viewer } })
     })
   const manager = policy(dashboard(C.REGULATION_PERMISSIONS.manage))
     .meta(audit.full({ fields: AUDITED_FIELDS }))
     .use(async ({ ctx, next }) => {
       if (ctx.actor.kind !== "user") throw new TRPCError({ code: "FORBIDDEN" })
-      const viewer: Viewer = { sub: ctx.actor.sub, can: ctx.can, person: await directory.person(ctx.actor.sub) }
+      const viewer: Viewer = await viewerOf(ctx.actor.sub, ctx.can)
       return next({ ctx: { viewer } })
     })
   const draftRef = C.draftRefInputSchema

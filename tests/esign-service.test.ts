@@ -1530,3 +1530,20 @@ describe("e-signing service", () => {
     })
   })
 })
+
+describe("after an account merge in PoliNetwork Auth", () => {
+  it("treats requests and uploads made under a subject merged into the caller as the caller's", async () => {
+    const env = setup()
+    const request = await prepareRequest(env)
+    const { document } = await env.service.stageUpload(manager, "bozza.pdf", await samplePdf())
+    const merged: Caller = { sub: "sub-manager-aps", canManage: false, formerSubs: [manager.sub] }
+    const stranger: Caller = { sub: "sub-stranger", canManage: false }
+
+    expect((await env.service.listRequests(merged, "mine")).map((r) => r.id)).toEqual([request.id])
+    expect(await env.service.listRequests(stranger, "mine")).toEqual([])
+    expect((await env.service.getRequest(merged, request.id)).request.id).toBe(request.id)
+    await expect(env.service.getRequest(stranger, request.id)).rejects.toMatchObject({ code: "not_found" })
+    expect((await env.service.documentInfo(merged, document.id)).meta.id).toBe(document.id)
+    await expect(env.service.documentInfo(stranger, document.id)).rejects.toMatchObject({ code: "not_found" })
+  })
+})

@@ -95,7 +95,14 @@ try {
     { sub: "outsider", name: "Olga Outsider", email: null },
     { sub: "delegato", name: "Davide Delegato", email: null },
   ]
-  const directory = createDirectory(async () => people)
+  // Subjects merged into another user in PoliNetwork Auth.
+  const merged: Record<string, string> = { "segretario-google": "segretario" }
+  const directory = createDirectory(async () => people, {
+    aliases: {
+      resolve: async (sub) => merged[sub] ?? sub,
+      former: async (sub) => Object.keys(merged).filter((from) => merged[from] === sub),
+    },
+  })
   const grants: Record<string, string[]> = {
     segretario: [P.read, P.write, P.manage, P.rectify],
     presidente: [P.read, P.write, P.manage],
@@ -231,6 +238,15 @@ try {
   await service.setAssignment(dir, { draftId: a.id, userId: "commenter", role: "commenter" })
   await rejects(service.setAssignment(editor, { draftId: a.id, userId: "outsider", role: "viewer" }), "FORBIDDEN")
   await rejects(service.setAssignment(dir, { draftId: a.id, userId: "nobody", role: "viewer" }), "NOT_FOUND")
+  // A subject merged into another user is assigned, and removed, as that user.
+  await service.setAssignment(dir, { draftId: a.id, userId: "segretario-google", role: "viewer" })
+  assert.ok((await service.listAssignments(editor, a.id)).some((m) => m.user.id === "segretario"))
+  const stored = await db
+    .select()
+    .from(schema.regulationsAssignments)
+    .where(eq(schema.regulationsAssignments.draftId, a.id))
+  assert.ok(stored.some((m) => m.userSub === "segretario" && m.role === "viewer"))
+  await service.removeAssignment(dir, { draftId: a.id, userId: "segretario-google" })
   assert.equal((await service.listAssignments(editor, a.id)).length, 3)
   checked.push("the Direttivo creates drafts and assigns any IdP account; others can't")
 
@@ -459,6 +475,8 @@ try {
 
   // Deleghe and rettifica.
   await rejects(service.createDelega(dir, { userId: "delegato" }), "FORBIDDEN")
+  // Not even through a subject merged into the Segretario's account.
+  await rejects(service.createDelega(seg, { userId: "segretario-google" }), "BAD_REQUEST")
   await rejects(
     service.createDraft(delegato, {
       documentKey: "sample",
@@ -532,6 +550,15 @@ try {
       ["commenter", false, false, false, false]
     )
     await rejects(service.setAssignment(pres, { draftId: secret.id, userId: "editor", role: "viewer" }), "FORBIDDEN")
+    // The creator's account merged into another in PoliNetwork Auth: the new account still owns the draft.
+    const mergedCreator: Viewer = { ...(await as("direttivo-aps")), formerSubs: ["direttivo"] }
+    const asCreator = await service.getDraft(mergedCreator, secret.id)
+    assert.deepEqual([asCreator.myRole, asCreator.can.reveal, asCreator.can.assign], ["editor", true, true])
+    // Even when the account it became isn't listed, the creator can't be removed under either subject.
+    merged.direttivo = "direttivo-aps"
+    await rejects(service.removeAssignment(dir, { draftId: secret.id, userId: "direttivo-aps" }), "BAD_REQUEST")
+    delete merged.direttivo
+    await rejects(service.getDraft(await as("direttivo-aps"), secret.id), "NOT_FOUND")
     await rejects(service.revealDraft(pres, secret.id), "FORBIDDEN")
     await rejects(service.deleteDraft(pres, secret.id), "FORBIDDEN")
     await rejects(service.removeAssignment(dir, { draftId: secret.id, userId: "direttivo" }), "BAD_REQUEST")
