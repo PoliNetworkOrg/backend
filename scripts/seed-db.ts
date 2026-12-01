@@ -1,5 +1,5 @@
 import { argv } from "bun"
-import { like, sql } from "drizzle-orm"
+import { eq, inArray, like, sql } from "drizzle-orm"
 import type { PgInsertValue, PgTable } from "drizzle-orm/pg-core"
 import { DB, SCHEMA } from "@/db"
 import { ARRAY_AUDIT_TYPE, AUDIT_BASIS, AUDIT_REVIEW, AUDIT_TYPE } from "@/db/schema/tg/audit-log"
@@ -758,13 +758,18 @@ const DOCUMENT_CONTENT: {
     documents: [{ slug: "esempio-bilancio-bozza", title: "Bilancio in bozza", description: null, versions: [] }],
   },
 ]
-const [firstDocumentCategory] = await DB.select().from(SCHEMA.WEB.webDocumentCategories).limit(1)
-if (firstDocumentCategory && !force) console.log("SEED: web_document_categories already contains data, skipping")
+// The unlisted "Non pubblicati" category comes from migration 0048: it does not count as content, and is kept.
+const listedCategories = await DB.select({ id: SCHEMA.WEB.webDocumentCategories.id })
+  .from(SCHEMA.WEB.webDocumentCategories)
+  .where(eq(SCHEMA.WEB.webDocumentCategories.listed, true))
+if (listedCategories.length && !force) console.log("SEED: web_document_categories already contains data, skipping")
 else {
   await DB.transaction(async (tx) => {
-    if (firstDocumentCategory) {
-      await tx.delete(SCHEMA.WEB.webDocuments) // Their versions are deleted with them.
-      await tx.delete(SCHEMA.WEB.webDocumentCategories)
+    if (listedCategories.length) {
+      const ids = listedCategories.map((category) => category.id)
+      // Their versions are deleted with them.
+      await tx.delete(SCHEMA.WEB.webDocuments).where(inArray(SCHEMA.WEB.webDocuments.categoryId, ids))
+      await tx.delete(SCHEMA.WEB.webDocumentCategories).where(inArray(SCHEMA.WEB.webDocumentCategories.id, ids))
     }
     for (const [position, { documents, ...category }] of DOCUMENT_CONTENT.entries()) {
       const [{ id: categoryId }] = await tx
@@ -791,6 +796,50 @@ else {
   })
   console.log(`SEED: web_document_categories → ${DOCUMENT_CONTENT.length} rows, with sample documents`)
 }
+
+// The unlisted category comes from migration 0048; a database emptied since then gets it back here. It then holds a
+// form's privacy notice: not listed on the website, it opens from its link (/documenti/view/<slug>). Both are kept by
+// --force, like any unlisted document, and added only when missing.
+await DB.transaction(async (tx) => {
+  const CATEGORIES = SCHEMA.WEB.webDocumentCategories
+  let [unlisted] = await tx.select({ id: CATEGORIES.id }).from(CATEGORIES).where(eq(CATEGORIES.listed, false)).limit(1)
+  if (!unlisted)
+    [unlisted] = await tx
+      .insert(CATEGORIES)
+      .values({
+        slug: "non-pubblicati",
+        title: "Non pubblicati",
+        description:
+          "Documenti in vigore che il sito non elenca, come le informative privacy dei moduli: si aprono solo dal loro link.",
+        position: 0,
+        listed: false,
+        ...seedAuthor,
+      })
+      .onConflictDoNothing({ target: CATEGORIES.slug })
+      .returning({ id: CATEGORIES.id })
+  if (!unlisted) return console.log("SEED: the slug non-pubblicati is taken by a listed category, no unlisted sample")
+  const [notice] = await tx
+    .insert(SCHEMA.WEB.webDocuments)
+    .values({
+      categoryId: unlisted.id,
+      slug: "esempio-informativa-privacy",
+      title: "Informativa privacy di esempio",
+      description: "Un documento non elencato sul sito, aperto solo dal suo link.",
+      position: 0,
+      ...seedAuthor,
+    })
+    .onConflictDoNothing({ target: SCHEMA.WEB.webDocuments.slug })
+    .returning({ id: SCHEMA.WEB.webDocuments.id })
+  if (!notice) return
+  await tx.insert(SCHEMA.WEB.webDocumentVersions).values({
+    documentId: notice.id,
+    version: "1.0",
+    date: "2026-01-01",
+    file: "https://example.com/seed/esempio-informativa-privacy-1.0.pdf",
+    ...seedAuthor,
+  })
+  console.log("SEED: web_documents → an unlisted sample privacy notice")
+})
 
 // The acknowledgements page's sample credits, in the layout of its design: role groups for the website, then the
 // people behind the projects. Groups and people are seeded (or replaced) together.
