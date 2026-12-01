@@ -91,6 +91,11 @@ function parseNumber(employeeId: string | null) {
   return employeeId && /^[1-9]\d{0,5}$/.test(employeeId) ? Number(employeeId) : null
 }
 
+function admissionMailbox(account: MemberSummary): string | null {
+  const mailbox = account.mail?.toLowerCase()
+  return mailbox?.endsWith(`@${MAIL_DOMAIN}`) ? mailbox : null
+}
+
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const SYSTEM = "system"
 const SELF_LABELS: Record<(typeof C.SELF_FIELDS)[number], string> = {
@@ -548,7 +553,8 @@ export function createSociService(options: SociOptions) {
         return fail("PRECONDITION_FAILED", "Microsoft 365 can't be read right now.")
       })
       if (!found) return { status: "not_found", account: null, socioNumber: null }
-      const account = (await writes.currentMember(found.id)) ?? found
+      const account = await writes.currentMember(found.id)
+      if (!account || !admissionMailbox(account)) return { status: "not_found", account: null, socioNumber: null }
       const view = {
         entraObjectId: account.id,
         displayName: account.displayName,
@@ -572,9 +578,8 @@ export function createSociService(options: SociOptions) {
         const account =
           (await writes.currentMember(input.entraObjectId)) ??
           fail("NOT_FOUND", "There is no PoliNetwork account with this ID.")
-        const mailbox = account.mail?.toLowerCase() ?? ""
-        if (!mailbox.endsWith(`@${MAIL_DOMAIN}`))
-          fail("BAD_REQUEST", `Only a PoliNetwork account (@${MAIL_DOMAIN}) can be admitted this way.`)
+        const mailbox = admissionMailbox(account)
+        if (!mailbox) fail("BAD_REQUEST", `Only a PoliNetwork account (@${MAIL_DOMAIN}) can be admitted this way.`)
         const existing = await store.byObjectId(account.id)
         if (existing) fail("CONFLICT", `This account already has a record: socio ${existing.number}.`)
         if ((await requireSociGroup()).some((m) => m.id === account.id))

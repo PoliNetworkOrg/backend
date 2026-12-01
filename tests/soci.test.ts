@@ -262,6 +262,40 @@ describe("soci.members.findAccount", () => {
       expect(findAccountInputSchema.safeParse({ mail }).success, mail).toBe(false)
   })
 
+  it.each([null, "grace@example.org"])("excludes a sign-in match with mailbox %s", async (mail) => {
+    const h = harness()
+    const account = {
+      id: "mock-member-grace",
+      displayName: "Grace Hopper",
+      givenName: "Grace",
+      mail,
+      employeeId: null,
+    }
+    vi.spyOn(h.directory, "findByMail").mockResolvedValue(account)
+    vi.spyOn(h.directory, "getMember").mockResolvedValue(account)
+
+    expect(await h.service.findAccount(find("grace.hopper"))).toEqual({
+      status: "not_found",
+      account: null,
+      socioNumber: null,
+    })
+    await expect(h.service.admitExisting(ACTOR, admitExistingInput(account.id, { number: 500 }))).rejects.toMatchObject(
+      {
+        code: "BAD_REQUEST",
+      }
+    )
+  })
+
+  it("excludes a stale search result when the account no longer exists", async () => {
+    const h = harness()
+    vi.spyOn(h.directory, "getMember").mockResolvedValue(null)
+    expect(await h.service.findAccount(find("grace.hopper"))).toEqual({
+      status: "not_found",
+      account: null,
+      socioNumber: null,
+    })
+  })
+
   it("refuses to answer when Microsoft 365 can't be read", async () => {
     const h = harness()
     vi.spyOn(h.directory, "getSociMembers").mockRejectedValueOnce(new Error("Graph is down"))
