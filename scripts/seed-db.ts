@@ -1,5 +1,5 @@
 import { argv } from "bun"
-import { eq, inArray, like, sql } from "drizzle-orm"
+import { eq, inArray, like, or, sql } from "drizzle-orm"
 import type { PgInsertValue, PgTable } from "drizzle-orm/pg-core"
 import { DB, SCHEMA } from "@/db"
 import { ARRAY_AUDIT_TYPE, AUDIT_BASIS, AUDIT_REVIEW, AUDIT_TYPE } from "@/db/schema/tg/audit-log"
@@ -767,8 +767,12 @@ else {
   await DB.transaction(async (tx) => {
     if (listedCategories.length) {
       const ids = listedCategories.map((category) => category.id)
-      // Their versions are deleted with them.
-      await tx.delete(SCHEMA.WEB.webDocuments).where(inArray(SCHEMA.WEB.webDocuments.categoryId, ids))
+      // Their versions are deleted with them. So is a sample document moved into the unlisted category, which would
+      // otherwise hold its slug when the samples are inserted again.
+      const sampleSlugs = DOCUMENT_CONTENT.flatMap((category) => category.documents.map((document) => document.slug))
+      await tx
+        .delete(SCHEMA.WEB.webDocuments)
+        .where(or(inArray(SCHEMA.WEB.webDocuments.categoryId, ids), inArray(SCHEMA.WEB.webDocuments.slug, sampleSlugs)))
       await tx.delete(SCHEMA.WEB.webDocumentCategories).where(inArray(SCHEMA.WEB.webDocumentCategories.id, ids))
     }
     for (const [position, { documents, ...category }] of DOCUMENT_CONTENT.entries()) {
@@ -803,11 +807,19 @@ else {
 await DB.transaction(async (tx) => {
   const CATEGORIES = SCHEMA.WEB.webDocumentCategories
   let [unlisted] = await tx.select({ id: CATEGORIES.id }).from(CATEGORIES).where(eq(CATEGORIES.listed, false)).limit(1)
-  if (!unlisted)
-    [unlisted] = await tx
+  if (!unlisted) {
+    // As in the migration: the first free slug among non-pubblicati, non-pubblicati-2, non-pubblicati-3…
+    const taken = new Set(
+      (await tx.select({ slug: CATEGORIES.slug }).from(CATEGORIES).where(like(CATEGORIES.slug, "non-pubblicati%"))).map(
+        (row) => row.slug
+      )
+    )
+    let suffix = 1
+    while (taken.has(suffix === 1 ? "non-pubblicati" : `non-pubblicati-${suffix}`)) suffix++
+    ;[unlisted] = await tx
       .insert(CATEGORIES)
       .values({
-        slug: "non-pubblicati",
+        slug: suffix === 1 ? "non-pubblicati" : `non-pubblicati-${suffix}`,
         title: "Non pubblicati",
         description:
           "Documenti in vigore che il sito non elenca, come le informative privacy dei moduli: si aprono solo dal loro link.",
@@ -815,9 +827,8 @@ await DB.transaction(async (tx) => {
         listed: false,
         ...seedAuthor,
       })
-      .onConflictDoNothing({ target: CATEGORIES.slug })
       .returning({ id: CATEGORIES.id })
-  if (!unlisted) return console.log("SEED: the slug non-pubblicati is taken by a listed category, no unlisted sample")
+  }
   const [notice] = await tx
     .insert(SCHEMA.WEB.webDocuments)
     .values({

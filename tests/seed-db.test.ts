@@ -127,6 +127,33 @@ describe.skipIf(!testPort)("database seed", () => {
     }
   }, 30_000)
 
+  it("restores the unlisted category on a free slug, and --force survives a sample moved into it", async () => {
+    // A listed category already uses the preferred slug, and there is no unlisted category
+    await query(`INSERT INTO web_document_categories (slug, title, description, created_by_sub)
+      VALUES ('non-pubblicati', 'Listed', '', 'someone')`)
+
+    await seed()
+
+    expect(
+      await query("SELECT slug, listed FROM web_document_categories WHERE slug LIKE 'non-pubblicati%' ORDER BY id")
+    ).toEqual([
+      { slug: "non-pubblicati", listed: true },
+      { slug: "non-pubblicati-2", listed: false },
+    ])
+    // An editor moves a sample document into the unlisted category; a forced reseed still completes
+    await query(`UPDATE web_documents SET category_id = (SELECT id FROM web_document_categories WHERE NOT listed)
+      WHERE slug = 'esempio-regolamento'`)
+    await seed(true)
+
+    expect(
+      await query(`SELECT c.listed FROM web_documents d JOIN web_document_categories c ON c.id = d.category_id
+        WHERE d.slug = 'esempio-regolamento'`)
+    ).toEqual([{ listed: true }])
+    expect(await query("SELECT count(*)::int AS count FROM web_document_categories WHERE NOT listed")).toEqual([
+      { count: 1 },
+    ])
+  }, 30_000)
+
   it("preserves samples on reruns and replaces populated sample tables with --force", async () => {
     await seed()
     const counts = async () =>
