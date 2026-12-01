@@ -1059,11 +1059,11 @@ export function createRegulationsService(deps: RegulationsDeps) {
     return draft
   }
 
-  /** Whether a subject is the draft's creator, now or before an account merge. */
+  /** Whether a subject is the draft's creator, now or before an account merge, listed in the directory or not. */
   async function isSecretCreator(draft: DraftRow, sub: string) {
     if (sub === draft.createdBy.id) return true
-    const [creator, user] = await Promise.all([directory.find(draft.createdBy.id), directory.find(sub)])
-    return !!creator && creator.id === (user?.id ?? sub)
+    const [creator, user] = await Promise.all([directory.resolve(draft.createdBy.id), directory.resolve(sub)])
+    return creator === user
   }
 
   async function setAssignment(viewer: Viewer, input: { draftId: string; userId: string; role: C.DraftRole }) {

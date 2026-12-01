@@ -203,6 +203,10 @@ describe("An account merge in PoliNetwork Auth", () => {
     await h.service.endAdmin(master, { personId: "P-0003", reason: "Left" })
     h.auth.state.before = null
     await merge(h, "member", "vice")
+    // While the end waits, the record takes no new admin role: a refusal would leave it holding two.
+    await expect(h.service.assignAdmin(master, { personId: "P-0003", since, capoId: null })).rejects.toMatchObject({
+      code: "CONFLICT",
+    })
     h.auth.state.before = () => {
       throw new RoleChangeError(403, "Not allowed")
     }

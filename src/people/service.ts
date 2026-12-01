@@ -311,7 +311,8 @@ export function createPeopleService(options: PeopleOptions) {
       unknownPermissions: p.accountSub ? "defer" : "refuse",
     })
     if (problem) fail("FORBIDDEN", problem)
-    if (p.accountSub && waiting(u.state, p.id)) fail("CONFLICT", WAITING)
+    // A record an account merge unlinked may still wait too: a refused change would undo what this one builds on.
+    if (waiting(u.state, p.id)) fail("CONFLICT", WAITING)
   }
 
   /** What the record now wants for each concept, as Auth's command expects it. */

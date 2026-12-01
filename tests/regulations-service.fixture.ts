@@ -554,6 +554,10 @@ try {
     const mergedCreator: Viewer = { ...(await as("direttivo-aps")), formerSubs: ["direttivo"] }
     const asCreator = await service.getDraft(mergedCreator, secret.id)
     assert.deepEqual([asCreator.myRole, asCreator.can.reveal, asCreator.can.assign], ["editor", true, true])
+    // Even when the account it became isn't listed, the creator can't be removed under either subject.
+    merged.direttivo = "direttivo-aps"
+    await rejects(service.removeAssignment(dir, { draftId: secret.id, userId: "direttivo-aps" }), "BAD_REQUEST")
+    delete merged.direttivo
     await rejects(service.getDraft(await as("direttivo-aps"), secret.id), "NOT_FOUND")
     await rejects(service.revealDraft(pres, secret.id), "FORBIDDEN")
     await rejects(service.deleteDraft(pres, secret.id), "FORBIDDEN")
