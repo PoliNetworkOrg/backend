@@ -73,8 +73,8 @@ was merged since lands on the user it became.
     stay apart: `into`'s keeps the link, `from`'s is unlinked, its roles back to `pending`, and it is flagged
     `needs_attention` for HR to merge the two (`linking.attention`; `linking.link` or `linking.dismissAttention`
     clears the flag). Role changes still queued for `from` are sent anyway, since Auth applies them to `into`; a queued
-    unlink of a record the merge unlinked is cancelled, and the record can be linked again once the others are
-    answered. Auth's People directory may list merges too (`merged: [{ from, into }]`): People applies them
+    unlink of a record the merge unlinked is cancelled (one Auth applied anyway, already on its way, is recorded as
+    applied), and the record can be linked again once the others are answered. Auth's People directory may list merges too (`merged: [{ from, into }]`): People applies them
     before the roles, so a directory read that arrives before the event never takes the roles of a merged account.
   - **Regolamenti:** draft memberships (keeping the higher access where both were members) and deleghe (where both hold
     an active one for the same document, the longer-lasting one stays and the other is revoked by "PoliNetwork Auth").

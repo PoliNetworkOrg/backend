@@ -44,6 +44,7 @@ import {
   type RoleResult,
   rolesFor,
 } from "./roles"
+import { UNLINK_CANCELLED } from "./merge"
 import { type BoundRole, peopleRoleChangeProblem } from "./rules"
 import { reconcile, syncDirectory } from "./sync"
 import type { Account, Assignment, PeopleStore, Person, StoredCommand, UnitOfWork, Viewer } from "./types"
@@ -240,6 +241,22 @@ export function createPeopleService(options: PeopleOptions) {
     let remaining: RoleChangeError | null = null
     await store.transaction(async (u) => {
       const command = u.state.commands[id]
+      if (command?.purpose === "unlink" && command.status === "refused" && command.error === UNLINK_CANCELLED) {
+        // An account merge cancelled the unlink while it was on its way, and Auth applied it anyway: to the account
+        // the record's was merged into, which no longer holds the record's roles. The record is unlinked already,
+        // with its roles pending as after any unlink; the next directory read shows what that account holds now.
+        Object.assign(command, { status: "applied", answeredAt: now().toISOString(), error: null })
+        command.attempts += 1
+        log(
+          u,
+          command.personId,
+          "system",
+          "PoliNetwork Auth applied the unlink before the merge could cancel it: the account the record's was merged into no longer holds the record's roles",
+          now()
+        )
+        bumpRevision(u)
+        return
+      }
       if (command?.status !== "queued") return
       Object.assign(command, { status: "applied", answeredAt: now().toISOString(), error: null })
       command.attempts += 1

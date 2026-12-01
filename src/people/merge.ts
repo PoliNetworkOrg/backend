@@ -3,7 +3,7 @@ import type { UnitOfWork } from "./types"
 
 /** Who People's activity names for changes PoliNetwork Auth made. */
 const SYSTEM = "system"
-const UNLINK_CANCELLED = "Not sent: the merge in PoliNetwork Auth already unlinked the record"
+export const UNLINK_CANCELLED = "Not sent: the merge in PoliNetwork Auth already unlinked the record"
 
 /** A merge Auth announced: user `from` became part of `into` and no longer exists. */
 export type AccountMerge = { from: string; into: string }

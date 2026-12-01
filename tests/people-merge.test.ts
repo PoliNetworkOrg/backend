@@ -214,6 +214,31 @@ describe("An account merge in PoliNetwork Auth", () => {
     expect(current(h, "P-0003")).toEqual([["admin", "pending", "president"]])
   })
 
+  it("records an unlink the merge cancelled while it was on its way, which Auth applied anyway", async () => {
+    const h = harness()
+    await h.seed()
+    await h.service.assignAdmin(master, { personId: "P-0003", since, capoId: null })
+    let merged: Promise<unknown> = Promise.resolve()
+    // The merge happens in Auth, and reaches People, while Auth is still applying the unlink.
+    h.auth.state.before = (command) => {
+      h.auth.state.before = null
+      h.auth.merge("member", "vice")
+      merged = h.store.transaction(async (u) => applyAccountMerge(u, { from: "member", into: "vice" }, at))
+      expect(command.sub).toBe("member")
+    }
+    await h.service.unlinkAccount(master, { personId: "P-0003", reason: "Wrong person" })
+    await merged
+    const [unlink] = Object.values(h.state().commands).filter((c) => c.purpose === "unlink")
+    expect(unlink).toMatchObject({ status: "applied", error: null })
+    // Auth took the role back from `vice`; the record keeps it pending for its next link, as after any unlink.
+    expect(h.auth.held("vice")).toEqual([])
+    expect(current(h, "P-0003")).toEqual([["admin", "pending", "president"]])
+    expect(h.state().persons["P-0003"]?.accountSub).toBeNull()
+    expect((await h.service.getPerson(master, { id: "P-0003" })).activity[0]?.text).toContain(
+      "PoliNetwork Auth applied the unlink before the merge could cancel it"
+    )
+  })
+
   it("cancels an unlink still waiting to be sent, since the merge unlinked the record", async () => {
     const h = harness()
     await h.seed()
