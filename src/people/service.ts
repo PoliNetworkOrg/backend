@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import * as C from "./contract"
+import { UNLINK_CANCELLED } from "./merge"
 import {
   absorb,
   applyProfile,
@@ -44,7 +45,6 @@ import {
   type RoleResult,
   rolesFor,
 } from "./roles"
-import { UNLINK_CANCELLED } from "./merge"
 import { type BoundRole, peopleRoleChangeProblem } from "./rules"
 import { reconcile, syncDirectory } from "./sync"
 import type { Account, Assignment, PeopleStore, Person, StoredCommand, UnitOfWork, Viewer } from "./types"
