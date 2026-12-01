@@ -7,6 +7,7 @@ SET "revoke_reason" = CASE
 		SELECT 1 FROM "people_invites" AS "newer"
 		WHERE "newer"."person_id" = "invite"."person_id"
 			AND "newer"."id" <> "invite"."id"
+			AND "newer"."sent_at" > "invite"."sent_at"
 			AND "newer"."sent_at" BETWEEN "invite"."revoked_at" - interval '5 seconds' AND "invite"."revoked_at" + interval '5 seconds'
 	) THEN 'replaced'
 	WHEN EXISTS (

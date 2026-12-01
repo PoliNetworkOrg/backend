@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto"
+import { TRPCError } from "@trpc/server"
 import * as C from "./contract"
 import {
   applyProfile,
@@ -434,7 +435,9 @@ export function createPeopleService(options: PeopleOptions) {
       fail(
         "CONFLICT",
         "account_linked",
-        `This account is already linked to ${nameOf(other)} (${other.id}). Sign out and use another account, or tell HR if both are you.`
+        method === "invite"
+          ? `This account is already linked to ${nameOf(other)} (${other.id}). Sign out and use another account, or tell HR if both are you.`
+          : `This account is already linked to ${nameOf(other)} (${other.id}): unlink it there first, or choose another account.`
       )
     if (other) {
       other.accountSub = null
@@ -472,6 +475,20 @@ export function createPeopleService(options: PeopleOptions) {
     Object.assign(p, { accountSub: null, linkedAt: null, linkedBy: null, linkMethod: null })
     touch(p, actor, now())
   }
+  /** Auth's account directory, or `auth_unavailable` when it can't be read (a missing configuration says so itself). */
+  async function accountsOrFail() {
+    try {
+      return await options.directory()
+    } catch (error) {
+      if (error instanceof TRPCError) throw error
+      console.error(error)
+      return fail(
+        "PRECONDITION_FAILED",
+        "auth_unavailable",
+        "PoliNetwork Auth's account directory can't be reached. Try again in a few minutes."
+      )
+    }
+  }
   /** Who may invite to a record: People writers, or the Lead of one of the person's teams. */
   function inviteAccess(ctx: Ctx, u: UnitOfWork, v: Viewer, p: Person) {
     if (general(v, "people:write")) return
@@ -499,24 +516,33 @@ export function createPeopleService(options: PeopleOptions) {
         "invite_used",
         `This invite was already used on ${messageDate(invite.acceptedAt)}. If that wasn't you, tell HR.`
       )
-    if (invite.revokeReason === "linked" || (!invite.revokedAt && p?.accountSub))
+    // What the record is now comes first: an invite's own history may be older than the last link or unlink
+    if (p?.accountSub)
       fail(
         "NOT_FOUND",
         "record_linked",
-        `${p ? nameOf(p) : "This record"} is already linked to an account. Sign in with that account; if you can't, tell HR.`
+        `${nameOf(p)} is already linked to an account. Sign in with that account; if you can't, tell HR.`
       )
     if (invite.revokeReason === "replaced") {
-      const newer = Object.values(u.state.invites)
-        .filter((i) => i.personId === invite.personId && i.sentAt > invite.sentAt)
-        .sort((a, b) => (a.sentAt < b.sentAt ? -1 : 1))[0]
+      const newer = openInvite(u.state, invite.personId)
+      if (newer && newer.expiresAt > now().toISOString())
+        fail(
+          "NOT_FOUND",
+          "invite_replaced",
+          `A newer invite was sent to you on ${messageDate(newer.sentAt)}. Use the link in that email.`
+        )
       fail(
         "NOT_FOUND",
-        "invite_replaced",
-        newer
-          ? `A newer invite was sent to you on ${messageDate(newer.sentAt)}. Use the link in that email.`
-          : "A newer invite was sent to you. Use the link in that email."
+        "invite_revoked",
+        "This invite was replaced by a newer one, which no longer works either. Ask HR for a new invite."
       )
     }
+    if (invite.revokeReason === "linked")
+      fail(
+        "NOT_FOUND",
+        "invite_revoked",
+        "This invite closed when your record was linked to an account, which has been unlinked since. Ask HR for a new invite."
+      )
     if (invite.revokedAt)
       fail("NOT_FOUND", "invite_revoked", "This invite was withdrawn. Ask HR if you still need one.")
     if (invite.expiresAt <= now().toISOString())
@@ -554,7 +580,11 @@ export function createPeopleService(options: PeopleOptions) {
   function teamAccess(ctx: Ctx, u: UnitOfWork, v: Viewer, team: C.TeamId, write: boolean) {
     if (general(v, write ? "people:write" : "people:read")) return
     if (!leads(ctx, u, v, team))
-      fail("FORBIDDEN", "not_team_lead", "Only the team's Lead or HR (people:read or people:write) can do this.")
+      fail(
+        "FORBIDDEN",
+        "not_team_lead",
+        "Only the team's Lead, or HR with admin:access and people:read (people:write to change it), can do this."
+      )
   }
 
   return {
@@ -928,7 +958,7 @@ export function createPeopleService(options: PeopleOptions) {
     },
     async searchAccounts(v: Viewer, input: C.SearchAccountsInput): Promise<C.AccountMatch[]> {
       requireGeneral(v, "people:link")
-      const accounts = await options.directory()
+      const accounts = await accountsOrFail()
       return tx((u) => {
         const q = input.query.toLowerCase()
         return accounts
@@ -943,7 +973,7 @@ export function createPeopleService(options: PeopleOptions) {
     /** Links by hand, then sends the record's pending assignments to Auth acting as whoever linked it. */
     async linkAccount(v: Viewer, input: C.LinkAccountInput) {
       requireGeneral(v, "people:link")
-      const account = (await options.directory()).find((a) => a.sub === input.accountId)
+      const account = (await accountsOrFail()).find((a) => a.sub === input.accountId)
       if (!account)
         fail("NOT_FOUND", "account_not_found", "That account is no longer in PoliNetwork Auth: search again.")
       // Its pending assignments would be sent as self-grants, which Auth refuses.
@@ -1039,7 +1069,13 @@ export function createPeopleService(options: PeopleOptions) {
       return tx((u, ctx) => {
         const invite = inviteFor(u, input.token)
         const p = link(u, find(u.state, invite.personId), v.sub, v.sub, "invite", "Accepted the email invite")
-        Object.assign(invite, { revokedAt: null, acceptedAt: now().toISOString(), acceptedBy: v.sub })
+        // `link` closed it with the record's other open invites: this one was accepted instead
+        Object.assign(invite, {
+          revokedAt: null,
+          revokeReason: null,
+          acceptedAt: now().toISOString(),
+          acceptedBy: v.sub,
+        })
         sendPending(u, ctx, p, (a) => a.assignedBy, "Linked by accepting an invite in People")
         return p.id
       })

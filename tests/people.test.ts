@@ -488,6 +488,66 @@ describe("Linking by invite", () => {
     })
     expect(Object.values(h.state().invites).map((i) => i.revokeReason)).toEqual(["linked"])
   })
+  it("judges an old link by what the record is now, not by how the invite closed", async () => {
+    const h = harness()
+    await h.seed(false)
+    const someone = viewer("someone", [])
+    const reasonOf = async (token: string) =>
+      h.service.previewInvite(someone, { token }).then(
+        () => null,
+        (error) => (error as { cause: { reason: string } }).cause.reason
+      )
+    // Withdrawn, then linked by hand: the person is set up, not sent to HR
+    await h.service.sendInvite(master, { personId: "P-0003" })
+    const withdrawn = tokenOf(h)
+    await h.service.revokeInvite(master, { personId: "P-0003" })
+    await h.service.linkAccount(master, { personId: "P-0003", accountId: "member", reason: "By hand" })
+    expect(await reasonOf(withdrawn)).toBe("record_linked")
+    // Linked, then unlinked: the record has no account any more
+    await h.service.unlinkAccount(master, { personId: "P-0003", reason: "Wrong account" })
+    expect(await reasonOf(withdrawn)).toBe("invite_revoked")
+    // Replaced, but the newer invite is gone too: no pointing at a dead link
+    await h.service.sendInvite(master, { personId: "P-0002" })
+    const old = tokenOf(h)
+    h.advance(60_000)
+    await h.service.sendInvite(master, { personId: "P-0002" })
+    expect(await reasonOf(old)).toBe("invite_replaced")
+    await h.service.revokeInvite(master, { personId: "P-0002" })
+    await expect(h.service.previewInvite(someone, { token: old })).rejects.toMatchObject({
+      message: expect.stringContaining("no longer works either"),
+      cause: { reason: "invite_revoked" },
+    })
+  })
+  it("marks an accepted invite as accepted only, not closed", async () => {
+    const h = harness()
+    await h.seed(false)
+    await h.service.sendInvite(master, { personId: "P-0003" })
+    await h.service.acceptInvite(viewer("someone", []), { token: tokenOf(h) })
+    expect(Object.values(h.state().invites)).toMatchObject([{ revokedAt: null, revokeReason: null }])
+  })
+  it("tells HR, not the invitee, what to do when linking by hand an account linked elsewhere", async () => {
+    const h = harness()
+    await h.seed()
+    const { id } = await h.service.createPerson(master, profile("Sara", "Neri"))
+    await expect(
+      h.service.linkAccount(master, { personId: id, accountId: "vice", reason: "Test" })
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("unlink it there first"),
+      cause: { reason: "account_linked" },
+    })
+  })
+  it("says Auth's directory is unreachable instead of failing with an internal error", async () => {
+    const h = harness({
+      directory: async () => {
+        throw new Error("Auth is down")
+      },
+    })
+    await h.seed(false)
+    await expect(h.service.searchAccounts(master, { query: "" })).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      cause: { reason: "auth_unavailable" },
+    })
+  })
   it("warns before the click when the signed-in account is linked to another record", async () => {
     const h = harness()
     await h.seed()
