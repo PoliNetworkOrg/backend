@@ -1,99 +1,9 @@
 {
-  "id": "d11b6e9b-66a0-46aa-94ef-5cfebc93b928",
+  "id": "4628d2be-218e-4510-a598-0a78c14aa343",
   "prevId": "545167f1-daef-4696-9ebb-980e9cca972b",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
-    "public.common_account_merges": {
-      "name": "common_account_merges",
-      "schema": "",
-      "columns": {
-        "jti": {
-          "name": "jti",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "from_sub": {
-          "name": "from_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "into_sub": {
-          "name": "into_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "applied_at": {
-          "name": "applied_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "summary": {
-          "name": "summary",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.common_merged_subjects": {
-      "name": "common_merged_subjects",
-      "schema": "",
-      "columns": {
-        "sub": {
-          "name": "sub",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "into_sub": {
-          "name": "into_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "merged_at": {
-          "name": "merged_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "common_merged_subjects_into_idx": {
-          "name": "common_merged_subjects_into_idx",
-          "columns": [
-            {
-              "expression": "into_sub",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.common_audit_events": {
       "name": "common_audit_events",
       "schema": "",
@@ -1952,12 +1862,6 @@
         },
         "representative_other": {
           "name": "representative_other",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "needs_attention": {
-          "name": "needs_attention",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -6613,6 +6517,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "position": {
+          "name": "position",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "legacy_created_by_tg_id": {
           "name": "legacy_created_by_tg_id",
           "type": "bigint",
@@ -6714,6 +6625,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true
+        },
+        "position": {
+          "name": "position",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         },
         "legacy_created_by_tg_id": {
           "name": "legacy_created_by_tg_id",
