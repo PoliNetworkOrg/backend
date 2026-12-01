@@ -148,10 +148,12 @@ try {
   checked.push("editing an FAQ keeps its place, moving it puts it last in its new category")
 
   // Opposite moves must acquire both parent categories in the same order.
+  const h = ok(await faq(c1, "H"))
+  const reversed = (await ids(c2)).reverse()
   const moves = await Promise.all([
     editor.editFaqs({ ...e, categoryId: c1 }),
-    editor.editFaqs({ ...ok(await faq(c1, "H")), categoryId: c3.id }),
-    editor.reorderFaqs({ categoryId: c2, ids: (await ids(c2)).reverse() }),
+    editor.editFaqs({ ...h, categoryId: c3.id }),
+    editor.reorderFaqs({ categoryId: c2, ids: reversed }),
   ])
   assert.ok(
     moves.every((result) => !("error" in result) || result.error === null),
