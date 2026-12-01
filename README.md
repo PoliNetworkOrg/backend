@@ -172,12 +172,17 @@ the admin repository's `docs/people/soci.md`.
 - **Admitting** (`members.admit`) runs the Microsoft 365 workflow (account, `employeeId`, licences, Soci group, welcome
   email to a typed address that isn't stored), then writes the record. A record that can't be written deletes the
   account.
+- **Admitting an existing account** (`members.admitExisting`) is for someone who already has a PoliNetwork account:
+  it adds that account to Soci, gives it the chosen number if it has none, and writes the record with the first fee
+  paid. Nothing is created and no email is sent. A record that can't be written takes the account out of Soci again.
+  `members.findAccount` looks up one account by its address and says whether it can be admitted (or is already in Soci,
+  or already has a record): there is no listing of the tenant's accounts.
 - **Registering** (`members.register`) writes a record for an account already in Soci, with its current number; personal
   fields are optional. `members.unregistered` lists the Soci group's accounts without a record.
 - `members.list` reports mismatches: an active record whose account isn't in Soci, or an ended one whose account is.
 
 Every `members.*` and `fees.*` procedure needs `admin:access` and `soci:read` (list, get, unregistered, fees list and
-file) or `soci:write` (admit, register, update, setNumber, confirm, reject, markPaid). Microsoft 365 writes run one at
+file) or `soci:write` (admit, findAccount, admitExisting, register, update, setNumber, confirm, reject, markPaid). Microsoft 365 writes run one at
 a time behind an in-process lock (`src/azure/member-writes.ts`), which also remembers numbers Entra's searches don't
 show yet. `azure.members` is read-only: admitting a socio and changing a member number go through `soci.members.*`.
 
