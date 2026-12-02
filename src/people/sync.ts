@@ -1,10 +1,10 @@
 import * as C from "./contract"
-import { clearCapoReferences, current, log, newAssignment, nextPersonId, waiting } from "./model"
+import { applyAccountMerge } from "./merge"
+import { type Clock, clearCapoReferences, current, log, newAssignment, nextPersonId, waiting } from "./model"
 import { type Concept, isBound, type RoleDirectory, rolesFor, sinceOf, viewOf } from "./roles"
 import type { BoundRole } from "./rules"
 import type { PeopleState, Person, UnitOfWork } from "./types"
 
-type Clock = { date: string; now: Date }
 const CONCEPTS: Concept[] = ["admin", "capo", ...C.TEAM_IDS.map((team) => `team:${team}` as const)]
 const LABEL = { admin: "admin", capo: "Capo Admin" }
 
@@ -98,12 +98,14 @@ function splitName(name: string) {
 
 /**
  * Lays Auth's answer over the register:
+ * - account merges Auth lists are applied first, as the account-merged event would;
  * - someone holding a bound role without a record (e.g. assigned by hand in Auth) gets one, already linked;
  * - every linked record follows the roles Auth holds for its account, none when Auth doesn't list it.
  * Records that aren't linked are People's alone.
  */
 export function syncDirectory(u: UnitOfWork, directory: RoleDirectory, at: Clock) {
   const s: PeopleState = u.state
+  for (const merge of directory.merged ?? []) applyAccountMerge(u, merge, at, false)
   const bySub = new Map(Object.values(s.persons).flatMap((p) => (p.accountSub ? [[p.accountSub, p] as const] : [])))
   const listed = new Set<string>()
   for (const user of directory.users) {
@@ -122,6 +124,12 @@ export function syncDirectory(u: UnitOfWork, directory: RoleDirectory, at: Clock
         phone: null,
         telegramUsername: user.telegramUsername,
         notes: null,
+        courseCode: null,
+        campus: null,
+        otherAssociations: [],
+        representativeRoles: [],
+        representativeOther: null,
+        needsAttention: null,
         accountSub: user.sub,
         linkedAt: stamp,
         linkedBy: "auth",

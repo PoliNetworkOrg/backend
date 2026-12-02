@@ -40,15 +40,19 @@ export function requireOwn(s: PeopleState, v: Viewer) {
 
 const order = (a: Assignment) =>
   [a.since, C.ASSIGNMENT_KINDS.indexOf(a.kind), a.team ?? "", a.endedOn ?? "9999-12-31", a.id].join("|")
-/** A person's assignments, oldest first; on the same day admin, then Capo Admin, then teams, ended ones first. */
-export function assignmentsOf(s: PeopleState, personId: string) {
+/** A person's assignments, oldest first, with retired teams included only for internal record maintenance. */
+export function assignmentsOf(s: PeopleState, personId: string, includeRetiredTeams = false) {
   return Object.values(s.assignments)
-    .filter((a) => a.personId === personId)
+    .filter(
+      (a) =>
+        a.personId === personId &&
+        (includeRetiredTeams || a.kind !== "team" || C.teamIdSchema.safeParse(a.team).success)
+    )
     .sort((a, b) => order(a).localeCompare(order(b)))
 }
 /** The current assignment of a concept: shown as current, even while Auth hasn't confirmed it. */
 export function current(s: PeopleState, personId: string, concept: Concept) {
-  return assignmentsOf(s, personId).find((a) => !a.endedOn && conceptOf(a) === concept) ?? null
+  return assignmentsOf(s, personId, true).find((a) => !a.endedOn && conceptOf(a) === concept) ?? null
 }
 /** Current and in effect: not a start still waiting for Auth. */
 export const confirmed = (a: Assignment) => !a.endedOn && !(a.change === "start" && a.status === "sent")
@@ -65,6 +69,54 @@ export function leadsOf(s: PeopleState, personId: string) {
 /** Whether a change for the person waits for Auth: a new one could be applied before it. */
 export const waiting = (s: PeopleState, personId: string) =>
   Object.values(s.commands).some((c) => c.personId === personId && c.status === "queued")
+
+/** A record People created for a role given in Auth, which nobody has worked on since. */
+export function automatic(u: UnitOfWork, p: Person) {
+  return (
+    p.createdBy === "auth" &&
+    p.updatedBy === "auth" &&
+    !p.notes &&
+    !waiting(u.state, p.id) &&
+    !Object.values(u.state.invites).some((i) => i.personId === p.id) &&
+    !Object.values(u.state.mail).some((m) => m.personId === p.id)
+  )
+}
+
+/** Today in Rome, and the instant, for changes made in one transaction. */
+export type Clock = { date: string; now: Date }
+
+/**
+ * Folds the automatic record of an account into another record of the same person: its assignments and history
+ * move over, and where both have a current assignment for a concept the one Auth holds stays, taking the
+ * other's People data. Records made by people are never merged. The caller frees `other`'s account first.
+ */
+export function absorb(u: UnitOfWork, p: Person, other: Person, actor: string, at: Clock) {
+  const s = u.state
+  for (const a of assignmentsOf(s, other.id, true)) {
+    const mine = a.endedOn ? null : current(s, p.id, conceptOf(a))
+    if (mine) {
+      a.fields = Object.keys(a.fields).length ? a.fields : mine.fields
+      a.capoScope ??= mine.capoScope
+      a.capoOfReferenceId ??= mine.capoOfReferenceId === other.id ? null : mine.capoOfReferenceId
+      // A change still on its way for it no longer settles it: a refused start would bring it back.
+      Object.assign(mine, {
+        endedOn: at.date,
+        endReason: "Already held in PoliNetwork Auth",
+        change: "end",
+        status: mine.status === "sent" ? "applied" : mine.status,
+        commandId: null,
+      })
+    }
+    a.personId = p.id
+  }
+  for (const a of Object.values(s.assignments)) if (a.capoOfReferenceId === other.id) a.capoOfReferenceId = p.id
+  for (const c of Object.values(s.commands)) if (c.personId === other.id) c.personId = p.id
+  p.contactEmail ??= other.contactEmail
+  p.telegramUsername ??= other.telegramUsername
+  delete s.persons[other.id]
+  u.merges.push({ from: other.id, into: p.id })
+  log(u, p.id, actor, `Absorbed ${other.id}, created for the account's roles in PoliNetwork Auth`, at.now)
+}
 
 export function log(u: UnitOfWork, personId: string, actor: string, text: string, now: Date) {
   u.activity.push({ personId, actor, text, at: now.toISOString() })
@@ -99,6 +151,12 @@ export function newPerson(s: PeopleState, input: C.PersonInput, actor: string, n
     phone: blank(input.phone),
     telegramUsername: blank(input.telegramUsername),
     notes: null,
+    courseCode: null,
+    campus: null,
+    otherAssociations: [],
+    representativeRoles: [],
+    representativeOther: null,
+    needsAttention: null,
     accountSub: null,
     linkedAt: null,
     linkedBy: null,
@@ -111,6 +169,75 @@ export function newPerson(s: PeopleState, input: C.PersonInput, actor: string, n
   s.persons[p.id] = p
   return p
 }
+const ROLE_LABELS = {
+  ccs: "CCS",
+  school: "School",
+  senate: "Senate",
+  board: "Board (CdA)",
+  other: "Other",
+} satisfies Record<C.RepresentativeRole, string>
+const courseLabel = (s: PeopleState, code: number) => {
+  const course = s.courses[code]
+  return course ? `${course.name} (${code})` : String(code)
+}
+const rolesLabel = (roles: C.RepresentativeRole[], other: string | null) =>
+  roles.map((role) => (role === "other" && other ? `${ROLE_LABELS[role]} (${other})` : ROLE_LABELS[role])).join(", ")
+/** "Course set to …", "Campus changed to …", "Other associations cleared". */
+const change = (what: string, before: unknown, after: string | null) =>
+  after === null ? `${what} cleared` : `${what} ${before === null ? "set" : "changed"} to ${after}`
+
+/**
+ * Applies the profile fields of a create or update input to the record, as `C.personInputSchema` describes them
+ * (omitted: unchanged), after checking the rules on the record as it will be saved. Returns the activity to log.
+ */
+export function applyProfile(s: PeopleState, p: Person, input: C.PersonInput): string[] {
+  const courseCode = input.courseCode === undefined ? p.courseCode : input.courseCode
+  if (courseCode !== null && courseCode !== p.courseCode) {
+    const course = s.courses[courseCode] ?? fail("BAD_REQUEST", "Choose a course from the list")
+    if (!course.active) fail("BAD_REQUEST", "That course is no longer offered: choose one from the list")
+  }
+  const roles = input.representativeRoles ?? p.representativeRoles
+  const named = input.representativeOther === undefined ? undefined : input.representativeOther || null
+  let other: string | null = null
+  if (roles.includes("other")) {
+    other = named === undefined ? p.representativeOther : named
+    if (!other) fail("BAD_REQUEST", "Name the other seat")
+  } else if (named) fail("BAD_REQUEST", "Only an Other seat takes a name")
+  if (courseCode === null && roles.some((role) => role === "ccs" || role === "school"))
+    fail("BAD_REQUEST", "A CCS or school seat needs the person's course")
+  const campus = input.campus === undefined ? p.campus : input.campus
+  const associations = input.otherAssociations ?? p.otherAssociations
+
+  const log: string[] = []
+  if (courseCode !== p.courseCode)
+    log.push(change("Course", p.courseCode, courseCode === null ? null : courseLabel(s, courseCode)))
+  if (campus !== p.campus) log.push(change("Campus", p.campus, campus === null ? null : C.CAMPUSES[campus]))
+  if (JSON.stringify(associations) !== JSON.stringify(p.otherAssociations))
+    log.push(
+      change(
+        "Other associations",
+        p.otherAssociations.length ? p.otherAssociations : null,
+        associations.length ? associations.join(", ") : null
+      )
+    )
+  if (JSON.stringify(roles) !== JSON.stringify(p.representativeRoles) || other !== p.representativeOther)
+    log.push(
+      change(
+        "Representative roles",
+        p.representativeRoles.length ? p.representativeRoles : null,
+        roles.length ? rolesLabel(roles, other) : null
+      )
+    )
+  Object.assign(p, {
+    courseCode,
+    campus,
+    otherAssociations: associations,
+    representativeRoles: roles,
+    representativeOther: other,
+  })
+  return log
+}
+
 export function touch(p: Person, actor: string, now: Date) {
   p.updatedBy = actor
   p.updatedAt = now.toISOString()
@@ -221,6 +348,9 @@ export function row(s: PeopleState, p: Person, v: Viewer, scopedContacts = false
     telegramUsername: p.telegramUsername,
     account: self || read ? account(s, p) : { status: "none" },
     assignments: assignmentsOf(s, p.id).map((a) => assignmentView(s, a)),
+    course: p.courseCode === null ? null : (s.courses[p.courseCode] ?? null),
+    campus: p.campus,
+    needsAttention: read ? p.needsAttention : null,
   })
 }
 export function record(s: PeopleState, p: Person, v: Viewer, activity: Activity[]): C.PersonRecord {
@@ -229,6 +359,10 @@ export function record(s: PeopleState, p: Person, v: Viewer, activity: Activity[
     ...row(s, p, v),
     notes: read ? p.notes : null,
     activity: read ? activity.map(({ actor, text, at }) => ({ actor, text, at })) : [],
+    // Associations and representative seats are personal data: People readers only, like notes.
+    otherAssociations: read ? p.otherAssociations : [],
+    representativeRoles: read ? p.representativeRoles : [],
+    representativeOther: read ? p.representativeOther : null,
     createdBy: p.createdBy,
     createdAt: p.createdAt,
     updatedBy: p.updatedBy,

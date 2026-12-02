@@ -281,6 +281,69 @@
       "when": 1794708980775,
       "tag": "0039_webhook_deliveries",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1795393205259,
+      "tag": "0040_regulations_documents",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1795447326195,
+      "tag": "0041_audit_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1795461871062,
+      "tag": "0042_regulations_secret_drafts",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1795467932198,
+      "tag": "0043_web_acknowledgements",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1795562629821,
+      "tag": "0044_people_profile_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1795563193696,
+      "tag": "0045_polimi_courses_2026_27",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1795569986150,
+      "tag": "0046_freshman_telegram_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796064884873,
+      "tag": "0047_web_faq_order",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796148915485,
+      "tag": "0048_account_merges",
+      "breakpoints": true
     }
   ]
 }

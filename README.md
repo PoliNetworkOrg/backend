@@ -37,7 +37,7 @@ Requirements:
    ```sh
    bun dev
    ```
-5. (Optional) Fill the database with sample data: Telegram users, groups and messages, course groups and labels, projects, associations, FAQs, freshman guides, website documents (with placeholder file links), group link reports, audit log entries and grants:
+5. (Optional) Fill the database with sample data: Telegram users, groups and messages, course groups and labels, projects, associations, FAQs, freshman guides, website documents (with placeholder file links), sample credits for the acknowledgements page, group link reports, audit log entries and grants:
    ```sh
    bun run seed:db
    ```
@@ -58,7 +58,69 @@ Who acted always comes from the token, never from the input: procedures take no 
 
 The bot's socket.io client authenticates with its service token in `auth.token` (scope `backend:tg:events`) and is disconnected when the token expires; a socket without a token is refused. Set `OAUTH_BOT_CLIENT_ID` on the backend to the same registered OAuth client ID used by the bot. This is the actual client ID, not its display name. Sockets are rejected if this setting is absent, the client ID differs, the token is not a service token or the scope is missing.
 
-The IdP notifies `POST /internal/events` when access changes; the backend also polls the snapshot every 30 s. The last good signing keys and snapshot are stored in `common_idp_state`, so a restart during an IdP outage resumes from them. Permission checks deny once the snapshot is more than an hour old. Configuration is in `.env.example`.
+The IdP notifies `POST /internal/events` when access changes, or when two of its users are merged (see "Account
+merges" below); the backend also polls the snapshot every 30 s. The last good signing keys and snapshot are stored in `common_idp_state`, so a restart during an IdP outage resumes from them. Permission checks deny once the snapshot is more than an hour old. Configuration is in `.env.example`.
+
+### Account merges
+
+PoliNetwork Auth can merge two of its users into one: user `from` then no longer exists, its subject is an alias of
+`into`, and its roles are held by `into`. Auth announces each merge with an `account-merged` Security Event Token on
+`POST /internal/events`, before the access change it causes (auth-kit `docs/contract.md` §3.2). auth-kit verifies it,
+and `src/idp/account-merge.ts` applies it in one transaction, once per `jti`: a retry waits for an attempt still running
+and then finds it applied, and the same `{ from, into }` applied twice changes nothing more. A merge into a user that
+was merged since lands on the user it became.
+
+- **Live state keyed on the subject is repointed** to `into`:
+  - **People:** a record linked to `from` follows the account to `into`. If `into` has a record too, an automatic one
+    (made by People for a role given in Auth, untouched since) is folded into the other; two records made by people
+    stay apart: `into`'s keeps the link, `from`'s is unlinked, its roles back to `pending`, and it is flagged
+    `needs_attention` for HR to merge the two (`linking.attention`; `linking.link` or `linking.dismissAttention`
+    clears the flag). Role changes still queued for `from` are sent anyway, since Auth applies them to `into`; a queued
+    unlink of a record the merge unlinked is cancelled (one Auth applied anyway, already on its way, is recorded as
+    applied), and the record can be linked again once the others are answered. Auth's People directory may list merges too (`merged: [{ from, into }]`): People applies them
+    before the roles, so a directory read that arrives before the event never takes the roles of a merged account.
+  - **Regolamenti:** draft memberships (keeping the higher access where both were members) and deleghe (where both hold
+    an active one for the same document, the longer-lasting one stays and the other is revoked by "PoliNetwork Auth").
+  - **eSign:** pending signatures and open signing jobs. `into` gets `from`'s profile, with the CIE identity bound to
+    it, when it has none, once: a later event for `from` doesn't bind an identity a manager reset since.
+- **Columns recording who did something** (`*_by`, `actor_sub`, `created_by_sub`, …) keep the old subject. `from` is
+  kept in `common_merged_subjects` (a chain of merges points at the last user): names shown for it resolve to `into`,
+  and rights that come from having done something (a draft's creator, a comment's author, an eSign request's
+  requester) carry over to `into`.
+- Each merge is kept in `common_account_merges` with what it changed, and in the audit log as `people.accountMerged`.
+
+## Audit log
+
+`common_audit_events` records who used which permission to change what through the backend. The tRPC audit middleware
+(`src/audit`) writes one event per mutation: the action (the procedure path), the caller from the token, the target,
+the outcome (`success`, `failure` when an error is thrown or returned, `denied` when the policy refuses the caller), the
+request id shared by the calls of one HTTP request, and when. Calls without a valid token are not recorded.
+
+Every mutation declares how it is recorded in its procedure meta, and a test walks the router so that none ships
+without one, like its policy:
+
+- `.meta(audit.full())`: also the input, the reason and the states before and after that the handler adds with
+  `ctx.audit.set(...)`. `fields` keeps only those fields of the input, for inputs that carry personal data or free
+  text not worth keeping; a dotted field (`output.driveId`) keeps one field of a nested object.
+- `.meta(audit.minimal({ target }))`: only the actor, the action, the target and the outcome, for areas that keep their
+  own history behind their own permissions. People records each change in the person's activity history, and the
+  Libro Soci in `soci_activity`.
+- `.meta(audit.none(why))`: not recorded, e.g. the bot's ingestion, or Telegram moderation, which `tg_audit_log` keeps
+  under its own retention rules.
+
+Handlers call `ctx.audit.skip()` when a call changed nothing. Inputs and states are stored without secrets
+(`password`, `token`, `ticket`, `code`, `*Key`, `*Secret` fields) or file contents, and are cut when too large. Denied
+calls keep no input.
+
+Events are deleted 24 months after they were written (`AUDIT_EVENTS_RETENTION_MONTHS`). Dashboard users with the IdP
+permission `audit:read` read the log with `audit.list`, newest first, paged by `cursor` and filtered by area, outcome,
+target, actor, date or text.
+
+Changes made outside the backend's tRPC procedures are not in the log: directly in Telegram or WhatsApp, the cron jobs,
+the e-signing agent endpoints (each request keeps its own history), the GitHub webhook (regulations publications and
+document creations completing when their pull request merges, which keep their emanation record and the document's
+`creation` state) and roles and permissions in the IdP. Account merges announced by the IdP are recorded explicitly, as
+`people.accountMerged` by the `polinetwork-auth` service.
 
 ## People
 
@@ -91,6 +153,13 @@ The backend checks every role change with the same rules as Auth (`src/people/ru
 role's permissions. A concept with no role bound in Auth, or with more than one, can't be assigned. Writes are
 serialized by one transaction lock. Grant `idp:people:roles` to the backend's OAuth client to let it change roles.
 
+A record's profile: their Politecnico course (`course_code`, from `polimi_courses`), campus, other associations, and
+student representative seats (CCS, school, Senate, Board, or Other with the seat's name). Which CCS and which school
+follow from the course and are never stored. Rows carry the course and campus; associations and seats are personal data,
+returned only with `people:read` (`courses.list` and `associations.suggest` need it too) and kept out of the audit log.
+On update an omitted profile field is left unchanged, so a client that predates them never erases them. The course
+list is updated once a year from Polimi's manifesti: see `scripts/polimi-courses/README.md`.
+
 ## Soci
 
 The `soci` router is the Libro Soci: one record per admission in `soci_members`, keyed on the Microsoft 365 account
@@ -106,14 +175,68 @@ the admin repository's `docs/people/soci.md`.
 - **Admitting** (`members.admit`) runs the Microsoft 365 workflow (account, `employeeId`, licences, Soci group, welcome
   email to a typed address that isn't stored), then writes the record. A record that can't be written deletes the
   account.
+- **Admitting an existing account** (`members.admitExisting`) is for someone who already has a PoliNetwork account:
+  it adds that account to Soci, gives it the chosen number if it has none, and writes the record with the first fee
+  paid. Nothing is created and no email is sent. A record that can't be written takes the account out of Soci again.
+  `members.findAccount` looks up one account by its address and says whether it can be admitted (or is already in Soci,
+  or already has a record): there is no listing of the tenant's accounts.
 - **Registering** (`members.register`) writes a record for an account already in Soci, with its current number; personal
   fields are optional. `members.unregistered` lists the Soci group's accounts without a record.
 - `members.list` reports mismatches: an active record whose account isn't in Soci, or an ended one whose account is.
 
 Every `members.*` and `fees.*` procedure needs `admin:access` and `soci:read` (list, get, unregistered, fees list and
-file) or `soci:write` (admit, register, update, setNumber, confirm, reject, markPaid). Microsoft 365 writes run one at
+file) or `soci:write` (admit, findAccount, admitExisting, register, update, setNumber, confirm, reject, markPaid). Microsoft 365 writes run one at
 a time behind an in-process lock (`src/azure/member-writes.ts`), which also remembers numbers Entra's searches don't
 show yet. `azure.members` is read-only: admitting a socio and changing a member number go through `soci.members.*`.
+
+### Local CSV import preview
+
+`scripts/soci-import-preview.ts` normalizes a UTF-8 Libro Soci CSV **locally**, without a database, Microsoft 365,
+environment configuration or emails. It does not start the server, call registration/admission, or offer an apply
+option. Every candidate remains unresolved pending account/register reconciliation and financial review.
+
+Try the synthetic example from the repository root:
+
+```sh
+bun --no-env-file scripts/soci-import-preview.ts \
+  --input scripts/examples/soci-import.synthetic.csv \
+  --mapping scripts/examples/soci-import.mapping.json
+```
+
+The same command is available as `soci:preview`; use `bun --no-env-file --silent run soci:preview` if invoking through
+the package runner to avoid its command echo. Real input, mapping files containing private labels and detailed reports
+belong outside Git worktrees. Do not paste them into issue/PR bodies or console logs.
+
+Copy the example mapping and explicitly configure:
+
+- `delimiter`: comma or semicolon; `dateFormat`: `iso` (`YYYY-MM-DD`) or `italian` (`DD/MM/YYYY`). No guessing.
+- `scope`: `active-only`, `history` (requires mapped end date/reason columns; blank ends mean active), or `unknown`.
+- `columns`: required `number`, `firstName`, `lastName`, `admittedOn`; optional `alias`, `codiceFiscale`, `birthDate`,
+  `birthPlace`, `residence`, `phone`, `endedOn`, `endReason`, `endNote`, `mailbox`, `entraObjectId`. Values are exact
+  header names after trimming. Each source column has one assignment; remaining headers require `ignoredColumns`.
+- `endReasonValues`: optional exact translations, e.g. `{ "dimissioni": "resigned" }`; targets are `lapsed`,
+  `resigned`, `expelled`, `deceased`, `other`. No fuzzy matching; keys with leading or trailing spaces are refused.
+- `feeEvidence`: optional `{ "label": "Quota 2025/26", "column": "Quota" }` entries. Text is retained as unreviewed;
+  blanks are unknown. The tool never creates Paid/Due status, payment dates, amounts or account identities.
+
+The console shows counts and at most 100 coded diagnostics with physical source line references and canonical field
+names, errors first. Warnings every row carries (`membership_unknown`, `account_unreconciled`, `fee_evidence_*`) are
+counted per code instead of listed. Exit codes: **0** preview without blocked rows (still unresolved), **2** blocked
+rows, **1** configuration, structural CSV or file errors. Malformed quoting, missing/duplicate/empty/unmapped headers
+and invalid UTF-8 stop the preview. Records with invalid fields remain blocked in the report, with diagnostics and
+source line but no normalized candidate. Rows blocked by an end-date, duplicate or tax-code check keep their candidate
+so the conflict can be inspected, and count among the normalized rows. Duplicate numbers block every affected row.
+Admissions sharing a tax code are kept for review when each ends before the next starts; multiple explicitly active
+admissions (`active_code_conflict`) and admissions in force at the same time (`overlapping_admissions`) are blocked.
+
+For a full **plaintext report containing personal data**, explicitly add `--out /private/directory/report.json`.
+The directory must exist outside Git worktrees; the file is created exclusively with mode 0600, and existing files
+or symlinks are refused. If writing fails partway the partial file is deleted; `output_partial` means it could not
+be, and must be removed by hand. Protect and delete this report like the source book. Limits: 10 MiB input, 64 KiB
+mapping, 50,000 data records, 256 columns and 16,384 characters per cell. UTF-8 BOM, CRLF/LF/CR, quoted cells,
+escaped quotes and embedded newlines are supported; blank physical lines, including lines of only spaces or tabs, are
+skipped. Other encodings need a separate local
+conversion. Local snapshot reconciliation and any future application are separate steps.
 
 ### Fees
 
@@ -198,5 +321,9 @@ Signatures are checked against the CIE certification authorities of the Minister
 `web.freshman` exposes fixed-slot content for the website and authorized admin editors. Migration
 `0026_freshman_content` initializes 10 resources, 8 Telegram links and 5 existing/new FAQs, preserving matching
 catalog entries. Selected FAQs/categories must be replaced in Freshman before deleting them from the catalog.
+Each Telegram slot links a group from `tg_groups` (`updateTelegramCard`): the website gets the group's current invite
+link, and the group's title unless the editor set a display name. A slot whose group is deleted has no link until an
+editor picks another. Migration `0046_freshman_telegram_groups` linked the slots whose link matched a group's invite
+link or public tag; the others keep their old link until an editor picks a group.
 The development seed also initializes the card slots and selections; `--force` clears those selections before
 replacing the sample FAQ catalog.
