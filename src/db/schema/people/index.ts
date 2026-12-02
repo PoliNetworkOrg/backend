@@ -52,6 +52,11 @@ export const persons = createTable.people(
       .default(sql`'{}'::text[]`),
     /** The seat, with the `other` role. */
     representativeOther: text("representative_other"),
+    /**
+     * Why HR should look at the record, e.g. its account was merged into the account of another record; null when
+     * nothing is needed. Cleared when the record is linked again, or by hand.
+     */
+    needsAttention: text("needs_attention"),
   },
   (t) => [
     check(

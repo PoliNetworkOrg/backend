@@ -9,6 +9,7 @@ import { EsignError, type EsignErrorCode } from "@/esign/errors"
 import type { PdfInfo } from "@/esign/pdf/inspect"
 import { MAX_PLACES } from "@/esign/placement"
 import type { Caller } from "@/esign/service"
+import { formerSubjects } from "@/idp/merged-subjects"
 import { dashboard } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 
@@ -37,9 +38,14 @@ const TRPC_CODE: Record<EsignErrorCode, TRPCError["code"]> = {
   agent_outdated: "PRECONDITION_FAILED",
 }
 
-function callerOf(ctx: { actor: Actor; can: (permission: string) => boolean }): Caller {
+function callerOf(ctx: { actor: Actor; can: (permission: string) => boolean; formerSubs: readonly string[] }): Caller {
   if (ctx.actor.kind === "user")
-    return { sub: ctx.actor.sub, canManage: ctx.can(MANAGE), canManageDrives: ctx.can(MANAGE_DRIVES) }
+    return {
+      sub: ctx.actor.sub,
+      canManage: ctx.can(MANAGE),
+      canManageDrives: ctx.can(MANAGE_DRIVES),
+      formerSubs: ctx.formerSubs,
+    }
   throw new TRPCError({ code: "FORBIDDEN", message: "Only dashboard users can sign" })
 }
 
@@ -54,7 +60,9 @@ async function run<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const user = policy(dashboard(SIGN))
+const user = policy(dashboard(SIGN)).use(async ({ ctx, next }) =>
+  next({ ctx: { formerSubs: ctx.actor.kind === "user" ? await formerSubjects(ctx.actor.sub) : [] } })
+)
 
 const placement = z.object({
   page: z.number().int().min(0),

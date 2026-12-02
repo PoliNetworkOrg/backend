@@ -144,6 +144,8 @@ describe("People tRPC contract", () => {
       "capos.list",
       "capos.setScope",
       "courses.list",
+      "linking.attention",
+      "linking.dismissAttention",
       "linking.invites",
       "linking.link",
       "linking.recent",

@@ -93,6 +93,54 @@ export function leadsOf(s: PeopleState, personId: string) {
 export const waiting = (s: PeopleState, personId: string) =>
   Object.values(s.commands).some((c) => c.personId === personId && c.status === "queued")
 
+/** A record People created for a role given in Auth, which nobody has worked on since. */
+export function automatic(u: UnitOfWork, p: Person) {
+  return (
+    p.createdBy === "auth" &&
+    p.updatedBy === "auth" &&
+    !p.notes &&
+    !waiting(u.state, p.id) &&
+    !Object.values(u.state.invites).some((i) => i.personId === p.id) &&
+    !Object.values(u.state.mail).some((m) => m.personId === p.id)
+  )
+}
+
+/** Today in Rome, and the instant, for changes made in one transaction. */
+export type Clock = { date: string; now: Date }
+
+/**
+ * Folds the automatic record of an account into another record of the same person: its assignments and history
+ * move over, and where both have a current assignment for a concept the one Auth holds stays, taking the
+ * other's People data. Records made by people are never merged. The caller frees `other`'s account first.
+ */
+export function absorb(u: UnitOfWork, p: Person, other: Person, actor: string, at: Clock) {
+  const s = u.state
+  for (const a of assignmentsOf(s, other.id, true)) {
+    const mine = a.endedOn ? null : current(s, p.id, conceptOf(a))
+    if (mine) {
+      a.fields = Object.keys(a.fields).length ? a.fields : mine.fields
+      a.capoScope ??= mine.capoScope
+      a.capoOfReferenceId ??= mine.capoOfReferenceId === other.id ? null : mine.capoOfReferenceId
+      // A change still on its way for it no longer settles it: a refused start would bring it back.
+      Object.assign(mine, {
+        endedOn: at.date,
+        endReason: "Already held in PoliNetwork Auth",
+        change: "end",
+        status: mine.status === "sent" ? "applied" : mine.status,
+        commandId: null,
+      })
+    }
+    a.personId = p.id
+  }
+  for (const a of Object.values(s.assignments)) if (a.capoOfReferenceId === other.id) a.capoOfReferenceId = p.id
+  for (const c of Object.values(s.commands)) if (c.personId === other.id) c.personId = p.id
+  p.contactEmail ??= other.contactEmail
+  p.telegramUsername ??= other.telegramUsername
+  delete s.persons[other.id]
+  u.merges.push({ from: other.id, into: p.id })
+  log(u, p.id, actor, `Absorbed ${other.id}, created for the account's roles in PoliNetwork Auth`, at.now)
+}
+
 export function log(u: UnitOfWork, personId: string, actor: string, text: string, now: Date) {
   u.activity.push({ personId, actor, text, at: now.toISOString() })
 }
@@ -133,6 +181,7 @@ export function newPerson(s: PeopleState, input: C.PersonInput, actor: string, n
     otherAssociations: [],
     representativeRoles: [],
     representativeOther: null,
+    needsAttention: null,
     accountSub: null,
     linkedAt: null,
     linkedBy: null,
@@ -334,6 +383,7 @@ export function row(s: PeopleState, p: Person, v: Viewer, scopedContacts = false
     assignments: assignmentsOf(s, p.id).map((a) => assignmentView(s, a)),
     course: p.courseCode === null ? null : (s.courses[p.courseCode] ?? null),
     campus: p.campus,
+    needsAttention: read ? p.needsAttention : null,
   })
 }
 export function record(s: PeopleState, p: Person, v: Viewer, activity: Activity[]): C.PersonRecord {

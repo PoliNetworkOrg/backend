@@ -43,7 +43,13 @@ import { strayFiles, strayFilesMessage, strayIssues } from "./sources"
 import { fillSkeleton, placementOf, TemplateError } from "./templates"
 
 /** The signed-in dashboard user. */
-export type Viewer = { sub: string; can: (permission: string) => boolean; person: C.PersonRef }
+export type Viewer = {
+  sub: string
+  can: (permission: string) => boolean
+  person: C.PersonRef
+  /** Subjects merged into the viewer's in PoliNetwork Auth: drafts and comments made under them are the viewer's. */
+  formerSubs?: readonly string[]
+}
 
 type DraftRow = typeof drafts.$inferSelect
 type DocumentRow = typeof documents.$inferSelect
@@ -86,7 +92,9 @@ const day = (value: string | Date) => (value instanceof Date ? value.toISOString
 const ROLE_RANK: Record<C.DraftRole, number> = { viewer: 0, commenter: 1, editor: 2 }
 /** Why a secret draft's procedure can't move. */
 export const SECRET_BLOCK = "La bozza è segreta: rendila visibile prima di avviare la procedura."
-const isCreator = (viewer: Viewer, draft: Pick<DraftRow, "createdBy">) => draft.createdBy.id === viewer.sub
+/** Whether a recorded author is the viewer, now or before an account merge. */
+const isViewer = (viewer: Viewer, sub: string) => sub === viewer.sub || !!viewer.formerSubs?.includes(sub)
+const isCreator = (viewer: Viewer, draft: Pick<DraftRow, "createdBy">) => isViewer(viewer, draft.createdBy.id)
 
 export function createRegulationsService(deps: RegulationsDeps) {
   const { db, directory } = deps
@@ -1051,9 +1059,16 @@ export function createRegulationsService(deps: RegulationsDeps) {
     return draft
   }
 
+  /** Whether a subject is the draft's creator, now or before an account merge, listed in the directory or not. */
+  async function isSecretCreator(draft: DraftRow, sub: string) {
+    if (sub === draft.createdBy.id) return true
+    const [creator, user] = await Promise.all([directory.resolve(draft.createdBy.id), directory.resolve(sub)])
+    return creator === user
+  }
+
   async function setAssignment(viewer: Viewer, input: { draftId: string; userId: string; role: C.DraftRole }) {
     const draft = await assignable(viewer, input.draftId)
-    if (draft.secret && input.userId === draft.createdBy.id)
+    if (draft.secret && (await isSecretCreator(draft, input.userId)))
       fail("BAD_REQUEST", "Chi ha creato la bozza segreta ne resta editor.")
     if (isFinal(draft.state)) fail("PRECONDITION_FAILED", "La bozza è già emanata o pubblicata.")
     const user = await directory.find(input.userId)
@@ -1067,11 +1082,15 @@ export function createRegulationsService(deps: RegulationsDeps) {
 
   async function removeAssignment(viewer: Viewer, input: { draftId: string; userId: string }) {
     const draft = await assignable(viewer, input.draftId)
-    if (draft.secret && input.userId === draft.createdBy.id)
+    if (draft.secret && (await isSecretCreator(draft, input.userId)))
       fail("BAD_REQUEST", "Chi ha creato la bozza segreta ne resta editor.")
+    // `setAssignment` stores the user an old subject was merged into; rows from before the merge keep the old one.
+    const sub = await directory.resolve(input.userId)
     await db
       .delete(assignments)
-      .where(and(eq(assignments.draftId, input.draftId), eq(assignments.userSub, input.userId)))
+      .where(
+        and(eq(assignments.draftId, input.draftId), inArray(assignments.userSub, [...new Set([input.userId, sub])]))
+      )
   }
 
   async function collabTicket(viewer: Viewer, draftId: string): Promise<C.CollabTicket> {
@@ -1262,7 +1281,8 @@ export function createRegulationsService(deps: RegulationsDeps) {
   async function deleteComment(viewer: Viewer, commentId: string) {
     const row = await commentRow(commentId)
     await access(viewer, row.draftId, "commenter")
-    if (row.author.id !== viewer.sub && !viewer.can(P.write)) fail("FORBIDDEN", "Puoi eliminare solo i tuoi commenti.")
+    if (!isViewer(viewer, row.author.id) && !viewer.can(P.write))
+      fail("FORBIDDEN", "Puoi eliminare solo i tuoi commenti.")
     await db.update(comments).set({ deletedAt: now() }).where(eq(comments.id, commentId))
   }
 
@@ -1399,6 +1419,8 @@ export function createRegulationsService(deps: RegulationsDeps) {
     if (input.userId === viewer.sub) fail("BAD_REQUEST", "Non puoi delegare te stesso.")
     const grantee = await directory.find(input.userId)
     if (!grantee) fail("NOT_FOUND", "Account non trovato tra quelli di PoliNetwork.")
+    // An account merged into the Segretario's is the Segretario too.
+    if (grantee.id === viewer.sub) fail("BAD_REQUEST", "Non puoi delegare te stesso.")
     if (input.documentKey && (await loadDocument(input.documentKey)).procedure !== "rri")
       fail(
         "BAD_REQUEST",

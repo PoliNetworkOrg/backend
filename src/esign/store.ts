@@ -129,8 +129,8 @@ export type RequestEvent = {
 export type NewEvent = Omit<RequestEvent, "id" | "at">
 
 export type RequestFilter = {
-  /** Requests where this subject signs or that it created; all requests when absent. */
-  involving?: string
+  /** Requests where one of these subjects (a user and the ones merged into it) signs or that it created; all when absent. */
+  involving?: readonly string[]
   /** In-progress requests where it is this subject's turn to sign (see `turnOf`), applied before `limit`. */
   awaiting?: string
   status?: RequestStatus[]

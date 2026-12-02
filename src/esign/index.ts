@@ -4,6 +4,7 @@ import { DB } from "@/db"
 import { sendRequestUpdateEmail, sendSignatureRequestEmail, sendSignedDocumentEmail } from "@/emails/mailer"
 import { env } from "@/env"
 import { idp } from "@/idp"
+import { resolveSubject } from "@/idp/merged-subjects"
 import { logger } from "@/logger"
 import { createGraphDrive } from "./drive/graph"
 import { createMockDrive } from "./drive/mock"
@@ -42,6 +43,7 @@ function catalog(): AccessCatalog {
 export const esign = createEsignService({
   store: createPgStore(DB),
   directory: idp?.directory ?? undefined,
+  resolveSubject,
   drives: resolveDrives(),
   mailer: {
     signatureRequest: sendSignatureRequestEmail,
