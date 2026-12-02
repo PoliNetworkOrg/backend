@@ -1,9 +1,99 @@
 {
-  "id": "37b34817-ef16-420a-a4ff-876cbc33612a",
+  "id": "39150389-9541-4293-9187-2b902084ade4",
   "prevId": "4628d2be-218e-4510-a598-0a78c14aa343",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
+    "public.common_account_merges": {
+      "name": "common_account_merges",
+      "schema": "",
+      "columns": {
+        "jti": {
+          "name": "jti",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "from_sub": {
+          "name": "from_sub",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "into_sub": {
+          "name": "into_sub",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "applied_at": {
+          "name": "applied_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "summary": {
+          "name": "summary",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.common_merged_subjects": {
+      "name": "common_merged_subjects",
+      "schema": "",
+      "columns": {
+        "sub": {
+          "name": "sub",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "into_sub": {
+          "name": "into_sub",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "merged_at": {
+          "name": "merged_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "common_merged_subjects_into_idx": {
+          "name": "common_merged_subjects_into_idx",
+          "columns": [
+            {
+              "expression": "into_sub",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.common_audit_events": {
       "name": "common_audit_events",
       "schema": "",
@@ -1862,6 +1952,12 @@
         },
         "representative_other": {
           "name": "representative_other",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "needs_attention": {
+          "name": "needs_attention",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -6158,13 +6254,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
-        },
-        "listed": {
-          "name": "listed",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": true
         },
         "legacy_created_by_tg_id": {
           "name": "legacy_created_by_tg_id",

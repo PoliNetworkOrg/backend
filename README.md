@@ -55,7 +55,36 @@ Who acted always comes from the token, never from the input: procedures take no 
 
 The bot's socket.io client authenticates with its service token in `auth.token` (scope `backend:tg:events`) and is disconnected when the token expires; a socket without a token is refused. Set `OAUTH_BOT_CLIENT_ID` on the backend to the same registered OAuth client ID used by the bot. This is the actual client ID, not its display name. Sockets are rejected if this setting is absent, the client ID differs, the token is not a service token or the scope is missing.
 
-The IdP notifies `POST /internal/events` when access changes; the backend also polls the snapshot every 30 s. The last good signing keys and snapshot are stored in `common_idp_state`, so a restart during an IdP outage resumes from them. Permission checks deny once the snapshot is more than an hour old. Configuration is in `.env.example`.
+The IdP notifies `POST /internal/events` when access changes, or when two of its users are merged (see "Account
+merges" below); the backend also polls the snapshot every 30 s. The last good signing keys and snapshot are stored in `common_idp_state`, so a restart during an IdP outage resumes from them. Permission checks deny once the snapshot is more than an hour old. Configuration is in `.env.example`.
+
+### Account merges
+
+PoliNetwork Auth can merge two of its users into one: user `from` then no longer exists, its subject is an alias of
+`into`, and its roles are held by `into`. Auth announces each merge with an `account-merged` Security Event Token on
+`POST /internal/events`, before the access change it causes (auth-kit `docs/contract.md` §3.2). auth-kit verifies it,
+and `src/idp/account-merge.ts` applies it in one transaction, once per `jti`: a retry waits for an attempt still running
+and then finds it applied, and the same `{ from, into }` applied twice changes nothing more. A merge into a user that
+was merged since lands on the user it became.
+
+- **Live state keyed on the subject is repointed** to `into`:
+  - **People:** a record linked to `from` follows the account to `into`. If `into` has a record too, an automatic one
+    (made by People for a role given in Auth, untouched since) is folded into the other; two records made by people
+    stay apart: `into`'s keeps the link, `from`'s is unlinked, its roles back to `pending`, and it is flagged
+    `needs_attention` for HR to merge the two (`linking.attention`; `linking.link` or `linking.dismissAttention`
+    clears the flag). Role changes still queued for `from` are sent anyway, since Auth applies them to `into`; a queued
+    unlink of a record the merge unlinked is cancelled (one Auth applied anyway, already on its way, is recorded as
+    applied), and the record can be linked again once the others are answered. Auth's People directory may list merges too (`merged: [{ from, into }]`): People applies them
+    before the roles, so a directory read that arrives before the event never takes the roles of a merged account.
+  - **Regolamenti:** draft memberships (keeping the higher access where both were members) and deleghe (where both hold
+    an active one for the same document, the longer-lasting one stays and the other is revoked by "PoliNetwork Auth").
+  - **eSign:** pending signatures and open signing jobs. `into` gets `from`'s profile, with the CIE identity bound to
+    it, when it has none, once: a later event for `from` doesn't bind an identity a manager reset since.
+- **Columns recording who did something** (`*_by`, `actor_sub`, `created_by_sub`, …) keep the old subject. `from` is
+  kept in `common_merged_subjects` (a chain of merges points at the last user): names shown for it resolve to `into`,
+  and rights that come from having done something (a draft's creator, a comment's author, an eSign request's
+  requester) carry over to `into`.
+- Each merge is kept in `common_account_merges` with what it changed, and in the audit log as `people.accountMerged`.
 
 ## Audit log
 
@@ -87,7 +116,8 @@ target, actor, date or text.
 Changes made outside the backend's tRPC procedures are not in the log: directly in Telegram or WhatsApp, the cron jobs,
 the e-signing agent endpoints (each request keeps its own history), the GitHub webhook (regulations publications and
 document creations completing when their pull request merges, which keep their emanation record and the document's
-`creation` state) and roles and permissions in the IdP.
+`creation` state) and roles and permissions in the IdP. Account merges announced by the IdP are recorded explicitly, as
+`people.accountMerged` by the `polinetwork-auth` service.
 
 ## People
 
@@ -142,12 +172,17 @@ the admin repository's `docs/people/soci.md`.
 - **Admitting** (`members.admit`) runs the Microsoft 365 workflow (account, `employeeId`, licences, Soci group, welcome
   email to a typed address that isn't stored), then writes the record. A record that can't be written deletes the
   account.
+- **Admitting an existing account** (`members.admitExisting`) is for someone who already has a PoliNetwork account:
+  it adds that account to Soci, gives it the chosen number if it has none, and writes the record with the first fee
+  paid. Nothing is created and no email is sent. A record that can't be written takes the account out of Soci again.
+  `members.findAccount` looks up one account by its address and says whether it can be admitted (or is already in Soci,
+  or already has a record): there is no listing of the tenant's accounts.
 - **Registering** (`members.register`) writes a record for an account already in Soci, with its current number; personal
   fields are optional. `members.unregistered` lists the Soci group's accounts without a record.
 - `members.list` reports mismatches: an active record whose account isn't in Soci, or an ended one whose account is.
 
 Every `members.*` and `fees.*` procedure needs `admin:access` and `soci:read` (list, get, unregistered, fees list and
-file) or `soci:write` (admit, register, update, setNumber, confirm, reject, markPaid). Microsoft 365 writes run one at
+file) or `soci:write` (admit, findAccount, admitExisting, register, update, setNumber, confirm, reject, markPaid). Microsoft 365 writes run one at
 a time behind an in-process lock (`src/azure/member-writes.ts`), which also remembers numbers Entra's searches don't
 show yet. `azure.members` is read-only: admitting a socio and changing a member number go through `soci.members.*`.
 

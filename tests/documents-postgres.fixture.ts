@@ -83,7 +83,7 @@ try {
     return result as Exclude<T, { error: unknown }>
   }
 
-  // Migration 0048 seeds the unlisted "Non pubblicati" category; the website never lists it.
+  // Migration 0049 seeds the unlisted "Non pubblicati" category; the website never lists it.
   const [hidden] = await editor.getAdminCatalog()
   assert.deepEqual(hidden, {
     id: hidden.id,

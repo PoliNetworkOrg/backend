@@ -5,8 +5,9 @@ import { activity, assignments, counters, invites, mail, persons, roleCommands }
 import { courses } from "@/db/schema/polimi"
 import { emptyState, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
 
-type Database = typeof DB
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0]
+type Transaction = Parameters<Parameters<(typeof DB)["transaction"]>[0]>[0]
+/** The database, or a transaction the People one runs inside (as a savepoint). */
+type Database = Pick<Transaction, "transaction" | "select">
 /** Serializes People writes: the register is small, and syncing with Auth writes across records. */
 const lockPeople = (tx: Transaction) => tx.execute(sql`select pg_advisory_xact_lock(198074, 1)`)
 

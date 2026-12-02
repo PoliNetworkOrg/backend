@@ -758,7 +758,7 @@ const DOCUMENT_CONTENT: {
     documents: [{ slug: "esempio-bilancio-bozza", title: "Bilancio in bozza", description: null, versions: [] }],
   },
 ]
-// The unlisted "Non pubblicati" category comes from migration 0048: it does not count as content, and is kept.
+// The unlisted "Non pubblicati" category comes from migration 0049: it does not count as content, and is kept.
 const listedCategories = await DB.select({ id: SCHEMA.WEB.webDocumentCategories.id })
   .from(SCHEMA.WEB.webDocumentCategories)
   .where(eq(SCHEMA.WEB.webDocumentCategories.listed, true))
@@ -801,7 +801,7 @@ else {
   console.log(`SEED: web_document_categories → ${DOCUMENT_CONTENT.length} rows, with sample documents`)
 }
 
-// The unlisted category comes from migration 0048; a database emptied since then gets it back here. It then holds a
+// The unlisted category comes from migration 0049; a database emptied since then gets it back here. It then holds a
 // form's privacy notice: not listed on the website, it opens from its link (/documenti/view/<slug>). Both are kept by
 // --force, like any unlisted document, and added only when missing.
 await DB.transaction(async (tx) => {

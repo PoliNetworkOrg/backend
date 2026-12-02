@@ -155,6 +155,11 @@ export const personRowSchema = z.object({
   /** The person's course, `null` when unknown or not a student. */
   course: courseSchema.nullable(),
   campus: campusSchema.nullable(),
+  /**
+   * Why HR should look at the record, e.g. its account was merged into the account of another record in PoliNetwork
+   * Auth; `null` when nothing is needed, and without `people:read`.
+   */
+  needsAttention: z.string().nullable(),
 })
 
 export const activitySchema = z.object({ actor: z.string(), text: z.string(), at: z.string() })
@@ -229,6 +234,10 @@ export const recentLinkSchema = z.object({
   linkedBy: z.string().nullable(),
 })
 export type RecentLink = z.infer<typeof recentLinkSchema>
+
+/** A record flagged for HR, e.g. unlinked because its account was merged into the account of another record. */
+export const attentionSchema = z.object({ person: personRefSchema, reason: z.string() })
+export type Attention = z.infer<typeof attentionSchema>
 
 /** What the invite landing page shows before the signed-in account confirms. */
 export const invitePreviewSchema = z.object({ personId: z.string(), name: z.string(), expiresOn: z.string() })
@@ -427,6 +436,7 @@ export const unlinkAccountInputSchema = z.object({
   personId: personIdSchema,
   reason: reasonSchema.max(500 - UNLINK_REASON.length),
 })
+export const dismissAttentionInputSchema = z.object({ personId: personIdSchema, reason: reasonSchema })
 export const searchAccountsInputSchema = z.object({ query: z.string().trim().max(120) })
 export const linkAccountInputSchema = z.object({
   personId: personIdSchema,
@@ -450,6 +460,7 @@ export type EndTeamInput = z.infer<typeof endTeamInputSchema>
 export type SearchAccountsInput = z.infer<typeof searchAccountsInputSchema>
 export type LinkAccountInput = z.infer<typeof linkAccountInputSchema>
 export type UnlinkAccountInput = z.infer<typeof unlinkAccountInputSchema>
+export type DismissAttentionInput = z.infer<typeof dismissAttentionInputSchema>
 
 export const createdSchema = z.object({ id: z.string() })
 

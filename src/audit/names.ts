@@ -1,6 +1,7 @@
 import { inArray } from "drizzle-orm"
 import { DB, SCHEMA } from "@/db"
 import { idp } from "@/idp"
+import { resolveSubjects } from "@/idp/merged-subjects"
 import { logger } from "@/logger"
 import { decryptUser } from "@/utils/users"
 
@@ -22,18 +23,27 @@ async function directoryNames(): Promise<Map<string, string>> {
   return directory.names
 }
 
-/** Display names of IdP subjects: from the IdP's directory, else from the profiles Signatures keeps. */
+/**
+ * Display names of IdP subjects: from the IdP's directory, else from the profiles Signatures keeps. A subject merged
+ * into another user in PoliNetwork Auth is named after that user, or after its own profile once the directory
+ * doesn't list the user.
+ */
 export async function userNames(subs: string[]): Promise<Map<string, string>> {
   const names = new Map<string, string>()
   if (subs.length === 0) return names
+  const live = await resolveSubjects(subs)
   const profiles = SCHEMA.ESIGN.profiles
-  for (const profile of await DB.select({ sub: profiles.sub, name: profiles.name })
-    .from(profiles)
-    .where(inArray(profiles.sub, subs)))
-    names.set(profile.sub, profile.name)
+  const profileNames = new Map(
+    (
+      await DB.select({ sub: profiles.sub, name: profiles.name })
+        .from(profiles)
+        .where(inArray(profiles.sub, [...new Set([...subs, ...live.values()])]))
+    ).map((profile) => [profile.sub, profile.name])
+  )
   const known = await directoryNames()
   for (const sub of subs) {
-    const name = known.get(sub)
+    const current = live.get(sub) ?? sub
+    const name = known.get(current) ?? profileNames.get(current) ?? profileNames.get(sub)
     if (name) names.set(sub, name)
   }
   return names
