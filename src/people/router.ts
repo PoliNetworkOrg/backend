@@ -81,6 +81,12 @@ export function createPeopleRouter(people: PeopleService) {
         return people.setNote(ctx.viewer, input)
       }),
     }),
+    courses: createTRPCRouter({
+      list: read.output(C.courseSchema.array()).query(({ ctx }) => people.listCourses(ctx.viewer)),
+    }),
+    associations: createTRPCRouter({
+      suggest: read.output(z.string().array()).query(({ ctx }) => people.suggestAssociations(ctx.viewer)),
+    }),
     admins: createTRPCRouter({
       list: read.output(C.adminSummarySchema.array()).query(({ ctx }) => people.listAdmins(ctx.viewer)),
       assign: write.input(C.assignAdminInputSchema).mutation(({ ctx, input }) => {
@@ -133,6 +139,11 @@ export function createPeopleRouter(people: PeopleService) {
     linking: createTRPCRouter({
       invites: read.output(C.inviteSchema.array()).query(({ ctx }) => people.listInvites(ctx.viewer)),
       recent: read.output(C.recentLinkSchema.array()).query(({ ctx }) => people.listRecentLinks(ctx.viewer)),
+      attention: read.output(C.attentionSchema.array()).query(({ ctx }) => people.listAttention(ctx.viewer)),
+      dismissAttention: link.input(C.dismissAttentionInputSchema).mutation(({ ctx, input }) => {
+        ctx.audit.set({ target: { type: "people.person", id: input.personId } })
+        return people.dismissAttention(ctx.viewer, input)
+      }),
       // People writers, or the Lead of one of the person's teams: the service decides.
       sendInvite: user.input(C.personRefInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })

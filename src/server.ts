@@ -6,7 +6,9 @@ import "./azure/blob"
 import { TRPC_PATH, WS_PATH } from "./constants"
 import { cron } from "./cron"
 import { DB, SCHEMA } from "./db"
-import { sendSecretSantaEmail } from "./emails/mailer"
+import { sendProblemReportEmail, sendSecretSantaEmail } from "./emails/mailer"
+import { problemReportLimitKeys, problemReportLimitScript } from "./emails/problem-report-limit"
+import { problemReportRoutes } from "./emails/problem-report-routes"
 import { secretSantaEmailRoutes } from "./emails/secret-santa-routes"
 import { env } from "./env"
 import { esign } from "./esign"
@@ -42,6 +44,15 @@ if (env.NODE_ENV === "development") {
   app.use(loggerMiddlware((msg, ...str) => logger.debug(str.length ? { props: str } : undefined, msg)))
 }
 
+// socket.io's engine sets the server's idle timeout to 50 s (twice its ping interval), and Bun closes a request whose
+// response hasn't started by then: the caller sees the socket close ("fetch failed"). Procedures may run longer than
+// that (an import of the whole documents repository, a compile), so tRPC requests get Bun's maximum.
+const TRPC_IDLE_TIMEOUT_SECONDS = 255
+app.use(`${TRPC_PATH}/*`, async (c, next) => {
+  server.timeout(c.req.raw, TRPC_IDLE_TIMEOUT_SECONDS)
+  await next()
+})
+
 app.use(
   `${TRPC_PATH}/*`,
   trpcServer({
@@ -64,10 +75,28 @@ app.route(
   secretSantaEmailRoutes({ token: env.LIVE_MAILER_TOKEN, publicUrl: env.LIVE_PUBLIC_URL, send: sendSecretSantaEmail })
 )
 
+app.route(
+  "/internal/website/problem-reports",
+  problemReportRoutes({
+    websiteClientId: env.OAUTH_WEBSITE_CLIENT_ID,
+    authenticate: (authorization) => authenticateRequest({ authorization }),
+    reserveSlot: async (email) => {
+      if (!redis.isReady) throw new Error("Report rate limiter unavailable")
+      const result = await redis.eval(problemReportLimitScript, { keys: problemReportLimitKeys(email), arguments: [] })
+      if (typeof result !== "number" || !Number.isSafeInteger(result) || result < 0)
+        throw new Error("Invalid report rate limiter response")
+      return result
+    },
+    send: sendProblemReportEmail,
+  })
+)
+
 app.route("/esign/agent", agentRoutes(esign))
 
 // Access-changed events from the IdP (RFC v3 §5.6). Authenticated by the event's own signature.
-app.post("/internal/events", (c) => (idp?.events ? idp.events(c.req.raw) : c.body(null, 404)))
+app.post("/internal/events", (c): Response | Promise<Response> =>
+  idp?.events ? idp.events(c.req.raw) : c.body(null, 404)
+)
 
 app.all(`${WS_PATH}/`, async (c) => {
   const req = await limitRequestBody(c.req.raw, wssEngine.opts.maxHttpBufferSize)

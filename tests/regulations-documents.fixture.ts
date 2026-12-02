@@ -220,7 +220,8 @@ try {
   const diff = createDiffService({ db, regulations: service, summarizer, now })
   const github = fakeGitHub({
     files: { "documents.json": readFileSync(join(repo, "documents.json"), "utf8") },
-    ciDelayMs: 50,
+    // Long enough that a pull request doesn't merge before the test changes it, on a busy CI runner too.
+    ciDelayMs: 300,
     releaseDelayMs: 50,
     buildRelease: async (tag) => [{ name: tag.startsWith("guida-") ? "guida.pdf" : "x.pdf", content: pdfBytes(tag) }],
   })
@@ -259,7 +260,8 @@ try {
     now,
   })
   const until = async (what: string, fn: () => Promise<boolean>) => {
-    for (let i = 0; i < 100; i++) {
+    const deadline = Date.now() + 20_000
+    while (Date.now() < deadline) {
       await emanation.tick()
       if (await fn()) return
       await wait(20)

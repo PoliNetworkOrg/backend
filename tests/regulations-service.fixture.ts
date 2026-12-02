@@ -18,7 +18,7 @@ import { fakeSummarizer } from "@/regulations/diff/summarizer"
 import { createDirectory } from "@/regulations/directory"
 import { parseDocument } from "@/regulations/latex"
 import { localLegalSource } from "@/regulations/legal-source"
-import { createRegulationsService, type RegulationsHooks, type Viewer } from "@/regulations/service"
+import { createRegulationsService, type RegulationsHooks, SECRET_BLOCK, type Viewer } from "@/regulations/service"
 
 const connection = {
   hostname: "127.0.0.1",
@@ -95,7 +95,14 @@ try {
     { sub: "outsider", name: "Olga Outsider", email: null },
     { sub: "delegato", name: "Davide Delegato", email: null },
   ]
-  const directory = createDirectory(async () => people)
+  // Subjects merged into another user in PoliNetwork Auth.
+  const merged: Record<string, string> = { "segretario-google": "segretario" }
+  const directory = createDirectory(async () => people, {
+    aliases: {
+      resolve: async (sub) => merged[sub] ?? sub,
+      former: async (sub) => Object.keys(merged).filter((from) => merged[from] === sub),
+    },
+  })
   const grants: Record<string, string[]> = {
     segretario: [P.read, P.write, P.manage, P.rectify],
     presidente: [P.read, P.write, P.manage],
@@ -231,6 +238,15 @@ try {
   await service.setAssignment(dir, { draftId: a.id, userId: "commenter", role: "commenter" })
   await rejects(service.setAssignment(editor, { draftId: a.id, userId: "outsider", role: "viewer" }), "FORBIDDEN")
   await rejects(service.setAssignment(dir, { draftId: a.id, userId: "nobody", role: "viewer" }), "NOT_FOUND")
+  // A subject merged into another user is assigned, and removed, as that user.
+  await service.setAssignment(dir, { draftId: a.id, userId: "segretario-google", role: "viewer" })
+  assert.ok((await service.listAssignments(editor, a.id)).some((m) => m.user.id === "segretario"))
+  const stored = await db
+    .select()
+    .from(schema.regulationsAssignments)
+    .where(eq(schema.regulationsAssignments.draftId, a.id))
+  assert.ok(stored.some((m) => m.userSub === "segretario" && m.role === "viewer"))
+  await service.removeAssignment(dir, { draftId: a.id, userId: "segretario-google" })
   assert.equal((await service.listAssignments(editor, a.id)).length, 3)
   checked.push("the Direttivo creates drafts and assigns any IdP account; others can't")
 
@@ -323,6 +339,24 @@ try {
   const kinds = (await service.listSnapshots(dir, a.id)).map((s) => s.kind)
   assert.ok(kinds.includes("base") && kinds.includes("merge") && kinds.filter((k) => k === "restore").length === 2)
   checked.push("named snapshots restore without losing the current text")
+
+  // Files added in the editor: inside the document's sources, or a problem that blocks the approval.
+  const beforeFiles = await text(a.id)
+  await write(a.id, { ...beforeFiles, "parti/nuovo.tex": "% nuovo\n", "altro/x.tex": "% fuori\n" })
+  const withStray = await service.draftFiles(editor, a.id)
+  assert.deepEqual(withStray.sources, ["main.tex", "parti/*.tex"])
+  assert.equal(withStray.structure.parses, false)
+  assert.deepEqual(
+    withStray.structure.issues.filter((i) => i.code === "stray_file").map((i) => i.file),
+    ["altro/x.tex"]
+  )
+  await rejects(
+    service.transition(dir, { draftId: a.id, to: "in_approvazione" }),
+    "PRECONDITION_FAILED",
+    /«altro\/x\.tex» non è tra i sorgenti/
+  )
+  await write(a.id, beforeFiles)
+  checked.push("files outside the document's sources are a problem and block the approval")
 
   // Procedure.
   await rejects(service.transition(editor, { draftId: a.id, to: "in_approvazione" }), "FORBIDDEN")
@@ -441,6 +475,8 @@ try {
 
   // Deleghe and rettifica.
   await rejects(service.createDelega(dir, { userId: "delegato" }), "FORBIDDEN")
+  // Not even through a subject merged into the Segretario's account.
+  await rejects(service.createDelega(seg, { userId: "segretario-google" }), "BAD_REQUEST")
   await rejects(
     service.createDraft(delegato, {
       documentKey: "sample",
@@ -486,6 +522,80 @@ try {
   )
   assert.equal((await service.getDraft(delegato, r.id)).can.emanate, false)
   checked.push("a delega lets its holder start and emanate rettifiche until it is revoked")
+
+  // Secret drafts: only the creator and the members they add, out of the procedure until made visible.
+  {
+    const openBefore = (await service.getDocument(seg, "sample")).openDrafts
+    const secret = await service.createDraft(dir, {
+      documentKey: "sample",
+      title: "Segreta",
+      from: { kind: "version", id: versionId },
+      kind: "modifica",
+      secret: true,
+    })
+    assert.deepEqual([secret.secret, secret.myRole, secret.can.reveal, secret.can.assign], [true, "editor", true, true])
+    assert.ok(secret.can.transitions.length > 0)
+    assert.ok(secret.can.transitions.every((t) => t.blockedBy === SECRET_BLOCK))
+    for (const other of [seg, pres, editor]) await rejects(service.getDraft(other, secret.id), "NOT_FOUND")
+    assert.equal(
+      (await service.listDrafts(seg, { includeClosed: true })).some((d) => d.id === secret.id),
+      false
+    )
+    assert.equal((await service.getDocument(seg, "sample")).openDrafts, openBefore)
+    await rejects(service.setAssignment(seg, { draftId: secret.id, userId: "segretario", role: "editor" }), "NOT_FOUND")
+    await service.setAssignment(dir, { draftId: secret.id, userId: "presidente", role: "commenter" })
+    const asMember = await service.getDraft(pres, secret.id)
+    assert.deepEqual(
+      [asMember.myRole, asMember.can.edit, asMember.can.reveal, asMember.can.assign, asMember.can.delete],
+      ["commenter", false, false, false, false]
+    )
+    await rejects(service.setAssignment(pres, { draftId: secret.id, userId: "editor", role: "viewer" }), "FORBIDDEN")
+    // The creator's account merged into another in PoliNetwork Auth: the new account still owns the draft.
+    const mergedCreator: Viewer = { ...(await as("direttivo-aps")), formerSubs: ["direttivo"] }
+    const asCreator = await service.getDraft(mergedCreator, secret.id)
+    assert.deepEqual([asCreator.myRole, asCreator.can.reveal, asCreator.can.assign], ["editor", true, true])
+    // Even when the account it became isn't listed, the creator can't be removed under either subject.
+    merged.direttivo = "direttivo-aps"
+    await rejects(service.removeAssignment(dir, { draftId: secret.id, userId: "direttivo-aps" }), "BAD_REQUEST")
+    delete merged.direttivo
+    await rejects(service.getDraft(await as("direttivo-aps"), secret.id), "NOT_FOUND")
+    await rejects(service.revealDraft(pres, secret.id), "FORBIDDEN")
+    await rejects(service.deleteDraft(pres, secret.id), "FORBIDDEN")
+    await rejects(service.removeAssignment(dir, { draftId: secret.id, userId: "direttivo" }), "BAD_REQUEST")
+    await rejects(
+      service.transition(dir, { draftId: secret.id, to: "in_approvazione" }),
+      "PRECONDITION_FAILED",
+      /segreta/
+    )
+    // A draft from a secret draft would show its text: it is secret too.
+    const child = await service.createDraft(dir, {
+      documentKey: "sample",
+      title: "Figlia",
+      from: { kind: "draft", id: secret.id },
+      kind: "modifica",
+    })
+    assert.equal(child.secret, true)
+    await rejects(
+      service.createDraft(pres, {
+        documentKey: "sample",
+        title: "Da fuori",
+        from: { kind: "draft", id: child.id },
+        kind: "modifica",
+      }),
+      "NOT_FOUND"
+    )
+
+    const revealed = await service.revealDraft(dir, secret.id)
+    assert.deepEqual([revealed.secret, revealed.can.reveal], [false, false])
+    assert.ok(revealed.can.transitions.every((t) => t.blockedBy !== SECRET_BLOCK))
+    assert.equal((await service.getDraft(seg, secret.id)).myRole, "editor")
+    assert.equal((await service.getDocument(seg, "sample")).openDrafts, openBefore + 1)
+    await rejects(service.revealDraft(dir, secret.id), "PRECONDITION_FAILED")
+    await rejects(service.getDraft(seg, child.id), "NOT_FOUND")
+    await service.deleteDraft(dir, child.id)
+    await service.deleteDraft(dir, secret.id)
+  }
+  checked.push("secret drafts are seen only by their creator and chosen members, and move only once made visible")
 
   await rejects(service.deleteDraft(editor, b.id), "NOT_FOUND")
   await service.deleteDraft(dir, b.id)

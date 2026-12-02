@@ -1,5 +1,5 @@
 {
-  "id": "9d542e9d-48d1-401e-8a2f-adeec90ed3c1",
+  "id": "e910d288-65d3-4290-af28-96bc4a172a82",
   "prevId": "ef97bb0a-551c-438f-a1ce-1663f694eff2",
   "version": "7",
   "dialect": "postgresql",
@@ -3101,6 +3101,13 @@
           "type": "boolean",
           "primaryKey": false,
           "notNull": false
+        },
+        "secret": {
+          "name": "secret",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "created_by": {
           "name": "created_by",
@@ -6660,117 +6667,6 @@
         "web_guides_matricole_creator_check": {
           "name": "web_guides_matricole_creator_check",
           "value": "\"web_guides_matricole\".\"legacy_created_by_tg_id\" IS NOT NULL OR \"web_guides_matricole\".\"created_by_sub\" IS NOT NULL"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.web_project_resources": {
-      "name": "web_project_resources",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "identity": {
-            "type": "always",
-            "name": "web_project_resources_id_seq",
-            "schema": "public",
-            "increment": "1",
-            "startWith": "1",
-            "minValue": "1",
-            "maxValue": "2147483647",
-            "cache": "1",
-            "cycle": false
-          }
-        },
-        "project_id": {
-          "name": "project_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "url": {
-          "name": "url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "order": {
-          "name": "order",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "legacy_created_by_tg_id": {
-          "name": "legacy_created_by_tg_id",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "legacy_modified_by_tg_id": {
-          "name": "legacy_modified_by_tg_id",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_by_sub": {
-          "name": "created_by_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "modified_by_sub": {
-          "name": "modified_by_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "web_project_resources_project_id_web_projects_id_fk": {
-          "name": "web_project_resources_project_id_web_projects_id_fk",
-          "tableFrom": "web_project_resources",
-          "tableTo": "web_projects",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "web_project_resources_creator_check": {
-          "name": "web_project_resources_creator_check",
-          "value": "\"web_project_resources\".\"legacy_created_by_tg_id\" IS NOT NULL OR \"web_project_resources\".\"created_by_sub\" IS NOT NULL"
         }
       },
       "isRLSEnabled": false
