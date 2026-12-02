@@ -6,6 +6,7 @@ import { blobs, documents, versions } from "@/db/schema/regulations"
 import { sendRegulationDelegaEmail, sendRegulationEmanatedEmail } from "@/emails/mailer"
 import { env } from "@/env"
 import { idp } from "@/idp"
+import { formerSubjects, resolveSubject } from "@/idp/merged-subjects"
 import { logger } from "@/logger"
 import { telegram } from "@/websocket/registry"
 import { createCollabControl } from "./collab/internal-client"
@@ -21,7 +22,9 @@ import { createEmanationService, type EmanationService } from "./emanation/servi
 import { githubLegalSource, type LegalSource, localLegalSource, MANIFEST_PATH } from "./legal-source"
 import { createRegulationsService, type RegulationsHooks } from "./service"
 
-export const regulationsDirectory = createDirectory(idp?.directory ?? null)
+export const regulationsDirectory = createDirectory(idp?.directory ?? null, {
+  aliases: { resolve: resolveSubject, former: formerSubjects },
+})
 
 const worker = config.REGULATIONS_WORKER_URL
   ? createWorkerClient({

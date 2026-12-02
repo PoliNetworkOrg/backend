@@ -1,8 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import * as C from "./contract"
+import { UNLINK_CANCELLED } from "./merge"
 import {
+  absorb,
   applyProfile,
   assignmentsOf,
+  automatic,
   clearCapoReferences,
   confirmed,
   confirmedOf,
@@ -221,11 +224,14 @@ export function createPeopleService(options: PeopleOptions) {
           bumpRevision(u)
           return
         }
+        const p = u.state.persons[command.personId]
         for (const a of Object.values(u.state.assignments).filter((a) => a.commandId === id)) {
           // A refused start never took effect; a refused end leaves the role held.
           if (a.change === "start") Object.assign(a, { endedOn: date(), endReason: "Refused by PoliNetwork Auth" })
           else Object.assign(a, { endedOn: null, endReason: null })
           Object.assign(a, { status: "refused", refusal: failure.message, commandId: null })
+          // A record an account merge unlinked meanwhile: the role it keeps waits for the next link, like the others.
+          if (!a.endedOn && p && !p.accountSub) Object.assign(a, { status: "pending", change: "start", refusal: null })
         }
         log(u, command.personId, command.request.actor, `PoliNetwork Auth refused: ${failure.message}`, now())
         bumpRevision(u)
@@ -235,6 +241,22 @@ export function createPeopleService(options: PeopleOptions) {
     let remaining: RoleChangeError | null = null
     await store.transaction(async (u) => {
       const command = u.state.commands[id]
+      if (command?.purpose === "unlink" && command.status === "refused" && command.error === UNLINK_CANCELLED) {
+        // An account merge cancelled the unlink while it was on its way, and Auth applied it anyway: to the account
+        // the record's was merged into, which no longer holds the record's roles. The record is unlinked already,
+        // with its roles pending as after any unlink; the next directory read shows what that account holds now.
+        Object.assign(command, { status: "applied", answeredAt: now().toISOString(), error: null })
+        command.attempts += 1
+        log(
+          u,
+          command.personId,
+          "system",
+          "PoliNetwork Auth applied the unlink before the merge could cancel it: the account the record's was merged into no longer holds the record's roles",
+          now()
+        )
+        bumpRevision(u)
+        return
+      }
       if (command?.status !== "queued") return
       Object.assign(command, { status: "applied", answeredAt: now().toISOString(), error: null })
       command.attempts += 1
@@ -266,8 +288,11 @@ export function createPeopleService(options: PeopleOptions) {
         detach(u, p, command.request.actor, command.request.reason.slice(C.UNLINK_REASON.length))
         return
       }
+      // A record unlinked by an account merge while the change was on its way: Auth applied it to the account the
+      // record's was merged into, and the record's current roles wait for its next link like the others.
+      const unlinked = !!p && !p.accountSub
       for (const a of Object.values(u.state.assignments).filter((a) => a.commandId === id))
-        Object.assign(a, { status: "applied", refusal: null, commandId: null })
+        Object.assign(a, { status: unlinked && !a.endedOn ? "pending" : "applied", refusal: null, commandId: null })
       if (command.request.changes.some((c) => c.kind === "capo" && !c.active))
         clearCapoReferences(u, command.personId, command.request.actor, now())
       log(u, command.personId, command.request.actor, `PoliNetwork Auth confirmed: ${command.request.reason}`, now())
@@ -303,7 +328,8 @@ export function createPeopleService(options: PeopleOptions) {
       unknownPermissions: p.accountSub ? "defer" : "refuse",
     })
     if (problem) fail("FORBIDDEN", problem)
-    if (p.accountSub && waiting(u.state, p.id)) fail("CONFLICT", WAITING)
+    // A record an account merge unlinked may still wait too: a refused change would undo what this one builds on.
+    if (waiting(u.state, p.id)) fail("CONFLICT", WAITING)
   }
 
   /** What the record now wants for each concept, as Auth's command expects it. */
@@ -359,51 +385,24 @@ export function createPeopleService(options: PeopleOptions) {
       for (const a of assignments) Object.assign(a, { status: "sent", commandId: id })
     }
   }
-  /** A record People created for a role given in Auth, which nobody has worked on since. */
-  function automatic(u: UnitOfWork, p: Person) {
-    return (
-      p.createdBy === "auth" &&
-      p.updatedBy === "auth" &&
-      !p.notes &&
-      !waiting(u.state, p.id) &&
-      !Object.values(u.state.invites).some((i) => i.personId === p.id) &&
-      !Object.values(u.state.mail).some((m) => m.personId === p.id)
-    )
-  }
-  /**
-   * Folds the automatic record of an account into the record being linked to it: its assignments and history
-   * move over, and where both have a current assignment for a concept the one Auth holds stays, taking the
-   * other's People data. Records made by people are never merged.
-   */
-  function absorb(u: UnitOfWork, p: Person, other: Person, actor: string) {
-    const s = u.state
-    for (const a of assignmentsOf(s, other.id, true)) {
-      const mine = a.endedOn ? null : current(s, p.id, conceptOf(a))
-      if (mine) {
-        a.fields = Object.keys(a.fields).length ? a.fields : mine.fields
-        a.capoScope ??= mine.capoScope
-        a.capoOfReferenceId ??= mine.capoOfReferenceId === other.id ? null : mine.capoOfReferenceId
-        end(mine, "Already held in PoliNetwork Auth")
-      }
-      a.personId = p.id
-    }
-    for (const a of Object.values(s.assignments)) if (a.capoOfReferenceId === other.id) a.capoOfReferenceId = p.id
-    for (const c of Object.values(s.commands)) if (c.personId === other.id) c.personId = p.id
-    p.contactEmail ??= other.contactEmail
-    p.telegramUsername ??= other.telegramUsername
-    delete s.persons[other.id]
-    u.merges.push({ from: other.id, into: p.id })
-    log(u, p.id, actor, `Absorbed ${other.id}, created for the account's roles in PoliNetwork Auth`, now())
-  }
   function link(u: UnitOfWork, p: Person, sub: string, actor: string, method: "invite" | "manual", how: string) {
     if (p.accountSub) fail("CONFLICT", p.accountSub === sub ? "Already linked" : "Unlink the existing account first")
+    // Only a record an account merge unlinked can still wait for Auth: its answer, for the account the record had,
+    // settles its roles, and they'd otherwise pass for this account's.
+    if (waiting(u.state, p.id)) fail("CONFLICT", WAITING)
     const other = Object.values(u.state.persons).find((o) => o.id !== p.id && o.accountSub === sub)
     if (other && !automatic(u, other)) fail("CONFLICT", `This account is already linked to ${other.id}`)
     if (other) {
       other.accountSub = null
-      absorb(u, p, other, actor)
+      absorb(u, p, other, actor, clock())
     }
-    Object.assign(p, { accountSub: sub, linkedAt: now().toISOString(), linkedBy: actor, linkMethod: method })
+    Object.assign(p, {
+      accountSub: sub,
+      linkedAt: now().toISOString(),
+      linkedBy: actor,
+      linkMethod: method,
+      needsAttention: null,
+    })
     for (const invite of Object.values(u.state.invites))
       if (invite.personId === p.id && !invite.revokedAt && !invite.acceptedAt) invite.revokedAt = now().toISOString()
     touch(p, actor, now())
@@ -870,6 +869,26 @@ export function createPeopleService(options: PeopleOptions) {
         log(u, p.id, v.sub, "Asked PoliNetwork Auth to take the record's roles back before unlinking", now())
       }, true)
     },
+    /** Records flagged for HR, e.g. unlinked by an account merge in PoliNetwork Auth until they are merged. */
+    async listAttention(v: Viewer): Promise<C.Attention[]> {
+      requireGeneral(v, "people:read")
+      return tx((u) =>
+        Object.values(u.state.persons)
+          .flatMap((p) => (p.needsAttention ? [{ person: ref(p), reason: p.needsAttention }] : []))
+          .sort((a, b) => a.person.id.localeCompare(b.person.id))
+      )
+    },
+    /** Clears a record's flag once HR has dealt with it some other way; linking the record clears it too. */
+    async dismissAttention(v: Viewer, input: C.DismissAttentionInput) {
+      requireGeneral(v, "people:link")
+      return tx((u) => {
+        const p = find(u.state, input.personId)
+        if (!p.needsAttention) fail("CONFLICT", "The record isn't flagged")
+        p.needsAttention = null
+        touch(p, v.sub, now())
+        log(u, p.id, v.sub, `Dismissed the attention flag: ${input.reason}`, now())
+      })
+    },
     async listRecentLinks(v: Viewer): Promise<C.RecentLink[]> {
       requireGeneral(v, "people:read")
       const since = new Date(now().getTime() - 30 * 86_400_000).toISOString()
@@ -915,7 +934,15 @@ export function createPeopleService(options: PeopleOptions) {
         const invite = inviteFor(u, input.token)
         const p = link(u, find(u.state, invite.personId), v.sub, v.sub, "invite", "Accepted the email invite")
         Object.assign(invite, { revokedAt: null, acceptedAt: now().toISOString(), acceptedBy: v.sub })
-        sendPending(u, ctx, p, (a) => a.assignedBy, "Linked by accepting an invite in People")
+        // An assignment made in Auth (kept by a record an account merge unlinked) has no person to act for it: whoever
+        // sent the invite does.
+        sendPending(
+          u,
+          ctx,
+          p,
+          (a) => (a.assignedBy === "auth" ? invite.sentBy : a.assignedBy),
+          "Linked by accepting an invite in People"
+        )
         return p.id
       })
     },

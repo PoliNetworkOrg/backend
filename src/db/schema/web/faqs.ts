@@ -9,6 +9,7 @@ export const faqCategories = createTable.web(
     titleIt: text("title_it").notNull(),
     titleEn: text("title_en").notNull(),
     icon: text("icon"),
+    position: integer("position").notNull().default(0),
     legacyCreatedByTgId: bigint("legacy_created_by_tg_id", { mode: "number" }),
     legacyModifiedByTgId: bigint("legacy_modified_by_tg_id", { mode: "number" }),
     ...authorSubColumns,
@@ -28,6 +29,7 @@ export const faqs = createTable.web(
     categoryId: integer("category_id")
       .references(() => faqCategories.id, { onDelete: "cascade" })
       .notNull(),
+    position: integer("position").notNull().default(0),
     legacyCreatedByTgId: bigint("legacy_created_by_tg_id", { mode: "number" }),
     legacyModifiedByTgId: bigint("legacy_modified_by_tg_id", { mode: "number" }),
     ...authorSubColumns,

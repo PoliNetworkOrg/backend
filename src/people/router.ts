@@ -139,6 +139,11 @@ export function createPeopleRouter(people: PeopleService) {
     linking: createTRPCRouter({
       invites: read.output(C.inviteSchema.array()).query(({ ctx }) => people.listInvites(ctx.viewer)),
       recent: read.output(C.recentLinkSchema.array()).query(({ ctx }) => people.listRecentLinks(ctx.viewer)),
+      attention: read.output(C.attentionSchema.array()).query(({ ctx }) => people.listAttention(ctx.viewer)),
+      dismissAttention: link.input(C.dismissAttentionInputSchema).mutation(({ ctx, input }) => {
+        ctx.audit.set({ target: { type: "people.person", id: input.personId } })
+        return people.dismissAttention(ctx.viewer, input)
+      }),
       // People writers, or the Lead of one of the person's teams: the service decides.
       sendInvite: user.input(C.personRefInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })

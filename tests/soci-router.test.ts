@@ -3,7 +3,7 @@ import { PDFDocument } from "pdf-lib"
 import { beforeAll, describe, expect, it } from "vitest"
 import type { AuditTargetOf } from "@/audit/option"
 import type { Context } from "@/trpc"
-import { admitInput, harness, registerInput } from "./soci-fixtures"
+import { admitExistingInput, admitInput, harness, registerInput } from "./soci-fixtures"
 
 Object.assign(process.env, {
   NODE_ENV: "test",
@@ -48,6 +48,8 @@ describe("Soci tRPC contract", () => {
       "members.unregistered": { policy: { user: { scope: "backend:admin", permission: "soci:read" } } },
       "members.admit": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
       "members.register": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
+      "members.findAccount": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
+      "members.admitExisting": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
       "members.update": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
       "members.setNumber": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
       "fees.list": { policy: { user: { scope: "backend:admin", permission: "soci:read" } } },
@@ -66,7 +68,7 @@ describe("Soci tRPC contract", () => {
     type Def = { _def: { type: string; meta: { audit: { capture: string; target: AuditTargetOf } } } }
     const procedures = (r as unknown as { _def: { procedures: Record<string, Def> } })._def.procedures
     const mutations = Object.values(procedures).filter((p) => p._def.type === "mutation")
-    expect(mutations).toHaveLength(9)
+    expect(mutations).toHaveLength(10)
     for (const p of mutations) expect(p._def.meta.audit.capture).toBe("minimal")
     const target = procedures["members.update"]._def.meta.audit.target
     expect(target({ input: { number: 12, details: {} }, data: undefined })).toEqual({ type: "soci.member", id: 12 })
@@ -87,6 +89,11 @@ describe("Soci tRPC contract", () => {
     await expect(
       r.createCaller(context(["admin:access", "soci:read"])).members.admit(admitInput())
     ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    const readOnly = r.createCaller(context(["admin:access", "soci:read"]))
+    await expect(readOnly.members.findAccount({ mail: "grace.hopper" })).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(readOnly.members.admitExisting(admitExistingInput("mock-member-grace"))).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    })
     await expect(
       r.createCaller(context(DIRETTIVO, { kind: "service", client: "bot" })).members.list()
     ).rejects.toMatchObject({ code: "FORBIDDEN" })

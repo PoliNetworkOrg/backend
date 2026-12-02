@@ -76,6 +76,15 @@ export function createSociRouter(soci: SociService) {
         .input(C.registerInputSchema)
         .output(C.numberInputSchema)
         .mutation(({ ctx, input }) => soci.register(ctx.sub, input)),
+      // A lookup for admitting, by exact address: the Direttivo doesn't get a list of the tenant's accounts.
+      findAccount: write
+        .input(C.findAccountInputSchema)
+        .output(C.accountCandidateSchema)
+        .query(({ input }) => soci.findAccount(input)),
+      admitExisting: write
+        .input(C.admitExistingInputSchema)
+        .output(C.admitExistingResultSchema)
+        .mutation(({ ctx, input }) => soci.admitExisting(ctx.sub, input)),
       update: write.input(C.updateInputSchema).mutation(({ ctx, input }) => soci.update(ctx.sub, input)),
       setNumber: write
         .input(C.setNumberInputSchema)
