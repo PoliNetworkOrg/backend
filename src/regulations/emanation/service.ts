@@ -26,7 +26,8 @@ import type { Directory } from "../directory"
 import { applyDelibera, DeliberaMacroMissing, parseDocument } from "../latex"
 import { appendDocumentEntry, githubLegalSource, MANIFEST_PATH, parseManifest } from "../legal-source"
 import { deadlineAt, emanateRule, todayInItaly } from "../procedure"
-import { fail, type RegulationsService, type Viewer } from "../service"
+import { fail, type RegulationsService, SECRET_BLOCK, type Viewer } from "../service"
+import { strayFiles, strayFilesMessage } from "../sources"
 import type { LegalGitHub } from "./github"
 import { sendOnce, telegramEscape } from "./notify"
 
@@ -201,6 +202,7 @@ export function createEmanationService(deps: {
 
   async function start(viewer: Viewer, draftId: string): Promise<C.Emanation> {
     const { draft } = await access(viewer, draftId)
+    if (draft.secret) fail("PRECONDITION_FAILED", SECRET_BLOCK)
     const document = await loadDocument(draft.documentKey)
     const procedure = procedureFor(document)
     if (await emanationOf(draft.id)) fail("CONFLICT", "L'emanazione è già stata avviata.")
@@ -235,6 +237,11 @@ export function createEmanationService(deps: {
       if (!parses) {
         await undo()
         fail("PRECONDITION_FAILED", "Il testo non è valido: correggi gli errori prima di emanare.")
+      }
+      const stray = strayFiles(files, document.sources)
+      if (stray.length) {
+        await undo()
+        fail("PRECONDITION_FAILED", strayFilesMessage(stray, document.sources))
       }
       await db.update(drafts).set({ frozenFiles: files, parses, updatedAt: now() }).where(eq(drafts.id, draft.id))
       await db
@@ -351,6 +358,11 @@ export function createEmanationService(deps: {
     if (!parses) {
       await reopen()
       fail("PRECONDITION_FAILED", "Il testo non è valido: correggi gli errori prima di pubblicare.")
+    }
+    const stray = strayFiles(files, document.sources)
+    if (stray.length) {
+      await reopen()
+      fail("PRECONDITION_FAILED", strayFilesMessage(stray, document.sources))
     }
 
     if (document.storage === "private") {
