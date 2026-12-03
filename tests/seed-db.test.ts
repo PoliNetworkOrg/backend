@@ -140,9 +140,16 @@ describe.skipIf(!testPort)("database seed", () => {
       { slug: "non-pubblicati", listed: true },
       { slug: "non-pubblicati-2", listed: false },
     ])
+    // A listed category made the first run skip the samples: a forced one adds them, keeping the unlisted category
+    await seed(true)
+    const sampleCategory = async () =>
+      query(`SELECT c.listed FROM web_documents d JOIN web_document_categories c ON c.id = d.category_id
+        WHERE d.slug = 'esempio-regolamento'`)
+    expect(await sampleCategory()).toEqual([{ listed: true }])
     // An editor moves a sample document into the unlisted category; a forced reseed still completes
     await query(`UPDATE web_documents SET category_id = (SELECT id FROM web_document_categories WHERE NOT listed)
       WHERE slug = 'esempio-regolamento'`)
+    expect(await sampleCategory()).toEqual([{ listed: false }])
     await seed(true)
 
     expect(
