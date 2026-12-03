@@ -73,13 +73,20 @@ try {
   assert.deepEqual(await ids(project.id), [first.id, fourth.id, added.id])
 
   const foreign = await add(other.id)
-  for (const invalidId of [second.id, foreign.id]) {
-    assert.deepEqual(
-      await editor.reorderProjectResources({ projectId: project.id, resourceIds: [added.id, invalidId, first.id] }),
-      { error: "NOT_FOUND" }
-    )
+  for (const resourceIds of [
+    [added.id, second.id, first.id],
+    [added.id, foreign.id, first.id],
+    [added.id],
+    [added.id, fourth.id, first.id, foreign.id],
+  ]) {
+    assert.deepEqual(await editor.reorderProjectResources({ projectId: project.id, resourceIds }), {
+      error: "INVALID_ORDER",
+    })
     assert.deepEqual(await ids(project.id), [first.id, fourth.id, added.id])
   }
+  assert.deepEqual(await editor.reorderProjectResources({ projectId: 999_999, resourceIds: [first.id] }), {
+    error: "NOT_FOUND",
+  })
   assert.deepEqual(
     await editor.reorderProjectResources({ projectId: project.id, resourceIds: [added.id, fourth.id, first.id] }),
     { error: null }

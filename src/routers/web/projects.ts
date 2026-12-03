@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, max, sql } from "drizzle-orm"
+import { asc, eq, max, sql } from "drizzle-orm"
 import z from "zod"
 import { audit } from "@/audit/option"
 import { uploadBlob } from "@/azure/blob"
@@ -36,6 +36,8 @@ const projectSchema = z.object({
   link: z.string().nullable(),
   category: z.enum(projectsCategories),
 })
+
+const sameIds = (a: number[], b: number[]) => a.length === b.length && new Set([...a, ...b]).size === a.length
 
 const resourceUrlSchema = z.url({ protocol: /^https?$/ })
 
@@ -266,6 +268,7 @@ export default createTRPCRouter({
       return res
     }),
 
+  /** Saves the order of a project's resources: `resourceIds` must list each of them once. */
   reorderProjectResources: policy(dashboard("web:content:write"))
     .meta(audit.full())
     .input(
@@ -279,6 +282,14 @@ export default createTRPCRouter({
     )
     .mutation(async ({ input, ctx }) => {
       const result = await DB.transaction(async (tx) => {
+        // Locking the project waits for, and then holds off, resources being added to it.
+        const [project] = await tx
+          .select({ id: PROJECTS.id })
+          .from(PROJECTS)
+          .where(eq(PROJECTS.id, input.projectId))
+          .for("update")
+        if (!project) return { error: "NOT_FOUND" as const }
+
         const order = () =>
           tx
             .select({ id: PROJECT_RESOURCES.id, kind: PROJECT_RESOURCES.kind, order: PROJECT_RESOURCES.order })
@@ -286,32 +297,23 @@ export default createTRPCRouter({
             .where(eq(PROJECT_RESOURCES.projectId, input.projectId))
             .orderBy(asc(PROJECT_RESOURCES.order), asc(PROJECT_RESOURCES.id))
 
-        const targets = await tx
-          .select({ id: PROJECT_RESOURCES.id })
-          .from(PROJECT_RESOURCES)
-          .where(
-            and(eq(PROJECT_RESOURCES.projectId, input.projectId), inArray(PROJECT_RESOURCES.id, input.resourceIds))
-          )
-          .orderBy(asc(PROJECT_RESOURCES.id))
-          .for("no key update")
-        if (targets.length !== input.resourceIds.length) return null
-
         const before = await order()
-        await Promise.all(
-          input.resourceIds.map((id, index) =>
-            tx
-              .update(PROJECT_RESOURCES)
-              .set({ order: index })
-              .where(and(eq(PROJECT_RESOURCES.id, id), eq(PROJECT_RESOURCES.projectId, input.projectId)))
+        if (
+          !sameIds(
+            before.map((row) => row.id),
+            input.resourceIds
           )
         )
-        return { before, after: await order() }
+          return { error: "INVALID_ORDER" as const }
+        for (const [index, id] of input.resourceIds.entries())
+          await tx.update(PROJECT_RESOURCES).set({ order: index }).where(eq(PROJECT_RESOURCES.id, id))
+        return { error: null, before, after: await order() }
       })
 
       const target = { type: "web.projectResources", id: input.projectId, label: "Project resources order" }
-      if (!result) {
+      if (result.error) {
         ctx.audit.set({ target })
-        return { error: "NOT_FOUND" }
+        return { error: result.error }
       }
       ctx.audit.set({ target, before: result.before, after: result.after })
       return { error: null }
