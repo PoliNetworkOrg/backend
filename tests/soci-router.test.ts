@@ -100,6 +100,8 @@ describe("Soci tRPC contract", () => {
     expect(await r.createCaller(context(["admin:access", "soci:read"])).members.list()).toEqual({
       members: [],
       directoryAvailable: true,
+      // Ada holds 1001 and Alan 1002 in the mock directory.
+      nextNumber: 1003,
     })
   })
 

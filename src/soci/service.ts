@@ -42,7 +42,14 @@ export type SociOptions = {
   store: SociStore
   directory: Pick<
     AzureDirectory,
-    "addToSoci" | "createMember" | "deleteUser" | "findByMail" | "getSociMembers" | "removeFromSoci" | "setMemberNumber"
+    | "addToSoci"
+    | "createMember"
+    | "deleteUser"
+    | "findByMail"
+    | "getMembers"
+    | "getSociMembers"
+    | "removeFromSoci"
+    | "setMemberNumber"
   >
   /** The Entra-side lock and pending-number cache (`src/azure/member-writes.ts`). */
   writes: {
@@ -235,6 +242,23 @@ export function createSociService(options: SociOptions) {
     }
   }
 
+  /**
+   * Numbers are given in order: the next one follows the highest any record has held and any PoliNetwork account has.
+   * Only a suggestion: admitting still checks the number is free, since another admission may take it first.
+   */
+  async function suggestedNumber() {
+    const [highest, accounts] = await Promise.all([
+      store.highestNumber(),
+      directory.getMembers().catch((error) => {
+        logger.error({ error: safeErrorDetail(error) }, "[soci] could not read the accounts' member numbers")
+        return null
+      }),
+    ])
+    if (accounts === null) return null
+    const taken = accounts.map((a) => parseNumber(a.employeeId) ?? 0)
+    return Math.max(highest ?? 0, ...taken) + 1
+  }
+
   function row(s: Socio, soci: Set<string> | null, fee: StoredFee | null = null): C.SocioRow {
     const inSoci = soci ? soci.has(s.entraObjectId) : null
     const mismatch =
@@ -334,12 +358,18 @@ export function createSociService(options: SociOptions) {
 
   return {
     async list(): Promise<C.SociList> {
-      const [records, group, fees] = await Promise.all([store.list(), sociGroup(), store.fees({ year: currentYear() })])
+      const [records, group, fees, nextNumber] = await Promise.all([
+        store.list(),
+        sociGroup(),
+        store.fees({ year: currentYear() }),
+        suggestedNumber(),
+      ])
       const soci = group && new Set(group.map((m) => m.id))
       const feeOfMember = new Map(fees.map((f) => [f.memberId, f]))
       return {
         members: records.map((s) => row(s, soci, feeOfMember.get(s.id) ?? null)),
         directoryAvailable: soci !== null,
+        nextNumber,
       }
     },
 

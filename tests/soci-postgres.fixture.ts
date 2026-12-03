@@ -49,6 +49,7 @@ try {
   await migrate(db, { migrationsFolder: "./drizzle" })
   const store = createSociPgStore(db)
 
+  assert.equal(await store.highestNumber(), null)
   const mario = await store.insert(socio(344, "oid-mario", "RSSMRA80A01H501U"), entry("Admitted"))
   const loaded = await store.byNumber(344)
   assert.deepEqual(loaded, { ...socio(344, "oid-mario", "RSSMRA80A01H501U"), id: mario.id })
@@ -69,6 +70,8 @@ try {
   await assert.rejects(store.insert(socio(344, "oid-anna", null), entry("Admitted")))
   await store.changeNumber(mario.id, 344, entry("Number changed back"))
   assert.equal((await store.byNumber(344))?.id, mario.id)
+  // 350 was given up, but it stays the highest number ever held.
+  assert.equal(await store.highestNumber(), 350)
   checked.push("a number once held is never given to another record")
 
   await store.update(
