@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm/pg-core"
 import type { CampusId, RepresentativeRole, TeamFields } from "@/people/contract"
 import type { RoleCommand } from "@/people/roles"
+import type { InviteRevokeReason } from "@/people/types"
 import { createTable } from "../create-table"
 import { courses } from "../polimi"
 
@@ -156,6 +157,7 @@ export const invites = createTable.people(
     sentAt: at("sent_at").notNull(),
     expiresAt: at("expires_at").notNull(),
     revokedAt: at("revoked_at"),
+    revokeReason: text("revoke_reason").$type<InviteRevokeReason>(),
     acceptedAt: at("accepted_at"),
     acceptedBy: text("accepted_by"),
   },

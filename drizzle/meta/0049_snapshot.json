@@ -1,5 +1,5 @@
 {
-  "id": "bca901c7-ef71-4ab8-b0dd-f41d3df8a5d8",
+  "id": "cf60d6bc-d616-4cbe-91fa-d7e862226a22",
   "prevId": "39150389-9541-4293-9187-2b902084ade4",
   "version": "7",
   "dialect": "postgresql",
@@ -1704,6 +1704,12 @@
         },
         "accepted_by": {
           "name": "accepted_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoke_reason": {
+          "name": "revoke_reason",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -6291,13 +6297,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "listed": {
-          "name": "listed",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": true
         }
       },
       "indexes": {},

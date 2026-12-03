@@ -333,7 +333,11 @@ describe("Linking absorbs the record made for roles given in Auth", () => {
     const { id } = await h.service.createPerson(master, profile("Luca", "Verdi"))
     await expect(
       h.service.linkAccount(master, { personId: id, accountId: "member", reason: "Same person" })
-    ).rejects.toMatchObject({ code: "CONFLICT", message: "This account is already linked to P-0001" })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("already linked to Luca Verdi (P-0001)"),
+      cause: { reason: "account_linked" },
+    })
   })
 })
 
@@ -417,6 +421,7 @@ describe("Linking by invite", () => {
       personId: "P-0003",
       name: "Luca Verdi",
       expiresOn: "2026-11-01",
+      account: { linkedTo: null },
     })
     await h.service.acceptInvite(invitee, { token: tokenOf(h) })
     expect(h.auth.state.calls.map((c) => [c.actor, c.sub, c.changes]).sort()).toEqual([
@@ -432,28 +437,169 @@ describe("Linking by invite", () => {
       linkedBy: "luca-google",
     })
   })
-  it("uses each token once, until it expires, and only the latest one", async () => {
+  it("uses each token once, until it expires, and only the latest one, saying why a link no longer works", async () => {
     const h = harness()
     await h.seed(false)
+    const closed = (reason: string, message: string) => ({
+      code: "NOT_FOUND",
+      message: expect.stringContaining(message),
+      cause: { reason },
+    })
     await h.service.sendInvite(master, { personId: "P-0003" })
     const first = tokenOf(h)
+    h.advance(60_000)
     await h.service.sendInvite(master, { personId: "P-0003" })
     const second = tokenOf(h)
     const someone = viewer("someone", [])
-    await expect(h.service.acceptInvite(someone, { token: first })).rejects.toMatchObject({ code: "NOT_FOUND" })
+    await expect(h.service.acceptInvite(someone, { token: first })).rejects.toMatchObject(
+      closed("invite_replaced", "A newer invite was sent to you on 18 October 2026")
+    )
     await h.service.revokeInvite(master, { personId: "P-0003" })
-    await expect(h.service.previewInvite(someone, { token: second })).rejects.toMatchObject({ code: "NOT_FOUND" })
+    await expect(h.service.previewInvite(someone, { token: second })).rejects.toMatchObject(
+      closed("invite_revoked", "This invite was withdrawn")
+    )
     await h.service.sendInvite(master, { personId: "P-0002" })
     const late = tokenOf(h)
     h.advance(14 * 86_400_000 + 1)
-    await expect(h.service.acceptInvite(someone, { token: late })).rejects.toMatchObject({ code: "NOT_FOUND" })
+    await expect(h.service.acceptInvite(someone, { token: late })).rejects.toMatchObject(
+      closed("invite_expired", "This invite expired on 1 November 2026")
+    )
     await h.service.sendInvite(master, { personId: "P-0002" })
     const fresh = tokenOf(h)
     await h.service.acceptInvite(someone, { token: fresh })
-    await expect(h.service.acceptInvite(viewer("other", []), { token: fresh })).rejects.toMatchObject({
-      code: "NOT_FOUND",
-    })
+    await expect(h.service.acceptInvite(viewer("other", []), { token: fresh })).rejects.toMatchObject(
+      closed("invite_used", "This invite was already used on 1 November 2026")
+    )
     expect(h.state().persons["P-0002"].accountSub).toBe("someone")
+    await expect(h.service.previewInvite(someone, { token: "x".repeat(43) })).rejects.toMatchObject(
+      closed("invite_invalid", "isn't valid")
+    )
+  })
+  it("tells an invitee whose record was linked by other means to sign in with that account", async () => {
+    const h = harness()
+    await h.seed(false)
+    await h.service.sendInvite(master, { personId: "P-0003" })
+    const token = tokenOf(h)
+    await h.service.linkAccount(master, { personId: "P-0003", accountId: "member", reason: "Linked by hand" })
+    await expect(h.service.previewInvite(viewer("someone", []), { token })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      message: expect.stringContaining("Luca Verdi is already linked to an account"),
+      cause: { reason: "record_linked" },
+    })
+    expect(Object.values(h.state().invites).map((i) => i.revokeReason)).toEqual(["linked"])
+  })
+  it("judges an old link by what the record is now, not by how the invite closed", async () => {
+    const h = harness()
+    await h.seed(false)
+    const someone = viewer("someone", [])
+    const reasonOf = async (token: string) =>
+      h.service.previewInvite(someone, { token }).then(
+        () => null,
+        (error) => (error as { cause: { reason: string } }).cause.reason
+      )
+    // Withdrawn, then linked by hand: the person is set up, not sent to HR
+    await h.service.sendInvite(master, { personId: "P-0003" })
+    const withdrawn = tokenOf(h)
+    await h.service.revokeInvite(master, { personId: "P-0003" })
+    await h.service.linkAccount(master, { personId: "P-0003", accountId: "member", reason: "By hand" })
+    expect(await reasonOf(withdrawn)).toBe("record_linked")
+    // Linked, then unlinked: the record has no account any more
+    await h.service.unlinkAccount(master, { personId: "P-0003", reason: "Wrong account" })
+    expect(await reasonOf(withdrawn)).toBe("invite_revoked")
+    // Replaced, but the newer invite is gone too: no pointing at a dead link
+    await h.service.sendInvite(master, { personId: "P-0002" })
+    const old = tokenOf(h)
+    h.advance(60_000)
+    await h.service.sendInvite(master, { personId: "P-0002" })
+    expect(await reasonOf(old)).toBe("invite_replaced")
+    await h.service.revokeInvite(master, { personId: "P-0002" })
+    await expect(h.service.previewInvite(someone, { token: old })).rejects.toMatchObject({
+      message: expect.stringContaining("no longer works either"),
+      cause: { reason: "invite_revoked" },
+    })
+  })
+  it("marks an accepted invite as accepted only, not closed", async () => {
+    const h = harness()
+    await h.seed(false)
+    await h.service.sendInvite(master, { personId: "P-0003" })
+    await h.service.acceptInvite(viewer("someone", []), { token: tokenOf(h) })
+    expect(Object.values(h.state().invites)).toMatchObject([{ revokedAt: null, revokeReason: null }])
+  })
+  it("tells HR, not the invitee, what to do when linking by hand an account linked elsewhere", async () => {
+    const h = harness()
+    await h.seed()
+    const { id } = await h.service.createPerson(master, profile("Sara", "Neri"))
+    await expect(
+      h.service.linkAccount(master, { personId: id, accountId: "vice", reason: "Test" })
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("unlink it there first"),
+      cause: { reason: "account_linked" },
+    })
+  })
+  it("says Auth's directory is unreachable instead of failing with an internal error", async () => {
+    const h = harness({
+      directory: async () => {
+        throw new Error("Auth is down")
+      },
+    })
+    await h.seed(false)
+    await expect(h.service.searchAccounts(master, { query: "" })).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      cause: { reason: "auth_unavailable" },
+    })
+  })
+  it("warns before the click when the signed-in account is linked to another record", async () => {
+    const h = harness()
+    await h.seed()
+    const { id } = await h.service.createPerson(master, profile("Sara", "Neri"))
+    await h.service.sendInvite(master, { personId: id })
+    const token = tokenOf(h)
+    expect((await h.service.previewInvite(viewer("member", []), { token })).account).toEqual({
+      linkedTo: { id: "P-0003", name: "Luca Verdi" },
+    })
+    expect((await h.service.previewInvite(viewer("newcomer", []), { token })).account).toEqual({ linkedTo: null })
+  })
+  it("says why an invite can't be sent or withdrawn", async () => {
+    const h = harness()
+    await h.seed()
+    await expect(h.service.sendInvite(master, { personId: "P-0003" })).rejects.toMatchObject({
+      code: "CONFLICT",
+      cause: { reason: "record_linked" },
+    })
+    const { id } = await h.service.createPerson(master, { ...profile("Sara", "Neri"), contactEmail: "" })
+    await expect(h.service.sendInvite(master, { personId: id })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "Sara Neri has no contact email: add one to send an invite.",
+      cause: { reason: "no_contact_email" },
+    })
+    await expect(h.service.revokeInvite(master, { personId: id })).rejects.toMatchObject({
+      code: "CONFLICT",
+      cause: { reason: "invite_not_open" },
+    })
+  })
+  it("tells an invitee to retry when PoliNetwork Auth has been down for long", async () => {
+    const h = harness()
+    await h.seed(false)
+    await h.service.sendInvite(master, { personId: "P-0003" })
+    h.auth.state.mode = "down"
+    h.advance(DIRECTORY_MAX_AGE_MS + 1)
+    await expect(h.service.acceptInvite(viewer("someone", []), { token: tokenOf(h) })).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      cause: { reason: "auth_unavailable" },
+    })
+  })
+  it("shows invite and link dates in Rome", async () => {
+    const h = harness()
+    await h.seed(false)
+    // 23:30 UTC on 18 October is already 19 October in Rome, and the invite expires on 2 November there
+    h.advance(13.5 * 3_600_000)
+    await h.service.sendInvite(master, { personId: "P-0003" })
+    expect(await h.service.listInvites(master)).toMatchObject([{ sentOn: "2026-10-19", expiresOn: "2026-11-02" }])
+    expect(await h.service.previewInvite(viewer("someone", []), { token: tokenOf(h) })).toMatchObject({
+      expiresOn: "2026-11-02",
+    })
+    await h.service.acceptInvite(viewer("someone", []), { token: tokenOf(h) })
+    expect((await h.service.getPerson(master, { id: "P-0003" })).account).toMatchObject({ linkedOn: "2026-10-19" })
   })
   it("refuses an account already linked to another record", async () => {
     const h = harness()
@@ -462,7 +608,8 @@ describe("Linking by invite", () => {
     await h.service.sendInvite(master, { personId: id })
     await expect(h.service.acceptInvite(viewer("member", []), { token: tokenOf(h) })).rejects.toMatchObject({
       code: "CONFLICT",
-      message: "This account is already linked to P-0003",
+      message: expect.stringContaining("This account is already linked to Luca Verdi (P-0003)"),
+      cause: { reason: "account_linked" },
     })
     expect(h.state().persons[id].accountSub).toBeNull()
   })
@@ -589,11 +736,15 @@ describe("Linking by hand", () => {
     await h.seed()
     await expect(
       h.service.linkAccount(master, { personId: "P-0003", accountId: "president", reason: "Test" })
-    ).rejects.toMatchObject({ code: "FORBIDDEN", message: "Ask someone else to link your own account" })
+    ).rejects.toMatchObject({ code: "FORBIDDEN", cause: { reason: "self_link" } })
     const { id } = await h.service.createPerson(master, profile("Sara", "Neri"))
     await expect(
       h.service.linkAccount(master, { personId: id, accountId: "vice", reason: "Test" })
-    ).rejects.toMatchObject({ code: "CONFLICT", message: "This account is already linked to P-0002" })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("(P-0002)"),
+      cause: { reason: "account_linked" },
+    })
   })
 })
 

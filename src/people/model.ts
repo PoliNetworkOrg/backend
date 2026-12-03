@@ -1,14 +1,20 @@
 import { createHash, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
+import { ReasonError } from "@/utils/reason"
 import * as C from "./contract"
 import { type Concept, conceptOf } from "./roles"
 import type { Activity, Assignment, Invite, PeopleState, Person, UnitOfWork, Viewer } from "./types"
 
+/**
+ * Fails a People call with a reason code (`error.data.reason`, see `C.PEOPLE_REASONS`) and a message that says what
+ * happened and what to do next.
+ */
 export function fail(
   code: "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "PRECONDITION_FAILED",
+  reason: C.PeopleReason,
   message: string
 ): never {
-  throw new TRPCError({ code, message })
+  throw new TRPCError({ code, message, cause: new ReasonError(reason, message) })
 }
 export const nameOf = (p: Person) => `${p.firstName} ${p.lastName}`
 export const ref = (p: Person) => ({ id: p.id, name: nameOf(p) })
@@ -20,22 +26,39 @@ export const today = (now: Date) =>
     month: "2-digit",
     day: "2-digit",
   }).format(now)
+/** The Rome date (YYYY-MM-DD) of an ISO timestamp: People shows every date as the emails do. */
+export const romeDay = (iso: string) => today(new Date(iso))
 export function find(state: PeopleState, id: string) {
-  return state.persons[id] ?? fail("NOT_FOUND", "Person not found")
+  return (
+    state.persons[id] ?? fail("NOT_FOUND", "person_not_found", "This person is no longer in People: reload the list.")
+  )
 }
 export function own(state: PeopleState, viewer: Viewer) {
   return Object.values(state.persons).find((p) => p.accountSub === viewer.sub) ?? null
 }
 export const general = (v: Viewer, permission: string) => v.can("admin:access") && v.can(permission)
 export function requireGeneral(v: Viewer, permission: string) {
-  if (!general(v, permission)) fail("FORBIDDEN", `Missing ${permission} or admin:access`)
+  if (!general(v, permission))
+    fail(
+      "FORBIDDEN",
+      "missing_permission",
+      `This needs the ${permission} and admin:access permissions: ask HR if you need them.`
+    )
 }
 export function requireSelf(v: Viewer) {
-  if (!v.can("people:self")) fail("FORBIDDEN", "Missing people:self")
+  if (!v.can("people:self"))
+    fail("FORBIDDEN", "missing_permission", "This needs the people:self permission, which comes with a People role.")
 }
 export function requireOwn(s: PeopleState, v: Viewer) {
   requireSelf(v)
-  return own(s, v) ?? fail("FORBIDDEN", "Your account is not linked to a People record")
+  return (
+    own(s, v) ??
+    fail(
+      "FORBIDDEN",
+      "not_linked_to_record",
+      "Your account isn't linked to a People record yet: open the invite HR sent you, or ask HR to link it."
+    )
+  )
 }
 
 const order = (a: Assignment) =>
@@ -144,7 +167,9 @@ export function nextPersonId(s: PeopleState) {
 export function newPerson(s: PeopleState, input: C.PersonInput, actor: string, now: Date): Person {
   const at = now.toISOString()
   const p: Person = {
-    id: nextPersonId(s) ?? fail("PRECONDITION_FAILED", "The four-digit person ID space is exhausted"),
+    id:
+      nextPersonId(s) ??
+      fail("PRECONDITION_FAILED", "id_space_exhausted", "People has run out of person IDs (P-9999): tell IT."),
     firstName: input.firstName,
     lastName: input.lastName,
     contactEmail: blank(input.contactEmail),
@@ -193,18 +218,22 @@ const change = (what: string, before: unknown, after: string | null) =>
 export function applyProfile(s: PeopleState, p: Person, input: C.PersonInput): string[] {
   const courseCode = input.courseCode === undefined ? p.courseCode : input.courseCode
   if (courseCode !== null && courseCode !== p.courseCode) {
-    const course = s.courses[courseCode] ?? fail("BAD_REQUEST", "Choose a course from the list")
-    if (!course.active) fail("BAD_REQUEST", "That course is no longer offered: choose one from the list")
+    const course =
+      s.courses[courseCode] ??
+      fail("BAD_REQUEST", "course_invalid", "That course isn't in the list: choose one from it.")
+    if (!course.active)
+      fail("BAD_REQUEST", "course_retired", "That course is no longer offered: choose a current one from the list.")
   }
   const roles = input.representativeRoles ?? p.representativeRoles
   const named = input.representativeOther === undefined ? undefined : input.representativeOther || null
   let other: string | null = null
   if (roles.includes("other")) {
     other = named === undefined ? p.representativeOther : named
-    if (!other) fail("BAD_REQUEST", "Name the other seat")
-  } else if (named) fail("BAD_REQUEST", "Only an Other seat takes a name")
+    if (!other) fail("BAD_REQUEST", "seat_invalid", "Name the Other seat, or untick it.")
+  } else if (named)
+    fail("BAD_REQUEST", "seat_invalid", "Only an Other seat takes a name: tick Other, or clear the name.")
   if (courseCode === null && roles.some((role) => role === "ccs" || role === "school"))
-    fail("BAD_REQUEST", "A CCS or school seat needs the person's course")
+    fail("BAD_REQUEST", "seat_invalid", "A CCS or school seat needs the person's course: set the course first.")
   const campus = input.campus === undefined ? p.campus : input.campus
   const associations = input.otherAssociations ?? p.otherAssociations
 
@@ -274,14 +303,18 @@ export function validateFields(team: C.TeamId, fields: C.TeamFields) {
   for (const [key, value] of Object.entries(fields)) {
     const spec = C.TEAMS[team].fields.find((f) => f.key === key)
     if (!spec || (spec.kind === "text" ? typeof value !== "string" : !Array.isArray(value)))
-      fail("BAD_REQUEST", "Invalid team field")
+      fail(
+        "BAD_REQUEST",
+        "team_field_invalid",
+        `${C.TEAMS[team].name} has no field "${key}", or it takes another kind of value.`
+      )
     if (
       spec.kind === "multi" &&
       "options" in spec &&
       Array.isArray(value) &&
       value.some((v) => !(spec.options as readonly string[]).includes(v))
     )
-      fail("BAD_REQUEST", "Invalid team option")
+      fail("BAD_REQUEST", "team_field_invalid", `One of the values of "${spec.label}" isn't among its options.`)
   }
 }
 
@@ -300,7 +333,7 @@ function account(s: PeopleState, p: Person): C.Account {
       status: "linked",
       sub: p.accountSub,
       method: p.linkMethod ?? "manual",
-      linkedOn: p.linkedAt?.slice(0, 10) ?? null,
+      linkedOn: p.linkedAt ? romeDay(p.linkedAt) : null,
       linkedBy: p.linkedBy,
     }
   const invite = openInvite(s, p.id)
@@ -308,8 +341,8 @@ function account(s: PeopleState, p: Person): C.Account {
     ? {
         status: "invite",
         email: invite.email,
-        sentOn: invite.sentAt.slice(0, 10),
-        expiresOn: invite.expiresAt.slice(0, 10),
+        sentOn: romeDay(invite.sentAt),
+        expiresOn: romeDay(invite.expiresAt),
         sentBy: invite.sentBy,
       }
     : { status: "none" }

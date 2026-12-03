@@ -92,6 +92,7 @@ describe("An account merge in PoliNetwork Auth", () => {
     )
     await expect(h.service.dismissAttention(master, { personId: "P-0003", reason: "Again" })).rejects.toMatchObject({
       code: "CONFLICT",
+      cause: { reason: "record_not_flagged" },
     })
 
     await merge(h, "president", "vice")
@@ -186,7 +187,7 @@ describe("An account merge in PoliNetwork Auth", () => {
     started.accounts.push({ sub: "luca-new", name: "Luca Verdi", email: null })
     await expect(
       started.service.linkAccount(master, { personId: "P-0003", accountId: "luca-new", reason: "Their new account" })
-    ).rejects.toMatchObject({ code: "CONFLICT" })
+    ).rejects.toMatchObject({ code: "CONFLICT", cause: { reason: "auth_pending" } })
     await started.service.deliverPending()
     expect(started.auth.held("vice")).toEqual(["it-member"])
     // The record is unlinked: its role waits for the next link, while the record of `vice` shows it from Auth.
@@ -206,6 +207,7 @@ describe("An account merge in PoliNetwork Auth", () => {
     // While the end waits, the record takes no new admin role: a refusal would leave it holding two.
     await expect(h.service.assignAdmin(master, { personId: "P-0003", since, capoId: null })).rejects.toMatchObject({
       code: "CONFLICT",
+      cause: { reason: "auth_pending" },
     })
     h.auth.state.before = () => {
       throw new RoleChangeError(403, "Not allowed")

@@ -11,7 +11,7 @@ export const webDocumentCategories = createTable.web(
     description: text("description").notNull(),
     position: integer("position").notNull().default(0),
     /**
-     * False for the "Non pubblicati" category (seeded by migration 0049): its documents stay active and open from a
+     * False for the "Non pubblicati" category (seeded by migration 0050): its documents stay active and open from a
      * direct link, such as a form's privacy notice, but the website does not list them.
      */
     listed: boolean("listed").notNull().default(true),
