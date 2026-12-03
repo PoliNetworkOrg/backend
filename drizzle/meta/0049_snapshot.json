@@ -1,5 +1,5 @@
 {
-  "id": "60487e14-fb22-4719-b0bf-af2f12a3356e",
+  "id": "cf60d6bc-d616-4cbe-91fa-d7e862226a22",
   "prevId": "39150389-9541-4293-9187-2b902084ade4",
   "version": "7",
   "dialect": "postgresql",
@@ -1704,6 +1704,12 @@
         },
         "accepted_by": {
           "name": "accepted_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoke_reason": {
+          "name": "revoke_reason",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -7338,117 +7344,6 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.web_project_resources": {
-      "name": "web_project_resources",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "identity": {
-            "type": "always",
-            "name": "web_project_resources_id_seq",
-            "schema": "public",
-            "increment": "1",
-            "startWith": "1",
-            "minValue": "1",
-            "maxValue": "2147483647",
-            "cache": "1",
-            "cycle": false
-          }
-        },
-        "project_id": {
-          "name": "project_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "url": {
-          "name": "url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "order": {
-          "name": "order",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "legacy_created_by_tg_id": {
-          "name": "legacy_created_by_tg_id",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "legacy_modified_by_tg_id": {
-          "name": "legacy_modified_by_tg_id",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_by_sub": {
-          "name": "created_by_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "modified_by_sub": {
-          "name": "modified_by_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "web_project_resources_project_id_web_projects_id_fk": {
-          "name": "web_project_resources_project_id_web_projects_id_fk",
-          "tableFrom": "web_project_resources",
-          "tableTo": "web_projects",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "web_project_resources_creator_check": {
-          "name": "web_project_resources_creator_check",
-          "value": "\"web_project_resources\".\"legacy_created_by_tg_id\" IS NOT NULL OR \"web_project_resources\".\"created_by_sub\" IS NOT NULL"
-        }
-      },
       "isRLSEnabled": false
     }
   },

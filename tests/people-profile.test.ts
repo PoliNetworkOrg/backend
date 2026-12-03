@@ -125,12 +125,14 @@ describe("People profile fields", () => {
     // The input alone can't tell: the record it merges into decides.
     await expect(h.service.updatePerson(master, update(id, { representativeRoles: ["other"] }))).rejects.toMatchObject({
       code: "BAD_REQUEST",
-      message: "Name the other seat",
+      message: "Name the Other seat, or untick it.",
+      cause: { reason: "seat_invalid" },
     })
     await expect(h.service.updatePerson(master, update(id, { representativeOther: "Comitato" }))).rejects.toMatchObject(
       {
         code: "BAD_REQUEST",
-        message: "Only an Other seat takes a name",
+        message: "Only an Other seat takes a name: tick Other, or clear the name.",
+        cause: { reason: "seat_invalid" },
       }
     )
     await h.service.updatePerson(
@@ -148,7 +150,8 @@ describe("People profile fields", () => {
     const h = harness()
     await expect(h.service.createPerson(master, create({ representativeRoles: ["school"] }))).rejects.toMatchObject({
       code: "BAD_REQUEST",
-      message: "A CCS or school seat needs the person's course",
+      message: "A CCS or school seat needs the person's course: set the course first.",
+      cause: { reason: "seat_invalid" },
     })
     const { id } = await h.service.createPerson(master, create(representative))
     await expect(h.service.updatePerson(master, update(id, { courseCode: null }))).rejects.toMatchObject({
@@ -161,11 +164,11 @@ describe("People profile fields", () => {
     const h = harness()
     await expect(h.service.createPerson(master, create({ courseCode: 4242 }))).rejects.toMatchObject({
       code: "BAD_REQUEST",
-      message: "Choose a course from the list",
+      cause: { reason: "course_invalid" },
     })
     await expect(h.service.createPerson(master, create({ courseCode: 358 }))).rejects.toMatchObject({
       code: "BAD_REQUEST",
-      message: "That course is no longer offered: choose one from the list",
+      cause: { reason: "course_retired" },
     })
     const { id } = await h.service.createPerson(master, create({ courseCode: 531 }))
     await h.store.transaction(async (u) => {

@@ -141,6 +141,40 @@ describe.skipIf(!testPort)("database seed", () => {
     }
   }, 30_000)
 
+  it("restores the unlisted category on a free slug, and --force survives a sample moved into it", async () => {
+    // A listed category already uses the preferred slug, and there is no unlisted category
+    await query(`INSERT INTO web_document_categories (slug, title, description, created_by_sub)
+      VALUES ('non-pubblicati', 'Listed', '', 'someone')`)
+
+    await seed()
+
+    expect(
+      await query("SELECT slug, listed FROM web_document_categories WHERE slug LIKE 'non-pubblicati%' ORDER BY id")
+    ).toEqual([
+      { slug: "non-pubblicati", listed: true },
+      { slug: "non-pubblicati-2", listed: false },
+    ])
+    // A listed category made the first run skip the samples: a forced one adds them, keeping the unlisted category
+    await seed(true)
+    const sampleCategory = async () =>
+      query(`SELECT c.listed FROM web_documents d JOIN web_document_categories c ON c.id = d.category_id
+        WHERE d.slug = 'esempio-regolamento'`)
+    expect(await sampleCategory()).toEqual([{ listed: true }])
+    // An editor moves a sample document into the unlisted category; a forced reseed still completes
+    await query(`UPDATE web_documents SET category_id = (SELECT id FROM web_document_categories WHERE NOT listed)
+      WHERE slug = 'esempio-regolamento'`)
+    expect(await sampleCategory()).toEqual([{ listed: false }])
+    await seed(true)
+
+    expect(
+      await query(`SELECT c.listed FROM web_documents d JOIN web_document_categories c ON c.id = d.category_id
+        WHERE d.slug = 'esempio-regolamento'`)
+    ).toEqual([{ listed: true }])
+    expect(await query("SELECT count(*)::int AS count FROM web_document_categories WHERE NOT listed")).toEqual([
+      { count: 1 },
+    ])
+  }, 30_000)
+
   it("preserves samples on reruns and replaces populated sample tables with --force", async () => {
     await seed()
     const counts = async () =>
@@ -153,7 +187,8 @@ describe.skipIf(!testPort)("database seed", () => {
         ORDER BY name`)
     const expected = [
       { name: "acknowledgements", count: 17 },
-      { name: "document_versions", count: 3 },
+      // Three sample versions, plus the unlisted privacy notice
+      { name: "document_versions", count: 4 },
       { name: "faqs", count: 9 },
       { name: "grants", count: 11 },
       { name: "messages", count: 60000 },
@@ -179,7 +214,7 @@ describe.skipIf(!testPort)("database seed", () => {
     await query(`UPDATE tg_users SET first_name = 'replace-me';
       UPDATE web_faq_categories SET title_it = 'replace-me';
       UPDATE web_projects SET title = 'replace-me';
-      UPDATE web_document_categories SET title = 'replace-me';
+      UPDATE web_document_categories SET title = 'replace-me' WHERE listed;
       UPDATE web_acknowledgement_groups SET title = 'replace-me'`)
     await seed(true)
 
@@ -189,5 +224,10 @@ describe.skipIf(!testPort)("database seed", () => {
     expect(await query("SELECT * FROM web_projects WHERE title = 'replace-me'")).toEqual([])
     expect(await query("SELECT * FROM web_document_categories WHERE title = 'replace-me'")).toEqual([])
     expect(await query("SELECT * FROM web_acknowledgement_groups WHERE title = 'replace-me'")).toEqual([])
+    // The unlisted category and its notice are not sample content: --force keeps them, once
+    expect(
+      await query(`SELECT c.slug, c.listed, d.slug AS document FROM web_document_categories c
+        JOIN web_documents d ON d.category_id = c.id WHERE NOT c.listed`)
+    ).toEqual([{ slug: "non-pubblicati", listed: false, document: "esempio-informativa-privacy" }])
   }, 30_000)
 })
