@@ -43,6 +43,9 @@ export function memoryStore() {
     async numberOwner(number) {
       return numbers.get(number) ?? null
     },
+    async highestNumber() {
+      return numbers.size ? Math.max(...numbers.keys()) : null
+    },
     async activity(id) {
       return structuredClone(history.get(id) ?? [])
     },

@@ -465,6 +465,22 @@ describe("soci.members.list and unregistered", () => {
     ])
   })
 
+  it("suggests the number after the highest any record has held or any account has", async () => {
+    const h = harness()
+    // Ada and Alan hold 1001 and 1002 in Microsoft 365, without records.
+    expect((await h.service.list()).nextNumber).toBe(1003)
+    await h.service.admit(ACTOR, admitInput({ number: 2000 }))
+    expect((await h.service.list()).nextNumber).toBe(2001)
+
+    // A number given up by Change number stays used: the suggestion doesn't go back to it.
+    await h.service.setNumber(ACTOR, { number: 2000, newNumber: 1500 })
+    expect((await h.service.list()).nextNumber).toBe(2001)
+
+    // Without the accounts the suggestion could be taken, so there is none.
+    vi.spyOn(h.directory, "getMembers").mockRejectedValueOnce(new Error("Graph is down"))
+    expect((await h.service.list()).nextNumber).toBeNull()
+  })
+
   it("still lists the register when Microsoft 365 can't be read", async () => {
     const h = harness()
     await h.service.register(ACTOR, registerInput("mock-member-alan"))
