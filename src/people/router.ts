@@ -44,6 +44,17 @@ export function createPeopleRouter(people: PeopleService) {
           const index = ctx.access?.current()
           return !!index && index.hasRole(index.bySub(sub), role)
         },
+        access: (other) => {
+          const index = ctx.access?.current()
+          if (!index) return null
+          // Someone the snapshot doesn't list holds no permission.
+          const subject = index.bySub(other)
+          return {
+            sub: other,
+            can: (permission) => index.has(subject, permission),
+            holdsRole: (role) => index.hasRole(subject, role),
+          }
+        },
       }
       return next({ ctx: { viewer } })
     })
@@ -140,6 +151,7 @@ export function createPeopleRouter(people: PeopleService) {
       invites: read.output(C.inviteSchema.array()).query(({ ctx }) => people.listInvites(ctx.viewer)),
       recent: read.output(C.recentLinkSchema.array()).query(({ ctx }) => people.listRecentLinks(ctx.viewer)),
       attention: read.output(C.attentionSchema.array()).query(({ ctx }) => people.listAttention(ctx.viewer)),
+      approvals: read.output(C.assignmentIssueSchema.array()).query(({ ctx }) => people.listApprovals(ctx.viewer)),
       dismissAttention: link.input(C.dismissAttentionInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
         return people.dismissAttention(ctx.viewer, input)
@@ -166,12 +178,26 @@ export function createPeopleRouter(people: PeopleService) {
         return people.unlinkAccount(ctx.viewer, input)
       }),
     }),
+    // Whoever may give each role, by the same rules as giving it: the service decides, row by row.
+    assignments: createTRPCRouter({
+      approve: user
+        .input(C.assignmentsInputSchema)
+        .output(C.bulkRowSchema.array())
+        .mutation(({ ctx, input }) => people.approveAssignments(ctx.viewer, input)),
+      checkPending: read.output(C.assignmentIssueSchema.array()).query(({ ctx }) => people.checkPending(ctx.viewer)),
+      adopt: user
+        .input(C.assignmentsInputSchema)
+        .output(C.bulkRowSchema.array())
+        .mutation(({ ctx, input }) => people.adoptAssignments(ctx.viewer, input)),
+    }),
     capo: createTRPCRouter({
       get: self.output(C.capoAreaSchema).query(({ ctx }) => people.getCapoArea(ctx.viewer)),
     }),
     me: createTRPCRouter({
       roles: self.output(C.myRolesSchema).query(({ ctx }) => people.getMyRoles(ctx.viewer)),
       get: self.output(C.myAreaSchema).query(({ ctx }) => people.getMyArea(ctx.viewer)),
+      // Any signed-in account: it says why someone new has no access yet.
+      status: user.output(C.myStatusSchema).query(({ ctx }) => people.getMyStatus(ctx.viewer)),
       // Any signed-in account with a valid token: someone new holds no People permission yet.
       invite: user
         .input(C.inviteTokenInputSchema)

@@ -96,6 +96,8 @@ describe("People tRPC contract", () => {
       })
     )
     expect(h.state().persons["P-0003"].accountSub).toBe("newcomer")
+    expect(await caller.me.status()).toEqual({ person: { id: "P-0003", name: "Luca Verdi" }, assignments: [] })
+    await expect(caller.linking.approvals()).rejects.toMatchObject({ code: "FORBIDDEN" })
   })
   it("sends the reason of a People error to the client, as error.data.reason", async () => {
     const h = harness()
@@ -137,6 +139,9 @@ describe("People tRPC contract", () => {
       "admins.end",
       "admins.list",
       "admins.setCapoOfReference",
+      "assignments.adopt",
+      "assignments.approve",
+      "assignments.checkPending",
       "associations.suggest",
       "capo.get",
       "capos.appoint",
@@ -144,6 +149,7 @@ describe("People tRPC contract", () => {
       "capos.list",
       "capos.setScope",
       "courses.list",
+      "linking.approvals",
       "linking.attention",
       "linking.dismissAttention",
       "linking.invites",
@@ -157,6 +163,7 @@ describe("People tRPC contract", () => {
       "me.get",
       "me.invite",
       "me.roles",
+      "me.status",
       "persons.create",
       "persons.get",
       "persons.list",

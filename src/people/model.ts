@@ -77,8 +77,9 @@ export function assignmentsOf(s: PeopleState, personId: string, includeRetiredTe
 export function current(s: PeopleState, personId: string, concept: Concept) {
   return assignmentsOf(s, personId, true).find((a) => !a.endedOn && conceptOf(a) === concept) ?? null
 }
-/** Current and in effect: not a start still waiting for Auth. */
-export const confirmed = (a: Assignment) => !a.endedOn && !(a.change === "start" && a.status === "sent")
+/** Current and in effect: not a start still waiting for Auth, or for someone to approve it. */
+export const confirmed = (a: Assignment) =>
+  !a.endedOn && !(a.change === "start" && (a.status === "sent" || a.status === "needs_approval"))
 export function confirmedOf(s: PeopleState, personId: string, concept: Concept) {
   const a = current(s, personId, concept)
   return a && confirmed(a) ? a : null

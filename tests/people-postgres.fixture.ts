@@ -39,6 +39,7 @@ try {
     telegramId: null,
     can: (p) => permissionSet.has(p),
     holdsRole: () => false,
+    access: () => null,
   })
   const hr = viewer("hr")
   const directory = [

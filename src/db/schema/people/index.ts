@@ -87,7 +87,7 @@ export const roleCommands = createTable.people(
       .notNull()
       .references(() => persons.id),
     request: jsonb().$type<RoleCommand>().notNull(),
-    purpose: text().$type<"roles" | "unlink">().notNull().default("roles"),
+    purpose: text().$type<"roles" | "grant" | "unlink">().notNull().default("roles"),
     status: text().$type<"queued" | "applied" | "refused">().notNull(),
     attempts: integer().notNull().default(0),
     error: text(),
@@ -97,7 +97,7 @@ export const roleCommands = createTable.people(
   (t) => [
     index("people_role_commands_queued_idx").on(t.createdAt).where(sql`${t.status} = 'queued'`),
     check("people_role_commands_status_check", sql`${t.status} in ('queued', 'applied', 'refused')`),
-    check("people_role_commands_purpose_check", sql`${t.purpose} in ('roles', 'unlink')`),
+    check("people_role_commands_purpose_check", sql`${t.purpose} in ('roles', 'grant', 'unlink')`),
   ]
 )
 
@@ -122,7 +122,7 @@ export const assignments = createTable.people(
     endReason: text("end_reason"),
     assignedBy: text("assigned_by").notNull(),
     change: text().$type<"start" | "end">().notNull(),
-    status: text().$type<"pending" | "sent" | "applied" | "refused">().notNull(),
+    status: text().$type<"pending" | "sent" | "needs_approval" | "applied" | "refused">().notNull(),
     refusal: text(),
     commandId: uuid("command_id").references(() => roleCommands.id),
   },
@@ -138,7 +138,10 @@ export const assignments = createTable.people(
     ),
     check("people_assignments_capo_ref_check", sql`${t.kind} = 'admin' or ${t.capoOfReferenceId} is null`),
     check("people_assignments_change_check", sql`${t.change} in ('start', 'end')`),
-    check("people_assignments_status_check", sql`${t.status} in ('pending', 'sent', 'applied', 'refused')`),
+    check(
+      "people_assignments_status_check",
+      sql`${t.status} in ('pending', 'sent', 'needs_approval', 'applied', 'refused')`
+    ),
     check("people_assignments_sent_check", sql`(${t.status} = 'sent') = (${t.commandId} is not null)`),
   ]
 )
