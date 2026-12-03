@@ -550,6 +550,7 @@ export const myStatusSchema = z.object({
       teamRole: z.enum(TEAM_ROLES).nullable(),
       since: z.string(),
       status: z.enum(ASSIGNMENT_STATUSES),
+      refusal: z.string().nullable().optional(),
     })
   ),
 })

@@ -59,6 +59,9 @@ describe("People records and Auth", () => {
         endedOn: "2026-10-18",
       },
     ])
+    expect((await h.service.getMyStatus(viewer("member", []))).assignments).toMatchObject([
+      { team: "hr", status: "refused", refusal: "This role grants permissions you do not hold (people:read)." },
+    ])
     expect(Object.values(h.state().commands)).toMatchObject([{ status: "refused" }])
     expect((await h.service.getPerson(master, { id: "P-0003" })).activity[0].text).toMatch(/PoliNetwork Auth refused/)
   })
@@ -994,7 +997,9 @@ describe("Roles waiting for approval", () => {
     ])
     expect(await h.service.getMyStatus(viewer("member", []))).toEqual({
       person: { id: "P-0003", name: "Luca Verdi" },
-      assignments: [{ kind: "admin", team: null, teamRole: null, since, status: "needs_approval" }],
+      assignments: [
+        { kind: "admin", team: null, teamRole: null, since, status: "needs_approval", refusal: expect.any(String) },
+      ],
     })
     // Auth doesn't hold it, and the next read of Auth keeps it waiting.
     h.advance(DIRECTORY_TTL_MS + 1)

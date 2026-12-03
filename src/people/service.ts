@@ -1316,13 +1316,29 @@ export function createPeopleService(options: PeopleOptions) {
     async getMyStatus(v: Viewer): Promise<C.MyStatus> {
       return tx((u) => {
         const p = own(u.state, v)
+        if (!p) return { person: null, assignments: [] }
+        const assignments = assignmentsOf(u.state, p.id)
+        const latest = new Map(assignments.map((a) => [conceptOf(a), a]))
+        const currentRoles = new Set(assignments.filter((a) => !a.endedOn).map(conceptOf))
         return {
-          person: p ? ref(p) : null,
-          assignments: p
-            ? assignmentsOf(u.state, p.id)
-                .filter((a) => !a.endedOn)
-                .map((a) => ({ kind: a.kind, team: a.team, teamRole: a.teamRole, since: a.since, status: a.status }))
-            : [],
+          person: ref(p),
+          assignments: assignments
+            .filter(
+              (a) =>
+                !a.endedOn ||
+                (a.status === "refused" &&
+                  a.change === "start" &&
+                  latest.get(conceptOf(a)) === a &&
+                  !currentRoles.has(conceptOf(a)))
+            )
+            .map(({ kind, team, teamRole, since, status, refusal }) => ({
+              kind,
+              team,
+              teamRole,
+              since,
+              status,
+              refusal,
+            })),
         }
       })
     },
