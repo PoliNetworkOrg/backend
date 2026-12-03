@@ -7,6 +7,7 @@ import type { AuditOption } from "./audit/option"
 import { env } from "./env"
 import type { RequestAuth } from "./idp/auth"
 import { logger } from "./logger"
+import { ReasonError } from "./utils/reason"
 
 export type Context = {
   /** Set by the HTTP adapter. Direct callers (tests, scripts) without it are refused. */
@@ -43,6 +44,8 @@ const t = initTRPC
         data: {
           ...shape.data,
           zodError: error.cause instanceof ZodError ? z.treeifyError(error.cause) : null,
+          /** Why it failed, for errors that say (see `ReasonError`): clients map it to their own copy. */
+          reason: error.cause instanceof ReasonError ? error.cause.reason : null,
         },
       }
     },

@@ -344,6 +344,13 @@
       "when": 1796148915485,
       "tag": "0048_account_merges",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796249488397,
+      "tag": "0049_people_invite_revoke_reason",
+      "breakpoints": true
     }
   ]
 }

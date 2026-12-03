@@ -1,4 +1,6 @@
 import type { Actor } from "@polinetwork/auth-kit"
+import { TRPCError } from "@trpc/server"
+import { getErrorShape } from "@trpc/server/unstable-core-do-not-import"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import type { Context } from "@/trpc"
 import { harness, master, permissions, profile } from "./people-fixtures"
@@ -94,6 +96,35 @@ describe("People tRPC contract", () => {
       })
     )
     expect(h.state().persons["P-0003"].accountSub).toBe("newcomer")
+  })
+  it("sends the reason of a People error to the client, as error.data.reason", async () => {
+    const h = harness()
+    await h.seed(false)
+    const r = makeRouter(h.service)
+    const error = await r
+      .createCaller(context([]))
+      .me.invite({ token: "x".repeat(43) })
+      .catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(TRPCError)
+    const shape = getErrorShape({
+      config: r._def._config,
+      error: error as TRPCError,
+      type: "query",
+      path: "me.invite",
+      input: undefined,
+      ctx: undefined,
+    })
+    expect(shape.data).toMatchObject({ code: "NOT_FOUND", reason: "invite_invalid" })
+    // Errors that don't say why keep a null reason
+    const plain = getErrorShape({
+      config: r._def._config,
+      error: new TRPCError({ code: "BAD_REQUEST" }),
+      type: "query",
+      path: "x",
+      input: undefined,
+      ctx: undefined,
+    })
+    expect(plain.data).toMatchObject({ reason: null })
   })
   it("mounts every People procedure with a dashboard policy", () => {
     const r = makeRouter(harness().service)
