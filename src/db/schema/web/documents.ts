@@ -1,4 +1,4 @@
-import { bigint, index, integer, text, unique } from "drizzle-orm/pg-core"
+import { bigint, boolean, index, integer, text, unique } from "drizzle-orm/pg-core"
 import { authorSubColumns, hasCreator, timeColumns } from "@/db/columns"
 import { createTable } from "../create-table"
 
@@ -10,6 +10,11 @@ export const webDocumentCategories = createTable.web(
     title: text("title").notNull(),
     description: text("description").notNull(),
     position: integer("position").notNull().default(0),
+    /**
+     * False for the "Non pubblicati" category (seeded by migration 0050): its documents stay active and open from a
+     * direct link, such as a form's privacy notice, but the website does not list them.
+     */
+    listed: boolean("listed").notNull().default(true),
     legacyCreatedByTgId: bigint("legacy_created_by_tg_id", { mode: "number" }),
     legacyModifiedByTgId: bigint("legacy_modified_by_tg_id", { mode: "number" }),
     ...authorSubColumns,
