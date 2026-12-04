@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { myAreaSchema, UNLINK_REASON, unlinkAccountInputSchema } from "@/people/contract"
+import { applyAccountMerge } from "@/people/merge"
 import { newAssignment } from "@/people/model"
 import { DIRECTORY_MAX_AGE_MS, DIRECTORY_TTL_MS } from "@/people/service"
 import { fakeAuth, harness, master, permissions, profile, viewer } from "./people-fixtures"
@@ -1052,6 +1053,32 @@ describe("Roles waiting for approval", () => {
     ])
     expect(assignmentsOf(h, "P-0003")).toMatchObject([
       { status: "needs_approval", endedOn: null, refusal: expect.stringContaining("(admin:access)") },
+    ])
+  })
+  it("reports a refused approval when an account merge leaves the role pending", async () => {
+    const h = await invited()
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    await h.service.linkAccount(master, { personId: "P-0002", accountId: "vice", reason: "Verified account" })
+    const [a] = assignmentsOf(h, "P-0003")
+    const change = h.auth.auth.change
+    const message = "Auth refused the grant."
+    h.auth.state.refusal = { status: 403, message }
+    vi.spyOn(h.auth.auth, "change").mockImplementationOnce(async (command) => {
+      h.auth.merge("member", "vice")
+      await h.store.transaction(async (u) =>
+        applyAccountMerge(
+          u,
+          { from: "member", into: "vice" },
+          { date: "2026-10-18", now: new Date("2026-10-18T10:00:00Z") }
+        )
+      )
+      return change(command)
+    })
+    const rows = await h.service.approveAssignments(master, { assignmentIds: [a.id], dryRun: false })
+    expect(h.state().persons["P-0003"].accountSub).toBeNull()
+    expect(assignmentsOf(h, "P-0003")).toMatchObject([{ status: "pending", endedOn: null, refusal: null }])
+    expect(rows).toMatchObject([
+      { status: "failed", reason: "auth_refused", message: `PoliNetwork Auth refused the change: ${message}` },
     ])
   })
   it("keeps a role someone gave themselves waiting for someone else's approval", async () => {

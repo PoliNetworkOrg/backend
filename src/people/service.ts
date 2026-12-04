@@ -476,6 +476,7 @@ export function createPeopleService(options: PeopleOptions) {
     const command = { id, actor, sub: p.accountSub as string, reason: reason.slice(0, 500) }
     ctx.send(p.id, { ...command, changes: desired(u, p, concepts) }, false, "grant")
     for (const a of assignments) Object.assign(a, { status: "sent", refusal: null, commandId: id })
+    return id
   }
   function link(u: UnitOfWork, p: Person, sub: string, actor: string, method: "invite" | "manual", how: string) {
     if (p.accountSub)
@@ -1194,6 +1195,7 @@ export function createPeopleService(options: PeopleOptions) {
      * takes them over (`assignedBy`). One command per record; a role Auth refuses still waits.
      */
     async approveAssignments(v: Viewer, input: C.AssignmentsInput): Promise<C.BulkRow[]> {
+      const commandIds = new Map<string, string>()
       const rows = await tx((u, ctx) => {
         const rows: C.BulkRow[] = []
         const approved = new Map<Person, Assignment[]>()
@@ -1226,29 +1228,30 @@ export function createPeopleService(options: PeopleOptions) {
             a.assignedBy = v.sub
           }
           touch(p, v.sub, now())
-          grant(u, ctx, p, assignments, v.sub, "Approved in People")
+          const commandId = grant(u, ctx, p, assignments, v.sub, "Approved in People")
+          for (const a of assignments) commandIds.set(a.id, commandId)
         }
         return rows
       })
       if (input.dryRun) return rows
-      // What Auth answered: each approved row is settled now, or still on its way.
-      const after = await store.transaction(async (u) =>
-        rows.map((row) => (row.status === "done" ? structuredClone(u.state.assignments[row.assignmentId]) : null))
+      // The assignment can go back to pending after a merge; the command still records Auth's answer.
+      return store.transaction(async (u) =>
+        rows.map((row): C.BulkRow => {
+          const id = commandIds.get(row.assignmentId)
+          const command = id ? u.state.commands[id] : undefined
+          if (!command) return row
+          if (command.status === "refused")
+            return {
+              ...row,
+              status: "failed",
+              reason: "auth_refused",
+              message: `PoliNetwork Auth refused the change: ${command.error}`,
+            }
+          if (command.status === "queued")
+            return { ...row, message: "Sent to PoliNetwork Auth, which hasn't answered yet: it is sent again." }
+          return { ...row, message: "Given in PoliNetwork Auth." }
+        })
       )
-      return rows.map((row, i): C.BulkRow => {
-        const a = after[i]
-        if (!a) return row
-        if (a.status === "needs_approval")
-          return {
-            ...row,
-            status: "failed",
-            reason: "auth_refused",
-            message: `PoliNetwork Auth refused the change: ${a.refusal}`,
-          }
-        if (a.status === "sent")
-          return { ...row, message: "Sent to PoliNetwork Auth, which hasn't answered yet: it is sent again." }
-        return { ...row, message: "Given in PoliNetwork Auth." }
-      })
     },
     /**
      * Roles on records not linked yet that won't be given when their invite is accepted: each is sent acting as its
