@@ -99,6 +99,59 @@ try {
     concurrent.map((row) => row.order).sort((a, b) => a - b),
     [1, 2, 3, 4, 5, 6, 7, 8]
   )
+
+  // Two downloads for one platform, told apart by their labels; a blank label is none.
+  const x64 = await editor.addProjectResource({
+    projectId: project.id,
+    kind: "windows",
+    url: "https://example.com/setup-x64.exe",
+    label: "  x64 ",
+  })
+  const arm = await editor.addProjectResource({
+    projectId: project.id,
+    kind: "windows",
+    url: "https://example.com/setup-arm64.exe",
+    label: "",
+  })
+  assert.ok("id" in x64 && "id" in arm)
+  assert.equal(x64.label, "x64")
+  assert.equal(arm.label, null)
+  const renamed = await editor.editProjectResource({
+    id: arm.id,
+    kind: "windows",
+    url: "https://example.com/setup-arm64.exe",
+    label: "ARM64",
+  })
+  assert.ok("id" in renamed)
+  assert.equal(renamed.label, "ARM64")
+  // An edit that leaves the label out, from a client that does not know labels, keeps it; null clears it.
+  const kept = await editor.editProjectResource({
+    id: x64.id,
+    kind: "windows",
+    url: "https://example.com/setup-x64.exe",
+  })
+  assert.ok("id" in kept)
+  assert.equal(kept.label, "x64")
+  const cleared = await editor.editProjectResource({ id: arm.id, kind: "windows", url: arm.url, label: null })
+  assert.ok("id" in cleared)
+  assert.equal(cleared.label, null)
+  await editor.editProjectResource({ id: arm.id, kind: "windows", url: arm.url, label: "ARM64" })
+  const detail = await website.getProject({ id: project.id })
+  assert.deepEqual(
+    detail?.resources.slice(-2).map(({ kind, label }) => ({ kind, label })),
+    [
+      { kind: "windows", label: "x64" },
+      { kind: "windows", label: "ARM64" },
+    ]
+  )
+
+  // The list carries each project's resources, in their order, so a card can offer the first one.
+  const listed = await website.getAllProjects()
+  assert.deepEqual(listed.find(({ id }) => id === project.id)?.resources, detail?.resources)
+  assert.deepEqual(
+    listed.find(({ id }) => id === other.id)?.resources.map(({ id }) => id),
+    (await website.getProject({ id: other.id }))?.resources.map(({ id }) => id)
+  )
 } finally {
   await closeBackend?.()
   await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`)

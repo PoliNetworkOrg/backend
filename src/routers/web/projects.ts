@@ -39,23 +39,53 @@ const projectSchema = z.object({
 
 const sameIds = (a: number[], b: number[]) => a.length === b.length && new Set([...a, ...b]).size === a.length
 
-const resourceUrlSchema = z.url({ protocol: /^https?$/ })
+/**
+ * An http(s) address, saved written out in full: the website links it as it is, so "https:host/path" would resolve
+ * against the website's own page. The cap applies to the saved address, which percent-encoding can make several times
+ * longer than the one typed.
+ */
+const resourceUrlSchema = z
+  .url({ protocol: /^https?$/ })
+  .transform((url) => new URL(url).href)
+  .pipe(z.string().max(2048))
+
+/**
+ * An optional name beside the kind, for two resources of the same kind ("x64", "ARM64"); empty or null means none.
+ * Left out, it stays as it is on an edit, so a client that does not know labels does not erase them.
+ */
+const resourceLabelSchema = z
+  .string()
+  .trim()
+  .max(60)
+  .nullish()
+  .transform((label) => (label === undefined ? undefined : label || null))
 
 const projectResourceSchema = z.object({
   id: z.number(),
   kind: z.enum(projectResourceKinds),
   url: z.string(),
+  label: z.string().nullable(),
 })
+
+const projectWithResourcesSchema = projectSchema.extend({ resources: z.array(projectResourceSchema) })
+
+const resourceColumns = {
+  id: PROJECT_RESOURCES.id,
+  projectId: PROJECT_RESOURCES.projectId,
+  kind: PROJECT_RESOURCES.kind,
+  url: PROJECT_RESOURCES.url,
+  label: PROJECT_RESOURCES.label,
+}
 
 export default createTRPCRouter({
   getProject: policy(publicData)
     .input(z.object({ id: z.number().int() }))
-    .output(projectSchema.extend({ resources: z.array(projectResourceSchema) }).nullable())
+    .output(projectWithResourcesSchema.nullable())
     .query(async ({ input }) => {
       const [project] = await DB.select().from(PROJECTS).where(eq(PROJECTS.id, input.id))
       if (!project) return null
 
-      const resources = await DB.select()
+      const resources = await DB.select(resourceColumns)
         .from(PROJECT_RESOURCES)
         .where(eq(PROJECT_RESOURCES.projectId, project.id))
         .orderBy(asc(PROJECT_RESOURCES.order), asc(PROJECT_RESOURCES.id))
@@ -63,10 +93,18 @@ export default createTRPCRouter({
       return { ...project, resources }
     }),
 
+  /** Every project with its resources, so a project's card can offer the first one. */
   getAllProjects: policy(publicData)
-    .output(z.array(projectSchema))
+    .output(z.array(projectWithResourcesSchema))
     .query(async () => {
-      return await DB.select().from(PROJECTS).orderBy(asc(PROJECTS.order))
+      const [projects, resources] = await Promise.all([
+        DB.select().from(PROJECTS).orderBy(asc(PROJECTS.order)),
+        DB.select(resourceColumns)
+          .from(PROJECT_RESOURCES)
+          .orderBy(asc(PROJECT_RESOURCES.order), asc(PROJECT_RESOURCES.id)),
+      ])
+      const byProject = Map.groupBy(resources, (resource) => resource.projectId)
+      return projects.map((project) => ({ ...project, resources: byProject.get(project.id) ?? [] }))
     }),
 
   addProject: policy(dashboard("web:content:write"))
@@ -205,10 +243,11 @@ export default createTRPCRouter({
         projectId: z.number().int(),
         kind: z.enum(projectResourceKinds),
         url: resourceUrlSchema,
+        label: resourceLabelSchema,
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const { projectId, kind, url } = input
+      const { projectId, kind, url, label } = input
 
       const res = await DB.transaction(async (tx) => {
         const [project] = await tx
@@ -229,6 +268,7 @@ export default createTRPCRouter({
             projectId,
             kind,
             url,
+            label: label ?? null,
             order: (existing?.maxOrder ?? -1) + 1,
             ...createdByColumns(authorOf(ctx.actor)),
           })
@@ -248,10 +288,11 @@ export default createTRPCRouter({
         id: z.number().int(),
         kind: z.enum(projectResourceKinds),
         url: resourceUrlSchema,
+        label: resourceLabelSchema,
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const { id, kind, url } = input
+      const { id, kind, url, label } = input
 
       const { before, res } = await DB.transaction(async (tx) => {
         const [before] = await tx
@@ -263,7 +304,7 @@ export default createTRPCRouter({
         if (!before) return { before, res: undefined }
         const [res] = await tx
           .update(PROJECT_RESOURCES)
-          .set({ kind, url, ...modifiedByColumns(authorOf(ctx.actor)) })
+          .set({ kind, url, label, ...modifiedByColumns(authorOf(ctx.actor)) })
           .where(eq(PROJECT_RESOURCES.id, id))
           .returning()
         return { before, res }
