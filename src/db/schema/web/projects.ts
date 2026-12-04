@@ -48,6 +48,8 @@ export const projectResources = createTable.web(
       .notNull(),
     kind: text("kind", { enum: projectResourceKinds }).notNull(),
     url: text("url").notNull(),
+    /** Tells apart two resources of the same kind ("x64", "ARM64"); shown beside the kind. */
+    label: text("label"),
     order: integer("order").notNull().default(0),
     legacyCreatedByTgId: bigint("legacy_created_by_tg_id", { mode: "number" }),
     legacyModifiedByTgId: bigint("legacy_modified_by_tg_id", { mode: "number" }),
