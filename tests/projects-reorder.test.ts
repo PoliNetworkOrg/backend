@@ -11,7 +11,8 @@ vi.mock("drizzle-orm", async (importOriginal) => ({
   asc: (column: unknown) => column,
   eq: (_column: unknown, id: number) => id,
 }))
-vi.mock("@/azure/blob", () => ({ uploadBlob: vi.fn() }))
+vi.mock("@/azure/blob", () => ({ uploadBlob: vi.fn(), deleteBlob: vi.fn() }))
+vi.mock("@/logger", () => ({ logger: { error: vi.fn(), info: vi.fn(), debug: vi.fn() } }))
 vi.mock("@/utils/web", () => ({ getImageExtension: vi.fn() }))
 vi.mock("@/db", () => {
   const tx = {
@@ -42,7 +43,7 @@ vi.mock("@/db", () => {
   }
   return {
     DB: { transaction: (run: (tx: unknown) => unknown) => run(tx) },
-    SCHEMA: { WEB: { projects: state.projects } },
+    SCHEMA: { WEB: { projects: state.projects, projectResources: {} } },
   }
 })
 vi.mock("@/trpc", () => {

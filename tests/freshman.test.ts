@@ -78,6 +78,8 @@ describe("Freshman validation", () => {
       { title: " " },
       { title: "x".repeat(121) },
       { description: "x".repeat(1001) },
+      { titleEn: "x".repeat(121) },
+      { descriptionEn: "x".repeat(1001) },
       { icon: "arbitrary" },
       { group: "tools" },
     ]) {
@@ -87,6 +89,9 @@ describe("Freshman validation", () => {
       false
     )
     expect(updateFreshmanCardInput.safeParse({ id: "guides-2", ...fields, href: "" }).success).toBe(true)
+    expect(
+      updateFreshmanCardInput.parse({ id: "guides-2", ...fields, titleEn: " Map ", descriptionEn: "" })
+    ).toMatchObject({ titleEn: "Map", descriptionEn: "" })
   })
 
   it("links a Telegram slot to a group by id, with an optional display name", () => {
@@ -114,7 +119,7 @@ describe("Freshman validation", () => {
 
 describe("Freshman authorization", () => {
   it("allows website public-read and dashboard reads, excluding database authors from output", async () => {
-    const card = (id: string, group: string) => ({ id, group, ...fields })
+    const card = (id: string, group: string) => ({ id, group, ...fields, titleEn: "EN", descriptionEn: "" })
     const output = {
       resources: freshmanSlots.filter((slot) => slot.section === "resources").map((slot) => card(slot.id, slot.group)),
       telegram: freshmanSlots
@@ -189,6 +194,11 @@ describe("Freshman authorization", () => {
       legacyModifiedByTgId: null,
       modifiedBySub: "editor",
     })
+    reads.push([{ id: "telegram-1", href: "" }], [{ link: "https://t.me/+abc" }])
+    await freshman
+      .createCaller(context(editor, ["web:content:write"]))
+      .updateTelegramCard({ ...input, titleEn: " General " })
+    expect(db.set).toHaveBeenLastCalledWith(expect.objectContaining({ title: "", titleEn: "General" }))
     expect(events.write).toHaveBeenCalledWith(
       expect.objectContaining({ targetType: "web.freshmanCard", targetId: "telegram-1" })
     )

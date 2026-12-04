@@ -17,3 +17,10 @@ export function upsertMultipleSetSql<TC extends TableConfig>(
 export function lower(column: AnyPgColumn): SQL {
   return sql`lower(${column})`
 }
+
+/** The unique constraint a write violated (SQLSTATE 23505), looking through the driver's error wrappers. */
+export function violatedUnique(error: unknown): string | null {
+  for (let cause = error; cause && typeof cause === "object"; cause = (cause as { cause?: unknown }).cause)
+    if ("errno" in cause && cause.errno === "23505" && "constraint" in cause) return String(cause.constraint)
+  return null
+}

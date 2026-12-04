@@ -16,6 +16,8 @@ const orderSchema = z
   .min(1)
   .refine((ids) => new Set(ids).size === ids.length, "Duplicate ids")
 const titleSchema = z.string().trim().min(1).max(80)
+/** The group's title in English; empty until translated. */
+const titleEnSchema = z.string().trim().max(80)
 const iconSchema = z.enum(acknowledgementIcons)
 const nameSchema = z.string().trim().min(1).max(120)
 /** The label under the name: a role in the group, or the project. Empty means none. */
@@ -28,16 +30,35 @@ const listSchema = z.discriminatedUnion("section", [
 ])
 type List = z.infer<typeof listSchema>
 
-const entrySchema = z.object({ id: z.number(), name: z.string(), detail: z.string().nullable() })
-const groupSchema = z.object({ id: z.number(), title: z.string(), icon: iconSchema, entries: z.array(entrySchema) })
+/** `detail` and `title` are Italian; `detailEn` and `titleEn` their English versions. */
+const entrySchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  detail: z.string().nullable(),
+  detailEn: z.string().nullable(),
+})
+const groupSchema = z.object({
+  id: z.number(),
+  title: z.string(),
+  titleEn: z.string(),
+  icon: iconSchema,
+  entries: z.array(entrySchema),
+})
 
-const groupColumns = { id: GROUPS.id, title: GROUPS.title, icon: GROUPS.icon, position: GROUPS.position }
+const groupColumns = {
+  id: GROUPS.id,
+  title: GROUPS.title,
+  titleEn: GROUPS.titleEn,
+  icon: GROUPS.icon,
+  position: GROUPS.position,
+}
 const entryColumns = {
   id: ENTRIES.id,
   section: ENTRIES.section,
   groupId: ENTRIES.groupId,
   name: ENTRIES.name,
   detail: ENTRIES.detail,
+  detailEn: ENTRIES.detailEn,
   position: ENTRIES.position,
 }
 
@@ -88,11 +109,12 @@ async function readAll() {
     async (tx) => {
       const groups = await tx.select(groupColumns).from(GROUPS).orderBy(asc(GROUPS.position), asc(GROUPS.id))
       const entries = await tx.select(entryColumns).from(ENTRIES).orderBy(asc(ENTRIES.position), asc(ENTRIES.id))
-      const entry = ({ id, name, detail }: (typeof entries)[number]) => ({ id, name, detail })
+      const entry = ({ id, name, detail, detailEn }: (typeof entries)[number]) => ({ id, name, detail, detailEn })
       return {
-        website: groups.map(({ id, title, icon }) => ({
+        website: groups.map(({ id, title, titleEn, icon }) => ({
           id,
           title,
+          titleEn,
           icon,
           entries: entries.filter((row) => row.section === "website" && row.groupId === id).map(entry),
         })),
@@ -127,7 +149,7 @@ export default createTRPCRouter({
 
   createGroup: policy(dashboard("web:content:write"))
     .meta(audit.full())
-    .input(z.object({ title: titleSchema, icon: iconSchema }))
+    .input(z.object({ title: titleSchema, titleEn: titleEnSchema.default(""), icon: iconSchema }))
     .mutation(async ({ input, ctx }) => {
       const row = await DB.transaction(async (tx) => {
         await lockGroupList(tx)
@@ -144,7 +166,14 @@ export default createTRPCRouter({
 
   updateGroup: policy(dashboard("web:content:write"))
     .meta(audit.full())
-    .input(z.object({ id: idSchema, title: titleSchema.optional(), icon: iconSchema.optional() }))
+    .input(
+      z.object({
+        id: idSchema,
+        title: titleSchema.optional(),
+        titleEn: titleEnSchema.optional(),
+        icon: iconSchema.optional(),
+      })
+    )
     .mutation(async ({ input, ctx }) => {
       const { id, ...fields } = input
       const result = await DB.transaction(async (tx) => {
@@ -218,9 +247,9 @@ export default createTRPCRouter({
   /** Adds a person at the end of a list. */
   createEntry: policy(dashboard("web:content:write"))
     .meta(audit.full())
-    .input(z.object({ list: listSchema, name: nameSchema, detail: detailSchema }))
+    .input(z.object({ list: listSchema, name: nameSchema, detail: detailSchema, detailEn: detailSchema }))
     .mutation(async ({ input, ctx }) => {
-      const { list, name, detail } = input
+      const { list, name, detail, detailEn } = input
       const result = await DB.transaction(async (tx) => {
         if (!(await lockList(tx, list))) return { error: "GROUP_NOT_FOUND" as const }
         const [row] = await tx
@@ -230,6 +259,7 @@ export default createTRPCRouter({
             groupId: list.section === "website" ? list.groupId : null,
             name,
             detail: detail || null,
+            detailEn: detailEn || null,
             position: await nextEntryPosition(tx, list),
             ...createdByColumns(authorOf(ctx.actor)),
           })
@@ -243,9 +273,9 @@ export default createTRPCRouter({
 
   updateEntry: policy(dashboard("web:content:write"))
     .meta(audit.full())
-    .input(z.object({ id: idSchema, name: nameSchema.optional(), detail: detailSchema }))
+    .input(z.object({ id: idSchema, name: nameSchema.optional(), detail: detailSchema, detailEn: detailSchema }))
     .mutation(async ({ input, ctx }) => {
-      const { id, name, detail } = input
+      const { id, name, detail, detailEn } = input
       const result = await DB.transaction(async (tx) => {
         const [before] = await tx.select(entryColumns).from(ENTRIES).where(eq(ENTRIES.id, id)).for("update")
         if (!before) return { error: "NOT_FOUND" as const }
@@ -254,6 +284,7 @@ export default createTRPCRouter({
           .set({
             ...(name !== undefined ? { name } : {}),
             ...(detail !== undefined ? { detail: detail || null } : {}),
+            ...(detailEn !== undefined ? { detailEn: detailEn || null } : {}),
             ...modifiedByColumns(authorOf(ctx.actor)),
           })
           .where(eq(ENTRIES.id, id))

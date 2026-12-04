@@ -9,6 +9,7 @@ import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
+import { violatedUnique } from "@/utils/db"
 
 const CATEGORIES = SCHEMA.WEB.webDocumentCategories
 const DOCUMENTS = SCHEMA.WEB.webDocuments
@@ -79,13 +80,6 @@ const documentColumns = {
 const newestFirst = [desc(VERSIONS.date), desc(VERSIONS.id)]
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
-
-/** The unique constraint a write violated (SQLSTATE 23505), looking through the driver's error wrappers. */
-function violatedUnique(error: unknown): string | null {
-  for (let cause = error; cause && typeof cause === "object"; cause = (cause as { cause?: unknown }).cause)
-    if ("errno" in cause && cause.errno === "23505" && "constraint" in cause) return String(cause.constraint)
-  return null
-}
 
 /** Maps a concurrent write that took the same slug to DUPLICATE_SLUG, rethrowing anything else. */
 function duplicateSlug(table: string) {

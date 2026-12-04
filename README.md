@@ -329,5 +329,9 @@ Each Telegram slot links a group from `tg_groups` (`updateTelegramCard`): the we
 link, and the group's title unless the editor set a display name. A slot whose group is deleted has no link until an
 editor picks another. Migration `0046_freshman_telegram_groups` linked the slots whose link matched a group's invite
 link or public tag; the others keep their old link until an editor picks a group.
+Cards keep their Italian texts in `title` and `description` and the English ones in `titleEn` and `descriptionEn` (a
+Telegram slot only has `titleEn`); an empty English text means the website shows the Italian one. Migration
+`0053_website_english_texts` translated the cards still showing 0026's text. The acknowledgements' role groups and
+people have `titleEn` and `detailEn` in the same way.
 The development seed also initializes the card slots and selections; `--force` clears those selections before
 replacing the sample FAQ catalog.

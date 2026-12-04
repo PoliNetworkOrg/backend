@@ -47,6 +47,7 @@ try {
     .values(
       ["App", "Other app"].map((title) => ({
         title,
+        slug: title.toLowerCase().replace(" ", "-"),
         descriptionIt: title,
         descriptionEn: title,
         createdBySub: "usr_editor",
@@ -98,6 +99,60 @@ try {
   assert.deepEqual(
     concurrent.map((row) => row.order).sort((a, b) => a - b),
     [1, 2, 3, 4, 5, 6, 7, 8]
+  )
+
+  // Two downloads for one platform, told apart by their labels; a blank label is none, in either language.
+  const x64 = await editor.addProjectResource({
+    projectId: project.id,
+    kind: "windows",
+    url: "https://example.com/setup-x64.exe",
+    labelIt: "  x64 ",
+  })
+  const arm = await editor.addProjectResource({
+    projectId: project.id,
+    kind: "windows",
+    url: "https://example.com/setup-arm64.exe",
+    labelIt: "",
+  })
+  assert.ok("id" in x64 && "id" in arm)
+  assert.deepEqual([x64.labelIt, x64.labelEn], ["x64", null])
+  assert.deepEqual([arm.labelIt, arm.labelEn], [null, null])
+  const renamed = await editor.editProjectResource({
+    id: arm.id,
+    kind: "windows",
+    url: "https://example.com/setup-arm64.exe",
+    labelIt: "ARM64, per i nuovi portatili",
+    labelEn: "ARM64, for newer laptops",
+  })
+  assert.ok("id" in renamed)
+  assert.deepEqual([renamed.labelIt, renamed.labelEn], ["ARM64, per i nuovi portatili", "ARM64, for newer laptops"])
+  // An edit that leaves the labels out, from a client that does not know them, keeps them; null clears one.
+  const kept = await editor.editProjectResource({
+    id: x64.id,
+    kind: "windows",
+    url: "https://example.com/setup-x64.exe",
+  })
+  assert.ok("id" in kept)
+  assert.deepEqual([kept.labelIt, kept.labelEn], ["x64", null])
+  const cleared = await editor.editProjectResource({ id: arm.id, kind: "windows", url: arm.url, labelEn: null })
+  assert.ok("id" in cleared)
+  assert.deepEqual([cleared.labelIt, cleared.labelEn], ["ARM64, per i nuovi portatili", null])
+  await editor.editProjectResource({ id: arm.id, kind: "windows", url: arm.url, labelEn: "ARM64, for newer laptops" })
+  const detail = await website.getProject({ id: project.id })
+  assert.deepEqual(
+    detail?.resources.slice(-2).map(({ kind, labelIt, labelEn }) => ({ kind, labelIt, labelEn })),
+    [
+      { kind: "windows", labelIt: "x64", labelEn: null },
+      { kind: "windows", labelIt: "ARM64, per i nuovi portatili", labelEn: "ARM64, for newer laptops" },
+    ]
+  )
+
+  // The list carries each project's resources, in their order, so a card can offer the first one.
+  const listed = await website.getAllProjects()
+  assert.deepEqual(listed.find(({ id }) => id === project.id)?.resources, detail?.resources)
+  assert.deepEqual(
+    listed.find(({ id }) => id === other.id)?.resources.map(({ id }) => id),
+    (await website.getProject({ id: other.id }))?.resources.map(({ id }) => id)
   )
 } finally {
   await closeBackend?.()

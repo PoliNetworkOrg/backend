@@ -1,5 +1,5 @@
 {
-  "id": "b6568b0e-a3e2-4734-b02f-a7d766821101",
+  "id": "11c4cba1-9eff-47e3-a7ee-14237df1970a",
   "prevId": "215528ae-3325-49ba-8864-c586384d4a0c",
   "version": "7",
   "dialect": "postgresql",
@@ -1610,7 +1610,7 @@
         },
         "people_assignments_status_check": {
           "name": "people_assignments_status_check",
-          "value": "\"people_assignments\".\"status\" in ('pending', 'sent', 'needs_approval', 'applied', 'refused')"
+          "value": "\"people_assignments\".\"status\" in ('pending', 'sent', 'applied', 'refused')"
         },
         "people_assignments_sent_check": {
           "name": "people_assignments_sent_check",
@@ -2120,7 +2120,7 @@
         },
         "people_role_commands_purpose_check": {
           "name": "people_role_commands_purpose_check",
-          "value": "\"people_role_commands\".\"purpose\" in ('roles', 'grant', 'unlink')"
+          "value": "\"people_role_commands\".\"purpose\" in ('roles', 'unlink')"
         }
       },
       "isRLSEnabled": false
@@ -7239,6 +7239,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "label": {
+          "name": "label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "order": {
           "name": "order",
