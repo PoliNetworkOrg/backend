@@ -6,6 +6,7 @@ import { ARRAY_AUDIT_TYPE, AUDIT_BASIS, AUDIT_REVIEW, AUDIT_TYPE } from "@/db/sc
 import type { ProjectResourceKind } from "@/db/schema/web/projects"
 import { tgMessagesCipher } from "@/routers/tg/messages"
 import { defaultFreshmanCards } from "@/routers/web/freshman/seed"
+import { projectSlugFromTitle } from "@/utils/slug"
 import { encryptUser } from "@/utils/users"
 
 const USERS_COUNT = 2000
@@ -531,7 +532,7 @@ await seedTable("web_projects", SCHEMA.WEB.projects, () =>
       link: null,
       category: "deprecated" as const,
     },
-  ].map((p, order) => ({ ...p, order, logo: null, ...seedAuthor }))
+  ].map((p, order) => ({ ...p, slug: projectSlugFromTitle(p.title), order, logo: null, ...seedAuthor }))
 )
 
 const seededProjects = await DB.select({ id: SCHEMA.WEB.projects.id, title: SCHEMA.WEB.projects.title }).from(
