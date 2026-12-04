@@ -46,13 +46,17 @@ describe("Association API policies", () => {
     const h = harness()
     const id = await h.registered()
     const router = makeRouter(h.service)
-    expect((await router.createCaller(context()).get({ id })).role).toBe("responsible")
+    // Approved, but the portal opens on the record only with the role Auth gives: associations:manage.
+    expect((await router.createCaller(context()).get({ id })).role).toBeNull()
+    expect((await router.createCaller(context(["associations:manage"])).get({ id })).role).toBe("responsible")
     const stranger = router.createCaller(
       context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
     )
     await expect(stranger.get({ id })).rejects.toMatchObject({ code: "NOT_FOUND" })
     expect(await stranger.directory()).toEqual([{ id, name: "Association", revision: 1 }])
-    expect((await router.createCaller(context(["web:content:write"])).list()).operator).toBe(false)
-    expect((await router.createCaller(context(["admin:access", "web:content:write"])).list()).operator).toBe(true)
+    // Approving needs associations:review with admin:access; editing website content is not enough any more.
+    expect((await router.createCaller(context(["associations:review"])).list()).operator).toBe(false)
+    expect((await router.createCaller(context(["admin:access", "web:content:write"])).list()).operator).toBe(false)
+    expect((await router.createCaller(context(["admin:access", "associations:review"])).list()).operator).toBe(true)
   })
 })

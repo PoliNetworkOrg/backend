@@ -87,8 +87,16 @@ export const detailSchema = summarySchema.extend({
   canManage: z.boolean(),
   operator: z.boolean(),
 })
+/** A representative role change PoliNetwork Auth refused in the last 30 days, shown to operators word for word. */
+export const roleIssueSchema = z.object({
+  sub: z.string(),
+  intent: z.enum(["give", "drop"]),
+  message: z.string(),
+  at: z.string(),
+})
 export const dashboardSchema = z.object({
   operator: z.boolean(),
+  roleIssues: z.array(roleIssueSchema),
   associations: z.array(summarySchema),
   requests: z.array(requestSchema.extend({ associationId: z.uuid(), associationName: z.string() })),
 })

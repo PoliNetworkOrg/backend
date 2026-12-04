@@ -1,7 +1,9 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
+import { type AuditTargetOf, audit } from "@/audit/option"
 import { uploadBlob } from "@/azure/blob"
 import { SCOPE } from "@/idp/policies"
+import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
 import * as C from "./contract"
 import type { createAssociationService } from "./service"
@@ -15,10 +17,29 @@ function limitUploads(sub: string) {
   uploads.set(sub, [...recent, now])
 }
 
+/** Approves registrations, access requests and representatives; implies `associations:manage` in Auth. */
+export const REVIEW_PERMISSION = "associations:review"
+/** The role Auth gives an approved representative. */
+export const MANAGE_PERMISSION = "associations:manage"
+
+const idOf = (value: unknown) => {
+  if (value instanceof FormData) value = { id: value.get("id") }
+  const id = (value as { id?: unknown } | null)?.id
+  return typeof id === "string" ? id : null
+}
+/** The association a call acts on: from the input, or the created record. */
+const target: AuditTargetOf = ({ input, data }) => ({ type: "web.association", id: idOf(input) ?? idOf(data) })
+
 export function createAssociationRouter(
   service: ReturnType<typeof createAssociationService>,
-  identity: (sub: string) => Promise<{ name: string; email?: string }> = async (sub) => ({ name: sub })
+  identity: (sub: string) => Promise<{ name: string; email?: string }> = async (sub) => ({ name: sub }),
+  /** Runs after a change that may have queued representative role changes, without delaying the answer. */
+  afterChange: () => Promise<unknown> = async () => undefined
 ) {
+  const settle = <T>(result: T) => {
+    afterChange().catch((error) => logger.error({ error }, "Association role delivery failed"))
+    return result
+  }
   // Being authenticated admits an applicant; membership is checked afresh by the service, never trusted from input.
   const user = policy({ user: { scope: SCOPE.admin } }).use(async ({ ctx, next }) => {
     if (ctx.actor.kind !== "user") throw new TRPCError({ code: "FORBIDDEN" })
@@ -29,13 +50,15 @@ export function createAssociationRouter(
           sub: ctx.actor.sub,
           name: subject.name,
           email: subject.email,
-          operator: ctx.can("admin:access") && ctx.can("web:content:write"),
+          operator: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION),
+          manage: ctx.can(MANAGE_PERMISSION),
         },
       },
     })
   })
   return createTRPCRouter({
     uploadLogo: user
+      .meta(audit.minimal({ target }))
       .input(
         z
           .instanceof(FormData)
@@ -77,18 +100,28 @@ export function createAssociationRouter(
       .output(C.detailSchema)
       .query(({ ctx, input }) => service.get(ctx.viewer, input.id)),
     create: user
+      .meta(audit.full({ fields: ["explanation", "submit"], target }))
       .input(C.createSchema)
       .output(C.refSchema)
       .mutation(({ ctx, input }) => service.create(ctx.viewer, input)),
     command: user
+      // Profiles and free text stay in the association's own history; the audit keeps the decision.
+      .meta(
+        audit.full({
+          fields: ["action", "requestId", "decision", "status", "hide", "role", "remove", "sub", "destinationId"],
+          target,
+        })
+      )
       .input(C.commandSchema)
       .output(C.refSchema)
-      .mutation(({ ctx, input }) => service.command(ctx.viewer, input)),
+      .mutation(async ({ ctx, input }) => settle(await service.command(ctx.viewer, input))),
     invitation: user
       .input(C.inviteSchema)
       .output(C.invitationSchema)
       .query(({ input }) => service.invitation(input.token)),
+    // Never the token: it is the invitation itself.
     accept: user
+      .meta(audit.minimal({ target }))
       .input(C.inviteSchema)
       .output(C.refSchema)
       .mutation(({ ctx, input }) => service.accept(ctx.viewer, input.token)),

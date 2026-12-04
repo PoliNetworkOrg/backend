@@ -12,7 +12,23 @@ CREATE TABLE "web_association_registry" (
 	"creation_key" text NOT NULL,
 	CONSTRAINT "web_association_registry_creation_key_unique" UNIQUE("creation_key")
 );
-
+--> statement-breakpoint
+CREATE TABLE "web_association_role_sync" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"sub" text NOT NULL,
+	"actor" text NOT NULL,
+	"intent" text NOT NULL,
+	"reason" text NOT NULL,
+	"active" boolean,
+	"attempts" integer DEFAULT 0 NOT NULL,
+	"next_attempt" timestamp with time zone DEFAULT now() NOT NULL,
+	"done_at" timestamp with time zone,
+	"outcome" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "web_association_role_sync_intent_check" CHECK ("web_association_role_sync"."intent" in ('give', 'drop'))
+);
+--> statement-breakpoint
+CREATE INDEX "web_association_role_sync_due_idx" ON "web_association_role_sync" USING btree ("next_attempt") WHERE "web_association_role_sync"."done_at" is null;
 --> statement-breakpoint
 -- Existing public records remain published, but no one is automatically made their representative.
 INSERT INTO "web_association_registry" (id, state, creation_key)

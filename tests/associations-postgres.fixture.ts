@@ -9,7 +9,7 @@ import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { createAssociationService } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
-import { associationMail, associationRegistry } from "@/db/schema/web/association-portal"
+import { associationMail, associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
 
 const connection = {
@@ -60,8 +60,8 @@ try {
   assert.deepEqual(await objects(), ["object"])
   const store = createAssociationStore(db)
   const service = createAssociationService(store, "https://admin.example.org")
-  const staff = { sub: "staff", name: "Staff", operator: true }
-  const user = { sub: "new", name: "New", operator: false }
+  const staff = { sub: "staff", name: "Staff", operator: true, manage: true }
+  const user = { sub: "new", name: "New", operator: false, manage: true }
   const migrated = await store.list()
   assert.equal(migrated.length, 3)
   assert.equal(new Set(migrated.map((r) => r.id)).size, 3)
@@ -75,7 +75,7 @@ try {
   assert((await service.get(staff, messy.id)).profile.links.length === 1)
   assert.deepEqual((await store.published()).map((r) => r.legacyId).sort(), [1, 2, 3])
   assert((await store.byInvitation("missing")) === null)
-  assert.equal(await store.recentAccessRequests("nobody", new Date(0).toISOString()), 0)
+  assert.deepEqual(await store.roleIssues(), [])
   assert(migrated.every((r) => r.published && r.members.length === 0 && r.legacyId))
   const profile = {
     name: "New",
@@ -107,6 +107,14 @@ try {
     service.command(staff, { ...review, commandId: randomUUID() }),
   ])
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1)
+  // The approval queued the representative role for Auth in the same transaction, once.
+  const queued = await db.select().from(associationRoleSync)
+  assert.deepEqual(
+    queued.map((r) => [r.sub, r.actor, r.intent, r.doneAt]),
+    [[user.sub, staff.sub, "give", null]]
+  )
+  // Requests are counted per requester under their lock, across associations.
+  assert.equal(await store.change(a.id, (_, effects) => effects.recentRequests, { requester: user.sub }), 0)
   const current = await service.get(staff, a.id)
   await service.command(user, {
     id: a.id,
@@ -148,7 +156,7 @@ try {
     explanation: "Board member",
   })
   const [invite] = await db.select().from(associationMail)
-  const token = new URL(invite.mail.text.split("\n").at(-1) ?? "").searchParams.get("token") ?? ""
+  const token = new URL(invite.mail.action?.url ?? "").searchParams.get("token") ?? ""
   assert.equal((await service.invitation(token)).associationName, "New")
   assert.deepEqual(await objects(), ["object"])
   assert((await store.published()).some((r) => r.id === a.id))

@@ -1,5 +1,6 @@
 import { createTestAccount, createTransport, getTestMessageUrl } from "nodemailer"
 import type { JSX } from "react"
+import type { Mail as AssociationMail } from "@/associations/service"
 import { sendEmail as azureSendEmail, type EmailAttachment, type EmailOptions } from "@/azure/functions/emails"
 import { env } from "@/env"
 import type { RequestUpdate } from "@/esign/service"
@@ -8,6 +9,7 @@ import type { FeeMailKind, SociMail } from "@/soci/types"
 import type { ProblemReport } from "./problem-report-routes"
 import { renderEmail } from "./render"
 import type { SecretSantaEmailRequest } from "./secret-santa-routes"
+import AssociationUpdateEmail from "./templates/association-update"
 import BirthdayEmail, { birthdaySubject } from "./templates/birthday"
 import FeeConfirmedEmail, { feeConfirmedSubject } from "./templates/fee-confirmed"
 import FeeOpeningEmail, { feeOpeningSubject } from "./templates/fee-opening"
@@ -242,14 +244,11 @@ export async function sendRegulationDelegaEmail(
   })
 }
 
-export async function sendAssociationEmail(mail: { id: string; to: string; subject: string; text: string }) {
+export async function sendAssociationEmail(mail: AssociationMail) {
   return sendEmail(
     mail.to,
     makeSubject(mail.subject),
-    <div>
-      <h1>{mail.subject}</h1>
-      <p style={{ whiteSpace: "pre-line" }}>{mail.text}</p>
-    </div>,
+    <AssociationUpdateEmail subject={mail.subject} text={mail.text} action={mail.action} />,
     [],
     {
       throwOnError: true,

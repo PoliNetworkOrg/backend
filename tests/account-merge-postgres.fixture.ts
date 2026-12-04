@@ -29,6 +29,8 @@ const { formerSubjects, resolveSubject } = await import("@/idp/merged-subjects")
 const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
 const { createPeoplePgStore } = await import("@/people/store-pg")
+const portal = await import("@/db/schema/web/association-portal")
+const AP = { registry: portal.associationRegistry, roleSync: portal.associationRoleSync }
 
 const P = { persons: schema.peoplePersons, assignments: schema.peopleAssignments, activity: schema.peopleActivity }
 const R = {
@@ -135,6 +137,37 @@ try {
   })
   await DB.insert(E.signers).values([signer(0, "signed"), signer(1, "pending")])
 
+  // Associations: B represents one and has a role change waiting for Auth.
+  const associationId = "00000000-0000-4000-8000-0000000000a1"
+  const association = {
+    id: associationId,
+    legacyId: null,
+    revision: 3,
+    creator: B.id,
+    registered: true,
+    status: "active" as const,
+    profile: { name: "Club", acronym: "", descriptionIt: "", descriptionEn: "", logo: null, email: "", links: [] },
+    published: null,
+    members: [{ sub: B.id, name: B.name, role: "responsible" as const, active: true }],
+    requests: [],
+    events: [],
+    invitations: [],
+    notes: "",
+    commands: [`${B.id}:command-1`],
+  }
+  await DB.insert(AP.registry).values({
+    id: associationId,
+    state: association,
+    creationKey: "club",
+  })
+  await DB.insert(AP.roleSync).values({
+    id: "00000000-0000-4000-8000-0000000000b1",
+    sub: B.id,
+    actor: "staff",
+    intent: "give",
+    reason: "Approved",
+  })
+
   // The event, its retry arriving while it still runs, and a later replay.
   const merge = { jti: "account-merged-1", from: B.id, into: A.id }
   const results = await Promise.all([
@@ -146,10 +179,22 @@ try {
     people: ["P-0001"],
     regulations: { memberships: 1, mergedMemberships: 1, deleghe: 2, revokedDeleghe: 1 },
     esign: { profile: "copied", signers: 1, jobs: 0 },
+    associations: 1,
   })
   assert.equal(await applyAccountMerge(merge, { now: () => now }), null)
   assert.equal((await DB.select().from(C.merges)).length, 1)
   checked.push("an event and its concurrent retry are applied once, and a replay changes nothing")
+
+  const [club] = await DB.select().from(AP.registry)
+  assert.deepEqual(
+    [club?.state.creator, club?.state.members.map((m) => m.sub), club?.state.commands, club?.state.revision],
+    [A.id, [A.id], [`${A.id}:command-1`], 4]
+  )
+  assert.deepEqual(
+    (await DB.select().from(AP.roleSync)).map((r) => r.sub),
+    [A.id]
+  )
+  checked.push("association representations and pending role changes follow the account")
 
   const [person] = await DB.select().from(P.persons)
   assert.equal(person?.accountSub, A.id)
@@ -209,6 +254,7 @@ try {
     people: [],
     regulations: { memberships: 0, mergedMemberships: 0, deleghe: 0, revokedDeleghe: 0 },
     esign: { profile: "none", signers: 0, jobs: 0 },
+    associations: 0,
   })
   checked.push("a chain of merges resolves to the last user, and the same merge twice is harmless")
 
@@ -218,6 +264,7 @@ try {
   const replay = await applyAccountMerge({ jti: "account-merged-4", from: B.id, into: A.id }, { now: () => now })
   assert.deepEqual(replay?.people, [])
   assert.deepEqual(replay?.esign, { profile: "none", signers: 0, jobs: 0 })
+  assert.equal(replay?.associations, 0)
   assert.equal(await resolveSubject(B.id), "c-new")
   assert.deepEqual((await formerSubjects("c-new")).sort(), [A.id, B.id])
   const [reset] = await DB.select().from(E.profiles).where(eq(E.profiles.sub, "c-new"))

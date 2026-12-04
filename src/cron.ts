@@ -52,6 +52,14 @@ export function cron() {
       logger.error(error, "[CRON] Association mail outbox")
     }
   })
+  new Cron("30 * * * * *", { protect: true }, async () => {
+    try {
+      const { deliverAssociationRoles } = await import("./associations")
+      await deliverAssociationRoles()
+    } catch (error) {
+      logger.error(error, "[CRON] Association role outbox")
+    }
+  })
   logger.info("[CRON] scheduled")
   new Cron("0 * * * * *", async () => {
     try {

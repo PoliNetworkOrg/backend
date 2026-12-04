@@ -1,9 +1,9 @@
 import { TRPCError } from "@trpc/server"
-import { eq, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, isNotNull, notInArray, sql } from "drizzle-orm"
 import type { DB } from "@/db"
-import { associationMail, associationRegistry } from "@/db/schema/web/association-portal"
+import { associationMail, associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
-import type { Mail, Record, Store } from "./service"
+import type { ChangeEffects, Record, Store } from "./service"
 
 export function createAssociationStore(db: typeof DB): Store {
   return {
@@ -33,16 +33,25 @@ export function createAssociationStore(db: typeof DB): Store {
         )
       return rows.map((row) => row.state)
     },
-    async recentAccessRequests(sub, since) {
-      const [{ count }] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(associationRegistry)
+    async roleIssues() {
+      const rows = await db
+        .select()
+        .from(associationRoleSync)
         .where(
-          sql`EXISTS (SELECT 1 FROM jsonb_array_elements(${associationRegistry.state}->'requests') q
-            WHERE q->>'by' = ${sub} AND q->>'kind' = 'access' AND q->>'createdAt' > ${since})`
+          and(
+            isNotNull(associationRoleSync.doneAt),
+            notInArray(associationRoleSync.outcome, ["applied", "skipped"]),
+            gt(associationRoleSync.doneAt, new Date(Date.now() - 30 * 86_400_000))
+          )
         )
-      // Counts association records holding a recent request, a close lower bound of the requests themselves.
-      return count
+        .orderBy(desc(associationRoleSync.doneAt))
+        .limit(50)
+      return rows.map((r) => ({
+        sub: r.sub,
+        intent: r.intent as "give" | "drop",
+        message: r.outcome ?? "",
+        at: (r.doneAt ?? r.createdAt).toISOString(),
+      }))
     },
     async create(state, commandId, actor) {
       const creationKey = `${actor}:${commandId}`
@@ -89,13 +98,32 @@ export function createAssociationStore(db: typeof DB): Store {
         return result
       })
     },
-    async change<T>(id: string, operation: (record: Record, mail: Mail[]) => T) {
+    async change<T>(
+      id: string,
+      operation: (record: Record, effects: ChangeEffects) => T,
+      options: { requester?: string } = {}
+    ) {
       return db.transaction(async (tx) => {
+        let recentRequests = 0
+        if (options.requester) {
+          // The same per-account lock as create, taken before the row lock: one requester's requests are counted and
+          // added one at a time, across associations.
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${options.requester}, 0))`)
+          const since = new Date(Date.now() - 86_400_000).toISOString()
+          const [{ count }] = await tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(sql`${associationRegistry}, jsonb_array_elements(${associationRegistry.state}->'requests') q`)
+            .where(
+              sql`q->>'by' = ${options.requester} AND q->>'kind' IN ('access', 'membership') AND q->>'createdAt' > ${since}`
+            )
+          recentRequests = count
+        }
         const [row] = await tx.select().from(associationRegistry).where(eq(associationRegistry.id, id)).for("update")
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Association not found" })
         const state = row.state
-        const mail: Mail[] = []
-        const result = operation(state, mail)
+        const effects: ChangeEffects = { mail: [], roles: [], recentRequests }
+        const result = operation(state, effects)
+        const { mail, roles } = effects
         // Preserve the old numeric public IDs and API shape. Only an approved version is copied into the old catalog.
         if (state.published) {
           const p = state.published
@@ -127,6 +155,7 @@ export function createAssociationStore(db: typeof DB): Store {
         }
         await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, id))
         if (mail.length) await tx.insert(associationMail).values(mail.map((m) => ({ id: m.id, mail: m })))
+        if (roles.length) await tx.insert(associationRoleSync).values(roles)
         return result
       })
     },

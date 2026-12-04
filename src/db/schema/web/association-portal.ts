@@ -1,4 +1,5 @@
-import { customType, integer, text, timestamp, uuid } from "drizzle-orm/pg-core"
+import { sql } from "drizzle-orm"
+import { boolean, check, customType, index, integer, text, timestamp, uuid } from "drizzle-orm/pg-core"
 import type { Mail, Record } from "@/associations/service"
 import { createTable } from "../create-table"
 
@@ -22,3 +23,29 @@ export const associationMail = createTable.web("association_mail", {
   nextAttempt: timestamp("next_attempt", { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp("sent_at", { withTimezone: true }),
 })
+
+/**
+ * Representative role changes for PoliNetwork Auth, written with the change that causes them and delivered by
+ * `deliverAssociationRoles`. `active` is decided on the first attempt and kept, since Auth applies a command ID once;
+ * `outcome` is `applied`, `skipped` (nothing to change) or Auth's refusal.
+ */
+export const associationRoleSync = createTable.web(
+  "association_role_sync",
+  {
+    id: uuid().primaryKey(),
+    sub: text().notNull(),
+    actor: text().notNull(),
+    intent: text().notNull(),
+    reason: text().notNull(),
+    active: boolean(),
+    attempts: integer().notNull().default(0),
+    nextAttempt: timestamp("next_attempt", { withTimezone: true }).notNull().defaultNow(),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+    outcome: text(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("web_association_role_sync_intent_check", sql`${t.intent} in ('give', 'drop')`),
+    index("web_association_role_sync_due_idx").on(t.nextAttempt).where(sql`${t.doneAt} is null`),
+  ]
+)
