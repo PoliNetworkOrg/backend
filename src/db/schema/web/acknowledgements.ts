@@ -19,7 +19,9 @@ export const acknowledgementGroups = createTable.web(
   "acknowledgement_groups",
   {
     id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    /** Italian; `titleEn` is the English one, empty until translated. */
     title: text("title").notNull(),
+    titleEn: text("title_en").notNull().default(""),
     icon: text("icon", { enum: acknowledgementIcons }).notNull(),
     position: integer("position").notNull().default(0),
     legacyCreatedByTgId: bigint("legacy_created_by_tg_id", { mode: "number" }),
@@ -42,6 +44,8 @@ export const acknowledgements = createTable.web(
     groupId: integer("group_id").references(() => acknowledgementGroups.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     detail: text("detail"),
+    /** `detail` in English; none until translated. */
+    detailEn: text("detail_en"),
     position: integer("position").notNull().default(0),
     legacyCreatedByTgId: bigint("legacy_created_by_tg_id", { mode: "number" }),
     legacyModifiedByTgId: bigint("legacy_modified_by_tg_id", { mode: "number" }),
