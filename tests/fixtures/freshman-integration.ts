@@ -87,7 +87,7 @@ try {
   assert.equal(telegram["telegram-1"].telegramGroup?.telegramId, -1001)
   assert.equal(telegram["telegram-1"].href, "https://t.me/+general")
   assert.equal(telegram["telegram-1"].title, "Generale")
-  // Migration 0052 translates the cards still showing migration 0026's Italian text
+  // Migration 0053 translates the cards still showing migration 0026's Italian text
   assert.equal(telegram["telegram-1"].titleEn, "General")
   assert.deepEqual(
     { titleEn: before.resources[0].titleEn, descriptionEn: before.resources[0].descriptionEn },

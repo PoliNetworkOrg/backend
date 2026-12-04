@@ -1,5 +1,5 @@
 {
-  "id": "b3ab8993-beeb-4f90-a250-5a43c0fda9ac",
+  "id": "11c4cba1-9eff-47e3-a7ee-14237df1970a",
   "prevId": "215528ae-3325-49ba-8864-c586384d4a0c",
   "version": "7",
   "dialect": "postgresql",
@@ -5858,13 +5858,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "title_en": {
-          "name": "title_en",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
         "icon": {
           "name": "icon",
           "type": "text",
@@ -5970,12 +5963,6 @@
         },
         "detail": {
           "name": "detail",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "detail_en": {
-          "name": "detail_en",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -6842,20 +6829,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "title_en": {
-          "name": "title_en",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "description_en": {
-          "name": "description_en",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
         "icon": {
           "name": "icon",
           "type": "text",
@@ -7266,6 +7239,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "label": {
+          "name": "label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "order": {
           "name": "order",

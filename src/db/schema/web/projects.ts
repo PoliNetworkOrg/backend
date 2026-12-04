@@ -25,8 +25,17 @@ export const projects = createTable.web(
   (t) => [hasCreator("web_projects", t)]
 )
 
-/** Ways to use or get a project, shown on its detail page: the web app, a platform download or the source code. */
-export const projectResourceKinds = ["web", "windows", "macos", "linux", "android", "ios", "source"] as const
+/** Ways to use or get a project, shown on its detail page: the web app, a Telegram bot or channel, a platform download or the source code. */
+export const projectResourceKinds = [
+  "web",
+  "telegram",
+  "windows",
+  "macos",
+  "linux",
+  "android",
+  "ios",
+  "source",
+] as const
 
 export type ProjectResourceKind = (typeof projectResourceKinds)[number]
 
@@ -39,6 +48,8 @@ export const projectResources = createTable.web(
       .notNull(),
     kind: text("kind", { enum: projectResourceKinds }).notNull(),
     url: text("url").notNull(),
+    /** Tells apart two resources of the same kind ("x64", "ARM64"); shown beside the kind. */
+    label: text("label"),
     order: integer("order").notNull().default(0),
     legacyCreatedByTgId: bigint("legacy_created_by_tg_id", { mode: "number" }),
     legacyModifiedByTgId: bigint("legacy_modified_by_tg_id", { mode: "number" }),

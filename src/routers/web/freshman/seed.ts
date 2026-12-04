@@ -1,4 +1,4 @@
-/** Initial website cards for the explicit development seed, matching migration 0026 (English from migration 0052). */
+/** Initial website cards for the explicit development seed, matching migration 0026 (English from migration 0053). */
 export const defaultFreshmanCards = [
   {
     id: "featured-1",
