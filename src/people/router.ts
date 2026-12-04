@@ -1,4 +1,5 @@
 import { z } from "zod"
+import type { AuditRecorder } from "@/audit"
 import { type AuditTargetOf, audit } from "@/audit/option"
 import { SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
@@ -19,6 +20,30 @@ const personTarget: AuditTargetOf = ({ input, data }) => {
     if (id.success) return { type: "people.person", id: id.data }
   }
   return { type: "people.person", id: null }
+}
+
+/** Name the saved people, including approvals Auth refused after People recorded the attempt. */
+function auditAssignments(audit: AuditRecorder, input: C.AssignmentsInput, rows: C.BulkRow[]) {
+  const ids = [
+    ...new Set(
+      rows.flatMap((row) =>
+        row.personId && (row.status === "done" || row.reason === "auth_refused") ? [row.personId] : []
+      )
+    ),
+  ]
+  if (input.dryRun || ids.length === 0) {
+    audit.skip()
+    return
+  }
+  // A bulk call can name 500 people. Split the IDs across the two target fields to stay within audit's string limit.
+  const rest = ids.slice(250)
+  audit.set({
+    target: {
+      type: "people.person",
+      id: ids.slice(0, 250).join(","),
+      ...(rest.length ? { label: `Also: ${rest.join(",")}` } : {}),
+    },
+  })
 }
 
 /**
@@ -181,14 +206,24 @@ export function createPeopleRouter(people: PeopleService) {
     // Whoever may give each role, by the same rules as giving it: the service decides, row by row.
     assignments: createTRPCRouter({
       approve: user
+        .meta(audit.minimal())
         .input(C.assignmentsInputSchema)
         .output(C.bulkRowSchema.array())
-        .mutation(({ ctx, input }) => people.approveAssignments(ctx.viewer, input)),
+        .mutation(async ({ ctx, input }) => {
+          const rows = await people.approveAssignments(ctx.viewer, input)
+          auditAssignments(ctx.audit, input, rows)
+          return rows
+        }),
       checkPending: read.output(C.assignmentIssueSchema.array()).query(({ ctx }) => people.checkPending(ctx.viewer)),
       adopt: user
+        .meta(audit.minimal())
         .input(C.assignmentsInputSchema)
         .output(C.bulkRowSchema.array())
-        .mutation(({ ctx, input }) => people.adoptAssignments(ctx.viewer, input)),
+        .mutation(async ({ ctx, input }) => {
+          const rows = await people.adoptAssignments(ctx.viewer, input)
+          auditAssignments(ctx.audit, input, rows)
+          return rows
+        }),
     }),
     capo: createTRPCRouter({
       get: self.output(C.capoAreaSchema).query(({ ctx }) => people.getCapoArea(ctx.viewer)),
