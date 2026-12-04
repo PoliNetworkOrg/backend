@@ -1,0 +1,148 @@
+import assert from "node:assert/strict"
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { SQL } from "bun"
+import { drizzle } from "drizzle-orm/bun-sql"
+import { migrate } from "drizzle-orm/bun-sql/migrator"
+import { projectSlugFromTitle } from "@/utils/slug"
+
+const port = process.env.SEED_TEST_DB_PORT
+if (!port) throw new Error("Set SEED_TEST_DB_PORT to a disposable PostgreSQL server")
+const connection = { hostname: "127.0.0.1", port: Number(port), username: "seed_test", password: "seed_test" }
+const database = `project_slugs_test_${process.pid}`
+const admin = new SQL({ ...connection, database: "postgres" })
+await admin.unsafe(`CREATE DATABASE ${database}`)
+const before = await mkdtemp(join(tmpdir(), "project-slugs-"))
+let closeBackend: (() => Promise<void>) | undefined
+try {
+  // The database as it was before slugs: every migration up to the one that adds them
+  const journal = JSON.parse(await readFile("drizzle/meta/_journal.json", "utf8"))
+  const slugs = journal.entries.findIndex((entry: { tag: string }) => entry.tag === "0055_project_slugs")
+  assert.ok(slugs > 0)
+  journal.entries = journal.entries.slice(0, slugs)
+  await cp("drizzle", before, { recursive: true })
+  await writeFile(join(before, "meta/_journal.json"), JSON.stringify(journal))
+  const client = new SQL({ ...connection, database })
+  await migrate(drizzle({ client }), { migrationsFolder: before })
+
+  // Projects saved before slugs, among them the old website's pages and titles that need the rule's corners
+  const legacy = [
+    "WeBeepSync",
+    "PoliAuth",
+    "PoliDL",
+    "PoliMi Webex Enhancer",
+    "PoliPlease",
+    "WebexHelper",
+    "PoliBeepSync",
+    "@alpolimibot",
+    "The TOL Project",
+    "Città Studi — più aule!",
+    "2048",
+    "!!!",
+    "WEBEEPSYNC", // Same slug as WeBeepSync, saved later: it gets "-2"
+  ]
+  for (const title of legacy)
+    await client`INSERT INTO web_projects (title, description_it, description_en, created_by_sub) VALUES (${title}, ${title}, ${title}, 'usr_editor')`
+  await client.close()
+
+  Object.assign(process.env, {
+    NODE_ENV: "test",
+    DB_HOST: connection.hostname,
+    DB_PORT: port,
+    DB_USER: connection.username,
+    DB_PASS: connection.password,
+    DB_NAME: database,
+    ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  })
+  const { DB, SCHEMA } = await import("@/db") // Applies the slugs migration to the projects above
+  closeBackend = () => DB.$client.close()
+
+  // The migration's SQL and projectSlugFromTitle agree, and duplicates are numbered by id
+  const filled = await DB.select({ title: SCHEMA.WEB.projects.title, slug: SCHEMA.WEB.projects.slug })
+    .from(SCHEMA.WEB.projects)
+    .orderBy(SCHEMA.WEB.projects.id)
+  assert.deepEqual(
+    filled.map(({ slug }) => slug),
+    [...legacy.slice(0, -1).map(projectSlugFromTitle), "webeepsync-2"]
+  )
+  assert.deepEqual(
+    filled.slice(7, 12).map(({ slug }) => slug),
+    ["alpolimibot", "the-tol-project", "citta-studi-piu-aule", "project-2048", "project"]
+  )
+
+  const { default: projects } = await import("@/routers/web/projects")
+  const editor = projects.createCaller({
+    auth: {
+      kind: "token",
+      actor: { kind: "user", client: "admin-dashboard", sub: "usr_editor", telegramId: null },
+      scopes: new Set(["backend:admin"]),
+    },
+    access: {
+      has: () => true,
+      current: () => null,
+      subjectBySub: () => undefined,
+      subjectByTelegramId: () => undefined,
+      status: () => ({ lastSyncAt: 1, fresh: true, generation: 1, subjects: 1 }),
+    },
+  })
+  const website = projects.createCaller({
+    auth: { kind: "token", actor: { kind: "service", client: "website" }, scopes: new Set(["backend:public:read"]) },
+  })
+
+  // The website finds a project by slug or by its old id; anything else names no project
+  const webeep = await website.getProject({ slug: "webeepsync" })
+  assert.equal(webeep?.title, "WeBeepSync")
+  assert.equal((await website.getProject({ id: webeep.id }))?.slug, "webeepsync")
+  for (const slug of ["WeBeepSync", "17", "nope", "webeepsync/", "x".repeat(150)])
+    assert.equal(await website.getProject({ slug }), null, slug)
+  await assert.rejects(website.getProject({ slug: "x".repeat(201) }))
+  assert.ok((await website.getAllProjects()).every(({ slug }) => typeof slug === "string" && slug.length > 0))
+
+  const form = (fields: Record<string, string>) => {
+    const data = new FormData()
+    for (const [key, value] of Object.entries({
+      title: "Aule",
+      descriptionIt: "Aule libere",
+      descriptionEn: "Free classrooms",
+      link: "",
+      category: "general",
+      ...fields,
+    }))
+      data.set(key, value)
+    return data
+  }
+
+  // A new project's slug comes from its title unless given; a taken or malformed one is refused
+  const aule = await editor.addProject(form({}))
+  assert.ok("id" in aule)
+  assert.equal(aule.slug, "aule")
+  const again = await editor.addProject(form({ slug: "" }))
+  assert.ok("id" in again)
+  assert.equal(again.slug, "aule-2")
+  const chosen = await editor.addProject(form({ title: "Aule libere", slug: "poliaule" }))
+  assert.ok("id" in chosen)
+  assert.equal(chosen.slug, "poliaule")
+  assert.deepEqual(await editor.addProject(form({ slug: "webeepsync" })), { error: "DUPLICATE_SLUG" })
+  for (const slug of ["123", "Aule", "aule libere", "-aule"])
+    await assert.rejects(editor.addProject(form({ slug })), /lowercase kebab-case|at least one letter/, slug)
+
+  // An edit keeps the slug unless given one; another project's slug is refused
+  const kept = await editor.editProject(form({ id: String(again.id), title: "Aule (beta)" }))
+  assert.ok("id" in kept)
+  assert.deepEqual([kept.title, kept.slug], ["Aule (beta)", "aule-2"])
+  const renamed = await editor.editProject(form({ id: String(again.id), slug: "aule-beta" }))
+  assert.ok("id" in renamed)
+  assert.equal(renamed.slug, "aule-beta")
+  assert.equal((await website.getProject({ slug: "aule-beta" }))?.id, again.id)
+  assert.equal(await website.getProject({ slug: "aule-2" }), null)
+  assert.deepEqual(await editor.editProject(form({ id: String(again.id), slug: "aule" })), { error: "DUPLICATE_SLUG" })
+  const same = await editor.editProject(form({ id: String(aule.id), slug: "aule" }))
+  assert.ok("id" in same)
+  assert.deepEqual(await editor.editProject(form({ id: "999999", slug: "anything" })), { error: "NOT_FOUND" })
+} finally {
+  await closeBackend?.()
+  await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`)
+  await admin.close()
+  await rm(before, { recursive: true, force: true })
+}
