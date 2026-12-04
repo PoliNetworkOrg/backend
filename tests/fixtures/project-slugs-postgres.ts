@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { SQL } from "bun"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
+import { violatedUnique } from "@/utils/db"
 import { freeSlug, projectSlugFromTitle } from "@/utils/slug"
 
 const port = process.env.SEED_TEST_DB_PORT
@@ -173,6 +174,63 @@ try {
   const same = await editor.editProject(form({ id: String(aule.id), slug: "aule" }))
   assert.ok("id" in same)
   assert.deepEqual(await editor.editProject(form({ id: "999999", slug: "anything" })), { error: "NOT_FOUND" })
+  // An unknown project is NOT_FOUND even with a slug another project has
+  assert.deepEqual(await editor.editProject(form({ id: "999999", slug: "aule" })), { error: "NOT_FOUND" })
+
+  // Two projects added at once with the same title both get a slug, the second generated again if it lost the race
+  const pair = await Promise.all([
+    editor.addProject(form({ title: "Gemelli" })),
+    editor.addProject(form({ title: "Gemelli" })),
+  ])
+  assert.deepEqual(pair.map((project) => ("slug" in project ? project.slug : project.error)).sort(), [
+    "gemelli",
+    "gemelli-2",
+  ])
+
+  // A write that loses the race to the unique constraint is recognised by the constraint's name (DUPLICATE_SLUG)
+  const clash = await DB.insert(SCHEMA.WEB.projects)
+    .values({ title: "Clash", slug: "aule", descriptionIt: "", descriptionEn: "", createdBySub: "usr_editor" })
+    .then(
+      () => null,
+      (error: unknown) => error
+    )
+  assert.equal(violatedUnique(clash), "web_projects_slug_unique")
+
+  // The audit log names the project a refused slug was meant for, and keeps a changed slug's states
+  type AuditEvent = Record<"outcome" | "target_type" | "target_id" | "target_label" | "before" | "after", string | null>
+  const events = async (action: string): Promise<AuditEvent[]> =>
+    // The states are saved as JSON text inside the jsonb value
+    [
+      ...(await DB.$client`SELECT outcome, target_type, target_id, target_label,
+          (before #>> '{}')::jsonb ->> 'slug' AS before, (after #>> '{}')::jsonb ->> 'slug' AS after
+        FROM common_audit_events WHERE action = ${action} ORDER BY id`),
+    ]
+  const added = await events("addProject")
+  assert.deepEqual(
+    added.find(({ outcome }) => outcome !== "success"),
+    {
+      outcome: "failure",
+      target_type: "web.project",
+      target_id: null,
+      target_label: "Aule",
+      before: null,
+      after: null,
+    }
+  )
+  assert.ok(added.some(({ outcome, after }) => outcome === "success" && after === "poliaule"))
+  const edited = await events("editProject")
+  assert.deepEqual(
+    edited.find(({ outcome }) => outcome !== "success"),
+    {
+      outcome: "failure",
+      target_type: "web.project",
+      target_id: String(again.id),
+      target_label: "Aule",
+      before: null,
+      after: null,
+    }
+  )
+  assert.ok(edited.some(({ before, after }) => before === "aule-2" && after === "aule-beta"))
 } finally {
   await closeBackend?.()
   await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`)

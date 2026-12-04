@@ -111,6 +111,11 @@ async function slugForTitle(title: string) {
   return freeSlug(projectSlugFromTitle(title), new Set(rows.map((row) => row.slug)))
 }
 
+/** Deletes a logo uploaded for a save that didn't happen; a failure is logged, not reported to the caller. */
+async function discardLogo(url: string) {
+  await deleteBlob(url).catch((err) => logger.error({ err, file: url }, "[projects] could not delete a blob"))
+}
+
 /** Maps a concurrent write that took the same slug to DUPLICATE_SLUG, rethrowing anything else. */
 function duplicateSlug(error: unknown): { error: "DUPLICATE_SLUG" } {
   if (violatedUnique(error) === "web_projects_slug_unique") return { error: "DUPLICATE_SLUG" }
@@ -162,28 +167,39 @@ export default createTRPCRouter({
     )
     .mutation(async ({ input, ctx }) => {
       const { title, descriptionIt, descriptionEn, logo, link, category } = input
+      const duplicate = () => {
+        ctx.audit.set({ target: { type: "web.project", id: null, label: title } })
+        return { error: "DUPLICATE_SLUG" as const }
+      }
       // Checked before the logo is uploaded, so a taken slug doesn't leave an unused file behind
-      if (input.slug && (await slugTaken(DB, input.slug))) return { error: "DUPLICATE_SLUG" as const }
+      if (input.slug && (await slugTaken(DB, input.slug))) return duplicate()
 
       const uploadedLogo = logo
         ? await uploadBlob(Buffer.from(await logo.arrayBuffer()), getImageExtension(logo), logo.type)
         : null
 
-      const res = await DB.insert(PROJECTS)
-        .values({
-          title,
-          slug: input.slug ?? (await slugForTitle(title)),
-          descriptionIt,
-          descriptionEn,
-          logo: uploadedLogo?.url ?? null,
-          link,
-          category,
-          ...createdByColumns(authorOf(ctx.actor)),
-        })
-        .returning()
-        .then(([row]) => row, duplicateSlug)
+      const insert = async () =>
+        DB.insert(PROJECTS)
+          .values({
+            title,
+            slug: input.slug ?? (await slugForTitle(title)),
+            descriptionIt,
+            descriptionEn,
+            logo: uploadedLogo?.url ?? null,
+            link,
+            category,
+            ...createdByColumns(authorOf(ctx.actor)),
+          })
+          .returning()
+          .then(([row]) => row, duplicateSlug)
+      let res = await insert()
+      // A generated slug taken by a project saved in the meantime: generate it again, as nobody chose it
+      for (let retry = 0; "error" in res && !input.slug && retry < 3; retry++) res = await insert()
 
-      if ("error" in res) return res
+      if ("error" in res) {
+        if (uploadedLogo) await discardLogo(uploadedLogo.url)
+        return duplicate()
+      }
       ctx.audit.set({ target: { type: "web.project", id: res.id, label: res.title }, after: res })
       return res
     }),
@@ -206,11 +222,12 @@ export default createTRPCRouter({
         ctx.audit.set({ target: { type: "web.project", id: input.id, label: title } })
         return { error: "DUPLICATE_SLUG" as const }
       }
-      // Checked before the logo is uploaded too, so a taken slug usually doesn't upload a file at all
-      if (input.slug && (await slugTaken(DB, input.slug, input.id))) return duplicate()
-      const uploadedLogo = logo
-        ? await uploadBlob(Buffer.from(await logo.arrayBuffer()), getImageExtension(logo), logo.type)
-        : undefined
+      // A slug already taken skips the upload, but the transaction decides the answer: an unknown id is NOT_FOUND
+      const taken = !!input.slug && (await slugTaken(DB, input.slug, input.id))
+      const uploadedLogo =
+        logo && !taken
+          ? await uploadBlob(Buffer.from(await logo.arrayBuffer()), getImageExtension(logo), logo.type)
+          : undefined
 
       const result = await DB.transaction(async (tx) => {
         const [before] = await tx.select().from(PROJECTS).where(eq(PROJECTS.id, input.id)).limit(1).for("update")
@@ -236,10 +253,7 @@ export default createTRPCRouter({
 
       if ("error" in result || "duplicate" in result) {
         // Taken in the meantime: the logo uploaded for this edit is used by no project
-        if (uploadedLogo)
-          await deleteBlob(uploadedLogo.url).catch((err) =>
-            logger.error({ err, file: uploadedLogo.url }, "[projects] could not delete a blob")
-          )
+        if (uploadedLogo) await discardLogo(uploadedLogo.url)
         return duplicate()
       }
       const { before, res } = result
