@@ -1,0 +1,1 @@
+ALTER TABLE "web_project_resources" ADD COLUMN "label" text;

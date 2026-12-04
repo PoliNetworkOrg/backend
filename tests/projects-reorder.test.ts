@@ -42,7 +42,7 @@ vi.mock("@/db", () => {
   }
   return {
     DB: { transaction: (run: (tx: unknown) => unknown) => run(tx) },
-    SCHEMA: { WEB: { projects: state.projects } },
+    SCHEMA: { WEB: { projects: state.projects, projectResources: {} } },
   }
 })
 vi.mock("@/trpc", () => {

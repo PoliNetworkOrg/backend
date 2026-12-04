@@ -10,8 +10,11 @@ export const freshmanCards = createTable.web(
   "freshman_cards",
   {
     id: text("id").primaryKey(),
+    /** Italian, like `description`; the English ones are `titleEn` and `descriptionEn`, empty until translated. */
     title: text("title").notNull(),
     description: text("description").notNull(),
+    titleEn: text("title_en").notNull().default(""),
+    descriptionEn: text("description_en").notNull().default(""),
     icon: text("icon", { enum: freshmanIcons }).notNull(),
     /** Telegram slots only: a legacy link, shown while the slot links no group (see `telegramGroupId`). */
     href: text("href").notNull(),

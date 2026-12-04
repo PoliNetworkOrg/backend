@@ -495,6 +495,8 @@ describe("web.projects resources", () => {
           projectId: 1,
           kind: "source",
           url: "https://github.com/PoliNetworkOrg/web",
+          labelIt: null,
+          labelEn: null,
           order: 0,
           createdBySub: "usr_editor",
         },
@@ -522,7 +524,13 @@ describe("web.projects resources", () => {
       link: null,
       category: "general",
     }
-    const resource = { id: 2, kind: "android", url: "https://play.google.com/store/apps/details?id=test" }
+    const resource = {
+      id: 2,
+      kind: "android",
+      url: "https://play.google.com/store/apps/details?id=test",
+      labelIt: null,
+      labelEn: null,
+    }
     db.rows = { web_projects: [project], web_project_resources: [resource] }
     await expect(website().getProject({ id: 1 })).resolves.toEqual({ ...project, resources: [resource] })
   })
@@ -540,9 +548,26 @@ describe("web.projects resources", () => {
       editor().addProjectResource({ projectId: 1, kind: "web", url: "javascript:alert(1)" })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" })
     await expect(
+      editor().addProjectResource({ projectId: 1, kind: "web", url: `https://example.com/${"a".repeat(2048)}` })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    // Short as typed, but over the cap once written out in full.
+    await expect(
+      editor().addProjectResource({ projectId: 1, kind: "web", url: `https://example.com/${"é".repeat(400)}` })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    await expect(
       website().addProjectResource({ projectId: 1, kind: "web", url: "https://example.com" })
     ).rejects.toMatchObject({ code: "FORBIDDEN" })
     expect(db.inserted).toEqual([])
+  })
+
+  it("saves resource addresses written out in full", async () => {
+    db.rows = { web_projects: [{ id: 1 }] }
+    await editor().addProjectResource({ projectId: 1, kind: "linux", url: "https:downloads.example.org/app" })
+    await editor().addProjectResource({ projectId: 1, kind: "telegram", url: "HTTPS://T.me/PoliNetwork" })
+    expect(db.inserted.map(({ values }) => values.url)).toEqual([
+      "https://downloads.example.org/app",
+      "https://t.me/PoliNetwork",
+    ])
   })
 })
 

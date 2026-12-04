@@ -60,6 +60,8 @@ export default createTRPCRouter({
               group: slot.group,
               title: card.title,
               description: card.description,
+              titleEn: card.titleEn,
+              descriptionEn: card.descriptionEn,
               icon: card.icon,
               href: card.href,
             }))
@@ -70,6 +72,9 @@ export default createTRPCRouter({
               group: slot.group,
               title: card.title || (group?.title ?? ""),
               description: card.description,
+              // Empty without an English name: the website shows `title`
+              titleEn: card.titleEn,
+              descriptionEn: card.descriptionEn,
               icon: card.icon,
               // A linked group is the only source of the slot's link; the stored one is a legacy fallback.
               href: group ? (group.link ?? "") : card.href,
@@ -105,7 +110,7 @@ export default createTRPCRouter({
     .meta(audit.full())
     .input(updateFreshmanTelegramCardInput)
     .mutation(async ({ input, ctx }) => {
-      const { id, title, icon, telegramGroupId } = input
+      const { id, title, titleEn, icon, telegramGroupId } = input
       const { before, after } = await DB.transaction(async (tx) => {
         const [before] = await tx.select().from(CARDS).where(eq(CARDS.id, id)).for("update")
         if (!before) throw new TRPCError({ code: "NOT_FOUND", message: "The website slot is not initialized." })
@@ -119,7 +124,14 @@ export default createTRPCRouter({
           throw new TRPCError({ code: "BAD_REQUEST", message: "This Telegram group has no invite link yet." })
         const [after] = await tx
           .update(CARDS)
-          .set({ title, icon, telegramGroupId, href: "", ...modifiedByColumns(authorOf(ctx.actor)) })
+          .set({
+            title,
+            ...(titleEn !== undefined && { titleEn }),
+            icon,
+            telegramGroupId,
+            href: "",
+            ...modifiedByColumns(authorOf(ctx.actor)),
+          })
           .where(eq(CARDS.id, id))
           .returning()
         return { before, after }
@@ -152,6 +164,8 @@ export default createTRPCRouter({
         const values = (row: typeof current) => ({
           title: row.title,
           description: row.description,
+          titleEn: row.titleEn,
+          descriptionEn: row.descriptionEn,
           href: row.href,
           icon: row.icon,
           telegramGroupId: row.telegramGroupId,
