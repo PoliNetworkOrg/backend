@@ -1,11 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
+import { ReasonError } from "@/utils/reason"
 import * as C from "./contract"
 import { UNLINK_CANCELLED } from "./merge"
 import {
   absorb,
   applyProfile,
   assignmentsOf,
+  assignmentView,
   automatic,
   clearCapoReferences,
   confirmed,
@@ -49,7 +51,7 @@ import {
 } from "./roles"
 import { type BoundRole, peopleRoleChangeProblem } from "./rules"
 import { reconcile, syncDirectory } from "./sync"
-import type { Account, Assignment, PeopleStore, Person, StoredCommand, UnitOfWork, Viewer } from "./types"
+import type { Account, Actor, Assignment, PeopleStore, Person, StoredCommand, UnitOfWork, Viewer } from "./types"
 
 const longDate = (iso: string) =>
   new Intl.DateTimeFormat("it-IT", { timeZone: "Europe/Rome", day: "numeric", month: "long", year: "numeric" }).format(
@@ -97,6 +99,14 @@ const TAKEN_BACK = "Taken back in PoliNetwork Auth to unlink the account"
 
 const AUTH_DOWN =
   "PoliNetwork Auth can't be reached, so People can't tell who holds which role. Try again in a few minutes."
+/** The binding of an assignment's role, e.g. `team:it:lead`. */
+const bindingOf = (a: Assignment) => (a.kind === "team" ? `team:${a.team}:${a.teamRole}` : a.kind)
+/** A failed check as a bulk row's reason and message. */
+function rowFailure(error: unknown): { reason?: C.PeopleReason; message: string } {
+  if (error instanceof TRPCError && error.cause instanceof ReasonError)
+    return { reason: error.cause.reason as C.PeopleReason, message: error.message }
+  throw error
+}
 const refusalCode = (status: number) =>
   status === 403 ? "FORBIDDEN" : status === 404 ? "NOT_FOUND" : status === 409 ? "CONFLICT" : "PRECONDITION_FAILED"
 
@@ -237,14 +247,27 @@ export function createPeopleService(options: PeopleOptions) {
         }
         const p = u.state.persons[command.personId]
         for (const a of Object.values(u.state.assignments).filter((a) => a.commandId === id)) {
-          // A refused start never took effect; a refused end leaves the role held.
-          if (a.change === "start") Object.assign(a, { endedOn: date(), endReason: "Refused by PoliNetwork Auth" })
-          else Object.assign(a, { endedOn: null, endReason: null })
-          Object.assign(a, { status: "refused", refusal: failure.message, commandId: null })
+          // A role that waited for the account stays, until someone who may give it approves it.
+          if (command.purpose === "grant" && a.change === "start")
+            Object.assign(a, { status: "needs_approval", refusal: failure.message, commandId: null })
+          else {
+            // A refused start never took effect; a refused end leaves the role held.
+            if (a.change === "start") Object.assign(a, { endedOn: date(), endReason: "Refused by PoliNetwork Auth" })
+            else Object.assign(a, { endedOn: null, endReason: null })
+            Object.assign(a, { status: "refused", refusal: failure.message, commandId: null })
+          }
           // A record an account merge unlinked meanwhile: the role it keeps waits for the next link, like the others.
           if (!a.endedOn && p && !p.accountSub) Object.assign(a, { status: "pending", change: "start", refusal: null })
         }
-        log(u, command.personId, command.request.actor, `PoliNetwork Auth refused: ${failure.message}`, now())
+        log(
+          u,
+          command.personId,
+          command.request.actor,
+          command.purpose === "grant"
+            ? `PoliNetwork Auth refused, so it waits for approval: ${failure.message}`
+            : `PoliNetwork Auth refused: ${failure.message}`,
+          now()
+        )
         bumpRevision(u)
       })
       return failure.unanswered ? null : failure
@@ -355,6 +378,23 @@ export function createPeopleService(options: PeopleOptions) {
     if (problem) fail("FORBIDDEN", "role_change_forbidden", problem)
     if (waiting(u.state, p.id)) fail("CONFLICT", "auth_pending", WAITING)
   }
+  /**
+   * Why `actor` can't give `a` to the record's account now, by the same rules as Auth; null when they can, or when
+   * only Auth can tell (no access snapshot, or a role People can't name), which then checks it when it is sent.
+   */
+  function grantProblem(directory: RoleDirectory | null, p: Person, a: Assignment, actor: Actor | null) {
+    if (!directory || !actor) return null
+    const role = rolesFor(directory.roles, bindingOf(a))
+    if (role.length !== 1) return null
+    return peopleRoleChangeProblem({
+      actor,
+      held: heldBy(directory, actor),
+      targetSub: p.accountSub,
+      role: role[0],
+      action: "assign",
+      unknownPermissions: "defer",
+    })
+  }
 
   /** What the record now wants for each concept, as Auth's command expects it. */
   function desired(u: UnitOfWork, p: Person, concepts: Concept[]): RoleCommand["changes"] {
@@ -369,6 +409,11 @@ export function createPeopleService(options: PeopleOptions) {
    * one that isn't linked keeps them pending.
    */
   function push(u: UnitOfWork, ctx: Ctx, p: Person, changed: Assignment[], actor: string, reason: string) {
+    // Auth never held one waiting for approval: ending it is People's alone, and keeps why it waited.
+    const unheld = changed.filter((a) => a.endedOn && a.status === "needs_approval")
+    for (const a of unheld) a.status = "refused"
+    changed = changed.filter((a) => !unheld.includes(a))
+    if (!changed.length) return
     if (!p.accountSub) {
       for (const a of changed) a.status = "pending"
       return
@@ -396,19 +441,42 @@ export function createPeopleService(options: PeopleOptions) {
     Object.assign(a, { endedOn: date(), endReason: reason, change: "end" })
     return a
   }
-  /** Delivers commands queued for linked records whose pending assignments must now reach Auth. */
-  function sendPending(u: UnitOfWork, ctx: Ctx, p: Person, actorOf: (a: Assignment) => string, reason: string) {
+  /**
+   * Sends a just-linked record's pending assignments to Auth, each acting as `actorOf` it. One its actor can no longer
+   * give (they lost a permission since, or it would be their own) isn't sent: it waits for approval, as one Auth
+   * refuses does, and keeps its start date.
+   */
+  function sendPending(
+    u: UnitOfWork,
+    ctx: Ctx,
+    v: Viewer,
+    p: Person,
+    actorOf: (a: Assignment) => string,
+    reason: string
+  ) {
     const byActor = new Map<string, Assignment[]>()
-    for (const a of assignmentsOf(u.state, p.id))
-      if (!a.endedOn && a.status === "pending") byActor.set(actorOf(a), [...(byActor.get(actorOf(a)) ?? []), a])
-    // One command per actor, since Auth checks each against whoever acts.
-    for (const [actor, assignments] of byActor) {
-      const id = randomUUID()
-      const concepts = [...new Set(assignments.map(conceptOf))]
-      const command = { id, actor, sub: p.accountSub as string, reason: reason.slice(0, 500) }
-      ctx.send(p.id, { ...command, changes: desired(u, p, concepts) }, false)
-      for (const a of assignments) Object.assign(a, { status: "sent", commandId: id })
+    for (const a of assignmentsOf(u.state, p.id)) {
+      if (a.endedOn || a.status !== "pending") continue
+      const actor = actorOf(a)
+      const problem = grantProblem(ctx.directory, p, a, actor === v.sub ? v : v.access(actor))
+      if (problem) {
+        Object.assign(a, { status: "needs_approval", refusal: problem })
+        log(u, p.id, actor, `Not given in PoliNetwork Auth, so ${bindingOf(a)} waits for approval: ${problem}`, now())
+        continue
+      }
+      byActor.set(actor, [...(byActor.get(actor) ?? []), a])
     }
+    // One command per actor, since Auth checks each against whoever acts.
+    for (const [actor, assignments] of byActor) grant(u, ctx, p, assignments, actor, reason)
+  }
+  /** Sends roles that waited for the account to Auth as one command: a refusal leaves them waiting for approval. */
+  function grant(u: UnitOfWork, ctx: Ctx, p: Person, assignments: Assignment[], actor: string, reason: string) {
+    const id = randomUUID()
+    const concepts = [...new Set(assignments.map(conceptOf))]
+    const command = { id, actor, sub: p.accountSub as string, reason: reason.slice(0, 500) }
+    ctx.send(p.id, { ...command, changes: desired(u, p, concepts) }, false, "grant")
+    for (const a of assignments) Object.assign(a, { status: "sent", refusal: null, commandId: id })
+    return id
   }
   function link(u: UnitOfWork, p: Person, sub: string, actor: string, method: "invite" | "manual", how: string) {
     if (p.accountSub)
@@ -562,7 +630,7 @@ export function createPeopleService(options: PeopleOptions) {
     return current(u.state, personId, concept) ?? fail("CONFLICT", reason, message)
   }
   /** The People bindings of the roles the viewer holds in Auth. */
-  function heldBy(directory: RoleDirectory, v: Viewer) {
+  function heldBy(directory: RoleDirectory, v: Pick<Viewer, "sub">) {
     return bindingsOf(directory.roles, directory.users.find((user) => user.sub === v.sub)?.roles ?? [])
   }
   /** Whether the viewer leads `team`: as Auth says, or as their own record says when Auth isn't configured. */
@@ -767,9 +835,11 @@ export function createPeopleService(options: PeopleOptions) {
         const p = find(u.state, input.personId)
         const a = activeOrFail(u, p.id, "capo", "not_capo", `${nameOf(p)} isn't a current Capo Admin.`)
         authorize(ctx, u, v, p, "capo", "unassign")
+        // Auth never held one waiting for approval, so nothing will confirm its end: clear the references now.
+        const unheld = !p.accountSub || a.status === "needs_approval"
         end(a, input.reason)
         // For a linked record, once Auth confirms: a refusal keeps them Capo Admin of the same admins.
-        if (!p.accountSub) clearCapoReferences(u, p.id, v.sub, now())
+        if (unheld) clearCapoReferences(u, p.id, v.sub, now())
         log(u, p.id, v.sub, `Ended Capo Admin: ${input.reason}`, now())
         push(u, ctx, p, [a], v.sub, `Ended Capo Admin from People: ${input.reason}`)
       })
@@ -978,7 +1048,7 @@ export function createPeopleService(options: PeopleOptions) {
         fail("FORBIDDEN", "self_link", "You can't link your own account: ask someone else in HR to do it.")
       return tx((u, ctx) => {
         const p = link(u, find(u.state, input.personId), account.sub, v.sub, "manual", input.reason)
-        sendPending(u, ctx, p, () => v.sub, `Linked from People: ${input.reason}`)
+        sendPending(u, ctx, v, p, () => v.sub, `Linked from People: ${input.reason}`)
       })
     },
     /**
@@ -993,13 +1063,12 @@ export function createPeopleService(options: PeopleOptions) {
         if (!p.accountSub)
           fail("CONFLICT", "record_not_linked", `${nameOf(p)} isn't linked to an account: nothing to unlink.`)
         if (waiting(u.state, p.id)) fail("CONFLICT", "auth_pending", WAITING)
+        // One waiting for approval isn't held: it goes back to pending with the rest.
         const held = assignmentsOf(u.state, p.id).filter(
-          (a) => !a.endedOn && !!ctx.directory && isBound(ctx.directory.roles, conceptOf(a))
+          (a) =>
+            !a.endedOn && a.status !== "needs_approval" && !!ctx.directory && isBound(ctx.directory.roles, conceptOf(a))
         )
-        for (const a of held) {
-          const binding = a.kind === "team" ? `team:${a.team}:${a.teamRole}` : a.kind
-          authorize(ctx, u, v, p, binding, "unassign")
-        }
+        for (const a of held) authorize(ctx, u, v, p, bindingOf(a), "unassign")
         if (!held.length) return detach(u, p, v.sub, input.reason)
         const id = randomUUID()
         const changes = desired(u, p, [...new Set(held.map(conceptOf))]).map((c) =>
@@ -1098,11 +1167,184 @@ export function createPeopleService(options: PeopleOptions) {
         sendPending(
           u,
           ctx,
+          v,
           p,
           (a) => (a.assignedBy === "auth" ? invite.sentBy : a.assignedBy),
           "Linked by accepting an invite in People"
         )
         return p.id
+      })
+    },
+
+    /** Roles waiting for someone who may give them: their assigner couldn't when the record was linked. */
+    async listApprovals(v: Viewer): Promise<C.AssignmentIssue[]> {
+      requireGeneral(v, "people:read")
+      return tx((u) =>
+        Object.values(u.state.assignments)
+          .filter((a) => !a.endedOn && a.status === "needs_approval")
+          .map((a) => ({
+            person: ref(u.state.persons[a.personId]),
+            assignment: assignmentView(u.state, a),
+            problem: a.refusal ?? "",
+          }))
+          .sort((a, b) => a.person.id.localeCompare(b.person.id))
+      )
+    },
+    /**
+     * Gives roles waiting for approval, acting as the viewer, who must pass the same rules as for giving them, and
+     * takes them over (`assignedBy`). One command per record; a role Auth refuses still waits.
+     */
+    async approveAssignments(v: Viewer, input: C.AssignmentsInput): Promise<C.BulkRow[]> {
+      const commandIds = new Map<string, string>()
+      const rows = await tx((u, ctx) => {
+        const rows: C.BulkRow[] = []
+        const approved = new Map<Person, Assignment[]>()
+        input.assignmentIds.forEach((assignmentId, index) => {
+          const a = u.state.assignments[assignmentId]
+          const row = { index, assignmentId, personId: a?.personId ?? null }
+          if (!a) {
+            rows.push({ ...row, status: "failed", reason: "assignment_not_found", message: "No such assignment." })
+            return
+          }
+          if (a.endedOn || a.status !== "needs_approval") {
+            const message = a.endedOn ? "It has ended." : "It isn't waiting for approval."
+            rows.push({ ...row, status: "skipped", reason: "not_awaiting_approval", message })
+            return
+          }
+          const p = u.state.persons[a.personId]
+          try {
+            authorize(ctx, u, v, p, bindingOf(a), "assign")
+          } catch (error) {
+            rows.push({ ...row, status: "failed", ...rowFailure(error) })
+            return
+          }
+          approved.set(p, [...(approved.get(p) ?? []), a])
+          rows.push({ ...row, status: "done", message: "It can be approved." })
+        })
+        if (input.dryRun) return rows
+        for (const [p, assignments] of approved) {
+          for (const a of assignments) {
+            log(u, p.id, v.sub, `Approved ${bindingOf(a)}, assigned by ${a.assignedBy}`, now())
+            a.assignedBy = v.sub
+          }
+          touch(p, v.sub, now())
+          const commandId = grant(u, ctx, p, assignments, v.sub, "Approved in People")
+          for (const a of assignments) commandIds.set(a.id, commandId)
+        }
+        return rows
+      })
+      if (input.dryRun) return rows
+      // The assignment can go back to pending after a merge; the command still records Auth's answer.
+      return store.transaction(async (u) =>
+        rows.map((row): C.BulkRow => {
+          const id = commandIds.get(row.assignmentId)
+          const command = id ? u.state.commands[id] : undefined
+          if (!command) return row
+          if (command.status === "refused")
+            return {
+              ...row,
+              status: "failed",
+              reason: "auth_refused",
+              message: `PoliNetwork Auth refused the change: ${command.error}`,
+            }
+          if (command.status === "queued")
+            return { ...row, message: "Sent to PoliNetwork Auth, which hasn't answered yet: it is sent again." }
+          return { ...row, message: "Given in PoliNetwork Auth." }
+        })
+      )
+    },
+    /**
+     * Roles on records not linked yet that won't be given when their invite is accepted: each is sent acting as its
+     * assigner (whoever sent the invite, for one given in Auth), whom Auth checks then. A record linked by hand sends
+     * them all acting as whoever links it instead.
+     */
+    async checkPending(v: Viewer): Promise<C.AssignmentIssue[]> {
+      requireGeneral(v, "people:read")
+      if (!v.access(v.sub))
+        fail(
+          "PRECONDITION_FAILED",
+          "auth_unavailable",
+          "PoliNetwork Auth's access snapshot isn't available, so People can't tell who may give what. Try again in a few minutes."
+        )
+      return tx((u, ctx) => {
+        if (!ctx.directory)
+          fail(
+            "PRECONDITION_FAILED",
+            "auth_not_configured",
+            "PoliNetwork Auth isn't configured here: nothing to check."
+          )
+        return Object.values(u.state.assignments)
+          .flatMap((a) => {
+            const p = u.state.persons[a.personId]
+            if (a.endedOn || a.status !== "pending" || !p || p.accountSub) return []
+            const actor = a.assignedBy === "auth" ? openInvite(u.state, p.id)?.sentBy : a.assignedBy
+            if (!actor) return []
+            const problem = grantProblem(ctx.directory, p, a, actor === v.sub ? v : v.access(actor))
+            return problem ? [{ person: ref(p), assignment: assignmentView(u.state, a), problem }] : []
+          })
+          .sort((a, b) => a.person.id.localeCompare(b.person.id))
+      })
+    },
+    /**
+     * Takes over roles waiting for their record's link, so they are given acting as the viewer, who must pass the same
+     * rules as for giving them now.
+     */
+    async adoptAssignments(v: Viewer, input: C.AssignmentsInput): Promise<C.BulkRow[]> {
+      return tx((u, ctx) =>
+        input.assignmentIds.map((assignmentId, index): C.BulkRow => {
+          const a = u.state.assignments[assignmentId]
+          const row = { index, assignmentId, personId: a?.personId ?? null }
+          if (!a) return { ...row, status: "failed", reason: "assignment_not_found", message: "No such assignment." }
+          if (a.endedOn || a.status !== "pending")
+            return {
+              ...row,
+              status: "skipped",
+              reason: "not_pending",
+              message: "It isn't waiting for its record to be linked.",
+            }
+          if (a.assignedBy === v.sub) return { ...row, status: "skipped", message: "You assigned it already." }
+          const p = u.state.persons[a.personId]
+          try {
+            authorize(ctx, u, v, p, bindingOf(a), "assign")
+          } catch (error) {
+            return { ...row, status: "failed", ...rowFailure(error) }
+          }
+          if (!input.dryRun) {
+            log(u, p.id, v.sub, `Took over ${bindingOf(a)}, assigned by ${a.assignedBy}`, now())
+            a.assignedBy = v.sub
+            touch(p, v.sub, now())
+          }
+          return { ...row, status: "done", message: "It will be given acting as you." }
+        })
+      )
+    },
+    async getMyStatus(v: Viewer): Promise<C.MyStatus> {
+      return tx((u) => {
+        const p = own(u.state, v)
+        if (!p) return { person: null, assignments: [] }
+        const assignments = assignmentsOf(u.state, p.id)
+        const latest = new Map(assignments.map((a) => [conceptOf(a), a]))
+        const currentRoles = new Set(assignments.filter((a) => !a.endedOn).map(conceptOf))
+        return {
+          person: ref(p),
+          assignments: assignments
+            .filter(
+              (a) =>
+                !a.endedOn ||
+                (a.status === "refused" &&
+                  a.change === "start" &&
+                  latest.get(conceptOf(a)) === a &&
+                  !currentRoles.has(conceptOf(a)))
+            )
+            .map(({ kind, team, teamRole, since, status, refusal }) => ({
+              kind,
+              team,
+              teamRole,
+              since,
+              status,
+              refusal,
+            })),
+        }
       })
     },
 

@@ -1,11 +1,34 @@
+import { parse } from "node-html-parser"
 import { createElement } from "react"
 import { describe, expect, it } from "vitest"
 import { FEE_PREVIEW } from "@/emails/components/fee-payment"
 import { renderEmail } from "@/emails/render"
 import FeeOpening from "@/emails/templates/fee-opening"
+import PeopleInvite from "@/emails/templates/people-invite"
 import SignedDocument from "@/emails/templates/signed-document"
 
 describe("production email rendering", () => {
+  it("renders a queued People invite with the matching branded header and a working link in both formats", async () => {
+    const link = "https://example.org/people/invite?token=sample123"
+    const text = [
+      "Ciao Ada <Rossi>,",
+      "Per collegare il tuo account, apri questo link e accedi:",
+      link,
+      "Puoi usare un account Google.",
+      "Il link funziona una sola volta.",
+    ].join("\n\n")
+    const rendered = await renderEmail(createElement(PeopleInvite, { text }))
+    const action = parse(rendered.html)
+      .querySelectorAll("a")
+      .find((a) => a.text === "Collega il tuo account")
+    expect(action?.getAttribute("href")).toBe(link)
+    expect(rendered.html).toContain("Ada &lt;Rossi&gt;")
+    expect(rendered.text).toContain(link)
+    expect(rendered.inlineImages.map((image) => image.cid)).toEqual([
+      "polinetwork-header-people-invite@polinetwork.org",
+    ])
+  })
+
   it("uses recipient data and the current fee year with one matching inline PNG", async () => {
     const rendered = await renderEmail(
       createElement(FeeOpening, {

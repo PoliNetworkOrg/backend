@@ -8,7 +8,11 @@ export type Viewer = {
   can: (permission: string) => boolean
   /** Whether they hold the role in Auth, directly or through a parent role. */
   holdsRole: (role: string) => boolean
+  /** Another account's permissions and roles now, from the same snapshot; null when there is none to read. */
+  access: (sub: string) => Actor | null
 }
+/** Whoever a role change acts as, as Auth checks it. */
+export type Actor = Pick<Viewer, "sub" | "can" | "holdsRole">
 
 export type Person = {
   id: string
@@ -68,8 +72,12 @@ export type StoredCommand = {
   id: string
   personId: string
   request: RoleCommand
-  /** `unlink` revokes the record's roles, then detaches the account once Auth confirms. */
-  purpose: "roles" | "unlink"
+  /**
+   * `grant` sends roles that waited for the account (at linking, or approved since): Auth refusing one leaves it
+   * waiting for approval instead of ending it. `unlink` revokes the record's roles, then detaches the account once
+   * Auth confirms.
+   */
+  purpose: "roles" | "grant" | "unlink"
   status: "queued" | "applied" | "refused"
   attempts: number
   error: string | null
