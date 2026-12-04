@@ -1,6 +1,7 @@
 import { associationIdentity, associationPortal } from "@/associations"
 import { createAssociationRouter } from "@/associations/router"
 import { createTRPCRouter } from "@/trpc"
+import { auditRouter } from "./audit"
 import { azureRouter } from "./azure"
 import { esignRouter } from "./esign"
 import { groupsRouter } from "./groups"
@@ -19,6 +20,7 @@ import { webRouter } from "./web"
  */
 export const appRouter = createTRPCRouter({
   associationPortal: createAssociationRouter(associationPortal, associationIdentity),
+  audit: auditRouter,
   azure: azureRouter,
   esign: esignRouter,
   groups: groupsRouter,

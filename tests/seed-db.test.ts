@@ -67,6 +67,20 @@ describe.skipIf(!testPort)("database seed", () => {
     expect(await query("SELECT DISTINCT target_id FROM tg_audit_log")).toEqual([{ target_id: "100000001" }])
   }, 30_000)
 
+  it("seeds project resources with IdP authors after the legacy permission table was removed", async () => {
+    await seed()
+    const resources = await query(`SELECT r.kind, r.url, r.created_by_sub, p.title
+      FROM web_project_resources r JOIN web_projects p ON p.id = r.project_id
+      ORDER BY r."order", r.id`)
+    expect(resources).toHaveLength(8)
+    expect(resources.every((row) => typeof row.created_by_sub === "string" && row.created_by_sub.length > 0)).toBe(true)
+    expect(resources.slice(0, 3).map((row) => row.kind)).toEqual(["android", "ios", "source"])
+    await seed()
+    expect(await query("SELECT count(*)::int AS count FROM web_project_resources")).toEqual([{ count: 8 }])
+    await query("DELETE FROM web_projects")
+    expect(await query("SELECT count(*)::int AS count FROM web_project_resources")).toEqual([{ count: 0 }])
+  }, 30_000)
+
   it("uses retained groups for messages", async () => {
     await query(`INSERT INTO tg_groups (telegram_id, title) VALUES (-1000000000001, 'retained')`)
 
@@ -127,17 +141,54 @@ describe.skipIf(!testPort)("database seed", () => {
     }
   }, 30_000)
 
+  it("restores the unlisted category on a free slug, and --force survives a sample moved into it", async () => {
+    // A listed category already uses the preferred slug, and there is no unlisted category
+    await query(`INSERT INTO web_document_categories (slug, title, description, created_by_sub)
+      VALUES ('non-pubblicati', 'Listed', '', 'someone')`)
+
+    await seed()
+
+    expect(
+      await query("SELECT slug, listed FROM web_document_categories WHERE slug LIKE 'non-pubblicati%' ORDER BY id")
+    ).toEqual([
+      { slug: "non-pubblicati", listed: true },
+      { slug: "non-pubblicati-2", listed: false },
+    ])
+    // A listed category made the first run skip the samples: a forced one adds them, keeping the unlisted category
+    await seed(true)
+    const sampleCategory = async () =>
+      query(`SELECT c.listed FROM web_documents d JOIN web_document_categories c ON c.id = d.category_id
+        WHERE d.slug = 'esempio-regolamento'`)
+    expect(await sampleCategory()).toEqual([{ listed: true }])
+    // An editor moves a sample document into the unlisted category; a forced reseed still completes
+    await query(`UPDATE web_documents SET category_id = (SELECT id FROM web_document_categories WHERE NOT listed)
+      WHERE slug = 'esempio-regolamento'`)
+    expect(await sampleCategory()).toEqual([{ listed: false }])
+    await seed(true)
+
+    expect(
+      await query(`SELECT c.listed FROM web_documents d JOIN web_document_categories c ON c.id = d.category_id
+        WHERE d.slug = 'esempio-regolamento'`)
+    ).toEqual([{ listed: true }])
+    expect(await query("SELECT count(*)::int AS count FROM web_document_categories WHERE NOT listed")).toEqual([
+      { count: 1 },
+    ])
+  }, 30_000)
+
   it("preserves samples on reruns and replaces populated sample tables with --force", async () => {
     await seed()
     const counts = async () =>
       query(`SELECT 'users' AS name, count(*)::int AS count FROM tg_users
         UNION ALL SELECT 'messages', count(*)::int FROM tg_messages
         UNION ALL SELECT 'faqs', count(*)::int FROM web_faqs
+        UNION ALL SELECT 'acknowledgements', count(*)::int FROM web_acknowledgements
         UNION ALL SELECT 'document_versions', count(*)::int FROM web_document_versions
         UNION ALL SELECT 'grants', count(*)::int FROM tg_grants
         ORDER BY name`)
     const expected = [
-      { name: "document_versions", count: 3 },
+      { name: "acknowledgements", count: 17 },
+      // Three sample versions, plus the unlisted privacy notice
+      { name: "document_versions", count: 4 },
       { name: "faqs", count: 9 },
       { name: "grants", count: 11 },
       { name: "messages", count: 60000 },
@@ -148,6 +199,8 @@ describe.skipIf(!testPort)("database seed", () => {
       query(`SELECT tablename, data AS fingerprint FROM (
         SELECT 'tg_messages' AS tablename, md5(string_agg(row_to_json(m)::text, ',' ORDER BY chat_id, message_id)) AS data
           FROM tg_messages m
+        UNION ALL SELECT 'web_acknowledgements', md5(string_agg(row_to_json(a)::text, ',' ORDER BY id))
+          FROM web_acknowledgements a
         UNION ALL SELECT 'web_faqs', md5(string_agg(row_to_json(f)::text, ',' ORDER BY id)) FROM web_faqs f
         UNION ALL SELECT 'tg_grants', md5(string_agg(row_to_json(g)::text, ',' ORDER BY id)) FROM tg_grants g
       ) t ORDER BY tablename`)
@@ -161,7 +214,8 @@ describe.skipIf(!testPort)("database seed", () => {
     await query(`UPDATE tg_users SET first_name = 'replace-me';
       UPDATE web_faq_categories SET title_it = 'replace-me';
       UPDATE web_projects SET title = 'replace-me';
-      UPDATE web_document_categories SET title = 'replace-me'`)
+      UPDATE web_document_categories SET title = 'replace-me' WHERE listed;
+      UPDATE web_acknowledgement_groups SET title = 'replace-me'`)
     await seed(true)
 
     expect(await counts()).toEqual(expected)
@@ -169,5 +223,11 @@ describe.skipIf(!testPort)("database seed", () => {
     expect(await query("SELECT * FROM web_faq_categories WHERE title_it = 'replace-me'")).toEqual([])
     expect(await query("SELECT * FROM web_projects WHERE title = 'replace-me'")).toEqual([])
     expect(await query("SELECT * FROM web_document_categories WHERE title = 'replace-me'")).toEqual([])
+    expect(await query("SELECT * FROM web_acknowledgement_groups WHERE title = 'replace-me'")).toEqual([])
+    // The unlisted category and its notice are not sample content: --force keeps them, once
+    expect(
+      await query(`SELECT c.slug, c.listed, d.slug AS document FROM web_document_categories c
+        JOIN web_documents d ON d.category_id = c.id WHERE NOT c.listed`)
+    ).toEqual([{ slug: "non-pubblicati", listed: false, document: "esempio-informativa-privacy" }])
   }, 30_000)
 })

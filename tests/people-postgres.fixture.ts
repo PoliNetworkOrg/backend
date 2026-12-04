@@ -5,6 +5,7 @@ import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { schema } from "@/db/schema"
 import { assignments, persons } from "@/db/schema/people"
+import { personRecordSchema } from "@/people/contract"
 import { createPeopleService } from "@/people/service"
 import { createPeoplePgStore } from "@/people/store-pg"
 import type { Viewer } from "@/people/types"
@@ -107,6 +108,27 @@ try {
 
   // Linking HR's record to that account folds the automatic one into it, in one transaction.
   const automaticId = anna?.id as string
+  const retiredId = crypto.randomUUID()
+  await db.insert(assignments).values({
+    id: retiredId,
+    personId: automaticId,
+    kind: "team",
+    team: "intl",
+    teamRole: "member",
+    since: "2026-10-01",
+    assignedBy: "hr",
+    change: "start",
+    status: "pending",
+  })
+  assert.deepEqual(
+    (await people.listTeams(hr)).map((team) => team.id),
+    ["it", "hr", "design", "events"]
+  )
+  const beforeLink = personRecordSchema.parse(await people.getPerson(hr, { id: automaticId }))
+  assert.deepEqual(
+    beforeLink.assignments.map((a) => a.team),
+    ["it", "it"]
+  )
   const { id: hrAnna } = await people.createPerson(hr, input("Anna"))
   // As a member: the automatic record already leads IT, and an older answer from Auth must not undo that.
   await people.addTeamMember(hr, { teamId: "it", personId: hrAnna, role: "member", since: "2026-10-01", fields: {} })
@@ -115,6 +137,7 @@ try {
   assert.equal(absorbed.assignments.filter((a) => !a.endedOn).length, 1)
   assert.ok(absorbed.activity.some((a) => a.text === "Created from a role held in PoliNetwork Auth"))
   assert.equal((await db.select().from(persons).where(eq(persons.id, automaticId))).length, 0)
+  assert.equal((await db.select().from(assignments).where(eq(assignments.id, retiredId)))[0].personId, hrAnna)
   checked.push("an automatic record is absorbed by the record linked to its account")
 
   await assert.rejects(
@@ -171,6 +194,43 @@ try {
   const { id: next } = await people.createPerson(hr, input("Giulia"))
   assert.ok(next > absorbedId, `${next} reuses or precedes the absorbed ${absorbedId}`)
   checked.push("a record made and absorbed in one transaction keeps its history, and its ID isn't given again")
+
+  // The profile round-trips, with the course read from the course list the migrations loaded.
+  const { id: chiara } = await people.createPerson(hr, {
+    ...input("Chiara"),
+    courseCode: 531,
+    campus: "cremona",
+    otherAssociations: ["Svoltastudenti", "POuL"],
+    representativeRoles: ["ccs", "other"],
+    representativeOther: "Comitato Sportivo",
+  })
+  const profiled = personRecordSchema.parse(await people.getPerson(hr, { id: chiara }))
+  assert.deepEqual(
+    {
+      course: profiled.course && { code: profiled.course.code, school: profiled.course.school },
+      campus: profiled.campus,
+      otherAssociations: profiled.otherAssociations,
+      representativeRoles: profiled.representativeRoles,
+      representativeOther: profiled.representativeOther,
+    },
+    {
+      course: { code: 531, school: "3i" },
+      campus: "cremona",
+      otherAssociations: ["Svoltastudenti", "POuL"],
+      representativeRoles: ["ccs", "other"],
+      representativeOther: "Comitato Sportivo",
+    }
+  )
+  await assert.rejects(db.update(persons).set({ representativeOther: null }).where(eq(persons.id, chiara)))
+  await assert.rejects(db.update(persons).set({ courseCode: null }).where(eq(persons.id, chiara)))
+  await assert.rejects(db.update(persons).set({ courseCode: 99999 }).where(eq(persons.id, chiara)))
+  await assert.rejects(
+    db
+      .update(persons)
+      .set({ campus: "como" as never })
+      .where(eq(persons.id, chiara))
+  )
+  checked.push("the profile round-trips, and the database refuses what the rules refuse")
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()

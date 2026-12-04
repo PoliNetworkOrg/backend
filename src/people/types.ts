@@ -30,6 +30,15 @@ export type Person = {
   createdAt: string
   updatedBy: string
   updatedAt: string
+  /** Their Politecnico course (`courses`), or null. */
+  courseCode: number | null
+  campus: C.CampusId | null
+  otherAssociations: string[]
+  representativeRoles: C.RepresentativeRole[]
+  /** The seat, with the `other` role. */
+  representativeOther: string | null
+  /** Why HR should look at the record (e.g. after an account merge), or null. */
+  needsAttention: string | null
 }
 
 export type Assignment = {
@@ -68,6 +77,8 @@ export type StoredCommand = {
   answeredAt: string | null
 }
 
+export type InviteRevokeReason = "linked" | "replaced" | "revoked"
+
 export type Invite = {
   id: string
   personId: string
@@ -77,6 +88,8 @@ export type Invite = {
   sentAt: string
   expiresAt: string
   revokedAt: string | null
+  /** Why it closed before being accepted: linked by other means, replaced by a newer invite, or withdrawn. */
+  revokeReason: InviteRevokeReason | null
   acceptedAt: string | null
   acceptedBy: string | null
 }
@@ -101,6 +114,8 @@ export type PeopleState = {
   commands: Record<string, StoredCommand>
   invites: Record<string, Invite>
   mail: Record<string, Mail>
+  /** Politecnico's courses by code: reference data People reads and never writes. */
+  courses: Record<string, C.Course>
   /**
    * `roleRevision` advances whenever Auth confirms or refuses a role change; `person` is the last person ID
    * given; `directoryReadAt` is when the last directory read applied to the register started, in milliseconds.
@@ -113,6 +128,7 @@ export const emptyState = (): PeopleState => ({
   commands: {},
   invites: {},
   mail: {},
+  courses: {},
   counters: {},
 })
 

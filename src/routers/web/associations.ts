@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server"
 import z from "zod"
 import { associationStore } from "@/associations"
 import { httpUrl, linkSchema } from "@/associations/contract"
+import { audit } from "@/audit/option"
 import { dashboard, publicData } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 
@@ -27,6 +28,11 @@ const associationSchema = z.object({
   links: associationLinksSchema,
   extraLinks: z.array(linkSchema).optional(),
 })
+
+/** The legacy writes always refuse, so nothing to record: associations change through `associationPortal`. */
+const retiredAudit = audit.none(
+  "Retired: always refused. Associations change through associationPortal, which is audited."
+)
 
 export default createTRPCRouter({
   getAllAssociations: policy(publicData)
@@ -65,15 +71,19 @@ export default createTRPCRouter({
     }),
 
   addAssociation: policy(dashboard("web:content:write"))
+    .meta(retiredAudit)
     .input(z.unknown())
     .mutation(() => retired()),
   editAssociation: policy(dashboard("web:content:write"))
+    .meta(retiredAudit)
     .input(z.unknown())
     .mutation(() => retired()),
   editAssociationLinks: policy(dashboard("web:content:write"))
+    .meta(retiredAudit)
     .input(z.unknown())
     .mutation(() => retired()),
   deleteAssociation: policy(dashboard("web:content:write"))
+    .meta(retiredAudit)
     .input(z.unknown())
     .mutation(() => retired()),
 })

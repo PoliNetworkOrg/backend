@@ -116,6 +116,8 @@ export interface SociStore {
   activeByCodiceFiscale(codiceFiscale: string): Promise<Socio | null>
   /** The record that holds or once held this number, if any. */
   numberOwner(number: number): Promise<number | null>
+  /** The highest number any record holds or once held, or `null` while the register is empty. */
+  highestNumber(): Promise<number | null>
   /** A record's history, newest first. */
   activity(memberId: number): Promise<ActivityEntry[]>
   /** Writes a record, its number, its first history entry and its first fees in one transaction. */

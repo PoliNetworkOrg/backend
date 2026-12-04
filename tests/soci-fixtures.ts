@@ -1,8 +1,8 @@
 import { vi } from "vitest"
 import { createMockAzureDirectory } from "@/azure/mock-directory"
 import type { AzureDirectory } from "@/azure/types"
-import type { AdmitInput, RegisterInput } from "@/soci/contract"
-import { admitInputSchema, registerInputSchema } from "@/soci/contract"
+import type { AdmitExistingInput, AdmitInput, RegisterInput } from "@/soci/contract"
+import { admitExistingInputSchema, admitInputSchema, registerInputSchema } from "@/soci/contract"
 import { createSociService, type SociOptions } from "@/soci/service"
 import type { ActivityEntry, NewMail, SociMail, Socio, SociStore, StoredFee, StoredFile } from "@/soci/types"
 
@@ -42,6 +42,9 @@ export function memoryStore() {
     },
     async numberOwner(number) {
       return numbers.get(number) ?? null
+    },
+    async highestNumber() {
+      return numbers.size ? Math.max(...numbers.keys()) : null
     },
     async activity(id) {
       return structuredClone(history.get(id) ?? [])
@@ -174,6 +177,17 @@ export const registerInput = (entraObjectId: string, overrides: Record<string, u
     entraObjectId,
     details: { firstName: "Alan", lastName: "Turing" },
     admittedOn: "2025-03-14",
+    ...overrides,
+  })
+
+export const admitExistingInput = (
+  entraObjectId: string,
+  overrides: Record<string, unknown> = {}
+): AdmitExistingInput =>
+  admitExistingInputSchema.parse({
+    entraObjectId,
+    details: details({ firstName: "Grace", lastName: "Hopper" }),
+    admittedOn: "2026-11-09",
     ...overrides,
   })
 

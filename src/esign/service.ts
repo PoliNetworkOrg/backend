@@ -27,7 +27,16 @@ import { cieChain } from "./trust"
 import { checkRevocation, type RevocationResult } from "./trust/ocsp"
 
 /** Who is calling, and what the IdP lets them do. */
-export type Caller = { sub: string; canManage: boolean; canManageDrives?: boolean }
+export type Caller = {
+  sub: string
+  canManage: boolean
+  canManageDrives?: boolean
+  /** Subjects merged into the caller's in PoliNetwork Auth: requests and uploads made under them are the caller's. */
+  formerSubs?: readonly string[]
+}
+
+/** Whether a subject recorded on a request or document is the caller's, now or before an account merge. */
+const isCaller = (caller: Caller, sub: string) => sub === caller.sub || !!caller.formerSubs?.includes(sub)
 
 /** A dashboard user's roles and permissions, as the IdP reports them. */
 export type Access = { roles: string[]; permissions: string[] }
@@ -95,6 +104,8 @@ export type ServiceOptions = {
   store: EsignStore
   /** Registered IdP users, including people who have not opened Signatures yet. */
   directory?: () => Promise<{ sub: string; name: string; email: string | null }[]>
+  /** The user a subject belongs to now, after account merges in PoliNetwork Auth; itself by default. */
+  resolveSubject?: (sub: string) => Promise<string>
   /** The configured libraries, in the order the dashboard offers them; empty without OneDrive. */
   drives: Drive[]
   mailer: Mailer
@@ -321,7 +332,7 @@ export function createEsignService(options: ServiceOptions) {
 
   /** Its creator and signers, and managers allowed on every drive it uses. */
   function canView(rules: Rules, caller: Caller, request: SigningRequest) {
-    if (request.createdBySub === caller.sub || request.signers.some((s) => s.sub === caller.sub)) return true
+    if (isCaller(caller, request.createdBySub) || request.signers.some((s) => isCaller(caller, s.sub))) return true
     return caller.canManage && request.drives.every((d) => mayRequest(rules, caller, d))
   }
 
@@ -347,13 +358,16 @@ export function createEsignService(options: ServiceOptions) {
   async function readable<T extends DocumentMeta>(caller: Caller, document: T | null): Promise<T> {
     if (!document) throw new EsignError("not_found", "Document not found")
     if (document.requestId) await requestFor(caller, document.requestId)
-    else if (document.createdBySub !== caller.sub && !caller.canManage)
+    else if (!isCaller(caller, document.createdBySub) && !caller.canManage)
       throw new EsignError("not_found", "Document not found")
     return document
   }
 
+  /** The name of whoever a subject belongs to now, else the name it had. */
   async function profileName(sub: string, fallback = "A PoliNetwork member") {
-    return (await store.getProfile(sub))?.name ?? fallback
+    const live = (await options.resolveSubject?.(sub)) ?? sub
+    const current = live === sub ? null : await store.getProfile(live)
+    return current?.name ?? (await store.getProfile(sub))?.name ?? fallback
   }
 
   async function view(caller: Caller, request: SigningRequest, rules: Rules): Promise<RequestView> {
@@ -889,13 +903,10 @@ export function createEsignService(options: ServiceOptions) {
         roles: [...new Set(r.roles.map((k) => k.trim()).filter(Boolean))].sort(),
         permissions: [...new Set(r.permissions.map((k) => k.trim()).filter(Boolean))].sort(),
       })
-      await store.setDriveAccess({
-        driveId,
-        request: clean(rule.request),
-        sign: clean(rule.sign),
-        updatedBySub: caller.sub,
-      })
+      const saved = { request: clean(rule.request), sign: clean(rule.sign) }
+      await store.setDriveAccess({ driveId, ...saved, updatedBySub: caller.sub })
       logger.info({ driveId, by: caller.sub }, "[ESIGN] drive access changed")
+      return saved
     },
 
     /**
@@ -943,6 +954,11 @@ export function createEsignService(options: ServiceOptions) {
             drives: drives.filter((d) => maySign(rules, person.sub, d.id)).map((d) => d.id),
           }
         })
+    },
+
+    /** For the audit log: the request's title, whoever asks. */
+    async requestTitle(id: string) {
+      return (await store.getRequest(id))?.title ?? null
     },
 
     async resetIdentity(sub: string) {
@@ -1006,7 +1022,7 @@ export function createEsignService(options: ServiceOptions) {
     async createRequest(caller: Caller, input: CreateRequestInput): Promise<RequestView> {
       if (!caller.canManage) throw new EsignError("forbidden", "You cannot create signature requests")
       const document = await store.getDocumentMeta(input.documentId)
-      if (!document || document.requestId !== null || (document.createdBySub !== caller.sub && !caller.canManage))
+      if (!document || document.requestId !== null || (!isCaller(caller, document.createdBySub) && !caller.canManage))
         throw new EsignError("not_found", "Upload the document again")
       if (input.signers.length === 0 || input.signers.length > MAX_SIGNERS)
         throw new EsignError("bad_request", `Choose between 1 and ${MAX_SIGNERS} signers`)
@@ -1108,7 +1124,9 @@ export function createEsignService(options: ServiceOptions) {
       if (scope === "all" && !caller.canManage) throw new EsignError("forbidden", "You cannot see every request")
       // Filter by turn before the store's list limit, while preserving drive visibility checks.
       const requests = await store.listRequests(
-        scope === "inbox" ? { awaiting: caller.sub } : { involving: scope === "all" ? undefined : caller.sub }
+        scope === "inbox"
+          ? { awaiting: caller.sub }
+          : { involving: scope === "all" ? undefined : [caller.sub, ...(caller.formerSubs ?? [])] }
       )
       const rules = await accessRules()
       const visible = requests.filter((r) => canView(rules, caller, r))

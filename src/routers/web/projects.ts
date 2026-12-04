@@ -1,14 +1,16 @@
-import { asc, eq } from "drizzle-orm"
+import { asc, eq, max, sql } from "drizzle-orm"
 import z from "zod"
+import { audit } from "@/audit/option"
 import { uploadBlob } from "@/azure/blob"
 import { DB, SCHEMA } from "@/db"
-import { projectsCategories } from "@/db/schema/web/projects"
+import { projectResourceKinds, projectsCategories } from "@/db/schema/web/projects"
 import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import { getImageExtension } from "@/utils/web"
 
 const PROJECTS = SCHEMA.WEB.projects
+const PROJECT_RESOURCES = SCHEMA.WEB.projectResources
 
 const logoFileSchema = z
   .file()
@@ -35,7 +37,32 @@ const projectSchema = z.object({
   category: z.enum(projectsCategories),
 })
 
+const sameIds = (a: number[], b: number[]) => a.length === b.length && new Set([...a, ...b]).size === a.length
+
+const resourceUrlSchema = z.url({ protocol: /^https?$/ })
+
+const projectResourceSchema = z.object({
+  id: z.number(),
+  kind: z.enum(projectResourceKinds),
+  url: z.string(),
+})
+
 export default createTRPCRouter({
+  getProject: policy(publicData)
+    .input(z.object({ id: z.number().int() }))
+    .output(projectSchema.extend({ resources: z.array(projectResourceSchema) }).nullable())
+    .query(async ({ input }) => {
+      const [project] = await DB.select().from(PROJECTS).where(eq(PROJECTS.id, input.id))
+      if (!project) return null
+
+      const resources = await DB.select()
+        .from(PROJECT_RESOURCES)
+        .where(eq(PROJECT_RESOURCES.projectId, project.id))
+        .orderBy(asc(PROJECT_RESOURCES.order), asc(PROJECT_RESOURCES.id))
+
+      return { ...project, resources }
+    }),
+
   getAllProjects: policy(publicData)
     .output(z.array(projectSchema))
     .query(async () => {
@@ -43,6 +70,7 @@ export default createTRPCRouter({
     }),
 
   addProject: policy(dashboard("web:content:write"))
+    .meta(audit.full())
     .input(
       z
         .instanceof(FormData)
@@ -68,10 +96,12 @@ export default createTRPCRouter({
         })
         .returning()
 
+      ctx.audit.set({ target: { type: "web.project", id: res.id, label: res.title }, after: res })
       return res
     }),
 
   editProject: policy(dashboard("web:content:write"))
+    .meta(audit.full())
     .input(
       z
         .instanceof(FormData)
@@ -88,24 +118,37 @@ export default createTRPCRouter({
         ? await uploadBlob(Buffer.from(await logo.arrayBuffer()), getImageExtension(logo), logo.type)
         : undefined
 
-      const [res] = await DB.update(PROJECTS)
-        .set({
-          title,
-          descriptionIt,
-          descriptionEn,
-          ...(uploadedLogo ? { logo: uploadedLogo.url } : {}),
-          link,
-          category,
-          ...modifiedByColumns(authorOf(ctx.actor)),
-        })
-        .where(eq(PROJECTS.id, input.id))
-        .returning()
+      const { before, res } = await DB.transaction(async (tx) => {
+        const [before] = await tx.select().from(PROJECTS).where(eq(PROJECTS.id, input.id)).limit(1).for("update")
+        if (!before) return { before, res: undefined }
+        const [res] = await tx
+          .update(PROJECTS)
+          .set({
+            title,
+            descriptionIt,
+            descriptionEn,
+            ...(uploadedLogo ? { logo: uploadedLogo.url } : {}),
+            link,
+            category,
+            ...modifiedByColumns(authorOf(ctx.actor)),
+          })
+          .where(eq(PROJECTS.id, input.id))
+          .returning()
 
+        return { before, res }
+      })
+
+      ctx.audit.set({
+        target: { type: "web.project", id: input.id, label: res?.title ?? before?.title },
+        before,
+        after: res,
+      })
       if (!res) return { error: "NOT_FOUND" }
       return res
     }),
 
   reorderProjects: policy(dashboard("web:content:write"))
+    .meta(audit.full())
     .input(
       z.object({
         projectIds: z
@@ -114,25 +157,191 @@ export default createTRPCRouter({
           .refine((projectIds) => new Set(projectIds).size === projectIds.length),
       })
     )
-    .mutation(async ({ input }) => {
-      await DB.transaction(async (tx) => {
-        await Promise.all(
-          input.projectIds.map((id, index) => tx.update(PROJECTS).set({ order: index }).where(eq(PROJECTS.id, id)))
+    .mutation(async ({ input, ctx }) => {
+      // Both orders are read in the reorder's transaction, so they are the ones it changed.
+      const { before, after, updatedCount } = await DB.transaction(async (tx) => {
+        const order = () =>
+          tx
+            .select({ id: PROJECTS.id, title: PROJECTS.title, order: PROJECTS.order })
+            .from(PROJECTS)
+            .orderBy(asc(PROJECTS.order))
+        // Serialize reorders before reading, so each one's `before` is the order the previous one committed. EXCLUSIVE
+        // also waits for edits holding row locks (which would otherwise deadlock with this update); plain reads go on.
+        await tx.execute(sql`LOCK TABLE ${PROJECTS} IN EXCLUSIVE MODE`)
+        const before = await order()
+        const updated = await Promise.all(
+          input.projectIds.map((id, index) =>
+            tx.update(PROJECTS).set({ order: index }).where(eq(PROJECTS.id, id)).returning({ id: PROJECTS.id })
+          )
         )
+        return { before, after: await order(), updatedCount: updated.reduce((total, rows) => total + rows.length, 0) }
       })
 
+      if (updatedCount === 0) ctx.audit.skip()
+      else ctx.audit.set({ target: { type: "web.projects", id: "order", label: "Projects order" }, before, after })
       return { error: null }
     }),
 
   deleteProject: policy(dashboard("web:content:write"))
+    .meta(audit.full())
     .input(
       z.object({
         id: z.number(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       const { id } = input
       const deleted = await DB.delete(PROJECTS).where(eq(PROJECTS.id, id)).returning()
+      ctx.audit.set({ target: { type: "web.project", id, label: deleted[0]?.title }, before: deleted[0] })
+
+      if (deleted.length === 0) return { error: "NOT_FOUND" }
+      return { error: null }
+    }),
+
+  addProjectResource: policy(dashboard("web:content:write"))
+    .meta(audit.full())
+    .input(
+      z.object({
+        projectId: z.number().int(),
+        kind: z.enum(projectResourceKinds),
+        url: resourceUrlSchema,
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const { projectId, kind, url } = input
+
+      const res = await DB.transaction(async (tx) => {
+        const [project] = await tx
+          .select({ id: PROJECTS.id })
+          .from(PROJECTS)
+          .where(eq(PROJECTS.id, projectId))
+          .for("update")
+        if (!project) return undefined
+
+        const [existing] = await tx
+          .select({ maxOrder: max(PROJECT_RESOURCES.order) })
+          .from(PROJECT_RESOURCES)
+          .where(eq(PROJECT_RESOURCES.projectId, projectId))
+
+        const [inserted] = await tx
+          .insert(PROJECT_RESOURCES)
+          .values({
+            projectId,
+            kind,
+            url,
+            order: (existing?.maxOrder ?? -1) + 1,
+            ...createdByColumns(authorOf(ctx.actor)),
+          })
+          .returning()
+        return inserted
+      })
+      if (!res) return { error: "NOT_FOUND" }
+
+      ctx.audit.set({ target: { type: "web.projectResource", id: res.id, label: res.url }, after: res })
+      return res
+    }),
+
+  editProjectResource: policy(dashboard("web:content:write"))
+    .meta(audit.full())
+    .input(
+      z.object({
+        id: z.number().int(),
+        kind: z.enum(projectResourceKinds),
+        url: resourceUrlSchema,
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const { id, kind, url } = input
+
+      const { before, res } = await DB.transaction(async (tx) => {
+        const [before] = await tx
+          .select()
+          .from(PROJECT_RESOURCES)
+          .where(eq(PROJECT_RESOURCES.id, id))
+          .limit(1)
+          .for("update")
+        if (!before) return { before, res: undefined }
+        const [res] = await tx
+          .update(PROJECT_RESOURCES)
+          .set({ kind, url, ...modifiedByColumns(authorOf(ctx.actor)) })
+          .where(eq(PROJECT_RESOURCES.id, id))
+          .returning()
+        return { before, res }
+      })
+
+      ctx.audit.set({
+        target: { type: "web.projectResource", id, label: res?.url ?? before?.url },
+        before,
+        after: res,
+      })
+      if (!res) return { error: "NOT_FOUND" }
+      return res
+    }),
+
+  /** Saves the order of a project's resources: `resourceIds` must list each of them once. */
+  reorderProjectResources: policy(dashboard("web:content:write"))
+    .meta(audit.full())
+    .input(
+      z.object({
+        projectId: z.number().int(),
+        resourceIds: z
+          .array(z.number().int())
+          .min(1)
+          .refine((resourceIds) => new Set(resourceIds).size === resourceIds.length),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const result = await DB.transaction(async (tx) => {
+        // Locking the project waits for, and then holds off, resources being added to it.
+        const [project] = await tx
+          .select({ id: PROJECTS.id })
+          .from(PROJECTS)
+          .where(eq(PROJECTS.id, input.projectId))
+          .for("update")
+        if (!project) return { error: "NOT_FOUND" as const }
+
+        const order = () =>
+          tx
+            .select({ id: PROJECT_RESOURCES.id, kind: PROJECT_RESOURCES.kind, order: PROJECT_RESOURCES.order })
+            .from(PROJECT_RESOURCES)
+            .where(eq(PROJECT_RESOURCES.projectId, input.projectId))
+            .orderBy(asc(PROJECT_RESOURCES.order), asc(PROJECT_RESOURCES.id))
+
+        const before = await order()
+        if (
+          !sameIds(
+            before.map((row) => row.id),
+            input.resourceIds
+          )
+        )
+          return { error: "INVALID_ORDER" as const }
+        for (const [index, id] of input.resourceIds.entries())
+          await tx.update(PROJECT_RESOURCES).set({ order: index }).where(eq(PROJECT_RESOURCES.id, id))
+        return { error: null, before, after: await order() }
+      })
+
+      const target = { type: "web.projectResources", id: input.projectId, label: "Project resources order" }
+      if (result.error) {
+        ctx.audit.set({ target })
+        return { error: result.error }
+      }
+      ctx.audit.set({ target, before: result.before, after: result.after })
+      return { error: null }
+    }),
+
+  deleteProjectResource: policy(dashboard("web:content:write"))
+    .meta(audit.full())
+    .input(
+      z.object({
+        id: z.number().int(),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const deleted = await DB.delete(PROJECT_RESOURCES).where(eq(PROJECT_RESOURCES.id, input.id)).returning()
+      ctx.audit.set({
+        target: { type: "web.projectResource", id: input.id, label: deleted[0]?.url },
+        before: deleted[0],
+      })
 
       if (deleted.length === 0) return { error: "NOT_FOUND" }
       return { error: null }

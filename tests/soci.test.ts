@@ -3,11 +3,12 @@ import { checkCharacter, codiceFiscaleProblem, matchesBirthDate } from "@/soci/c
 import {
   admitInputSchema,
   codiceFiscaleSchema,
+  findAccountInputSchema,
   phoneSchema,
   registerInputSchema,
   updateInputSchema,
 } from "@/soci/contract"
-import { admitInput, details, harness, OTHER_CF, registerInput, VALID_CF } from "./soci-fixtures"
+import { admitExistingInput, admitInput, details, harness, OTHER_CF, registerInput, VALID_CF } from "./soci-fixtures"
 
 const ACTOR = "usr_direttivo"
 
@@ -227,6 +228,209 @@ describe("soci.members.register", () => {
   })
 })
 
+describe("soci.members.findAccount", () => {
+  const find = (mail: string) => findAccountInputSchema.parse({ mail })
+
+  it("finds an account by its address, whole or before the domain, and says what can be done with it", async () => {
+    const h = harness()
+    const grace = {
+      entraObjectId: "mock-member-grace",
+      displayName: "Grace Hopper",
+      givenName: "Grace",
+      mail: "grace.hopper@polinetwork.org",
+      employeeId: null,
+    }
+    expect(await h.service.findAccount(find(" Grace.Hopper@PoliNetwork.org "))).toEqual({
+      status: "admissible",
+      account: grace,
+      socioNumber: null,
+    })
+    expect(await h.service.findAccount(find("grace.hopper"))).toMatchObject({ status: "admissible" })
+    expect(await h.service.findAccount(find("alan.turing"))).toMatchObject({ status: "in_soci", socioNumber: null })
+    expect(await h.service.findAccount(find("nobody"))).toEqual({
+      status: "not_found",
+      account: null,
+      socioNumber: null,
+    })
+
+    await h.service.register(ACTOR, registerInput("mock-member-alan"))
+    expect(await h.service.findAccount(find("alan.turing"))).toMatchObject({ status: "has_record", socioNumber: 1002 })
+  })
+
+  it("takes only a PoliNetwork address, so nothing else reaches the directory's filter", () => {
+    for (const mail of ["grace@example.org", "o'brien@polinetwork.org", "a' or 1 eq 1", ""])
+      expect(findAccountInputSchema.safeParse({ mail }).success, mail).toBe(false)
+  })
+
+  it.each([null, "grace@example.org"])("excludes a sign-in match with mailbox %s", async (mail) => {
+    const h = harness()
+    const account = {
+      id: "mock-member-grace",
+      displayName: "Grace Hopper",
+      givenName: "Grace",
+      mail,
+      employeeId: null,
+    }
+    vi.spyOn(h.directory, "findByMail").mockResolvedValue(account)
+    vi.spyOn(h.directory, "getMember").mockResolvedValue(account)
+
+    expect(await h.service.findAccount(find("grace.hopper"))).toEqual({
+      status: "not_found",
+      account: null,
+      socioNumber: null,
+    })
+    await expect(h.service.admitExisting(ACTOR, admitExistingInput(account.id, { number: 500 }))).rejects.toMatchObject(
+      {
+        code: "BAD_REQUEST",
+      }
+    )
+  })
+
+  it("excludes a stale search result when the account no longer exists", async () => {
+    const h = harness()
+    vi.spyOn(h.directory, "getMember").mockResolvedValue(null)
+    expect(await h.service.findAccount(find("grace.hopper"))).toEqual({
+      status: "not_found",
+      account: null,
+      socioNumber: null,
+    })
+  })
+
+  it("refuses to answer when Microsoft 365 can't be read", async () => {
+    const h = harness()
+    vi.spyOn(h.directory, "getSociMembers").mockRejectedValueOnce(new Error("Graph is down"))
+    await expect(h.service.findAccount(find("grace.hopper"))).rejects.toMatchObject({ code: "PRECONDITION_FAILED" })
+    vi.spyOn(h.directory, "findByMail").mockRejectedValueOnce(new Error("Graph is down"))
+    await expect(h.service.findAccount(find("grace.hopper"))).rejects.toMatchObject({ code: "PRECONDITION_FAILED" })
+  })
+})
+
+describe("soci.members.admitExisting", () => {
+  it("adds the account to Soci and writes the record with the first fee paid, without a welcome email", async () => {
+    const h = harness()
+    expect(await h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace", { number: 500 }))).toEqual({
+      number: 500,
+      entraObjectId: "mock-member-grace",
+      mailbox: "grace.hopper@polinetwork.org",
+    })
+    expect((await h.directory.getSociMembers()).map((m) => m.id)).toContain("mock-member-grace")
+    expect((await h.directory.getMember("mock-member-grace"))?.employeeId).toBe("500")
+    const record = await h.service.get({ number: 500 })
+    expect(record).toMatchObject({
+      firstName: "Grace",
+      codiceFiscale: VALID_CF,
+      admittedOn: "2026-11-09",
+      inSoci: true,
+      mismatch: null,
+      accountNumber: "500",
+      createdBy: ACTOR,
+    })
+    expect(record.fees).toMatchObject([
+      { year: 2026, status: "paid", payment: { method: "admission", paidOn: "2026-11-09" } },
+    ])
+    expect(record.activity.map((a) => a.text)).toEqual([
+      "Admitted with number 500; existing account grace.hopper@polinetwork.org added to Soci",
+    ])
+    expect(h.welcome).not.toHaveBeenCalled()
+  })
+
+  it("keeps the number the account already has, and refuses another one", async () => {
+    const h = harness()
+    await h.directory.setMemberNumber("mock-member-grace", 600)
+    await expect(
+      h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace", { number: 7 }))
+    ).rejects.toThrow(/has member number 600: admit it with that number/)
+    expect((await h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace"))).number).toBe(600)
+  })
+
+  it("needs a free number for an account without one", async () => {
+    const h = harness()
+    await h.service.admit(ACTOR, admitInput({ details: details({ codiceFiscale: OTHER_CF, birthDate: "1985-12-10" }) }))
+    await expect(h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace"))).rejects.toThrow(
+      /no member number/
+    )
+    await expect(
+      h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace", { number: 344 }))
+    ).rejects.toThrow(/never reused/)
+    await expect(
+      h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace", { number: 1001 }))
+    ).rejects.toThrow(/Ada Lovelace/)
+    expect((await h.directory.getSociMembers()).map((m) => m.id)).not.toContain("mock-member-grace")
+  })
+
+  it("refuses an account in Soci, one with a record, a missing one and one outside PoliNetwork", async () => {
+    const h = harness()
+    await expect(h.service.admitExisting(ACTOR, admitExistingInput("mock-member-alan"))).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: expect.stringMatching(/already in the Soci group/),
+    })
+    await h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace", { number: 500 }))
+    await h.directory.removeFromSoci("mock-member-grace")
+    await expect(
+      h.service.admitExisting(
+        ACTOR,
+        admitExistingInput("mock-member-grace", {
+          details: details({ codiceFiscale: OTHER_CF, birthDate: "1985-12-10" }),
+        })
+      )
+    ).rejects.toThrow(/already has a record: socio 500/)
+    await expect(h.service.admitExisting(ACTOR, admitExistingInput("mock-member-nobody"))).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    })
+    vi.spyOn(h.directory, "getMember").mockResolvedValueOnce({
+      id: "guest",
+      displayName: "Guest",
+      givenName: null,
+      mail: "guest@example.org",
+      employeeId: null,
+    })
+    await expect(h.service.admitExisting(ACTOR, admitExistingInput("guest", { number: 501 }))).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    })
+  })
+
+  it("refuses a codice fiscale an active socio has, before touching Microsoft 365", async () => {
+    const h = harness()
+    await h.service.admit(ACTOR, admitInput())
+    await expect(
+      h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace", { number: 500 }))
+    ).rejects.toThrow(/socio 344, who is still active/)
+    expect((await h.directory.getMember("mock-member-grace"))?.employeeId).toBeNull()
+    expect((await h.directory.getSociMembers()).map((m) => m.id)).not.toContain("mock-member-grace")
+  })
+
+  it("takes the account out of Soci again when the record can't be written", async () => {
+    const h = harness()
+    vi.spyOn(h.store, "insert").mockRejectedValueOnce(new Error("connection lost"))
+    await expect(
+      h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace", { number: 500 }))
+    ).rejects.toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "The record couldn't be saved, so the account was taken out of Soci again. Try again.",
+    })
+    expect((await h.directory.getSociMembers()).map((m) => m.id)).not.toContain("mock-member-grace")
+    expect(h.rows).toHaveLength(0)
+    // The number stays on the account, so trying again finds it there.
+    expect((await h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace"))).number).toBe(500)
+  })
+
+  it("says so when neither the record nor the cleanup succeed, and when Soci refuses the account", async () => {
+    const h = harness()
+    vi.spyOn(h.store, "insert").mockRejectedValueOnce(new Error("connection lost"))
+    vi.spyOn(h.directory, "removeFromSoci").mockRejectedValueOnce(new Error("Graph is down"))
+    await expect(
+      h.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace", { number: 500 }))
+    ).rejects.toThrow(/couldn't be taken out of Soci again. Contact IT/)
+
+    const other = harness()
+    vi.spyOn(other.directory, "addToSoci").mockRejectedValueOnce(new Error("Graph is down"))
+    await expect(
+      other.service.admitExisting(ACTOR, admitExistingInput("mock-member-grace", { number: 500 }))
+    ).rejects.toThrow(/refused to add the account to Soci/)
+    expect(other.rows).toHaveLength(0)
+  })
+})
+
 describe("soci.members.list and unregistered", () => {
   it("lists Soci members without a record, with their number and creation date", async () => {
     const h = harness()
@@ -259,6 +463,22 @@ describe("soci.members.list and unregistered", () => {
       [1001, false, "not_in_soci"],
       [1002, true, "still_in_soci"],
     ])
+  })
+
+  it("suggests the number after the highest any record has held or any account has", async () => {
+    const h = harness()
+    // Ada and Alan hold 1001 and 1002 in Microsoft 365, without records.
+    expect((await h.service.list()).nextNumber).toBe(1003)
+    await h.service.admit(ACTOR, admitInput({ number: 2000 }))
+    expect((await h.service.list()).nextNumber).toBe(2001)
+
+    // A number given up by Change number stays used: the suggestion doesn't go back to it.
+    await h.service.setNumber(ACTOR, { number: 2000, newNumber: 1500 })
+    expect((await h.service.list()).nextNumber).toBe(2001)
+
+    // Without the accounts the suggestion could be taken, so there is none.
+    vi.spyOn(h.directory, "getMembers").mockRejectedValueOnce(new Error("Graph is down"))
+    expect((await h.service.list()).nextNumber).toBeNull()
   })
 
   it("still lists the register when Microsoft 365 can't be read", async () => {

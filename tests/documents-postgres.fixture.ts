@@ -83,12 +83,22 @@ try {
     return result as Exclude<T, { error: unknown }>
   }
 
+  // Migration 0050 seeds the unlisted "Non pubblicati" category; the website never lists it.
+  const [hidden] = await editor.getAdminCatalog()
+  assert.deepEqual(hidden, {
+    id: hidden.id,
+    slug: "non-pubblicati",
+    title: "Non pubblicati",
+    description: hidden.description,
+    position: 0,
+    listed: false,
+    documents: [],
+  })
   assert.deepEqual(await website.getCatalog(), [])
-  assert.deepEqual(await editor.getAdminCatalog(), [])
   await assert.rejects(website.getAdminCatalog(), { code: "FORBIDDEN" })
   await assert.rejects(website.createCategory({ slug: "x", title: "X", description: "" }), { code: "FORBIDDEN" })
   await assert.rejects(viewer.createCategory({ slug: "x", title: "X", description: "" }), { code: "FORBIDDEN" })
-  assert.deepEqual(await viewer.getAdminCatalog(), [])
+  assert.deepEqual(await viewer.getAdminCatalog(), [hidden])
   checked.push(
     "the website reads only the public catalog; the dashboard reads with admin:access, writes need web:content:write"
   )
@@ -96,7 +106,15 @@ try {
   const statuto = ok(await editor.createCategory({ slug: "statuto", title: "Statuto", description: "Atti" }))
   const bilanci = ok(await editor.createCategory({ slug: "bilanci", title: "Bilanci", description: "" }))
   const vuota = ok(await editor.createCategory({ slug: "vuota", title: "Vuota", description: "" }))
-  assert.deepEqual(statuto, { id: statuto.id, slug: "statuto", title: "Statuto", description: "Atti", position: 0 })
+  // New categories are listed, and numbered among the listed ones only
+  assert.deepEqual(statuto, {
+    id: statuto.id,
+    slug: "statuto",
+    title: "Statuto",
+    description: "Atti",
+    position: 0,
+    listed: true,
+  })
   assert.deepEqual([bilanci.position, vuota.position], [1, 2])
   assert.deepEqual(await editor.createCategory({ slug: "statuto", title: "Again", description: "" }), {
     error: "DUPLICATE_SLUG",
@@ -193,7 +211,7 @@ try {
     slug: "statuto",
     title: "Statuto",
     description: "Vigente",
-    category: { id: statuto.id, slug: "statuto", title: "Statuto" },
+    category: { id: statuto.id, slug: "statuto", title: "Statuto", listed: true },
     latest: v3,
     versions: [v3, v2, v1],
   })
@@ -211,6 +229,7 @@ try {
       ],
       ["bilanci", [["bilancio-2025", []]]],
       ["vuota", []],
+      ["non-pubblicati", []],
     ]
   )
   checked.push("the public catalog shows the latest version and hides empty categories; the admin catalog shows all")
@@ -276,6 +295,64 @@ try {
   )
   assert.equal(await website.getDocument({ slug: "statuto" }), null)
   checked.push("deleting a version or a document deletes its files")
+
+  // The router is called on its own here, so actions are its procedure names without the `web.documents.` prefix.
+  const events = async (action: string) =>
+    // `#>> '{}'` reads a jsonb object or a jsonb string holding one (as drizzle's Bun driver stores them) as text.
+    (
+      await connection`SELECT outcome, target_type, target_id, before #>> '{}' AS before, after #>> '{}' AS after
+        FROM common_audit_events WHERE action = ${action} ORDER BY id`
+    ).map(
+      (event: {
+        outcome: string
+        target_type: string
+        target_id: string
+        before: string | null
+        after: string | null
+      }) => ({
+        ...event,
+        before: event.before === null ? null : JSON.parse(event.before),
+        after: event.after === null ? null : JSON.parse(event.after),
+      })
+    )
+  // Not found, a duplicate slug, then the rename.
+  const [missingCategory, duplicateSlugEvent, renamed] = await events("updateCategory")
+  assert.deepEqual(
+    [renamed.outcome, renamed.target_type, renamed.target_id, renamed.before.title, renamed.after.title],
+    ["success", "web.documentCategory", String(bilanci.id), "Bilanci", "Bilanci annuali"]
+  )
+  for (const failed of [missingCategory, duplicateSlugEvent])
+    assert.deepEqual([failed.outcome, failed.before, failed.after], ["failure", null, null])
+  const deletedCategories = await events("deleteCategory")
+  assert.deepEqual(
+    deletedCategories.map((event: { outcome: string; before: { title: string } | null }) => [
+      event.outcome,
+      event.before?.title ?? null,
+    ]),
+    [
+      ["failure", null],
+      ["success", "Vuota"],
+      ["failure", null],
+    ]
+  )
+  const deletedVersion = (await events("deleteVersion")).find(
+    (event: { outcome: string }) => event.outcome === "success"
+  )
+  assert.deepEqual(
+    [deletedVersion?.target_type, deletedVersion?.target_id, deletedVersion?.before.version],
+    ["web.document", String(statutoDoc.id), v3.version]
+  )
+  const deletedDocument = (await events("deleteDocument")).find(
+    (event: { outcome: string }) => event.outcome === "success"
+  )
+  assert.deepEqual(
+    [deletedDocument?.target_id, deletedDocument?.before.title, deletedDocument?.before.versions.length],
+    [String(statutoDoc.id), "Statuto", 2]
+  )
+  const [{ count }] = await connection`SELECT count(*)::int AS count FROM common_audit_events
+    WHERE outcome <> 'success' AND after IS NOT NULL`
+  assert.equal(count, 0)
+  checked.push("audit events name the target and keep the states before and after, only for changes that happened")
 
   for (const slug of ["Invalid", "a b", "", "a".repeat(101)])
     await assert.rejects(website.getDocument({ slug }), { code: "BAD_REQUEST" })
@@ -424,6 +501,38 @@ try {
       DROP TRIGGER gate_document_slug ON web_documents; DROP FUNCTION gate_slug_update()`)
   }
   checked.push("concurrent category/document slug edits return DUPLICATE_SLUG and opposite moves do not deadlock")
+
+  const notice = ok(
+    await editor.createDocument({ categoryId: hidden.id, slug: "informativa-segnalazioni", title: "Informativa" })
+  )
+  ok(await addVersion(notice.id, "1.0", "2026-01-01"))
+  assert.ok((await website.getCatalog()).every((category) => category.slug !== "non-pubblicati"))
+  assert.ok(
+    (await website.getCatalog()).every((category) =>
+      category.documents.every((document) => document.slug !== "informativa-segnalazioni")
+    )
+  )
+  assert.deepEqual((await website.getDocument({ slug: "informativa-segnalazioni" }))?.category, {
+    id: hidden.id,
+    slug: "non-pubblicati",
+    title: "Non pubblicati",
+    listed: false,
+  })
+  checked.push("documents in the unlisted category stay out of the public catalog but open from their link")
+
+  const listedIds = (await editor.getAdminCatalog()).filter((c) => c.listed).map((c) => c.id)
+  assert.deepEqual(await editor.reorderCategories({ ids: [...listedIds].reverse() }), { error: null })
+  // A dashboard that predates the unlisted category sends it too: it is skipped and stays after the listed ones
+  assert.deepEqual(await editor.reorderCategories({ ids: [hidden.id, ...listedIds] }), { error: null })
+  assert.deepEqual(
+    (await editor.getAdminCatalog()).map((c) => c.id),
+    [...listedIds, hidden.id]
+  )
+  assert.deepEqual(await editor.reorderCategories({ ids: [hidden.id] }), { error: "INVALID_ORDER" })
+  assert.deepEqual(await editor.deleteDocument({ id: notice.id }), { error: null })
+  assert.deepEqual(await editor.deleteCategory({ id: hidden.id }), { error: "CATEGORY_PROTECTED" })
+  assert.equal((await editor.getAdminCatalog()).at(-1)?.id, hidden.id)
+  checked.push("the unlisted category stays last, outside the order, and cannot be deleted even when empty")
 
   console.log(JSON.stringify({ checked }))
 } finally {
