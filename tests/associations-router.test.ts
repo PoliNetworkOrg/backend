@@ -83,4 +83,45 @@ describe("Association API policies", () => {
     expect(audited[0]).toMatchObject({ action: "command", targetType: "web.association", targetId: id })
     expect(JSON.stringify(audited[0])).not.toContain("Secret")
   })
+  it("lists role issues by name to operators only, and lets them retry or dismiss one once, recorded", async () => {
+    const h = harness()
+    const id = randomUUID()
+    h.issues.push({
+      id,
+      sub: owner.sub,
+      intent: "give",
+      state: "refused",
+      message: "Missing associations:review",
+      attempts: 0,
+      at: new Date().toISOString(),
+    })
+    const delivered = vi.fn(async () => undefined)
+    const router = makeRouter(h.service, async (sub) => ({ name: sub === owner.sub ? "Owner Name" : sub }), delivered)
+    const approver = router.createCaller(
+      context(["admin:access", "associations:review"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    expect((await router.createCaller(context()).list()).roleIssues).toEqual([])
+    await expect(router.createCaller(context()).roleIssue({ id, action: "retry" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    })
+    expect((await approver.list()).roleIssues).toMatchObject([{ id, sub: owner.sub, name: "Owner Name" }])
+    audited.length = 0
+    expect(await approver.roleIssue({ id, action: "retry" })).toEqual({ id })
+    expect(h.resolved).toEqual([{ id, operator: staff.sub, action: "retry" }])
+    // The retry is delivered right away.
+    expect(delivered).toHaveBeenCalled()
+    await expect(approver.roleIssue({ id, action: "dismiss" })).rejects.toMatchObject({ code: "CONFLICT" })
+    await vi.waitFor(() => expect(audited).toHaveLength(2))
+    expect(audited[0]).toMatchObject({
+      action: "roleIssue",
+      targetType: "web.association.role",
+      targetId: id,
+      targetLabel: "Owner Name",
+    })
+  })
 })

@@ -73,8 +73,10 @@ export async function deliverAssociationMail() {
  * is leased like the mail outbox, and a person's changes go one at a time, in the order they were made. On its first
  * attempt it decides, against every record, whether there is anything to send: `give` only while the person still
  * represents an association, `drop` only once they represent none. Auth checks the actor again (`associations:review` +
- * `admin:access` to give; anyone may give up their own role). An unanswered command is retried with the same ID; a
- * refusal is kept as the outcome and shown to operators.
+ * `admin:access` to give; anyone may give up their own role). An unanswered command is retried with the same ID, with
+ * capped backoff and without limit, so a person's later changes never overtake it; after a few attempts operators see
+ * it as stuck, with the last error, and can send it again or dismiss it. A refusal is kept as the outcome and shown to
+ * operators until they retry or dismiss it.
  */
 export async function deliverAssociationRoles() {
   const roles = idp?.peopleRoles
@@ -108,9 +110,11 @@ export async function deliverAssociationRoles() {
         await close(error.message)
       } else {
         logger.error({ error, id: row.id }, "Association role change not delivered")
+        const reason = error instanceof RoleChangeError ? `${error.status} ${error.message}` : String(error)
         await DB.update(associationRoleSync)
           .set({
             attempts: sql`${associationRoleSync.attempts} + 1`,
+            lastError: reason.slice(0, 500),
             nextAttempt: new Date(Date.now() + Math.min(3600, 60 * 2 ** Math.min(row.attempts, 6)) * 1000),
           })
           .where(eq(associationRoleSync.id, row.id))

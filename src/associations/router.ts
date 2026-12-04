@@ -93,7 +93,26 @@ export function createAssociationRouter(
         const uploaded = await uploadBlob(bytes, png ? "png" : "jpg", png ? "image/png" : "image/jpeg")
         return { url: uploaded.url }
       }),
-    list: user.output(C.dashboardSchema).query(({ ctx }) => service.list(ctx.viewer)),
+    list: user.output(C.dashboardSchema).query(async ({ ctx }) => {
+      const dashboard = await service.list(ctx.viewer)
+      const roleIssues = await Promise.all(
+        dashboard.roleIssues.map(async (issue) => ({ ...issue, name: (await identity(issue.sub)).name }))
+      )
+      return { ...dashboard, roleIssues }
+    }),
+    // A role change Auth refused or that is stuck: sent again acting as the operator, or dismissed once fixed by hand.
+    roleIssue: user
+      .meta(audit.full({ fields: ["id", "action"] }))
+      .input(C.roleIssueActionSchema)
+      .output(C.refSchema)
+      .mutation(async ({ ctx, input }) => {
+        const issue = await service.resolveRoleIssue(ctx.viewer, input)
+        ctx.audit.set({
+          target: { type: "web.association.role", id: input.id, label: (await identity(issue.sub)).name },
+          before: { state: issue.state, intent: issue.intent, attempts: issue.attempts },
+        })
+        return settle({ id: input.id })
+      }),
     directory: user.output(C.directorySchema).query(() => service.directory()),
     get: user
       .input(C.refSchema)

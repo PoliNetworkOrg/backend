@@ -4,6 +4,7 @@ import {
   createAssociationService,
   type Mail,
   type Record,
+  type RoleIssue,
   type RoleSync,
   type Store,
   type Viewer,
@@ -27,13 +28,22 @@ export function harness() {
   const creation = new Map<string, string>()
   const mails: Mail[] = []
   const roles: RoleSync[] = []
+  /** Open role issues, and how operators resolved them. */
+  const issues: RoleIssue[] = []
+  const resolved: { id: string; operator: string; action: string }[] = []
   const store: Store = {
     list: async () => structuredClone([...rows.values()]),
     get: async (id) => structuredClone(rows.get(id) ?? null),
     byInvitation: async (hash) =>
       structuredClone([...rows.values()].find((r) => r.invitations.some((i) => i.hash === hash)) ?? null),
     published: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.published)),
-    roleIssues: async () => [],
+    roleIssues: async () => structuredClone(issues),
+    async resolveRoleIssue(id, operator, action) {
+      const index = issues.findIndex((issue) => issue.id === id)
+      if (index < 0) return null
+      resolved.push({ id, operator, action })
+      return issues.splice(index, 1)[0]
+    },
     async create(r, command, actor) {
       const key = `${actor}:${command}`
       if (creation.has(key)) return creation.get(key)!
@@ -86,5 +96,5 @@ export function harness() {
     await command(staff, id, { action: "review", requestId, decision: "approve", reason: "Verified official contact" })
     return id
   }
-  return { service, rows, mails, roles, command, registered }
+  return { service, rows, mails, roles, issues, resolved, command, registered }
 }

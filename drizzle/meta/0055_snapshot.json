@@ -1,5 +1,5 @@
 {
-  "id": "9eda8c03-83af-45d9-9638-7263590def4b",
+  "id": "2d65bb62-7b69-4cfd-9577-46fa1cc58441",
   "prevId": "6367eaea-22de-4761-9d5b-17aaddee2f20",
   "version": "7",
   "dialect": "postgresql",
@@ -6218,6 +6218,24 @@
         },
         "outcome": {
           "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error": {
+          "name": "last_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "resolved_at": {
+          "name": "resolved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "resolved_by": {
+          "name": "resolved_by",
           "type": "text",
           "primaryKey": false,
           "notNull": false

@@ -24,6 +24,9 @@ CREATE TABLE "web_association_role_sync" (
 	"next_attempt" timestamp with time zone DEFAULT now() NOT NULL,
 	"done_at" timestamp with time zone,
 	"outcome" text,
+	"last_error" text,
+	"resolved_at" timestamp with time zone,
+	"resolved_by" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "web_association_role_sync_intent_check" CHECK ("web_association_role_sync"."intent" in ('give', 'drop'))
 );

@@ -4,11 +4,11 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SQL } from "bun"
-import { eq, ne } from "drizzle-orm"
+import { and, eq, isNull, ne } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { createAssociationService } from "@/associations/service"
-import { claimRoleSync, createAssociationStore } from "@/associations/store-pg"
+import { claimRoleSync, createAssociationStore, STUCK_ATTEMPTS } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
 import { associationMail, associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
@@ -128,6 +128,54 @@ try {
   assert.equal((await claimRoleSync(db, 60_000))?.id, unrelated)
   assert.equal(await claimRoleSync(db, 60_000), undefined)
   await db.delete(associationRoleSync).where(ne(associationRoleSync.id, give.id))
+  // A change unanswered after a few attempts shows as stuck, with its last error, and holds back the person's later
+  // changes until an operator sends it again or dismisses it. A refusal stays listed until an operator resolves it.
+  const [stuck, later, refused] = [randomUUID(), randomUUID(), randomUUID()]
+  await db.insert(associationRoleSync).values([
+    {
+      id: stuck,
+      sub: "issue",
+      actor: staff.sub,
+      intent: "give",
+      reason: "Approved",
+      attempts: STUCK_ATTEMPTS,
+      lastError: "503 Unavailable",
+      nextAttempt: new Date(Date.now() + 3_600_000),
+      createdAt: new Date(Date.now() - 60_000),
+    },
+    { id: later, sub: "issue", actor: "issue", intent: "drop", reason: "Left" },
+    {
+      id: refused,
+      sub: "refused",
+      actor: "former",
+      intent: "give",
+      reason: "Approved",
+      doneAt: new Date(),
+      outcome: "Missing associations:review",
+    },
+  ])
+  const issues = async () => (await store.roleIssues()).map((i) => [i.id, i.state, i.message, i.attempts].join(" "))
+  assert.deepEqual(
+    (await issues()).sort(),
+    [`${refused} refused Missing associations:review 0`, `${stuck} stuck 503 Unavailable ${STUCK_ATTEMPTS}`].sort()
+  )
+  assert.equal(await claimRoleSync(db, 60_000), undefined)
+  await service.resolveRoleIssue(staff, { id: stuck, action: "retry" })
+  assert.equal((await claimRoleSync(db, 60_000))?.id, stuck)
+  await service.resolveRoleIssue(staff, { id: stuck, action: "dismiss" })
+  assert.equal((await claimRoleSync(db, 60_000))?.id, later)
+  await service.resolveRoleIssue(staff, { id: refused, action: "retry" })
+  const retried = await db
+    .select()
+    .from(associationRoleSync)
+    .where(and(eq(associationRoleSync.sub, "refused"), isNull(associationRoleSync.doneAt)))
+  assert.deepEqual(
+    retried.map((r) => [r.actor, r.intent, r.active]),
+    [[staff.sub, "give", null]]
+  )
+  assert.deepEqual(await issues(), [])
+  await assert.rejects(service.resolveRoleIssue(staff, { id: refused, action: "dismiss" }), { code: "CONFLICT" })
+  await db.delete(associationRoleSync).where(ne(associationRoleSync.id, give.id))
   // Requests are counted per requester under their lock, across associations.
   assert.equal(await store.change(a.id, (_, effects) => effects.recentRequests, { requester: user.sub }), 0)
   const current = await service.get(staff, a.id)
@@ -201,6 +249,7 @@ try {
         "unpublish without deletion",
         "jsonb objects and invitation lookup",
         "role changes delivered in order per person",
+        "stuck and refused role changes retried or dismissed",
       ],
     })
   )

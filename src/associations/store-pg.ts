@@ -1,9 +1,35 @@
+import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
-import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, notInArray, sql } from "drizzle-orm"
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, notInArray, or, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { associationMail, associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
-import type { ChangeEffects, Record, Store } from "./service"
+import type { ChangeEffects, Record, RoleIssue, Store } from "./service"
+
+/** Unanswered attempts after which a role change is shown to operators as stuck; it keeps being retried. */
+export const STUCK_ATTEMPTS = 3
+/** Outcomes that need nothing more; any other is Auth's refusal. */
+const SETTLED = ["applied", "skipped", "dismissed"]
+type RoleSyncRow = typeof associationRoleSync.$inferSelect
+/** Refused and not yet resolved, or still open after `STUCK_ATTEMPTS` unanswered attempts. */
+const openIssue = or(
+  and(
+    isNotNull(associationRoleSync.doneAt),
+    isNull(associationRoleSync.resolvedAt),
+    notInArray(associationRoleSync.outcome, SETTLED)
+  ),
+  and(isNull(associationRoleSync.doneAt), gte(associationRoleSync.attempts, STUCK_ATTEMPTS))
+)
+const issueOf = (r: RoleSyncRow): RoleIssue => ({
+  id: r.id,
+  sub: r.sub,
+  // The table's check constraint admits only `give` and `drop`.
+  intent: r.intent as RoleIssue["intent"],
+  state: r.doneAt ? "refused" : "stuck",
+  message: (r.doneAt ? r.outcome : r.lastError) ?? "",
+  attempts: r.attempts,
+  at: (r.doneAt ?? r.createdAt).toISOString(),
+})
 
 /**
  * Leases the next due representative role change for `leaseMs`, in a short transaction of its own. A person's changes go
@@ -68,21 +94,45 @@ export function createAssociationStore(db: typeof DB): Store {
       const rows = await db
         .select()
         .from(associationRoleSync)
-        .where(
-          and(
-            isNotNull(associationRoleSync.doneAt),
-            notInArray(associationRoleSync.outcome, ["applied", "skipped"]),
-            gt(associationRoleSync.doneAt, new Date(Date.now() - 30 * 86_400_000))
-          )
-        )
-        .orderBy(desc(associationRoleSync.doneAt))
+        .where(openIssue)
+        .orderBy(desc(associationRoleSync.createdAt))
         .limit(50)
-      return rows.map((r) => ({
-        sub: r.sub,
-        intent: r.intent as "give" | "drop",
-        message: r.outcome ?? "",
-        at: (r.doneAt ?? r.createdAt).toISOString(),
-      }))
+      return rows.map(issueOf)
+    },
+    async resolveRoleIssue(id, operator, action) {
+      return db.transaction(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(associationRoleSync)
+          .where(and(eq(associationRoleSync.id, id), openIssue))
+          .for("update")
+        if (!row) return null
+        const now = new Date()
+        if (!row.doneAt && action === "retry")
+          // Same ID and actor: Auth applies a command once, so a late answer to an earlier attempt changes nothing.
+          await tx.update(associationRoleSync).set({ nextAttempt: now }).where(eq(associationRoleSync.id, id))
+        else {
+          await tx
+            .update(associationRoleSync)
+            .set(
+              row.doneAt
+                ? { resolvedAt: now, resolvedBy: operator }
+                : { doneAt: now, outcome: "dismissed", resolvedAt: now, resolvedBy: operator }
+            )
+            .where(eq(associationRoleSync.id, id))
+          // A refusal comes back as a new change acting as the operator, after the person's others, and decided
+          // again at delivery: nothing is sent for someone who no longer needs it.
+          if (action === "retry")
+            await tx.insert(associationRoleSync).values({
+              id: randomUUID(),
+              sub: row.sub,
+              actor: operator,
+              intent: row.intent,
+              reason: row.reason,
+            })
+        }
+        return issueOf(row)
+      })
     },
     async create(state, commandId, actor) {
       const creationKey = `${actor}:${commandId}`
