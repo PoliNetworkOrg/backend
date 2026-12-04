@@ -160,8 +160,9 @@ describe("Association registry and scoped review", () => {
       action: "note" as const,
       note: "A",
     }
-    await h.service.command(staff, command)
-    await h.service.command(staff, command)
+    expect(await h.service.command(staff, command)).toEqual({ id, replayed: false })
+    // The router leaves a replay out of the audit log.
+    expect(await h.service.command(staff, command)).toEqual({ id, replayed: true })
     expect(h.rows.get(id)!.revision).toBe(command.revision + 1)
     await expect(h.service.command(staff, { ...command, commandId: randomUUID(), note: "B" })).rejects.toMatchObject({
       code: "CONFLICT",
@@ -302,6 +303,19 @@ describe("Association registry and scoped review", () => {
       // Leaving gives up one's own role: the representative is the actor.
       expect(h.roles.at(-1)).toMatchObject({ sub: owner.sub, actor: owner.sub, intent: "drop" })
     })
+    it("keeps the role while suspended: only archiving and reactivating from the archive queue a change", async () => {
+      const h = harness()
+      const id = await h.registered()
+      const status = (status: "active" | "suspended" | "archived") =>
+        h.command(staff, id, { action: "status", status, hide: false, reason: "Check" })
+      await status("suspended")
+      await status("active")
+      await status("active")
+      expect(h.roles.map((r) => r.intent)).toEqual(["give"])
+      await status("archived")
+      await status("suspended")
+      expect(h.roles.map((r) => r.intent)).toEqual(["give", "drop", "give"])
+    })
     it("decides at delivery: no role while revoked, kept while another association remains", async () => {
       const h = harness()
       const a = await h.registered()
@@ -328,6 +342,31 @@ describe("Association registry and scoped review", () => {
         h.command(owner, id, {
           action: "invite",
           email: "one-more@example.org",
+          role: "collaborator",
+          explanation: "x",
+        })
+      ).rejects.toMatchObject({ code: "CONFLICT" })
+    })
+    it("lets a full association change a representative's role, which adds no one", async () => {
+      const h = harness()
+      const id = await h.registered()
+      const r = h.rows.get(id)!
+      for (let n = 1; n < MAX_REPRESENTATIVES; n++)
+        r.members.push({ sub: `member-${n}`, name: `Member ${n}`, role: "collaborator", active: true })
+      await h.command(owner, id, {
+        action: "membership",
+        sub: "member-1",
+        role: "responsible",
+        remove: false,
+        explanation: "Becomes co-responsible",
+      })
+      const q = h.rows.get(id)!.requests.at(-1)!
+      await h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "Approved" })
+      expect(h.rows.get(id)!.members.find((m) => m.sub === "member-1")).toMatchObject({ role: "responsible" })
+      await expect(
+        h.command(owner, id, {
+          action: "invite",
+          email: "eleventh@example.org",
           role: "collaborator",
           explanation: "x",
         })
@@ -366,5 +405,23 @@ describe("account merges", () => {
     b.members.push({ sub: "owner-google", name: "Owner", role: "collaborator", active: true })
     mergeAccountInto(b, merge)
     expect(b.members).toEqual([expect.objectContaining({ sub: "owner-google", role: "responsible", active: false })])
+  })
+  it("queues taking the role back when the merge ends the merged account's last representation", async () => {
+    const { mergeRecords } = await import("@/associations/merge")
+    const h = harness()
+    const id = await h.registered()
+    await h.command(staff, id, { action: "revoke", sub: owner.sub, reason: "Removed" })
+    const merge = { from: owner.sub, into: "owner-google" }
+    const removed = () => {
+      const r = structuredClone(h.rows.get(id)!)
+      r.members.push({ sub: "owner-google", name: "Owner", role: "collaborator", active: true })
+      return r
+    }
+    expect(mergeRecords([removed()], merge)).toMatchObject({ drop: true })
+    // Still representing another association among those merged: nothing to take back.
+    const other = structuredClone(h.rows.get(await h.registered())!)
+    expect(mergeRecords([removed(), other], merge)).toMatchObject({ drop: false })
+    // Nothing represented before: nothing to take back either.
+    expect(mergeRecords([structuredClone(h.rows.get(id)!)], merge)).toMatchObject({ drop: false })
   })
 })

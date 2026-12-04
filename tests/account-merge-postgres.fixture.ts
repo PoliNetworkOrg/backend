@@ -160,13 +160,11 @@ try {
     state: association,
     creationKey: "club",
   })
-  await DB.insert(AP.roleSync).values({
-    id: "00000000-0000-4000-8000-0000000000b1",
-    sub: B.id,
-    actor: "staff",
-    intent: "give",
-    reason: "Approved",
-  })
+  await DB.insert(AP.roleSync).values([
+    { id: "00000000-0000-4000-8000-0000000000b1", sub: B.id, actor: "staff", intent: "give", reason: "Approved" },
+    // B, as an approver, took someone else's role back: the command now acts as A.
+    { id: "00000000-0000-4000-8000-0000000000b2", sub: "other", actor: B.id, intent: "drop", reason: "Revoked" },
+  ])
 
   // The event, its retry arriving while it still runs, and a later replay.
   const merge = { jti: "account-merged-1", from: B.id, into: A.id }
@@ -191,8 +189,11 @@ try {
     [A.id, [A.id], [`${A.id}:command-1`], 4]
   )
   assert.deepEqual(
-    (await DB.select().from(AP.roleSync)).map((r) => r.sub),
-    [A.id]
+    (await DB.select().from(AP.roleSync).orderBy(AP.roleSync.id)).map((r) => [r.sub, r.actor]),
+    [
+      [A.id, "staff"],
+      ["other", A.id],
+    ]
   )
   checked.push("association representations and pending role changes follow the account")
 

@@ -114,7 +114,12 @@ export function createAssociationRouter(
       )
       .input(C.commandSchema)
       .output(C.refSchema)
-      .mutation(async ({ ctx, input }) => settle(await service.command(ctx.viewer, input))),
+      .mutation(async ({ ctx, input }) => {
+        const { id, replayed } = await service.command(ctx.viewer, input)
+        // A retried command changed nothing the first call did not already record.
+        if (replayed) ctx.audit.skip()
+        return settle({ id })
+      }),
     invitation: user
       .input(C.inviteSchema)
       .output(C.invitationSchema)

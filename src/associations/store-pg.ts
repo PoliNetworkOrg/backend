@@ -1,9 +1,40 @@
 import { TRPCError } from "@trpc/server"
-import { and, desc, eq, gt, inArray, isNotNull, notInArray, sql } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, notInArray, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { associationMail, associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
 import type { ChangeEffects, Record, Store } from "./service"
+
+/**
+ * Leases the next due representative role change for `leaseMs`, in a short transaction of its own. A person's changes go
+ * one at a time, in the order they were made: a `give` waiting for a retry must not reach Auth after a later `drop` was
+ * delivered, or it would bring back the role of someone revoked since.
+ */
+export function claimRoleSync(db: typeof DB, leaseMs: number) {
+  return db.transaction(async (tx) => {
+    const [claimed] = await tx
+      .select()
+      .from(associationRoleSync)
+      .where(
+        and(
+          isNull(associationRoleSync.doneAt),
+          lte(associationRoleSync.nextAttempt, new Date()),
+          sql`NOT EXISTS (SELECT 1 FROM ${associationRoleSync} AS earlier WHERE earlier.sub = ${associationRoleSync.sub}
+            AND earlier.done_at IS NULL
+            AND (earlier.created_at, earlier.id) < (${associationRoleSync.createdAt}, ${associationRoleSync.id}))`
+        )
+      )
+      .orderBy(associationRoleSync.createdAt, associationRoleSync.id)
+      .limit(1)
+      .for("update", { skipLocked: true })
+    if (claimed)
+      await tx
+        .update(associationRoleSync)
+        .set({ nextAttempt: new Date(Date.now() + leaseMs) })
+        .where(eq(associationRoleSync.id, claimed.id))
+    return claimed
+  })
+}
 
 export function createAssociationStore(db: typeof DB): Store {
   return {

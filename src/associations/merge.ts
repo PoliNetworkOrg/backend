@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto"
 import { eq, sql } from "drizzle-orm"
 import { associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
-import type { Record } from "./service"
+import { type Record, represents } from "./service"
 
 /**
  * Moves what a record keys on `from` to `into`, in place. A representation held by both becomes one: the stronger role,
@@ -42,29 +43,51 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
 }
 
 /**
+ * Merges `from` into `into` across `records`, in place. Returns the records that changed, and whether the merge ended the
+ * merged account's representation among them (one of the accounts had been removed), so that taking the role back is
+ * queued: Auth moves the role with the account. Whether to send it is decided at delivery, against every record.
+ */
+export function mergeRecords(records: Record[], merge: { from: string; into: string }) {
+  const represented = represents(records, merge.from) || represents(records, merge.into)
+  const changed = records.filter((r) => mergeAccountInto(r, merge))
+  return { changed, drop: represented && !represents(records, merge.into) }
+}
+
+/**
  * Follows an account merge in PoliNetwork Auth (see `applyAccountMerge`): every association record naming `from`, and
- * the representative role changes still waiting for it, move to `into`. Auth moves the role itself. Returns how many
- * records changed; applying it again changes nothing.
+ * the representative role changes still waiting for it or made by it, move to `into` (see `mergeRecords`). Returns how
+ * many records changed; applying it again changes nothing.
  */
 export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: string; into: string }) {
-  const needle = JSON.stringify(merge.from)
+  // Without the closing quote, so that command keys (`"<sub>:<commandId>"`) match too.
+  const needle = JSON.stringify(merge.from).slice(0, -1)
   const rows = await tx
     .select()
     .from(associationRegistry)
     .where(sql`strpos(${associationRegistry.state}::text, ${needle}) > 0`)
     .orderBy(associationRegistry.id)
     .for("update")
-  let records = 0
-  for (const row of rows) {
-    const state = row.state
-    if (!mergeAccountInto(state, merge)) continue
+  const { changed, drop } = mergeRecords(
+    rows.map((row) => row.state),
+    merge
+  )
+  for (const state of changed) {
     state.revision++
-    await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, row.id))
-    records++
+    await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, state.id))
   }
-  await tx
-    .update(associationRoleSync)
-    .set({ sub: merge.into })
-    .where(sql`${associationRoleSync.sub} = ${merge.from} AND ${associationRoleSync.doneAt} IS NULL`)
-  return records
+  for (const column of ["sub", "actor"] as const)
+    await tx
+      .update(associationRoleSync)
+      .set({ [column]: merge.into })
+      .where(sql`${associationRoleSync[column]} = ${merge.from} AND ${associationRoleSync.doneAt} IS NULL`)
+  if (drop)
+    // Giving up one's own role needs no approver: the merged account is the actor.
+    await tx.insert(associationRoleSync).values({
+      id: randomUUID(),
+      sub: merge.into,
+      actor: merge.into,
+      intent: "drop",
+      reason: "Account merge ended a representation",
+    })
+  return changed.length
 }

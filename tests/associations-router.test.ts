@@ -1,7 +1,11 @@
+import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
-import { beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 import type { Context } from "@/trpc"
-import { harness, owner } from "./associations-fixture"
+import { harness, owner, staff } from "./associations-fixture"
+
+const audited: Record<string, unknown>[] = []
+vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
 
 Object.assign(process.env, {
   NODE_ENV: "test",
@@ -58,5 +62,25 @@ describe("Association API policies", () => {
     expect((await router.createCaller(context(["associations:review"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access", "web:content:write"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access", "associations:review"])).list()).operator).toBe(true)
+  })
+  it("records a command once, not its retries, with the association as target and no free text", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const router = makeRouter(h.service)
+    const approver = router.createCaller(
+      context(["admin:access", "associations:review"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    const note = { id, revision: h.rows.get(id)!.revision, commandId: randomUUID(), action: "note", note: "Secret" }
+    audited.length = 0
+    expect(await approver.command(note as never)).toEqual({ id })
+    expect(await approver.command(note as never)).toEqual({ id })
+    await vi.waitFor(() => expect(audited).toHaveLength(1))
+    expect(audited[0]).toMatchObject({ action: "command", targetType: "web.association", targetId: id })
+    expect(JSON.stringify(audited[0])).not.toContain("Secret")
   })
 })

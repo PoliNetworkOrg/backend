@@ -7,7 +7,7 @@ import { idp } from "@/idp"
 import { logger } from "@/logger"
 import { RoleChangeError } from "@/people/roles"
 import { createAssociationService, type RoleSync, roleDecision } from "./service"
-import { createAssociationStore } from "./store-pg"
+import { claimRoleSync, createAssociationStore } from "./store-pg"
 
 export const associationStore = createAssociationStore(DB)
 export const associationPortal = createAssociationService(associationStore, env.ESIGN_DASHBOARD_URL.replace(/\/$/, ""))
@@ -70,30 +70,17 @@ export async function deliverAssociationMail() {
 
 /**
  * Gives or takes back the representative role in PoliNetwork Auth, for the changes `associationRoleSync` holds. Each row
- * is leased like the mail outbox. On its first attempt it decides, against every record, whether there is anything to
- * send: `give` only while the person still represents an association, `drop` only once they represent none. Auth checks
- * the actor again (`associations:review` + `admin:access` to give; anyone may give up their own role). An unanswered
- * command is retried with the same ID; a refusal is kept as the outcome and shown to operators.
+ * is leased like the mail outbox, and a person's changes go one at a time, in the order they were made. On its first
+ * attempt it decides, against every record, whether there is anything to send: `give` only while the person still
+ * represents an association, `drop` only once they represent none. Auth checks the actor again (`associations:review` +
+ * `admin:access` to give; anyone may give up their own role). An unanswered command is retried with the same ID; a
+ * refusal is kept as the outcome and shown to operators.
  */
 export async function deliverAssociationRoles() {
   const roles = idp?.peopleRoles
   if (!roles) return
   for (let n = 0; n < 20; n++) {
-    const row = await DB.transaction(async (tx) => {
-      const [claimed] = await tx
-        .select()
-        .from(associationRoleSync)
-        .where(and(isNull(associationRoleSync.doneAt), lte(associationRoleSync.nextAttempt, new Date())))
-        .orderBy(associationRoleSync.createdAt)
-        .limit(1)
-        .for("update", { skipLocked: true })
-      if (claimed)
-        await tx
-          .update(associationRoleSync)
-          .set({ nextAttempt: new Date(Date.now() + LEASE_MS) })
-          .where(eq(associationRoleSync.id, claimed.id))
-      return claimed
-    })
+    const row = await claimRoleSync(DB, LEASE_MS)
     if (!row) break
     const close = (outcome: string) =>
       DB.update(associationRoleSync).set({ doneAt: new Date(), outcome }).where(eq(associationRoleSync.id, row.id))

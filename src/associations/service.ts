@@ -91,11 +91,18 @@ export const roleDecision = (records: Record[], sub: string, intent: RoleSync["i
   const represented = represents(records, sub)
   return represented === (intent === "give") ? represented : null
 }
-/** Active representatives plus those proposed or asking for access and awaiting a decision. */
+/**
+ * Active representatives plus those proposed or asking for access and awaiting a decision. A role change for someone
+ * already active adds no one.
+ */
 const representatives = (r: Record) =>
   r.members.filter((m) => m.active).length +
   r.requests.filter(
-    (q) => (q.kind === "membership" || q.kind === "access") && !q.remove && ["submitted", "changes"].includes(q.status)
+    (q) =>
+      (q.kind === "membership" || q.kind === "access") &&
+      !q.remove &&
+      ["submitted", "changes"].includes(q.status) &&
+      !memberOf(r, q.targetSub)
   ).length
 function roleSync(roles: RoleSync[], v: Viewer, sub: string, intent: RoleSync["intent"], reason: string) {
   roles.push({ id: randomUUID(), sub, actor: v.sub, intent, reason })
@@ -249,7 +256,7 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
         if (c.id === c.destinationId) fail("BAD_REQUEST", "Choose a different association")
         return store.transfer(c.id, c.destinationId, (source, destination) => {
           const key = `${v.sub}:${c.commandId}`
-          if (source.commands.includes(key)) return { id: destination.id }
+          if (source.commands.includes(key)) return { id: destination.id, replayed: true }
           if (source.revision !== c.revision) fail("CONFLICT", "Reload the request before continuing")
           const q = source.requests.find(
             (q) => q.id === c.requestId && q.kind === "registration" && q.status === "submitted"
@@ -277,7 +284,7 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
           destination.revision++
           event(source, v, "Registration redirected", c.reason, q.id)
           event(destination, v, "Access request received from an existing application", "", forwarded.id)
-          return { id: destination.id }
+          return { id: destination.id, replayed: false }
         })
       }
       const requesting = ["access", "invite", "membership"].includes(c.action) && !v.operator
@@ -287,11 +294,12 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
           // Recheck authorization before idempotency: a former representative cannot reuse commands to read the record.
           if (c.action !== "access" && !accessible(r, v)) fail("NOT_FOUND", "Association not found")
           const commandKey = `${v.sub}:${c.commandId}`
-          if (r.commands.includes(commandKey)) return { id: r.id }
+          if (r.commands.includes(commandKey)) return { id: r.id, replayed: true }
           if (r.revision !== c.revision) fail("CONFLICT", "The association changed. Reload before continuing.")
           if (requesting && recentRequests >= MAX_DAILY_REQUESTS)
             fail("TOO_MANY_REQUESTS", "Too many requests today. Contact PoliNetwork.")
-          const adding = c.action === "access" || c.action === "invite" || (c.action === "membership" && !c.remove)
+          // `membership` changes the role of someone already active, so only access requests and invitations add one.
+          const adding = c.action === "access" || c.action === "invite"
           if (adding && representatives(r) >= MAX_REPRESENTATIVES)
             fail(
               "CONFLICT",
@@ -477,16 +485,19 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
           } else if (c.action === "status") {
             operator(v)
             if (!r.registered) fail("BAD_REQUEST", "Review registration first")
+            // Only archiving ends a representation: suspending keeps the role, and so does moving between the two.
+            const archiving = c.status === "archived"
+            if (archiving !== (r.status === "archived"))
+              for (const m of r.members.filter((m) => m.active))
+                roleSync(
+                  roles,
+                  v,
+                  m.sub,
+                  archiving ? "drop" : "give",
+                  `${r.profile.name} ${archiving ? "archived" : "reactivated"}`
+                )
             r.status = c.status
-            if (c.hide || c.status === "archived") r.published = null
-            for (const m of r.members.filter((m) => m.active))
-              roleSync(
-                roles,
-                v,
-                m.sub,
-                c.status === "archived" ? "drop" : "give",
-                `${r.profile.name} ${c.status === "archived" ? "archived" : "reactivated"}`
-              )
+            if (c.hide || archiving) r.published = null
             event(r, v, `Association ${c.status}`, c.reason)
           } else if (c.action === "unpublish") {
             operator(v)
@@ -526,7 +537,7 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
           // Retries only matter for a short window; keep the aggregate from growing without bound.
           if (r.commands.length > MAX_COMMAND_KEYS) r.commands.splice(0, r.commands.length - MAX_COMMAND_KEYS)
           r.revision++
-          return { id: r.id }
+          return { id: r.id, replayed: false }
         },
         requesting ? { requester: v.sub } : undefined
       )

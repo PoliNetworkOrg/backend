@@ -4,10 +4,11 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SQL } from "bun"
+import { eq, ne } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { createAssociationService } from "@/associations/service"
-import { createAssociationStore } from "@/associations/store-pg"
+import { claimRoleSync, createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
 import { associationMail, associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
@@ -113,6 +114,20 @@ try {
     queued.map((r) => [r.sub, r.actor, r.intent, r.doneAt]),
     [[user.sub, staff.sub, "give", null]]
   )
+  // A person's changes reach Auth one at a time, in order: a `give` backing off holds back their later `drop`.
+  const [give] = queued
+  await db
+    .update(associationRoleSync)
+    .set({ nextAttempt: new Date(Date.now() + 60_000) })
+    .where(eq(associationRoleSync.id, give.id))
+  const unrelated = randomUUID()
+  await db.insert(associationRoleSync).values([
+    { id: randomUUID(), sub: user.sub, actor: user.sub, intent: "drop", reason: "Left" },
+    { id: unrelated, sub: "someone-else", actor: staff.sub, intent: "give", reason: "Approved" },
+  ])
+  assert.equal((await claimRoleSync(db, 60_000))?.id, unrelated)
+  assert.equal(await claimRoleSync(db, 60_000), undefined)
+  await db.delete(associationRoleSync).where(ne(associationRoleSync.id, give.id))
   // Requests are counted per requester under their lock, across associations.
   assert.equal(await store.change(a.id, (_, effects) => effects.recentRequests, { requester: user.sub }), 0)
   const current = await service.get(staff, a.id)
@@ -185,6 +200,7 @@ try {
         "restart",
         "unpublish without deletion",
         "jsonb objects and invitation lookup",
+        "role changes delivered in order per person",
       ],
     })
   )
