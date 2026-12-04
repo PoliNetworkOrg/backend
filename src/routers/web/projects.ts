@@ -50,8 +50,9 @@ const resourceUrlSchema = z
   .pipe(z.string().max(2048))
 
 /**
- * An optional name beside the kind, for two resources of the same kind ("x64", "ARM64"); empty or null means none.
- * Left out, it stays as it is on an edit, so a client that does not know labels does not erase them.
+ * An optional name beside the kind, for two resources of the same kind ("x64", "ARM64"), in Italian and English (which
+ * falls back to the Italian one); empty or null means none. Left out, it stays as it is on an edit, so a client that
+ * does not know labels does not erase them.
  */
 const resourceLabelSchema = z
   .string()
@@ -64,7 +65,8 @@ const projectResourceSchema = z.object({
   id: z.number(),
   kind: z.enum(projectResourceKinds),
   url: z.string(),
-  label: z.string().nullable(),
+  labelIt: z.string().nullable(),
+  labelEn: z.string().nullable(),
 })
 
 const projectWithResourcesSchema = projectSchema.extend({ resources: z.array(projectResourceSchema) })
@@ -74,7 +76,8 @@ const resourceColumns = {
   projectId: PROJECT_RESOURCES.projectId,
   kind: PROJECT_RESOURCES.kind,
   url: PROJECT_RESOURCES.url,
-  label: PROJECT_RESOURCES.label,
+  labelIt: PROJECT_RESOURCES.labelIt,
+  labelEn: PROJECT_RESOURCES.labelEn,
 }
 
 export default createTRPCRouter({
@@ -243,11 +246,12 @@ export default createTRPCRouter({
         projectId: z.number().int(),
         kind: z.enum(projectResourceKinds),
         url: resourceUrlSchema,
-        label: resourceLabelSchema,
+        labelIt: resourceLabelSchema,
+        labelEn: resourceLabelSchema,
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const { projectId, kind, url, label } = input
+      const { projectId, kind, url, labelIt, labelEn } = input
 
       const res = await DB.transaction(async (tx) => {
         const [project] = await tx
@@ -268,7 +272,8 @@ export default createTRPCRouter({
             projectId,
             kind,
             url,
-            label: label ?? null,
+            labelIt: labelIt ?? null,
+            labelEn: labelEn ?? null,
             order: (existing?.maxOrder ?? -1) + 1,
             ...createdByColumns(authorOf(ctx.actor)),
           })
@@ -288,11 +293,12 @@ export default createTRPCRouter({
         id: z.number().int(),
         kind: z.enum(projectResourceKinds),
         url: resourceUrlSchema,
-        label: resourceLabelSchema,
+        labelIt: resourceLabelSchema,
+        labelEn: resourceLabelSchema,
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const { id, kind, url, label } = input
+      const { id, kind, url, labelIt, labelEn } = input
 
       const { before, res } = await DB.transaction(async (tx) => {
         const [before] = await tx
@@ -304,7 +310,7 @@ export default createTRPCRouter({
         if (!before) return { before, res: undefined }
         const [res] = await tx
           .update(PROJECT_RESOURCES)
-          .set({ kind, url, label, ...modifiedByColumns(authorOf(ctx.actor)) })
+          .set({ kind, url, labelIt, labelEn, ...modifiedByColumns(authorOf(ctx.actor)) })
           .where(eq(PROJECT_RESOURCES.id, id))
           .returning()
         return { before, res }
