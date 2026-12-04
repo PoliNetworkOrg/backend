@@ -33,12 +33,17 @@ export function projectSlugFromTitle(title: string) {
   return slug ? cut(`project-${slug}`) : "project"
 }
 
-/** `slug`, or the first of `slug-2`, `slug-3`, … that isn't in `taken`. */
+/**
+ * `slug`, or the first of `slug-2`, `slug-3`, … that isn't in `taken`. The slug is shortened to make room for the
+ * suffix, and a shortened slug left without letters becomes `project-2`, `project-3`, … Migration 0055 numbers the
+ * existing projects' slugs the same way in SQL: keep the two in step.
+ */
 export function freeSlug(slug: string, taken: ReadonlySet<string>) {
   if (!taken.has(slug)) return slug
   for (let n = 2; ; n++) {
     const suffix = `-${n}`
-    const candidate = `${slug.slice(0, PROJECT_SLUG_MAX_LENGTH - suffix.length).replace(/-+$/, "")}${suffix}`
+    const shortened = slug.slice(0, PROJECT_SLUG_MAX_LENGTH - suffix.length).replace(/-+$/, "")
+    const candidate = `${/[a-z]/.test(shortened) ? shortened : "project"}${suffix}`
     if (!taken.has(candidate)) return candidate
   }
 }

@@ -1,11 +1,12 @@
-import { and, asc, eq, like, max, ne, or, sql } from "drizzle-orm"
+import { and, asc, eq, max, ne, sql } from "drizzle-orm"
 import z from "zod"
 import { audit } from "@/audit/option"
-import { uploadBlob } from "@/azure/blob"
+import { deleteBlob, uploadBlob } from "@/azure/blob"
 import { DB, SCHEMA } from "@/db"
 import { projectResourceKinds, projectsCategories } from "@/db/schema/web/projects"
 import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
+import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
 import { violatedUnique } from "@/utils/db"
 import { freeSlug, projectSlugFromTitle, projectSlugSchema } from "@/utils/slug"
@@ -104,12 +105,10 @@ async function slugTaken(db: typeof DB | Tx, slug: string, exceptId?: number) {
 
 /** A free slug for a new project, from its title: "webeepsync", or "webeepsync-2" when that is taken. */
 async function slugForTitle(title: string) {
-  const slug = projectSlugFromTitle(title)
-  // A slug is only letters, digits and dashes, so it has no LIKE wildcards to escape
-  const rows = await DB.select({ slug: PROJECTS.slug })
-    .from(PROJECTS)
-    .where(or(eq(PROJECTS.slug, slug), like(PROJECTS.slug, `${slug}-%`)))
-  return freeSlug(slug, new Set(rows.map((row) => row.slug)))
+  // Every slug, not just the ones starting with this title's: freeSlug may shorten it, or fall back to "project-2".
+  // There are a few dozen projects.
+  const rows = await DB.select({ slug: PROJECTS.slug }).from(PROJECTS)
+  return freeSlug(projectSlugFromTitle(title), new Set(rows.map((row) => row.slug)))
 }
 
 /** Maps a concurrent write that took the same slug to DUPLICATE_SLUG, rethrowing anything else. */
@@ -203,6 +202,12 @@ export default createTRPCRouter({
     )
     .mutation(async ({ input, ctx }) => {
       const { title, descriptionIt, descriptionEn, logo, link, category } = input
+      const duplicate = () => {
+        ctx.audit.set({ target: { type: "web.project", id: input.id, label: title } })
+        return { error: "DUPLICATE_SLUG" as const }
+      }
+      // Checked before the logo is uploaded too, so a taken slug usually doesn't upload a file at all
+      if (input.slug && (await slugTaken(DB, input.slug, input.id))) return duplicate()
       const uploadedLogo = logo
         ? await uploadBlob(Buffer.from(await logo.arrayBuffer()), getImageExtension(logo), logo.type)
         : undefined
@@ -230,8 +235,12 @@ export default createTRPCRouter({
       }).catch(duplicateSlug)
 
       if ("error" in result || "duplicate" in result) {
-        ctx.audit.set({ target: { type: "web.project", id: input.id, label: title } })
-        return { error: "DUPLICATE_SLUG" as const }
+        // Taken in the meantime: the logo uploaded for this edit is used by no project
+        if (uploadedLogo)
+          await deleteBlob(uploadedLogo.url).catch((err) =>
+            logger.error({ err, file: uploadedLogo.url }, "[projects] could not delete a blob")
+          )
+        return duplicate()
       }
       const { before, res } = result
       ctx.audit.set({

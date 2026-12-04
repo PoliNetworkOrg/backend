@@ -74,6 +74,18 @@ describe("freeSlug", () => {
   it("stays within the maximum length", () => {
     const long = "a".repeat(100)
     expect(freeSlug(long, new Set([long]))).toBe(`${"a".repeat(98)}-2`)
+    expect(freeSlug(long, new Set([long, `${"a".repeat(98)}-2`]))).toBe(`${"a".repeat(98)}-3`)
+    const tenth = `${"a".repeat(97)}-10`
+    expect(freeSlug(long, new Set([long, ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${"a".repeat(98)}-${n}`)]))).toBe(
+      tenth
+    )
+  })
+
+  it("keeps a letter when shortening would leave only digits", () => {
+    const digits = `${"1".repeat(98)}-a`
+    expect(freeSlug(digits, new Set([digits]))).toBe("project-2")
+    expect(freeSlug(digits, new Set([digits, "project-2"]))).toBe("project-3")
+    expect(projectSlugSchema.safeParse(freeSlug(digits, new Set([digits]))).success).toBe(true)
   })
 })
 

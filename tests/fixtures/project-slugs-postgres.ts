@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { SQL } from "bun"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
-import { projectSlugFromTitle } from "@/utils/slug"
+import { freeSlug, projectSlugFromTitle } from "@/utils/slug"
 
 const port = process.env.SEED_TEST_DB_PORT
 if (!port) throw new Error("Set SEED_TEST_DB_PORT to a disposable PostgreSQL server")
@@ -41,6 +41,14 @@ try {
     "2048",
     "!!!",
     "WEBEEPSYNC", // Same slug as WeBeepSync, saved later: it gets "-2"
+    "App",
+    "App", // app-2…
+    "App 2", // …so this one, whose own slug is app-2, gets app-2-2
+    "a".repeat(100),
+    "a".repeat(100), // Shortened to make room for "-2"
+    `${"1".repeat(98)} a`,
+    `${"1".repeat(98)} a`, // Shortening leaves only digits: project-2
+    "!!!", // project and project-2 are taken: project-3
   ]
   for (const title of legacy)
     await client`INSERT INTO web_projects (title, description_it, description_en, created_by_sub) VALUES (${title}, ${title}, ${title}, 'usr_editor')`
@@ -58,18 +66,39 @@ try {
   const { DB, SCHEMA } = await import("@/db") // Applies the slugs migration to the projects above
   closeBackend = () => DB.$client.close()
 
-  // The migration's SQL and projectSlugFromTitle agree, and duplicates are numbered by id
-  const filled = await DB.select({ title: SCHEMA.WEB.projects.title, slug: SCHEMA.WEB.projects.slug })
+  // The migration's SQL agrees with projectSlugFromTitle and freeSlug, giving each project in id order a free slug
+  const filled = await DB.select({ slug: SCHEMA.WEB.projects.slug })
     .from(SCHEMA.WEB.projects)
     .orderBy(SCHEMA.WEB.projects.id)
+  const taken = new Set<string>()
+  const expected = legacy.map((title) => {
+    const slug = freeSlug(projectSlugFromTitle(title), taken)
+    taken.add(slug)
+    return slug
+  })
   assert.deepEqual(
     filled.map(({ slug }) => slug),
-    [...legacy.slice(0, -1).map(projectSlugFromTitle), "webeepsync-2"]
+    expected
   )
-  assert.deepEqual(
-    filled.slice(7, 12).map(({ slug }) => slug),
-    ["alpolimibot", "the-tol-project", "citta-studi-piu-aule", "project-2048", "project"]
-  )
+  assert.deepEqual(expected.slice(7, 13), [
+    "alpolimibot",
+    "the-tol-project",
+    "citta-studi-piu-aule",
+    "project-2048",
+    "project",
+    "webeepsync-2",
+  ])
+  assert.deepEqual(expected.slice(13), [
+    "app",
+    "app-2",
+    "app-2-2",
+    "a".repeat(100),
+    `${"a".repeat(98)}-2`,
+    `${"1".repeat(98)}-a`,
+    "project-2",
+    "project-3",
+  ])
+  assert.ok(expected.every((slug) => slug.length <= 100))
 
   const { default: projects } = await import("@/routers/web/projects")
   const editor = projects.createCaller({
@@ -123,6 +152,10 @@ try {
   const chosen = await editor.addProject(form({ title: "Aule libere", slug: "poliaule" }))
   assert.ok("id" in chosen)
   assert.equal(chosen.slug, "poliaule")
+  // A long title's slug is shortened to make room for the number, skipping the numbers already taken
+  const long = await editor.addProject(form({ title: "a".repeat(120) }))
+  assert.ok("id" in long)
+  assert.equal(long.slug, `${"a".repeat(98)}-3`)
   assert.deepEqual(await editor.addProject(form({ slug: "webeepsync" })), { error: "DUPLICATE_SLUG" })
   for (const slug of ["123", "Aule", "aule libere", "-aule"])
     await assert.rejects(editor.addProject(form({ slug })), /lowercase kebab-case|at least one letter/, slug)
