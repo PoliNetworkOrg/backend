@@ -25,8 +25,17 @@ export const projects = createTable.web(
   (t) => [hasCreator("web_projects", t)]
 )
 
-/** Ways to use or get a project, shown on its detail page: the web app, a platform download or the source code. */
-export const projectResourceKinds = ["web", "windows", "macos", "linux", "android", "ios", "source"] as const
+/** Ways to use or get a project, shown on its detail page: the web app, a Telegram bot or channel, a platform download or the source code. */
+export const projectResourceKinds = [
+  "web",
+  "telegram",
+  "windows",
+  "macos",
+  "linux",
+  "android",
+  "ios",
+  "source",
+] as const
 
 export type ProjectResourceKind = (typeof projectResourceKinds)[number]
 
