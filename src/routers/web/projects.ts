@@ -41,20 +41,24 @@ const sameIds = (a: number[], b: number[]) => a.length === b.length && new Set([
 
 /**
  * An http(s) address, saved written out in full: the website links it as it is, so "https:host/path" would resolve
- * against the website's own page.
+ * against the website's own page. The cap applies to the saved address, which percent-encoding can make several times
+ * longer than the one typed.
  */
 const resourceUrlSchema = z
   .url({ protocol: /^https?$/ })
-  .max(2048)
   .transform((url) => new URL(url).href)
+  .pipe(z.string().max(2048))
 
-/** An optional name beside the kind, for two resources of the same kind ("x64", "ARM64"); empty means none. */
+/**
+ * An optional name beside the kind, for two resources of the same kind ("x64", "ARM64"); empty or null means none.
+ * Left out, it stays as it is on an edit, so a client that does not know labels does not erase them.
+ */
 const resourceLabelSchema = z
   .string()
   .trim()
   .max(60)
   .nullish()
-  .transform((label) => label || null)
+  .transform((label) => (label === undefined ? undefined : label || null))
 
 const projectResourceSchema = z.object({
   id: z.number(),
@@ -99,10 +103,8 @@ export default createTRPCRouter({
           .from(PROJECT_RESOURCES)
           .orderBy(asc(PROJECT_RESOURCES.order), asc(PROJECT_RESOURCES.id)),
       ])
-      return projects.map((project) => ({
-        ...project,
-        resources: resources.filter((resource) => resource.projectId === project.id),
-      }))
+      const byProject = Map.groupBy(resources, (resource) => resource.projectId)
+      return projects.map((project) => ({ ...project, resources: byProject.get(project.id) ?? [] }))
     }),
 
   addProject: policy(dashboard("web:content:write"))
@@ -266,7 +268,7 @@ export default createTRPCRouter({
             projectId,
             kind,
             url,
-            label,
+            label: label ?? null,
             order: (existing?.maxOrder ?? -1) + 1,
             ...createdByColumns(authorOf(ctx.actor)),
           })

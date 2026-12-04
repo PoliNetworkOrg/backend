@@ -543,6 +543,10 @@ describe("web.projects resources", () => {
     await expect(
       editor().addProjectResource({ projectId: 1, kind: "web", url: `https://example.com/${"a".repeat(2048)}` })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    // Short as typed, but over the cap once written out in full.
+    await expect(
+      editor().addProjectResource({ projectId: 1, kind: "web", url: `https://example.com/${"é".repeat(400)}` })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" })
     await expect(
       website().addProjectResource({ projectId: 1, kind: "web", url: "https://example.com" })
     ).rejects.toMatchObject({ code: "FORBIDDEN" })

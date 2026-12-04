@@ -124,6 +124,18 @@ try {
   })
   assert.ok("id" in renamed)
   assert.equal(renamed.label, "ARM64")
+  // An edit that leaves the label out, from a client that does not know labels, keeps it; null clears it.
+  const kept = await editor.editProjectResource({
+    id: x64.id,
+    kind: "windows",
+    url: "https://example.com/setup-x64.exe",
+  })
+  assert.ok("id" in kept)
+  assert.equal(kept.label, "x64")
+  const cleared = await editor.editProjectResource({ id: arm.id, kind: "windows", url: arm.url, label: null })
+  assert.ok("id" in cleared)
+  assert.equal(cleared.label, null)
+  await editor.editProjectResource({ id: arm.id, kind: "windows", url: arm.url, label: "ARM64" })
   const detail = await website.getProject({ id: project.id })
   assert.deepEqual(
     detail?.resources.slice(-2).map(({ kind, label }) => ({ kind, label })),
