@@ -93,6 +93,12 @@ try {
   )
   assert.deepEqual(await ids(project.id), [added.id, fourth.id, first.id])
   assert.deepEqual(await ids(other.id), [foreign.id])
+
+  const concurrent = await Promise.all(Array.from({ length: 8 }, () => add(other.id)))
+  assert.deepEqual(
+    concurrent.map((row) => row.order).sort((a, b) => a - b),
+    [1, 2, 3, 4, 5, 6, 7, 8]
+  )
 } finally {
   await closeBackend?.()
   await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`)

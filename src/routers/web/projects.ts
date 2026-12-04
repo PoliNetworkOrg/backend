@@ -210,22 +210,32 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { projectId, kind, url } = input
 
-      const [project] = await DB.select({ id: PROJECTS.id }).from(PROJECTS).where(eq(PROJECTS.id, projectId))
-      if (!project) return { error: "NOT_FOUND" }
+      const res = await DB.transaction(async (tx) => {
+        const [project] = await tx
+          .select({ id: PROJECTS.id })
+          .from(PROJECTS)
+          .where(eq(PROJECTS.id, projectId))
+          .for("update")
+        if (!project) return undefined
 
-      const [existing] = await DB.select({ maxOrder: max(PROJECT_RESOURCES.order) })
-        .from(PROJECT_RESOURCES)
-        .where(eq(PROJECT_RESOURCES.projectId, projectId))
+        const [existing] = await tx
+          .select({ maxOrder: max(PROJECT_RESOURCES.order) })
+          .from(PROJECT_RESOURCES)
+          .where(eq(PROJECT_RESOURCES.projectId, projectId))
 
-      const [res] = await DB.insert(PROJECT_RESOURCES)
-        .values({
-          projectId,
-          kind,
-          url,
-          order: (existing?.maxOrder ?? -1) + 1,
-          ...createdByColumns(authorOf(ctx.actor)),
-        })
-        .returning()
+        const [inserted] = await tx
+          .insert(PROJECT_RESOURCES)
+          .values({
+            projectId,
+            kind,
+            url,
+            order: (existing?.maxOrder ?? -1) + 1,
+            ...createdByColumns(authorOf(ctx.actor)),
+          })
+          .returning()
+        return inserted
+      })
+      if (!res) return { error: "NOT_FOUND" }
 
       ctx.audit.set({ target: { type: "web.projectResource", id: res.id, label: res.url }, after: res })
       return res

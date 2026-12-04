@@ -45,7 +45,7 @@ vi.mock("@/db", async () => {
         then: (resolve: (value: unknown[]) => unknown, reject: (reason: unknown) => unknown) =>
           Promise.resolve(rows).then(resolve, reject),
       }
-      for (const method of ["leftJoin", "innerJoin", "groupBy", "orderBy", "limit"]) query[method] = () => query
+      for (const method of ["leftJoin", "innerJoin", "groupBy", "orderBy", "limit", "for"]) query[method] = () => query
       query.where = (condition: unknown) => {
         db.wheres.push(condition)
         return query
