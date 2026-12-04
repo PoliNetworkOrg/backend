@@ -834,9 +834,11 @@ export function createPeopleService(options: PeopleOptions) {
         const p = find(u.state, input.personId)
         const a = activeOrFail(u, p.id, "capo", "not_capo", `${nameOf(p)} isn't a current Capo Admin.`)
         authorize(ctx, u, v, p, "capo", "unassign")
+        // Auth never held one waiting for approval, so nothing will confirm its end: clear the references now.
+        const unheld = !p.accountSub || a.status === "needs_approval"
         end(a, input.reason)
         // For a linked record, once Auth confirms: a refusal keeps them Capo Admin of the same admins.
-        if (!p.accountSub) clearCapoReferences(u, p.id, v.sub, now())
+        if (unheld) clearCapoReferences(u, p.id, v.sub, now())
         log(u, p.id, v.sub, `Ended Capo Admin: ${input.reason}`, now())
         push(u, ctx, p, [a], v.sub, `Ended Capo Admin from People: ${input.reason}`)
       })

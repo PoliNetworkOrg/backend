@@ -1076,6 +1076,19 @@ describe("Roles waiting for approval", () => {
       { endedOn: "2026-10-18", change: "end", status: "refused", refusal: expect.stringContaining("people:write") },
     ])
   })
+  it("clears the admins' reference when a waiting Capo Admin appointment ends", async () => {
+    const h = await invited()
+    await h.service.appointCapo(viewer("vice", permissions), { personId: "P-0003", since, scope: "Design" })
+    await h.service.assignAdmin(master, { personId: "P-0002", since, capoId: "P-0003" })
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    expect(assignmentsOf(h, "P-0003").map((a) => [a.kind, a.status])).toEqual([
+      ["admin", "needs_approval"],
+      ["capo", "needs_approval"],
+    ])
+    await h.service.endCapo(master, { personId: "P-0003", reason: "Not needed" })
+    expect(h.auth.state.calls).toEqual([])
+    expect(assignmentsOf(h, "P-0002")).toMatchObject([{ kind: "admin", capoOfReferenceId: null }])
+  })
   it("marks a waiting role given once Auth holds it, however it got there", async () => {
     const h = await invited()
     await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
