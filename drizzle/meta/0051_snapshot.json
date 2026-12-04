@@ -1,5 +1,5 @@
 {
-  "id": "f44250ea-7b12-45f2-a9de-d3451646c08e",
+  "id": "215528ae-3325-49ba-8864-c586384d4a0c",
   "prevId": "2b4589da-2276-4511-87d4-4113a52a9e38",
   "version": "7",
   "dialect": "postgresql",
@@ -1610,7 +1610,7 @@
         },
         "people_assignments_status_check": {
           "name": "people_assignments_status_check",
-          "value": "\"people_assignments\".\"status\" in ('pending', 'sent', 'needs_approval', 'applied', 'refused')"
+          "value": "\"people_assignments\".\"status\" in ('pending', 'sent', 'applied', 'refused')"
         },
         "people_assignments_sent_check": {
           "name": "people_assignments_sent_check",
@@ -2120,7 +2120,7 @@
         },
         "people_role_commands_purpose_check": {
           "name": "people_role_commands_purpose_check",
-          "value": "\"people_role_commands\".\"purpose\" in ('roles', 'grant', 'unlink')"
+          "value": "\"people_role_commands\".\"purpose\" in ('roles', 'unlink')"
         }
       },
       "isRLSEnabled": false
@@ -7197,6 +7197,117 @@
         "web_guides_matricole_creator_check": {
           "name": "web_guides_matricole_creator_check",
           "value": "\"web_guides_matricole\".\"legacy_created_by_tg_id\" IS NOT NULL OR \"web_guides_matricole\".\"created_by_sub\" IS NOT NULL"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.web_project_resources": {
+      "name": "web_project_resources",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "web_project_resources_id_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "2147483647",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "url": {
+          "name": "url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "order": {
+          "name": "order",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "legacy_created_by_tg_id": {
+          "name": "legacy_created_by_tg_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "legacy_modified_by_tg_id": {
+          "name": "legacy_modified_by_tg_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_by_sub": {
+          "name": "created_by_sub",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "modified_by_sub": {
+          "name": "modified_by_sub",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp (0) with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp (0) with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "web_project_resources_project_id_web_projects_id_fk": {
+          "name": "web_project_resources_project_id_web_projects_id_fk",
+          "tableFrom": "web_project_resources",
+          "tableTo": "web_projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "web_project_resources_creator_check": {
+          "name": "web_project_resources_creator_check",
+          "value": "\"web_project_resources\".\"legacy_created_by_tg_id\" IS NOT NULL OR \"web_project_resources\".\"created_by_sub\" IS NOT NULL"
         }
       },
       "isRLSEnabled": false
