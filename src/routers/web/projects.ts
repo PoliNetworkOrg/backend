@@ -39,7 +39,14 @@ const projectSchema = z.object({
 
 const sameIds = (a: number[], b: number[]) => a.length === b.length && new Set([...a, ...b]).size === a.length
 
-const resourceUrlSchema = z.url({ protocol: /^https?$/ })
+/**
+ * An http(s) address, saved written out in full: the website links it as it is, so "https:host/path" would resolve
+ * against the website's own page.
+ */
+const resourceUrlSchema = z
+  .url({ protocol: /^https?$/ })
+  .max(2048)
+  .transform((url) => new URL(url).href)
 
 const projectResourceSchema = z.object({
   id: z.number(),
