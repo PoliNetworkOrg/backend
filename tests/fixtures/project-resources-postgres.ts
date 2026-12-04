@@ -100,48 +100,49 @@ try {
     [1, 2, 3, 4, 5, 6, 7, 8]
   )
 
-  // Two downloads for one platform, told apart by their labels; a blank label is none.
+  // Two downloads for one platform, told apart by their labels; a blank label is none, and either language may be.
   const x64 = await editor.addProjectResource({
     projectId: project.id,
     kind: "windows",
     url: "https://example.com/setup-x64.exe",
-    label: "  x64 ",
+    labelIt: "  x64 ",
   })
   const arm = await editor.addProjectResource({
     projectId: project.id,
     kind: "windows",
     url: "https://example.com/setup-arm64.exe",
-    label: "",
+    labelIt: "",
   })
   assert.ok("id" in x64 && "id" in arm)
-  assert.equal(x64.label, "x64")
-  assert.equal(arm.label, null)
+  assert.deepEqual([x64.labelIt, x64.labelEn], ["x64", null])
+  assert.deepEqual([arm.labelIt, arm.labelEn], [null, null])
   const renamed = await editor.editProjectResource({
     id: arm.id,
     kind: "windows",
     url: "https://example.com/setup-arm64.exe",
-    label: "ARM64",
+    labelIt: "ARM64, per i nuovi portatili",
+    labelEn: "ARM64, for newer laptops",
   })
   assert.ok("id" in renamed)
-  assert.equal(renamed.label, "ARM64")
-  // An edit that leaves the label out, from a client that does not know labels, keeps it; null clears it.
+  assert.deepEqual([renamed.labelIt, renamed.labelEn], ["ARM64, per i nuovi portatili", "ARM64, for newer laptops"])
+  // An edit that leaves the labels out, from a client that does not know them, keeps them; null clears one.
   const kept = await editor.editProjectResource({
     id: x64.id,
     kind: "windows",
     url: "https://example.com/setup-x64.exe",
   })
   assert.ok("id" in kept)
-  assert.equal(kept.label, "x64")
-  const cleared = await editor.editProjectResource({ id: arm.id, kind: "windows", url: arm.url, label: null })
+  assert.deepEqual([kept.labelIt, kept.labelEn], ["x64", null])
+  const cleared = await editor.editProjectResource({ id: arm.id, kind: "windows", url: arm.url, labelEn: null })
   assert.ok("id" in cleared)
-  assert.equal(cleared.label, null)
-  await editor.editProjectResource({ id: arm.id, kind: "windows", url: arm.url, label: "ARM64" })
+  assert.deepEqual([cleared.labelIt, cleared.labelEn], ["ARM64, per i nuovi portatili", null])
+  await editor.editProjectResource({ id: arm.id, kind: "windows", url: arm.url, labelEn: "ARM64, for newer laptops" })
   const detail = await website.getProject({ id: project.id })
   assert.deepEqual(
-    detail?.resources.slice(-2).map(({ kind, label }) => ({ kind, label })),
+    detail?.resources.slice(-2).map(({ kind, labelIt, labelEn }) => ({ kind, labelIt, labelEn })),
     [
-      { kind: "windows", label: "x64" },
-      { kind: "windows", label: "ARM64" },
+      { kind: "windows", labelIt: "x64", labelEn: null },
+      { kind: "windows", labelIt: "ARM64, per i nuovi portatili", labelEn: "ARM64, for newer laptops" },
     ]
   )
 

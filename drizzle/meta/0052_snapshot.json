@@ -1,5 +1,5 @@
 {
-  "id": "11c4cba1-9eff-47e3-a7ee-14237df1970a",
+  "id": "df2c2345-5873-4331-92da-4a5b92a8c908",
   "prevId": "215528ae-3325-49ba-8864-c586384d4a0c",
   "version": "7",
   "dialect": "postgresql",
@@ -7240,8 +7240,14 @@
           "primaryKey": false,
           "notNull": true
         },
-        "label": {
-          "name": "label",
+        "label_it": {
+          "name": "label_it",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "label_en": {
+          "name": "label_en",
           "type": "text",
           "primaryKey": false,
           "notNull": false
