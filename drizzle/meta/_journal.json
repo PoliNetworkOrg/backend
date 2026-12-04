@@ -379,6 +379,13 @@
       "when": 1796347050611,
       "tag": "0053_website_english_texts",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1796347905404,
+      "tag": "0054_project_resource_labels_en",
+      "breakpoints": true
     }
   ]
 }
