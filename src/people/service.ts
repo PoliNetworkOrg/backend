@@ -2,6 +2,14 @@ import { randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { AccountSocio } from "@/soci/contract"
 import { ReasonError } from "@/utils/reason"
+import {
+  type DeletedSnapshot,
+  deletedSnapshot,
+  deleteRecord,
+  deletionProblem,
+  mergeProblem,
+  mergeRecords,
+} from "./cleanup"
 import * as C from "./contract"
 import { UNLINK_CANCELLED } from "./merge"
 import {
@@ -1121,16 +1129,18 @@ export function createPeopleService(options: PeopleOptions) {
     async getPerson(v: Viewer, input: { id: string }): Promise<C.PersonDetail> {
       requireGeneral(v, "people:read")
       const activity = await store.activity(input.id)
-      const { view, account } = await read(v, (u, ctx, telegram) => {
+      const { view, account, deletion } = await read(v, (u, ctx, telegram) => {
         const p = find(u.state, input.id)
         const sub = p.accountSub
+        const problem = deletionProblem(u.state, p, activity)
         return {
           view: record(u.state, p, v, activity, now(), telegram([p])),
           account: sub ? { sub, listed: ctx.directory?.users.find((user) => user.sub === sub) } : null,
+          deletion: { allowed: !problem, reason: problem?.reason ?? null, message: problem?.message ?? null },
         }
       })
       const showSocio = general(v, "soci:read")
-      if (!account) return { ...view, identity: null, ...(showSocio ? { socio: null } : {}) }
+      if (!account) return { ...view, identity: null, deletion, ...(showSocio ? { socio: null } : {}) }
       const objectId = v.entraObjectId(account.sub)
       const [found, socio] = await Promise.all([
         accountOf(account.sub, account.listed),
@@ -1146,6 +1156,7 @@ export function createPeopleService(options: PeopleOptions) {
           telegram: view.telegram,
           microsoft365Linked: !!objectId,
         },
+        deletion,
         ...(showSocio && socio !== undefined ? { socio } : {}),
       }
     },
@@ -1254,6 +1265,68 @@ export function createPeopleService(options: PeopleOptions) {
         touch(p, v.sub, now())
         log(u, p.id, v.sub, "Updated the HR note", now())
       })
+    },
+    /**
+     * Deletes a record that never became real (see `deletionProblem`): its open invites are withdrawn, then it goes
+     * with its assignments, invites, emails, note and history. Returns what went, and what the audit log keeps of it.
+     */
+    async deletePerson(
+      v: Viewer,
+      input: C.DeletePersonInput
+    ): Promise<{ deleted: C.DeletedPerson; snapshot: DeletedSnapshot }> {
+      requireGeneral(v, "people:delete")
+      return tx(
+        async (u) => {
+          const p = find(u.state, input.personId)
+          const history = await u.history(p.id)
+          const problem = deletionProblem(u.state, p, history)
+          if (problem) fail("CONFLICT", problem.reason, problem.message)
+          // The outbox would settle it on a record that no longer exists.
+          if (Object.values(u.state.mail).some((m) => m.personId === p.id && m.status === "sending"))
+            fail("CONFLICT", "mail_sending", `An email to ${nameOf(p)} is being sent right now: try again in a minute.`)
+          const snapshot = deletedSnapshot(u.state, p, history, now())
+          return { deleted: deleteRecord(u, p, history, v.sub, now()), snapshot }
+        },
+        { dryRun: input.dryRun }
+      )
+    },
+    /**
+     * Folds `removeId` into `keepId`, two records of the same person (see `mergeRecords`). Moving a link needs
+     * `people:link` too. Once merged, a linked record's pending roles are sent to Auth acting as whoever merged, as
+     * after linking by hand: one they can't give waits for approval.
+     */
+    async mergePersons(v: Viewer, input: C.MergePersonsInput): Promise<C.MergeResult> {
+      requireGeneral(v, "people:write")
+      return tx(
+        (u, ctx) => {
+          const keep = find(u.state, input.keepId)
+          const remove = find(u.state, input.removeId)
+          const problem = mergeProblem(keep, remove)
+          if (problem) fail("CONFLICT", problem.reason, problem.message)
+          if (remove.accountSub) requireGeneral(v, "people:link")
+          const sub = keep.accountSub ?? remove.accountSub
+          // Its roles would be sent as self-grants, which Auth refuses.
+          if (sub && sub === v.sub)
+            fail(
+              "FORBIDDEN",
+              "self_link",
+              "You can't merge into the record linked to your own account: ask someone else in HR to do it."
+            )
+          if (waiting(u.state, keep.id) || waiting(u.state, remove.id)) fail("CONFLICT", "auth_pending", WAITING)
+          const result = mergeRecords(u, keep, remove, v.sub, clock())
+          if (keep.accountSub) {
+            sendPending(u, ctx, v, keep, () => v.sub, `Merged ${remove.id} into ${keep.id} in People`)
+            // Where the roles stand once sent.
+            const statuses = new Map(assignmentsOf(u.state, keep.id, true).map((a) => [a.id, a]))
+            for (const a of result.assignments) {
+              const saved = statuses.get(a.id)
+              if (saved) Object.assign(a, { status: saved.status, refusal: saved.refusal })
+            }
+          }
+          return result
+        },
+        { dryRun: input.dryRun }
+      )
     },
 
     async listAdmins(v: Viewer, filter?: C.ListFilter): Promise<C.AdminSummary[]> {
@@ -2153,11 +2226,12 @@ export function createPeopleService(options: PeopleOptions) {
         const retryIn =
           !sent && transient(error) && mail.attempts < MAIL_ATTEMPTS ? backoff(mail.attempts, error) : null
         await store.transaction(async (u) => {
+          // Its record may have been merged into another meanwhile: the email moved with it.
           const current = u.state.mail[mail.id]
-          if (current.status !== "sending" || current.attemptedAt !== mail.attemptedAt) return
+          if (current?.status !== "sending" || current.attemptedAt !== mail.attemptedAt) return
           if (sent) {
             settleMail(current, "sent", null)
-            log(u, mail.personId, "system", `Sent email: ${mail.subject}`, now())
+            log(u, current.personId, "system", `Sent email: ${mail.subject}`, now())
           } else if (retryIn !== null)
             Object.assign(current, {
               status: "pending",
@@ -2168,7 +2242,7 @@ export function createPeopleService(options: PeopleOptions) {
             const message =
               mail.attempts > 1 ? `${messageOf(error)} (gave up after ${mail.attempts} attempts)` : messageOf(error)
             settleMail(current, "failed", message)
-            log(u, mail.personId, "system", `Email failed: ${message}`, now())
+            log(u, current.personId, "system", `Email failed: ${message}`, now())
           }
         })
         // Throttled, or Graph is down: the rest wait for the next minute rather than each wait for a timeout.

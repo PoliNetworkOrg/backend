@@ -78,6 +78,11 @@ export const PEOPLE_REASONS = [
   "not_awaiting_approval",
   "not_pending",
   "batch_not_found",
+  // Deleting and merging records
+  "record_was_linked",
+  "role_was_sent",
+  "mail_sending",
+  "records_both_linked",
 ] as const
 export const peopleReasonSchema = z.enum(PEOPLE_REASONS)
 export type PeopleReason = z.infer<typeof peopleReasonSchema>
@@ -325,8 +330,19 @@ export const personDetailSchema = personRecordSchema.extend({
    * so that its absence says nothing. Also absent when the register can't be read right now.
    */
   socio: accountSocioSchema.nullable().optional(),
+  /**
+   * Whether `persons.delete` would delete the record: only one that was never linked to an account and none of whose
+   * roles was ever sent to PoliNetwork Auth. When it wouldn't, `reason` and `message` say why and what to do instead.
+   * The caller still needs `people:delete`.
+   */
+  deletion: z.object({
+    allowed: z.boolean(),
+    reason: peopleReasonSchema.nullable(),
+    message: z.string().nullable(),
+  }),
 })
 export type PersonDetail = z.infer<typeof personDetailSchema>
+export type Deletion = PersonDetail["deletion"]
 
 /**
  * The People record of a socio, on their page in Soci (`soci.members.get`): the one linked to the account whose
@@ -775,6 +791,12 @@ export const myStatusSchema = z.object({
 export type MyStatus = z.infer<typeof myStatusSchema>
 export const inviteTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 export const inviteTokenInputSchema = z.object({ token: inviteTokenSchema })
+/** `persons.delete`: `dryRun` runs every check and answers the same, deleting nothing. */
+export const deletePersonInputSchema = z.object({ personId: personIdSchema, dryRun: dryRunSchema })
+/** `persons.merge`: `removeId` is folded into `keepId`; `dryRun` answers the same, changing nothing. */
+export const mergePersonsInputSchema = z
+  .object({ keepId: personIdSchema, removeId: personIdSchema, dryRun: dryRunSchema })
+  .refine((input) => input.keepId !== input.removeId, "Choose two different records.")
 export const unlinkAccountInputSchema = z.object({
   personId: personIdSchema,
   reason: reasonSchema.max(500 - UNLINK_REASON.length),
@@ -803,6 +825,51 @@ export type EndTeamInput = z.infer<typeof endTeamInputSchema>
 export type SearchAccountsInput = z.infer<typeof searchAccountsInputSchema>
 export type LinkAccountInput = z.infer<typeof linkAccountInputSchema>
 export type UnlinkAccountInput = z.infer<typeof unlinkAccountInputSchema>
+export type DeletePersonInput = z.infer<typeof deletePersonInputSchema>
+export type MergePersonsInput = z.infer<typeof mergePersonsInputSchema>
+
+/** What `persons.delete` deleted, or would delete in a dry run. */
+export const deletedPersonSchema = z.object({
+  person: personRefSchema,
+  /** Its assignments, current and ended: all pending, never sent to PoliNetwork Auth. */
+  assignments: z.number().int(),
+  /** Whether it had an HR note. */
+  note: z.boolean(),
+  /** The entries of its history. */
+  activity: z.number().int(),
+  /** The open invites withdrawn first, whose links stop working. */
+  invitesRevoked: z.number().int(),
+})
+export type DeletedPerson = z.infer<typeof deletedPersonSchema>
+
+/** Fields of `removeId` that fill gaps in `keepId` on a merge. */
+export const MERGE_FILLED_FIELDS = [
+  "contactEmail",
+  "phone",
+  "courseCode",
+  "campus",
+  "otherAssociations",
+  "representativeRoles",
+] as const
+/**
+ * What `persons.merge` did, or would do in a dry run. `assignments` lists every assignment of both records as it is
+ * after the merge: `kept` stays on `keep`, `moved` came from `remove`, `dropped` was a current duplicate of the
+ * assignment that stays (which keeps the earlier `since`), shown as it was.
+ */
+export const mergeResultSchema = z.object({
+  keep: personRefSchema,
+  remove: personRefSchema,
+  assignments: z.array(assignmentSchema.extend({ from: z.string(), outcome: z.enum(["kept", "moved", "dropped"]) })),
+  /** `remove`'s fields that filled gaps in `keep`; other associations are added to `keep`'s. */
+  filled: z.array(z.enum(MERGE_FILLED_FIELDS)),
+  /** Whether `remove`'s HR note was appended to `keep`'s. */
+  noteAppended: z.boolean(),
+  /** `none`: neither is linked; `kept`: `keep` was linked already; `moved`: `remove`'s link moved to `keep`. */
+  link: z.enum(["none", "kept", "moved"]),
+  /** `remove`'s open invites withdrawn, and `keep`'s closed by the link moving to it. */
+  invitesClosed: z.number().int(),
+})
+export type MergeResult = z.infer<typeof mergeResultSchema>
 export type DismissAttentionInput = z.infer<typeof dismissAttentionInputSchema>
 
 export const createdSchema = z.object({ id: z.string() })
