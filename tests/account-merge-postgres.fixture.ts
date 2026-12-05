@@ -34,6 +34,7 @@ const portal = await import("@/db/schema/web/association-portal")
 const AP = {
   registry: portal.associationRegistry,
   roleSync: portal.associationRoleSync,
+  mail: portal.associationMail,
   promotion: portal.associationPromotion,
   commandKey: portal.associationCommandKey,
 }
@@ -221,6 +222,17 @@ try {
     updatedAt: now,
   })
   await DB.insert(AP.commandKey).values({ key: `${B.id}:promotion-1`, result: "00000000-0000-4000-8000-0000000000e1" })
+  const notificationId = "00000000-0000-4000-8000-0000000000e2"
+  await DB.insert(AP.mail).values({
+    id: notificationId,
+    mail: {
+      id: notificationId,
+      to: "",
+      subject: "Aggiornamento",
+      text: "Notifica",
+      recipient: { associationId, sub: B.id },
+    },
+  })
   const refusedId = "00000000-0000-4000-8000-0000000000b4"
   await DB.insert(AP.roleSync).values([
     { id: "00000000-0000-4000-8000-0000000000b1", sub: B.id, actor: "staff", intent: "give", reason: "Approved" },
@@ -302,6 +314,8 @@ try {
     (await DB.select().from(AP.commandKey)).map((k) => k.key),
     [`${A.id}:promotion-1`]
   )
+  const [notification] = await DB.select().from(AP.mail).where(eq(AP.mail.id, notificationId))
+  assert.deepEqual(notification?.mail.recipient, { associationId, sub: A.id })
   const [attempted, replacement] = queued.slice(2)
   assert.equal(replacement?.seq, attempted?.seq)
   assert.equal(replacement?.nextAttempt.getTime(), attempted?.leasedUntil?.getTime())

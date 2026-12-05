@@ -3,6 +3,7 @@ import { and, eq, isNull, or, sql } from "drizzle-orm"
 import {
   associationCommandKey,
   associationEvent,
+  associationMail,
   associationPromotion,
   associationRegistry,
   associationRoleSync,
@@ -140,6 +141,10 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
       // Once each, should both accounts be on it.
       .set({ notify: sql`array(SELECT DISTINCT unnest(array_replace(${table.notify}, ${merge.from}, ${merge.into})))` })
       .where(sql`${merge.from} = ANY(${table.notify})`)
+  await tx
+    .update(associationMail)
+    .set({ mail: sql`jsonb_set(${associationMail.mail}, '{recipient,sub}', to_jsonb(${merge.into}::text))` })
+    .where(and(isNull(associationMail.sentAt), sql`${associationMail.mail}->'recipient'->>'sub' = ${merge.from}`))
   await tx
     .update(associationCommandKey)
     .set({ key: sql`${merge.into} || substr(${associationCommandKey.key}, ${merge.from.length + 1})` })
