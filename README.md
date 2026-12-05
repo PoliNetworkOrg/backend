@@ -11,36 +11,9 @@ If you are using another language than TS... then you might fulfill a PR and imp
 
 ## Quickstart
 
-Requirements:
-
-- Bun installed
-- A Postgres database
-
-> [!NOTE]
-> Azure credentials are optional. When `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and
-> `AZURE_CLIENT_SECRET` are all omitted, the Azure tRPC routes use a seeded in-memory directory.
-> Its changes last until the backend restarts. Set all three variables to connect to Microsoft Graph.
-
-1. Install packages
-   ```sh
-   bun install
-   ```
-2. Setup environment variables in `.env` (use `.env.example` as template and see `./src/env.ts` as source of truth)
-3. Run the DB migration
-   ```sh
-   bun db:migrate
-   ```
-4. Run the server
-   ```sh
-   bun dev
-   ```
-5. (Optional) Fill the database with sample data: Telegram users, groups and messages, course groups and labels, projects, associations, FAQs, freshman guides, website documents (with placeholder file links), sample credits for the acknowledgements page, group link reports, audit log entries and grants:
-   ```sh
-   bun run seed:db
-   ```
-   Each table is seeded only while it is empty. New Telegram messages reference retained users and groups, and missing sample FAQ categories are added when the FAQ table is empty. Grants are only added for Telegram users created by the current run.
-
-   `--force` replaces the Telegram activity tables, sample web content, audit logs, and grants.
+Follow [CONTRIBUTING.md](CONTRIBUTING.md) to start local PostgreSQL and Redis, copy the matching env template, apply
+migrations, seed sample data and choose how to authenticate. See [PostgreSQL integration tests](CONTRIBUTING.md#postgresql-integration-tests)
+to run the database-backed suites locally.
 
 ## Authentication
 
