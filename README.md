@@ -225,7 +225,10 @@ rows, My area's contacts and roster, and the Capo area carry `telegram: { id, us
 `persons.list` and `admins.list` take an optional `{ telegram: "linked" | "not_linked" }`, to find who still has to
 link Telegram. People keeps no Telegram username of its own: the one HR used to type (`telegramUsername`) was removed,
 with its column, by migration `0059_people_drop_telegram_username`, without keeping its values. An older client that
-still sends it in `persons.create` or `persons.update` has it dropped, like any unknown key.
+still sends it in `persons.create`, `persons.createMany` or `persons.update` has it dropped, like any unknown key. A
+backend from before the migration selects the column, so it fails People calls against a migrated database: replace it
+rather than run it alongside, and before rolling back past 0059, run
+`ALTER TABLE people_persons ADD COLUMN telegram_username text`.
 
 ## Soci
 
