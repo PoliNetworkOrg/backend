@@ -11,6 +11,8 @@ export type DriveListing = {
   folder: { id: string; name: string; parentId: string | null; isRoot: boolean }
   /** Path below the configured root, e.g. "Verbali/2026"; "" at the root. */
   path: string
+  /** The folders above this one, from the configured root down to its parent; empty at the root. */
+  ancestors: { id: string; name: string }[]
   items: DriveItem[]
 }
 
@@ -24,13 +26,15 @@ export interface Drive {
   download(itemId: string): Promise<{ item: DriveItem; bytes: Uint8Array }>
   /** Uploads into a folder; an existing name gets a numbered suffix instead of being overwritten. */
   upload(folderId: string, fileName: string, bytes: Uint8Array): Promise<DriveItem>
+  /** Creates a folder in a folder below the root; a name already taken there fails with "conflict". */
+  createFolder(parentId: string, name: string): Promise<DriveItem>
   /** The folder and its path below the root, or null when it is outside the root or missing. */
   folder(folderId: string): Promise<{ id: string; path: string } | null>
 }
 
 export class DriveError extends Error {
   constructor(
-    readonly code: "not_found" | "outside_root" | "not_pdf" | "too_large" | "unavailable",
+    readonly code: "not_found" | "outside_root" | "not_pdf" | "too_large" | "unavailable" | "conflict" | "invalid_name",
     message: string
   ) {
     super(message)
@@ -43,4 +47,21 @@ export const MAX_PDF_BYTES = 30 * 1024 * 1024
 
 export function isPdfName(name: string) {
   return name.toLowerCase().endsWith(".pdf")
+}
+
+/** Characters OneDrive and SharePoint refuse in a name. */
+const INVALID_NAME_CHARACTERS = /["*:<>?/\\|]/
+/** Names OneDrive and SharePoint reserve, whatever the case. */
+const RESERVED_NAMES = /^(?:con|prn|aux|nul|com\d|lpt\d|\.lock|desktop\.ini)$/i
+
+/** Why OneDrive would refuse this folder name, or null when it takes it. The name is checked as given, not trimmed. */
+export function folderNameError(name: string): string | null {
+  if (name.trim() === "") return "Name the folder"
+  if (name.length > 250) return "The name is longer than 250 characters"
+  if (INVALID_NAME_CHARACTERS.test(name)) return "A folder name can't contain \" * : < > ? / \\ |"
+  if (name !== name.trim()) return "A folder name can't start or end with a space"
+  if (name.endsWith(".")) return "A folder name can't end with a dot"
+  if (RESERVED_NAMES.test(name) || name.includes("_vti_")) return "OneDrive reserves this name"
+  if (name.startsWith("~$")) return "A folder name can't start with ~$"
+  return null
 }
