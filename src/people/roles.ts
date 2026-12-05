@@ -9,6 +9,11 @@ import { type BoundRole, type PeopleBinding, parsePeopleBinding } from "./rules"
 export type RoleDirectory = {
   roles: BoundRole[]
   users: DirectoryUser[]
+  /**
+   * Users merged into another in Auth, oldest first, when Auth lists them: People applies them before the roles, so a
+   * read that arrives before the account-merged event doesn't take the roles from the record of a merged account.
+   */
+  merged?: { from: string; into: string }[]
 }
 export type DirectoryUser = {
   sub: string
@@ -28,6 +33,8 @@ export type RoleCommandChange =
   | { kind: "admin"; active: boolean }
   | { kind: "capo"; active: boolean }
   | { kind: "team"; team: C.TeamId; role: C.Assignment["teamRole"] }
+  /** Representing a student association, given by the association portal, never by People. */
+  | { kind: "association"; active: boolean }
 /** `POST /api/internal/people-roles`: idempotent by `id`, applied all-or-nothing. */
 export type RoleCommand = {
   id: string

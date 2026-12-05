@@ -10,11 +10,20 @@ import {
 import type { CreditStore, Ledger, NewCreditEntry, StoredCreditEntry } from "@/associations/credits"
 import { type CalendarEvent, createEventService, type EventStore } from "@/associations/events"
 import { createPromotionService, type Promotion, type PromotionStore } from "@/associations/promotions"
-import { createAssociationService, type Mail, type Record, type Store, type Viewer } from "@/associations/service"
+import {
+  createAssociationService,
+  type Mail,
+  type Record,
+  type RoleIssue,
+  type RoleSync,
+  type Store,
+  type Viewer,
+} from "@/associations/service"
 
-export const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
-export const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
-export const outsider: Viewer = { sub: "outsider", name: "Outsider", operator: false }
+/** Holds the representative role in Auth, as once approved. */
+export const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false, manage: true }
+export const staff: Viewer = { sub: "staff", name: "Staff", operator: true, manage: true }
+export const outsider: Viewer = { sub: "outsider", name: "Outsider", operator: false, manage: false }
 export const profile: Profile = {
   name: "Association",
   acronym: "A",
@@ -54,6 +63,10 @@ export function harness() {
   const creation = new Map<string, string>()
   const mails: Mail[] = []
   const catalogue = seedCatalogue()
+  const roles: RoleSync[] = []
+  /** Open role issues, and how operators resolved them. */
+  const issues: RoleIssue[] = []
+  const resolved: { id: string; operator: string; action: string }[] = []
   const store: Store = {
     catalogue: async () => structuredClone(catalogue),
     async saveCatalogue(entry) {
@@ -66,10 +79,13 @@ export function harness() {
     byInvitation: async (hash) =>
       structuredClone([...rows.values()].find((r) => r.invitations.some((i) => i.hash === hash)) ?? null),
     published: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.published)),
-    recentAccessRequests: async (sub, since) =>
-      [...rows.values()]
-        .flatMap((r) => r.requests)
-        .filter((q) => q.by === sub && q.kind === "access" && q.createdAt > since).length,
+    roleIssues: async () => structuredClone(issues),
+    async resolveRoleIssue(id, operator, action) {
+      const index = issues.findIndex((issue) => issue.id === id)
+      if (index < 0) return null
+      resolved.push({ id, operator, action })
+      return issues.splice(index, 1)[0]
+    },
     async create(r, command, actor) {
       const key = `${actor}:${command}`
       if (creation.has(key)) return creation.get(key)!
@@ -77,12 +93,21 @@ export function harness() {
       creation.set(key, r.id)
       return r.id
     },
-    async change(id, fn) {
+    async change(id, fn, options) {
       const r = structuredClone(rows.get(id)!)
-      const mail: Mail[] = []
-      const result = fn(r, mail)
+      const since = new Date(Date.now() - 86_400_000).toISOString()
+      const recentRequests = options?.requester
+        ? [...rows.values()]
+            .flatMap((row) => row.requests)
+            .filter(
+              (q) => q.by === options.requester && ["access", "membership"].includes(q.kind) && q.createdAt > since
+            ).length
+        : 0
+      const effects = { mail: [] as Mail[], roles: [] as RoleSync[], recentRequests }
+      const result = fn(r, effects)
       rows.set(id, r)
-      mails.push(...mail)
+      mails.push(...effects.mail)
+      roles.push(...effects.roles)
       return result
     },
     async transfer(from, to, fn) {
@@ -113,7 +138,7 @@ export function harness() {
     await command(staff, id, { action: "review", requestId, decision: "approve", reason: "Verified official contact" })
     return id
   }
-  return { service, rows, mails, command, registered, catalogue }
+  return { service, rows, mails, roles, issues, resolved, command, registered, catalogue }
 }
 
 /** In-memory promotion store over a registry harness, with the same key and locking semantics as the SQL store. */

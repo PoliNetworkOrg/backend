@@ -4,7 +4,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SQL } from "bun"
-import { eq } from "drizzle-orm"
+import { and, eq, isNull, ne } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { createCreditService } from "@/associations/credits"
@@ -15,7 +15,7 @@ import { createPromotionService } from "@/associations/promotions"
 import { createPromotionStore } from "@/associations/promotions-pg"
 import { publicAssociations, publicEvents } from "@/associations/public"
 import { createAssociationService } from "@/associations/service"
-import { createAssociationStore } from "@/associations/store-pg"
+import { claimRoleSync, createAssociationStore, STUCK_ATTEMPTS } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
 import { groupLabels } from "@/db/schema/common/group-labels"
 import {
@@ -27,6 +27,7 @@ import {
   associationPromotion,
   associationPromotionTransition,
   associationRegistry,
+  associationRoleSync,
 } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
 
@@ -46,7 +47,10 @@ try {
   await cp("drizzle", folder, { recursive: true })
   const journalPath = join(folder, "meta/_journal.json")
   const journal = JSON.parse(await readFile(journalPath, "utf8"))
-  journal.entries = journal.entries.filter((e: { idx: number }) => e.idx < 40)
+  // Everything before the portal, so legacy rows exist when its migration copies them.
+  const portal = journal.entries.findIndex((e: { tag: string }) => e.tag.endsWith("_association_portal"))
+  assert(portal > 0)
+  journal.entries = journal.entries.slice(0, portal)
   await writeFile(journalPath, JSON.stringify(journal))
   await migrate(db, { migrationsFolder: folder })
   await db.insert(associations).values(
@@ -67,15 +71,7 @@ try {
         : {}),
     }))
   )
-  // Simulate a record written by the first release, which stored the state as a jsonb string.
-  journal.entries = JSON.parse(await readFile("drizzle/meta/_journal.json", "utf8")).entries.filter(
-    (e: { idx: number }) => e.idx < 41
-  )
-  await writeFile(journalPath, JSON.stringify(journal))
-  await migrate(db, { migrationsFolder: folder })
-  await client.unsafe(
-    `UPDATE web_association_registry SET state = to_jsonb(state::text) WHERE id = (SELECT min(id::text)::uuid FROM web_association_registry)`
-  )
+  // Group labels before the catalogue migration, which seeds programmes from them.
   await db
     .insert(groupLabels)
     .values(
@@ -89,7 +85,7 @@ try {
       ].map((label) => ({ label, createdBySub: "legacy" }))
     )
   await migrate(db, { migrationsFolder: "./drizzle" })
-  // 0042: one programme per course across cohorts, the six campuses, and backfilled JSON on every record.
+  // 0056: one programme per course across cohorts, the six campuses, and backfilled JSON on every record.
   const catalogueRows = await db.select().from(associationCatalogue)
   assert.deepEqual(
     catalogueRows.filter((e) => e.kind === "programme").map((e) => [e.slug, e.nameIt, e.nameEn]),
@@ -114,8 +110,8 @@ try {
   assert.deepEqual(await objects(), ["object"])
   const store = createAssociationStore(db)
   const service = createAssociationService(store, "https://admin.example.org")
-  const staff = { sub: "staff", name: "Staff", operator: true }
-  const user = { sub: "new", name: "New", operator: false }
+  const staff = { sub: "staff", name: "Staff", operator: true, manage: true }
+  const user = { sub: "new", name: "New", operator: false, manage: true }
   const migrated = await store.list()
   assert.equal(migrated.length, 3)
   assert.equal(new Set(migrated.map((r) => r.id)).size, 3)
@@ -129,7 +125,7 @@ try {
   assert((await service.get(staff, messy.id)).profile.links.length === 1)
   assert.deepEqual((await store.published()).map((r) => r.legacyId).sort(), [1, 2, 3])
   assert((await store.byInvitation("missing")) === null)
-  assert.equal(await store.recentAccessRequests("nobody", new Date(0).toISOString()), 0)
+  assert.deepEqual(await store.roleIssues(), [])
   assert(migrated.every((r) => r.published && r.members.length === 0 && r.legacyId))
   const profile = {
     name: "New",
@@ -165,6 +161,76 @@ try {
     service.command(staff, { ...review, commandId: randomUUID() }),
   ])
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1)
+  // The approval queued the representative role for Auth in the same transaction, once.
+  const queued = await db.select().from(associationRoleSync)
+  assert.deepEqual(
+    queued.map((r) => [r.sub, r.actor, r.intent, r.doneAt]),
+    [[user.sub, staff.sub, "give", null]]
+  )
+  // A person's changes reach Auth one at a time, in order: a `give` backing off holds back their later `drop`.
+  const [give] = queued
+  await db
+    .update(associationRoleSync)
+    .set({ nextAttempt: new Date(Date.now() + 60_000) })
+    .where(eq(associationRoleSync.id, give.id))
+  const unrelated = randomUUID()
+  await db.insert(associationRoleSync).values([
+    { id: randomUUID(), sub: user.sub, actor: user.sub, intent: "drop", reason: "Left" },
+    { id: unrelated, sub: "someone-else", actor: staff.sub, intent: "give", reason: "Approved" },
+  ])
+  assert.equal((await claimRoleSync(db, 60_000))?.id, unrelated)
+  assert.equal(await claimRoleSync(db, 60_000), undefined)
+  await db.delete(associationRoleSync).where(ne(associationRoleSync.id, give.id))
+  // A change unanswered after a few attempts shows as stuck, with its last error, and holds back the person's later
+  // changes until an operator sends it again or dismisses it. A refusal stays listed until an operator resolves it.
+  const [stuck, later, refused] = [randomUUID(), randomUUID(), randomUUID()]
+  await db.insert(associationRoleSync).values([
+    {
+      id: stuck,
+      sub: "issue",
+      actor: staff.sub,
+      intent: "give",
+      reason: "Approved",
+      attempts: STUCK_ATTEMPTS,
+      lastError: "503 Unavailable",
+      nextAttempt: new Date(Date.now() + 3_600_000),
+      createdAt: new Date(Date.now() - 60_000),
+    },
+    { id: later, sub: "issue", actor: "issue", intent: "drop", reason: "Left" },
+    {
+      id: refused,
+      sub: "refused",
+      actor: "former",
+      intent: "give",
+      reason: "Approved",
+      doneAt: new Date(),
+      outcome: "Missing associations:review",
+    },
+  ])
+  const issues = async () => (await store.roleIssues()).map((i) => [i.id, i.state, i.message, i.attempts].join(" "))
+  assert.deepEqual(
+    (await issues()).sort(),
+    [`${refused} refused Missing associations:review 0`, `${stuck} stuck 503 Unavailable ${STUCK_ATTEMPTS}`].sort()
+  )
+  assert.equal(await claimRoleSync(db, 60_000), undefined)
+  await service.resolveRoleIssue(staff, { id: stuck, action: "retry" })
+  assert.equal((await claimRoleSync(db, 60_000))?.id, stuck)
+  await service.resolveRoleIssue(staff, { id: stuck, action: "dismiss" })
+  assert.equal((await claimRoleSync(db, 60_000))?.id, later)
+  await service.resolveRoleIssue(staff, { id: refused, action: "retry" })
+  const retried = await db
+    .select()
+    .from(associationRoleSync)
+    .where(and(eq(associationRoleSync.sub, "refused"), isNull(associationRoleSync.doneAt)))
+  assert.deepEqual(
+    retried.map((r) => [r.actor, r.intent, r.active]),
+    [[staff.sub, "give", null]]
+  )
+  assert.deepEqual(await issues(), [])
+  await assert.rejects(service.resolveRoleIssue(staff, { id: refused, action: "dismiss" }), { code: "CONFLICT" })
+  await db.delete(associationRoleSync).where(ne(associationRoleSync.id, give.id))
+  // Requests are counted per requester under their lock, across associations.
+  assert.equal(await store.change(a.id, (_, effects) => effects.recentRequests, { requester: user.sub }), 0)
   const current = await service.get(staff, a.id)
   await service.command(user, {
     id: a.id,
@@ -206,7 +272,7 @@ try {
     explanation: "Board member",
   })
   const [invite] = await db.select().from(associationMail)
-  const token = new URL(invite.mail.text.split("\n").at(-1) ?? "").searchParams.get("token") ?? ""
+  const token = new URL(invite.mail.action?.url ?? "").searchParams.get("token") ?? ""
   assert.equal((await service.invitation(token)).associationName, "New")
   assert.deepEqual(await objects(), ["object"])
   assert((await store.published()).some((r) => r.id === a.id))
@@ -444,9 +510,9 @@ try {
   assert.deepEqual(await credits.semester(staff, semester), { granted: active })
   assert.deepEqual(await credits.semester(staff, semester), { granted: 0 })
   assert.equal((await credits.account(staff, a.id)).balance, 300)
-  const visible = async (viewer: { sub: string; name: string; operator: boolean }) =>
+  const visible = async (viewer: { sub: string; name: string; operator: boolean; manage: boolean }) =>
     ((await service.directory(viewer)).find((r) => r.id === a.id)?.contacts ?? []).map((c) => c.label).sort()
-  assert.deepEqual(await visible({ sub: "nobody", name: "Nobody", operator: false }), ["public"])
+  assert.deepEqual(await visible({ sub: "nobody", name: "Nobody", operator: false, manage: false }), ["public"])
   assert.deepEqual(await visible(staff), ["associations", "polinetwork", "public"])
   // A new service instance sees persisted publication, roles and history.
   const restarted = createAssociationService(createAssociationStore(db), "https://admin.example.org")
@@ -479,6 +545,8 @@ try {
         "promotion idempotency and concurrent decisions",
         "event publication and append-only transitions",
         "concurrent debits and append-only ledger",
+        "role changes delivered in order per person",
+        "stuck and refused role changes retried or dismissed",
       ],
     })
   )

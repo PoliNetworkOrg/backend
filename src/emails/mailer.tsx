@@ -1,20 +1,24 @@
 import { createTestAccount, createTransport, getTestMessageUrl } from "nodemailer"
 import type { JSX } from "react"
+import type { Mail as AssociationMail } from "@/associations/service"
 import { sendEmail as azureSendEmail, type EmailAttachment, type EmailOptions } from "@/azure/functions/emails"
 import { env } from "@/env"
 import type { RequestUpdate } from "@/esign/service"
 import { logger } from "@/logger"
 import type { FeeMailKind, SociMail } from "@/soci/types"
+import type { ProblemReport } from "./problem-report-routes"
 import { renderEmail } from "./render"
 import type { SecretSantaEmailRequest } from "./secret-santa-routes"
 import AssociationEventEmail, { type AssociationEventProps } from "./templates/association-event"
 import AssociationPromotionEmail, { type AssociationPromotionProps } from "./templates/association-promotion"
+import AssociationUpdateEmail from "./templates/association-update"
 import BirthdayEmail, { birthdaySubject } from "./templates/birthday"
 import FeeConfirmedEmail, { feeConfirmedSubject } from "./templates/fee-confirmed"
 import FeeOpeningEmail, { feeOpeningSubject } from "./templates/fee-opening"
 import FeeRejectedEmail, { feeRejectedSubject } from "./templates/fee-rejected"
 import FeeReminderEmail, { feeReminderSubject } from "./templates/fee-reminder"
 import MemberNumberChanged, { memberNumberChangedSubject } from "./templates/member-number-changed"
+import ProblemReportEmail from "./templates/problem-report"
 import RegulationDelegaEmail, { delegaSubject, type RegulationDelegaProps } from "./templates/regulation-delega"
 import RegulationEmanatedEmail, { type RegulationEmanatedProps } from "./templates/regulation-emanated"
 import RequestUpdateEmail, { requestUpdateSubject } from "./templates/request-update"
@@ -242,14 +246,7 @@ export async function sendRegulationDelegaEmail(
   })
 }
 
-type AssociationMail = {
-  id: string
-  to: string
-  subject: string
-  text: string
-  template?: { kind: string; props: { [key: string]: string | null } }
-}
-/** Templates the association outbox can name; an unknown or missing one falls back to the plain text. */
+/** Templates the association outbox can name; an unknown or missing one falls back to the plain update. */
 function associationComponent(mail: AssociationMail): JSX.Element {
   // SAFETY: the registry service writes these props for exactly this template kind (`promotions.ts`).
   if (mail.template?.kind === "association-promotion")
@@ -257,12 +254,7 @@ function associationComponent(mail: AssociationMail): JSX.Element {
   // SAFETY: written by `events.ts` for exactly this template kind.
   if (mail.template?.kind === "association-event")
     return <AssociationEventEmail {...(mail.template.props as unknown as AssociationEventProps)} />
-  return (
-    <div>
-      <h1>{mail.subject}</h1>
-      <p style={{ whiteSpace: "pre-line" }}>{mail.text}</p>
-    </div>
-  )
+  return <AssociationUpdateEmail subject={mail.subject} text={mail.text} action={mail.action} />
 }
 
 export async function sendAssociationEmail(mail: AssociationMail) {
@@ -270,4 +262,17 @@ export async function sendAssociationEmail(mail: AssociationMail) {
     throwOnError: true,
     messageId: `<association-${mail.id}@polinetwork.org>`,
   })
+}
+
+export async function sendProblemReportEmail(report: ProblemReport) {
+  await sendEmail(
+    "it@polinetwork.org",
+    makeSubject(`Segnalazione sito: ${report.subject}`),
+    <ProblemReportEmail {...report} />,
+    [],
+    {
+      replyTo: { name: report.email, address: report.email },
+      throwOnError: true,
+    }
+  )
 }

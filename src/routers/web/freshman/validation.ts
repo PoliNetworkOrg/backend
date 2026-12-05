@@ -13,10 +13,16 @@ const destination = z
     return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password
   }, "Use a site path or an HTTP/HTTPS URL without credentials.")
 
+const englishTitle = z.string().trim().max(120)
+const englishDescription = z.string().trim().max(1000)
+
+/** `title` and `description` are Italian; the English ones, left out, stay as they are. */
 export const freshmanCardFields = z
   .object({
     title: z.string().trim().min(1).max(120),
     description: z.string().trim().max(1000),
+    titleEn: englishTitle.optional(),
+    descriptionEn: englishDescription.optional(),
     icon: z.enum(freshmanIcons),
     href: destination,
   })
@@ -28,10 +34,24 @@ export const updateFreshmanCardInput = freshmanCardFields
   .extend({
     id: freshmanSlotId,
   })
-  .superRefine((input, ctx) => {
-    if (input.id.startsWith("telegram-") && input.href === "")
-      ctx.addIssue({ code: "custom", path: ["href"], message: "Enter a group link." })
+  .refine((input) => !input.id.startsWith("telegram-"), {
+    path: ["id"],
+    message: "A Telegram slot links a group: use updateTelegramCard.",
   })
+export const telegramSlotId = z
+  .string()
+  .refine((id) => freshmanSlots.some((slot) => slot.id === id && slot.section === "telegram"), "Unknown Telegram slot.")
+export const updateFreshmanTelegramCardInput = z
+  .object({
+    id: telegramSlotId,
+    /** Shown instead of the group's title; empty shows the group's title. */
+    title: z.string().trim().max(120),
+    /** The English name; empty shows the Italian one. Left out, it stays as it is. */
+    titleEn: englishTitle.optional(),
+    icon: z.enum(freshmanIcons),
+    telegramGroupId: z.number().int(),
+  })
+  .strict()
 export const moveFreshmanCardInput = z
   .object({
     id: freshmanSlotId,
@@ -49,10 +69,26 @@ export const selectFreshmanFaqInput = z
   })
   .strict()
 
-const publicCard = freshmanCardFields.extend({ id: z.string(), group: z.string() })
+const publicCard = freshmanCardFields.extend({
+  id: z.string(),
+  group: z.string(),
+  /** Empty until translated. */
+  titleEn: z.string(),
+  descriptionEn: z.string(),
+})
+const telegramCard = publicCard.extend({
+  /** The display name, else the group's title (Telegram allows longer ones); empty once an unnamed slot's group is deleted. */
+  title: z.string(),
+  /** The editor's name for the group; empty when `title` is the group's own title. */
+  customTitle: z.string(),
+  /** The linked group, whose invite link is `href`; null while the slot shows a legacy link (or none). */
+  telegramGroup: z
+    .object({ telegramId: z.number().int(), title: z.string(), link: z.string().nullable(), hide: z.boolean() })
+    .nullable(),
+})
 export const freshmanContentOutput = z.object({
   resources: z.array(publicCard).length(10),
-  telegram: z.array(publicCard).length(8),
+  telegram: z.array(telegramCard).length(8),
   faqs: z
     .array(
       z.object({

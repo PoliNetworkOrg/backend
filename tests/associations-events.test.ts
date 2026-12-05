@@ -6,8 +6,14 @@ import { publicEvents } from "@/associations/public"
 import type { Viewer } from "@/associations/service"
 import { eventHarness, harness, outsider, owner, profile, promotionHarness, staff } from "./associations-fixture"
 
-const collaborator: Viewer = { sub: "collab", name: "Collab", email: "collab@example.org", operator: false }
-const other: Viewer = { sub: "other", name: "Other", email: "other@example.org", operator: false }
+const collaborator: Viewer = {
+  sub: "collab",
+  name: "Collab",
+  email: "collab@example.org",
+  operator: false,
+  manage: true,
+}
+const other: Viewer = { sub: "other", name: "Other", email: "other@example.org", operator: false, manage: true }
 const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString()
 const content = (extra: Partial<CalendarEventContent> = {}): CalendarEventContent => ({
   title: "Serata giochi",

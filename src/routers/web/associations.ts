@@ -3,6 +3,7 @@ import z from "zod"
 import { associationEventStore, associationStore } from "@/associations"
 import { contactFunction, linkSchema } from "@/associations/contract"
 import { publicAssociations, publicEvents } from "@/associations/public"
+import { audit } from "@/audit/option"
 import { dashboard, publicData } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 
@@ -62,6 +63,11 @@ const upcomingEventSchema = z.object({
   poster: z.string().nullable(),
 })
 
+/** The legacy writes always refuse, so nothing to record: associations change through `associationPortal`. */
+const retiredAudit = audit.none(
+  "Retired: always refused. Associations change through associationPortal, which is audited."
+)
+
 export default createTRPCRouter({
   /** Approved association events that are not over yet, soonest first. */
   getUpcomingEvents: policy(publicData)
@@ -73,15 +79,19 @@ export default createTRPCRouter({
     .query(() => publicAssociations(associationStore)),
 
   addAssociation: policy(dashboard("web:content:write"))
+    .meta(retiredAudit)
     .input(z.unknown())
     .mutation(() => retired()),
   editAssociation: policy(dashboard("web:content:write"))
+    .meta(retiredAudit)
     .input(z.unknown())
     .mutation(() => retired()),
   editAssociationLinks: policy(dashboard("web:content:write"))
+    .meta(retiredAudit)
     .input(z.unknown())
     .mutation(() => retired()),
   deleteAssociation: policy(dashboard("web:content:write"))
+    .meta(retiredAudit)
     .input(z.unknown())
     .mutation(() => retired()),
 })

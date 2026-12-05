@@ -7,7 +7,13 @@ import { renderEmail } from "@/emails/render"
 import AssociationPromotionEmail from "@/emails/templates/association-promotion"
 import { harness, outsider, owner, programme, promotionHarness, staff } from "./associations-fixture"
 
-const collaborator: Viewer = { sub: "collab", name: "Collab", email: "collab@example.org", operator: false }
+const collaborator: Viewer = {
+  sub: "collab",
+  name: "Collab",
+  email: "collab@example.org",
+  operator: false,
+  manage: true,
+}
 const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
 const content = (extra: Partial<PromotionContent> = {}): PromotionContent => ({
   title: "Hackathon",

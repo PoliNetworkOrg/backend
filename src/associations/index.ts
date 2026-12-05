@@ -1,10 +1,11 @@
 import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm"
 import { DB } from "@/db"
-import { associationCommandKey, associationMail } from "@/db/schema/web/association-portal"
+import { associationCommandKey, associationMail, associationRoleSync } from "@/db/schema/web/association-portal"
 import { sendAssociationEmail } from "@/emails/mailer"
 import { env } from "@/env"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
+import { RoleChangeError } from "@/people/roles"
 import { createCreditService } from "./credits"
 import { createCreditStore } from "./credits-pg"
 import { createEventService } from "./events"
@@ -12,8 +13,8 @@ import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
 import { createPromotionService } from "./promotions"
 import { createPromotionStore } from "./promotions-pg"
-import { createAssociationService } from "./service"
-import { createAssociationStore } from "./store-pg"
+import { createAssociationService, type RoleSync, roleDecision } from "./service"
+import { claimRoleSync, createAssociationStore } from "./store-pg"
 
 const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
 export const associationStore = createAssociationStore(DB)
@@ -89,6 +90,61 @@ export async function deliverAssociationMail() {
             nextAttempt: new Date(Date.now() + Math.min(3600, 60 * 2 ** Math.min(row.attempts, 6)) * 1000),
           })
           .where(eq(associationMail.id, row.id))
+    }
+  }
+}
+
+/**
+ * Gives or takes back the representative role in PoliNetwork Auth, for the changes `associationRoleSync` holds. Each row
+ * is leased like the mail outbox, and a person's changes go one at a time, in the order they were made. On its first
+ * attempt it decides, against every record, whether there is anything to send: `give` only while the person still
+ * represents an association, `drop` only once they represent none. Auth checks the actor again (`associations:review` +
+ * `admin:access` to give; anyone may give up their own role). An unanswered command is retried with the same ID, with
+ * capped backoff and without limit, so a person's later changes never overtake it; after a few attempts operators see
+ * it as stuck, with the last error, and can send it again or dismiss it. A refusal is kept as the outcome and shown to
+ * operators until they retry or dismiss it.
+ */
+export async function deliverAssociationRoles() {
+  const roles = idp?.peopleRoles
+  if (!roles) return
+  for (let n = 0; n < 20; n++) {
+    const row = await claimRoleSync(DB, LEASE_MS)
+    if (!row) break
+    const close = (outcome: string) =>
+      DB.update(associationRoleSync).set({ doneAt: new Date(), outcome }).where(eq(associationRoleSync.id, row.id))
+    let active = row.active
+    if (active === null) {
+      active = roleDecision(await associationStore.list(), row.sub, row.intent as RoleSync["intent"])
+      if (active === null) {
+        await close("skipped")
+        continue
+      }
+      await DB.update(associationRoleSync).set({ active }).where(eq(associationRoleSync.id, row.id))
+    }
+    try {
+      await roles.change({
+        id: row.id,
+        actor: row.actor,
+        sub: row.sub,
+        reason: row.reason,
+        changes: [{ kind: "association", active }],
+      })
+      await close("applied")
+    } catch (error) {
+      if (error instanceof RoleChangeError && !error.unanswered) {
+        logger.warn({ id: row.id, status: error.status, cause: error.message }, "Association role change refused")
+        await close(error.message)
+      } else {
+        logger.error({ error, id: row.id }, "Association role change not delivered")
+        const reason = error instanceof RoleChangeError ? `${error.status} ${error.message}` : String(error)
+        await DB.update(associationRoleSync)
+          .set({
+            attempts: sql`${associationRoleSync.attempts} + 1`,
+            lastError: reason.slice(0, 500),
+            nextAttempt: new Date(Date.now() + Math.min(3600, 60 * 2 ** Math.min(row.attempts, 6)) * 1000),
+          })
+          .where(eq(associationRoleSync.id, row.id))
+      }
     }
   }
 }

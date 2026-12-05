@@ -1,7 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto"
+import { TRPCError } from "@trpc/server"
 import * as C from "./contract"
+import { UNLINK_CANCELLED } from "./merge"
 import {
+  absorb,
+  applyProfile,
   assignmentsOf,
+  automatic,
   clearCapoReferences,
   confirmed,
   confirmedOf,
@@ -23,6 +28,7 @@ import {
   requireGeneral,
   requireOwn,
   requireSelf,
+  romeDay,
   row,
   today,
   touch,
@@ -47,6 +53,11 @@ import type { Account, Assignment, PeopleStore, Person, StoredCommand, UnitOfWor
 
 const longDate = (iso: string) =>
   new Intl.DateTimeFormat("it-IT", { timeZone: "Europe/Rome", day: "numeric", month: "long", year: "numeric" }).format(
+    new Date(iso)
+  )
+/** A date in the (English) error messages, in Rome like the rest of People: "1 November 2026". */
+const messageDate = (iso: string) =>
+  new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Rome", day: "numeric", month: "long", year: "numeric" }).format(
     new Date(iso)
   )
 /** The invite email. Any account will do: the link is the proof, not the address it was sent to. */
@@ -80,10 +91,12 @@ export type PeopleOptions = {
 export const DIRECTORY_TTL_MS = 15_000
 /** Past this without an answer, People refuses to work rather than decide who holds a role from an old one. */
 export const DIRECTORY_MAX_AGE_MS = 60 * 60_000
-const WAITING = "A role change for this person is waiting for PoliNetwork Auth; try again in a moment."
+const WAITING = "A role change for this person is still waiting for PoliNetwork Auth: try again in a minute."
 /** Why an assignment ended when Auth took its role back for an unlink that then found other roles held. */
 const TAKEN_BACK = "Taken back in PoliNetwork Auth to unlink the account"
 
+const AUTH_DOWN =
+  "PoliNetwork Auth can't be reached, so People can't tell who holds which role. Try again in a few minutes."
 const refusalCode = (status: number) =>
   status === 403 ? "FORBIDDEN" : status === 404 ? "NOT_FOUND" : status === 409 ? "CONFLICT" : "PRECONDITION_FAILED"
 
@@ -112,7 +125,7 @@ export function createPeopleService(options: PeopleOptions) {
       stale = false
     } catch (error) {
       if (fresh || !directoryRead || at - directoryRead.at > DIRECTORY_MAX_AGE_MS)
-        fail("PRECONDITION_FAILED", "PoliNetwork Auth can't be reached: People can't tell who holds which role")
+        fail("PRECONDITION_FAILED", "auth_unavailable", AUTH_DOWN)
       console.error(error)
     }
     return directoryRead
@@ -141,7 +154,8 @@ export function createPeopleService(options: PeopleOptions) {
         const { roleRevision = 0, directoryReadAt = 0 } = u.state.counters
         if (read.revision !== roleRevision || read.at < directoryReadAt) {
           stale = true
-          if (fresh) fail("CONFLICT", "PoliNetwork Auth changed a role while People read it; try again")
+          if (fresh)
+            fail("CONFLICT", "auth_changed", "PoliNetwork Auth changed a role while People was reading it: try again.")
         } else {
           syncDirectory(u, read.value, clock())
           u.state.counters.directoryReadAt = read.at
@@ -167,7 +181,8 @@ export function createPeopleService(options: PeopleOptions) {
     })
     for (const delivery of deliveries) {
       const refused = await deliver(delivery.id)
-      if (refused && delivery.strict) fail(refusalCode(refused.status), `PoliNetwork Auth: ${refused.message}`)
+      if (refused && delivery.strict)
+        fail(refusalCode(refused.status), "auth_refused", `PoliNetwork Auth refused the change: ${refused.message}`)
     }
     return result
   }
@@ -220,11 +235,14 @@ export function createPeopleService(options: PeopleOptions) {
           bumpRevision(u)
           return
         }
+        const p = u.state.persons[command.personId]
         for (const a of Object.values(u.state.assignments).filter((a) => a.commandId === id)) {
           // A refused start never took effect; a refused end leaves the role held.
           if (a.change === "start") Object.assign(a, { endedOn: date(), endReason: "Refused by PoliNetwork Auth" })
           else Object.assign(a, { endedOn: null, endReason: null })
           Object.assign(a, { status: "refused", refusal: failure.message, commandId: null })
+          // A record an account merge unlinked meanwhile: the role it keeps waits for the next link, like the others.
+          if (!a.endedOn && p && !p.accountSub) Object.assign(a, { status: "pending", change: "start", refusal: null })
         }
         log(u, command.personId, command.request.actor, `PoliNetwork Auth refused: ${failure.message}`, now())
         bumpRevision(u)
@@ -234,6 +252,22 @@ export function createPeopleService(options: PeopleOptions) {
     let remaining: RoleChangeError | null = null
     await store.transaction(async (u) => {
       const command = u.state.commands[id]
+      if (command?.purpose === "unlink" && command.status === "refused" && command.error === UNLINK_CANCELLED) {
+        // An account merge cancelled the unlink while it was on its way, and Auth applied it anyway: to the account
+        // the record's was merged into, which no longer holds the record's roles. The record is unlinked already,
+        // with its roles pending as after any unlink; the next directory read shows what that account holds now.
+        Object.assign(command, { status: "applied", answeredAt: now().toISOString(), error: null })
+        command.attempts += 1
+        log(
+          u,
+          command.personId,
+          "system",
+          "PoliNetwork Auth applied the unlink before the merge could cancel it: the account the record's was merged into no longer holds the record's roles",
+          now()
+        )
+        bumpRevision(u)
+        return
+      }
       if (command?.status !== "queued") return
       Object.assign(command, { status: "applied", answeredAt: now().toISOString(), error: null })
       command.attempts += 1
@@ -265,8 +299,11 @@ export function createPeopleService(options: PeopleOptions) {
         detach(u, p, command.request.actor, command.request.reason.slice(C.UNLINK_REASON.length))
         return
       }
+      // A record unlinked by an account merge while the change was on its way: Auth applied it to the account the
+      // record's was merged into, and the record's current roles wait for its next link like the others.
+      const unlinked = !!p && !p.accountSub
       for (const a of Object.values(u.state.assignments).filter((a) => a.commandId === id))
-        Object.assign(a, { status: "applied", refusal: null, commandId: null })
+        Object.assign(a, { status: unlinked && !a.endedOn ? "pending" : "applied", refusal: null, commandId: null })
       if (command.request.changes.some((c) => c.kind === "capo" && !c.active))
         clearCapoReferences(u, command.personId, command.request.actor, now())
       log(u, command.personId, command.request.actor, `PoliNetwork Auth confirmed: ${command.request.reason}`, now())
@@ -281,13 +318,27 @@ export function createPeopleService(options: PeopleOptions) {
 
   /** The single role Auth binds to `binding`, or why People can't use it. */
   function boundRole(directory: RoleDirectory | null, binding: string, action: "assign" | "unassign"): BoundRole {
-    if (!directory) fail("PRECONDITION_FAILED", "PoliNetwork Auth isn't configured: People can't change roles")
+    if (!directory)
+      fail(
+        "PRECONDITION_FAILED",
+        "auth_not_configured",
+        "PoliNetwork Auth isn't configured here: People can't change roles."
+      )
     const roles = rolesFor(directory.roles, binding)
-    if (roles.length > 1) fail("CONFLICT", `More than one role is bound to ${binding} in PoliNetwork Auth.`)
+    if (roles.length > 1)
+      fail(
+        "CONFLICT",
+        "role_ambiguous",
+        `More than one role is bound to ${binding} in PoliNetwork Auth: ask IT to keep only one.`
+      )
     if (roles[0]) return roles[0]
     // An assignment from before its concept was bound only ever existed in People.
     if (action === "unassign") return { key: "", name: binding, binding, permissions: [] }
-    return fail("BAD_REQUEST", `No role is bound to ${binding} in PoliNetwork Auth, so it can't be assigned.`)
+    return fail(
+      "BAD_REQUEST",
+      "role_unbound",
+      `No role is bound to ${binding} in PoliNetwork Auth, so it can't be assigned yet: ask IT to bind one.`
+    )
   }
   /** The gate for every role change, with the same rules as Auth: see `rules.ts`. */
   function authorize(ctx: Ctx, u: UnitOfWork, v: Viewer, p: Person, binding: string, action: "assign" | "unassign") {
@@ -301,8 +352,8 @@ export function createPeopleService(options: PeopleOptions) {
       action,
       unknownPermissions: p.accountSub ? "defer" : "refuse",
     })
-    if (problem) fail("FORBIDDEN", problem)
-    if (p.accountSub && waiting(u.state, p.id)) fail("CONFLICT", WAITING)
+    if (problem) fail("FORBIDDEN", "role_change_forbidden", problem)
+    if (waiting(u.state, p.id)) fail("CONFLICT", "auth_pending", WAITING)
   }
 
   /** What the record now wants for each concept, as Auth's command expects it. */
@@ -337,7 +388,8 @@ export function createPeopleService(options: PeopleOptions) {
     p: Person,
     fields: Pick<Assignment, "kind" | "since"> & Partial<Assignment>
   ) {
-    if (fields.since > date()) fail("BAD_REQUEST", "Start date is in the future")
+    if (fields.since > date())
+      fail("BAD_REQUEST", "start_in_future", "The start date is in the future: use today or earlier.")
     return newAssignment(u.state, { personId: p.id, assignedBy: v.sub, status: "pending", ...fields })
   }
   function end(a: Assignment, reason: string) {
@@ -358,53 +410,41 @@ export function createPeopleService(options: PeopleOptions) {
       for (const a of assignments) Object.assign(a, { status: "sent", commandId: id })
     }
   }
-  /** A record People created for a role given in Auth, which nobody has worked on since. */
-  function automatic(u: UnitOfWork, p: Person) {
-    return (
-      p.createdBy === "auth" &&
-      p.updatedBy === "auth" &&
-      !p.notes &&
-      !waiting(u.state, p.id) &&
-      !Object.values(u.state.invites).some((i) => i.personId === p.id) &&
-      !Object.values(u.state.mail).some((m) => m.personId === p.id)
-    )
-  }
-  /**
-   * Folds the automatic record of an account into the record being linked to it: its assignments and history
-   * move over, and where both have a current assignment for a concept the one Auth holds stays, taking the
-   * other's People data. Records made by people are never merged.
-   */
-  function absorb(u: UnitOfWork, p: Person, other: Person, actor: string) {
-    const s = u.state
-    for (const a of assignmentsOf(s, other.id)) {
-      const mine = a.endedOn ? null : current(s, p.id, conceptOf(a))
-      if (mine) {
-        a.fields = Object.keys(a.fields).length ? a.fields : mine.fields
-        a.capoScope ??= mine.capoScope
-        a.capoOfReferenceId ??= mine.capoOfReferenceId === other.id ? null : mine.capoOfReferenceId
-        end(mine, "Already held in PoliNetwork Auth")
-      }
-      a.personId = p.id
-    }
-    for (const a of Object.values(s.assignments)) if (a.capoOfReferenceId === other.id) a.capoOfReferenceId = p.id
-    for (const c of Object.values(s.commands)) if (c.personId === other.id) c.personId = p.id
-    p.contactEmail ??= other.contactEmail
-    p.telegramUsername ??= other.telegramUsername
-    delete s.persons[other.id]
-    u.merges.push({ from: other.id, into: p.id })
-    log(u, p.id, actor, `Absorbed ${other.id}, created for the account's roles in PoliNetwork Auth`, now())
-  }
   function link(u: UnitOfWork, p: Person, sub: string, actor: string, method: "invite" | "manual", how: string) {
-    if (p.accountSub) fail("CONFLICT", p.accountSub === sub ? "Already linked" : "Unlink the existing account first")
+    if (p.accountSub)
+      fail(
+        "CONFLICT",
+        "record_linked",
+        p.accountSub === sub
+          ? `${nameOf(p)} is already linked to this account: nothing to do.`
+          : `${nameOf(p)} is already linked to another account: unlink it first.`
+      )
+    // Account merges can leave an unlinked record waiting for Auth to settle its roles.
+    if (waiting(u.state, p.id)) fail("CONFLICT", "auth_pending", WAITING)
     const other = Object.values(u.state.persons).find((o) => o.id !== p.id && o.accountSub === sub)
-    if (other && !automatic(u, other)) fail("CONFLICT", `This account is already linked to ${other.id}`)
+    if (other && !automatic(u, other))
+      fail(
+        "CONFLICT",
+        "account_linked",
+        method === "invite"
+          ? `This account is already linked to ${nameOf(other)} (${other.id}). Sign out and use another account, or tell HR if both are you.`
+          : `This account is already linked to ${nameOf(other)} (${other.id}): unlink it there first, or choose another account.`
+      )
     if (other) {
       other.accountSub = null
-      absorb(u, p, other, actor)
+      absorb(u, p, other, actor, clock())
     }
-    Object.assign(p, { accountSub: sub, linkedAt: now().toISOString(), linkedBy: actor, linkMethod: method })
+    Object.assign(p, {
+      accountSub: sub,
+      linkedAt: now().toISOString(),
+      linkedBy: actor,
+      linkMethod: method,
+      needsAttention: null,
+    })
+    // Keep why the record's other open invites closed.
     for (const invite of Object.values(u.state.invites))
-      if (invite.personId === p.id && !invite.revokedAt && !invite.acceptedAt) invite.revokedAt = now().toISOString()
+      if (invite.personId === p.id && !invite.revokedAt && !invite.acceptedAt)
+        Object.assign(invite, { revokedAt: now().toISOString(), revokeReason: "linked" })
     touch(p, actor, now())
     log(u, p.id, actor, `Linked account ${sub} (${method === "invite" ? "email invite" : "by hand"}): ${how}`, now())
     return p
@@ -415,7 +455,7 @@ export function createPeopleService(options: PeopleOptions) {
     for (const a of assignmentsOf(u.state, p.id))
       if (
         a.endReason === TAKEN_BACK &&
-        (a.endedOn as string) >= (p.linkedAt?.slice(0, 10) ?? "") &&
+        (a.endedOn as string) >= (p.linkedAt ? romeDay(p.linkedAt) : "") &&
         !current(u.state, p.id, conceptOf(a))
       )
         Object.assign(a, { endedOn: null, endReason: null })
@@ -432,29 +472,94 @@ export function createPeopleService(options: PeopleOptions) {
     Object.assign(p, { accountSub: null, linkedAt: null, linkedBy: null, linkMethod: null })
     touch(p, actor, now())
   }
+  /** Auth's account directory, or `auth_unavailable` when it can't be read (a missing configuration says so itself). */
+  async function accountsOrFail() {
+    try {
+      return await options.directory()
+    } catch (error) {
+      if (error instanceof TRPCError) throw error
+      console.error(error)
+      return fail(
+        "PRECONDITION_FAILED",
+        "auth_unavailable",
+        "PoliNetwork Auth's account directory can't be reached. Try again in a few minutes."
+      )
+    }
+  }
   /** Who may invite to a record: People writers, or the Lead of one of the person's teams. */
   function inviteAccess(ctx: Ctx, u: UnitOfWork, v: Viewer, p: Person) {
     if (general(v, "people:write")) return
     const teams = assignmentsOf(u.state, p.id).flatMap((a) => (a.kind === "team" && !a.endedOn ? [a.team] : []))
     if (!teams.some((team) => leads(ctx, u, v, team as C.TeamId)))
-      fail("FORBIDDEN", "Inviting needs people:write and admin:access, or leading one of the person's teams")
+      fail(
+        "FORBIDDEN",
+        "missing_permission",
+        "Inviting needs the people:write and admin:access permissions, or leading one of the person's teams."
+      )
   }
+  /** The open invite a link is for, or why it can't be used: each closed invite says how it closed. */
   function inviteFor(u: UnitOfWork, token: string) {
-    const invite = Object.values(u.state.invites).find(
-      (i) => i.tokenHash === hash(token) && !i.revokedAt && !i.acceptedAt && i.expiresAt > now().toISOString()
-    )
-    return invite ?? fail("NOT_FOUND", "This invite link is no longer valid: ask for a new one")
+    const invite =
+      Object.values(u.state.invites).find((i) => i.tokenHash === hash(token)) ??
+      fail(
+        "NOT_FOUND",
+        "invite_invalid",
+        "This invite link isn't valid. Check that you opened the whole link from the email, or ask HR for a new one."
+      )
+    const p = u.state.persons[invite.personId]
+    if (invite.acceptedAt)
+      fail(
+        "NOT_FOUND",
+        "invite_used",
+        `This invite was already used on ${messageDate(invite.acceptedAt)}. If that wasn't you, tell HR.`
+      )
+    // What the record is now comes first: an invite's own history may be older than the last link or unlink
+    if (p?.accountSub)
+      fail(
+        "NOT_FOUND",
+        "record_linked",
+        `${nameOf(p)} is already linked to an account. Sign in with that account; if you can't, tell HR.`
+      )
+    if (invite.revokeReason === "replaced") {
+      const newer = openInvite(u.state, invite.personId)
+      if (newer && newer.expiresAt > now().toISOString())
+        fail(
+          "NOT_FOUND",
+          "invite_replaced",
+          `A newer invite was sent to you on ${messageDate(newer.sentAt)}. Use the link in that email.`
+        )
+      fail(
+        "NOT_FOUND",
+        "invite_revoked",
+        "This invite was replaced by a newer one, which no longer works either. Ask HR for a new invite."
+      )
+    }
+    if (invite.revokeReason === "linked")
+      fail(
+        "NOT_FOUND",
+        "invite_revoked",
+        "This invite closed when your record was linked to an account, which has been unlinked since. Ask HR for a new invite."
+      )
+    if (invite.revokedAt)
+      fail("NOT_FOUND", "invite_revoked", "This invite was withdrawn. Ask HR if you still need one.")
+    if (invite.expiresAt <= now().toISOString())
+      fail(
+        "NOT_FOUND",
+        "invite_expired",
+        `This invite expired on ${messageDate(invite.expiresAt)}. Ask whoever invited you for a new one.`
+      )
+    return invite
   }
 
   function capoOf(u: UnitOfWork, capoId: string | null, personId: string) {
     if (!capoId) return null
     const capo = find(u.state, capoId)
     if (capo.id === personId || !confirmedOf(u.state, capo.id, "capo"))
-      fail("BAD_REQUEST", "Choose a current Capo Admin")
+      fail("BAD_REQUEST", "capo_invalid", "Choose a current Capo Admin, other than the person themselves.")
     return capo.id
   }
-  function activeOrFail(u: UnitOfWork, personId: string, concept: Concept, message: string) {
-    return current(u.state, personId, concept) ?? fail("CONFLICT", message)
+  function activeOrFail(u: UnitOfWork, personId: string, concept: Concept, reason: C.PeopleReason, message: string) {
+    return current(u.state, personId, concept) ?? fail("CONFLICT", reason, message)
   }
   /** The People bindings of the roles the viewer holds in Auth. */
   function heldBy(directory: RoleDirectory, v: Viewer) {
@@ -471,7 +576,12 @@ export function createPeopleService(options: PeopleOptions) {
   /** Whether a Lead or a People writer may work on a team's data. */
   function teamAccess(ctx: Ctx, u: UnitOfWork, v: Viewer, team: C.TeamId, write: boolean) {
     if (general(v, write ? "people:write" : "people:read")) return
-    if (!leads(ctx, u, v, team)) fail("FORBIDDEN", "You do not lead this team")
+    if (!leads(ctx, u, v, team))
+      fail(
+        "FORBIDDEN",
+        "not_team_lead",
+        "Only the team's Lead, or HR with admin:access and people:read (people:write to change it), can do this."
+      )
   }
 
   return {
@@ -488,7 +598,9 @@ export function createPeopleService(options: PeopleOptions) {
       requireGeneral(v, "people:write")
       return tx((u) => {
         const p = newPerson(u.state, input, v.sub, now())
+        const profile = applyProfile(u.state, p, input)
         log(u, p.id, v.sub, "Created the record", now())
+        for (const text of profile) log(u, p.id, v.sub, text, now())
         return { id: p.id }
       })
     },
@@ -503,9 +615,45 @@ export function createPeopleService(options: PeopleOptions) {
           phone: input.phone || null,
           telegramUsername: input.telegramUsername || null,
         })
+        const profile = applyProfile(u.state, p, input)
         touch(p, v.sub, now())
         log(u, p.id, v.sub, "Updated the record", now())
+        for (const text of profile) log(u, p.id, v.sub, text, now())
       })
+    },
+    /** Every course, active or not: records may still point to one no longer offered. */
+    async listCourses(v: Viewer): Promise<C.Course[]> {
+      requireGeneral(v, "people:read")
+      const courses = await store.transaction(async (u) => Object.values(u.state.courses))
+      return courses.sort(
+        (a, b) =>
+          C.SCHOOL_IDS.indexOf(a.school) - C.SCHOOL_IDS.indexOf(b.school) ||
+          C.COURSE_LEVELS.indexOf(a.level) - C.COURSE_LEVELS.indexOf(b.level) ||
+          a.name.localeCompare(b.name, "it") ||
+          a.code - b.code
+      )
+    },
+    /** The association names on records, most used first, so the dashboard suggests one spelling of each. */
+    async suggestAssociations(v: Viewer): Promise<string[]> {
+      requireGeneral(v, "people:read")
+      const names = await store.transaction(async (u) =>
+        Object.values(u.state.persons).flatMap((p) => p.otherAssociations)
+      )
+      // Names that differ only in case are one association, shown with its most used spelling.
+      const groups = new Map<string, { uses: number; spellings: Map<string, number> }>()
+      for (const name of names) {
+        const group = groups.get(name.toLowerCase()) ?? { uses: 0, spellings: new Map<string, number>() }
+        group.uses++
+        group.spellings.set(name, (group.spellings.get(name) ?? 0) + 1)
+        groups.set(name.toLowerCase(), group)
+      }
+      return [...groups.values()]
+        .map(({ uses, spellings }) => ({
+          uses,
+          name: [...spellings].reduce((best, next) => (next[1] > best[1] ? next : best))[0],
+        }))
+        .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name, "it"))
+        .map(({ name }) => name)
     },
     async setNote(v: Viewer, input: C.SetNoteInput) {
       requireGeneral(v, "people:write")
@@ -534,7 +682,7 @@ export function createPeopleService(options: PeopleOptions) {
       return tx((u, ctx) => {
         const p = find(u.state, input.personId)
         authorize(ctx, u, v, p, "admin", "assign")
-        if (current(u.state, p.id, "admin")) fail("CONFLICT", "Already an admin")
+        if (current(u.state, p.id, "admin")) fail("CONFLICT", "already_admin", `${nameOf(p)} is already an admin.`)
         const a = start(u, v, p, {
           kind: "admin",
           since: input.since,
@@ -547,9 +695,10 @@ export function createPeopleService(options: PeopleOptions) {
     async endAdmin(v: Viewer, input: C.EndAssignmentInput) {
       return tx((u, ctx) => {
         const p = find(u.state, input.personId)
-        const a = activeOrFail(u, p.id, "admin", "Not a current admin")
+        const a = activeOrFail(u, p.id, "admin", "not_admin", `${nameOf(p)} isn't a current admin.`)
         authorize(ctx, u, v, p, "admin", "unassign")
-        if (current(u.state, p.id, "capo")) fail("CONFLICT", "End their Capo Admin appointment first")
+        if (current(u.state, p.id, "capo"))
+          fail("CONFLICT", "end_capo_first", `${nameOf(p)} is a Capo Admin: end that appointment first.`)
         end(a, input.reason)
         log(u, p.id, v.sub, `Ended admin: ${input.reason}`, now())
         push(u, ctx, p, [a], v.sub, `Ended admin from People: ${input.reason}`)
@@ -559,7 +708,7 @@ export function createPeopleService(options: PeopleOptions) {
       requireGeneral(v, "people:write")
       return tx((u) => {
         const p = find(u.state, input.personId)
-        const a = activeOrFail(u, p.id, "admin", "Not a current admin")
+        const a = activeOrFail(u, p.id, "admin", "not_admin", `${nameOf(p)} isn't a current admin.`)
         a.capoOfReferenceId = capoOf(u, input.capoId, p.id)
         touch(p, v.sub, now())
         log(
@@ -596,8 +745,9 @@ export function createPeopleService(options: PeopleOptions) {
       return tx((u, ctx) => {
         const p = find(u.state, input.personId)
         authorize(ctx, u, v, p, "capo", "assign")
-        if (!current(u.state, p.id, "admin")) fail("CONFLICT", "Make them an admin first")
-        if (current(u.state, p.id, "capo")) fail("CONFLICT", "Already a Capo Admin")
+        if (!current(u.state, p.id, "admin"))
+          fail("CONFLICT", "admin_first", `${nameOf(p)} isn't an admin: make them one first.`)
+        if (current(u.state, p.id, "capo")) fail("CONFLICT", "already_capo", `${nameOf(p)} is already a Capo Admin.`)
         const a = start(u, v, p, { kind: "capo", since: input.since, capoScope: input.scope })
         log(u, p.id, v.sub, `Appointed Capo Admin for ${input.scope}`, now())
         push(u, ctx, p, [a], v.sub, `Appointed Capo Admin from People (${input.scope})`)
@@ -607,7 +757,7 @@ export function createPeopleService(options: PeopleOptions) {
       requireGeneral(v, "people:appoint")
       return tx((u) => {
         const p = find(u.state, input.personId)
-        activeOrFail(u, p.id, "capo", "Not a current Capo Admin").capoScope = input.scope
+        activeOrFail(u, p.id, "capo", "not_capo", `${nameOf(p)} isn't a current Capo Admin.`).capoScope = input.scope
         touch(p, v.sub, now())
         log(u, p.id, v.sub, `Capo Admin scope: ${input.scope}`, now())
       })
@@ -615,7 +765,7 @@ export function createPeopleService(options: PeopleOptions) {
     async endCapo(v: Viewer, input: C.EndAssignmentInput) {
       return tx((u, ctx) => {
         const p = find(u.state, input.personId)
-        const a = activeOrFail(u, p.id, "capo", "Not a current Capo Admin")
+        const a = activeOrFail(u, p.id, "capo", "not_capo", `${nameOf(p)} isn't a current Capo Admin.`)
         authorize(ctx, u, v, p, "capo", "unassign")
         end(a, input.reason)
         // For a linked record, once Auth confirms: a refusal keeps them Capo Admin of the same admins.
@@ -637,7 +787,12 @@ export function createPeopleService(options: PeopleOptions) {
             return false
           }
         })
-        if (!allowed.length) fail("FORBIDDEN", "No readable teams")
+        if (!allowed.length)
+          fail(
+            "FORBIDDEN",
+            "no_readable_teams",
+            "You don't lead a team, and you don't have people:read: no team to show."
+          )
         const roles = ctx.directory?.roles ?? []
         return allowed.map((id) => {
           const people = Object.values(u.state.persons).filter((p) =>
@@ -674,14 +829,19 @@ export function createPeopleService(options: PeopleOptions) {
         const p = find(u.state, input.personId)
         authorize(ctx, u, v, p, `team:${input.teamId}:${input.role}`, "assign")
         validateFields(input.teamId, input.fields)
-        if (current(u.state, p.id, `team:${input.teamId}`)) fail("CONFLICT", "Already in this team")
+        if (current(u.state, p.id, `team:${input.teamId}`))
+          fail("CONFLICT", "already_in_team", `${nameOf(p)} is already in ${C.TEAMS[input.teamId].name}.`)
         if (
           input.role === "lead" &&
           Object.values(u.state.persons).some(
             (o) => current(u.state, o.id, `team:${input.teamId}`)?.teamRole === "lead"
           )
         )
-          fail("CONFLICT", "End the existing Lead appointment first")
+          fail(
+            "CONFLICT",
+            "lead_taken",
+            `${C.TEAMS[input.teamId].name} already has a Lead: end that appointment first.`
+          )
         const a = start(u, v, p, {
           kind: "team",
           team: input.teamId,
@@ -698,7 +858,13 @@ export function createPeopleService(options: PeopleOptions) {
         teamAccess(ctx, u, v, input.teamId, true)
         validateFields(input.teamId, input.fields)
         const p = find(u.state, input.personId)
-        activeOrFail(u, p.id, `team:${input.teamId}`, "Not in this team").fields = input.fields
+        activeOrFail(
+          u,
+          p.id,
+          `team:${input.teamId}`,
+          "not_in_team",
+          `${nameOf(p)} isn't in ${C.TEAMS[input.teamId].name}.`
+        ).fields = input.fields
         touch(p, v.sub, now())
         log(u, p.id, v.sub, `Updated ${input.teamId} fields`, now())
       })
@@ -706,7 +872,13 @@ export function createPeopleService(options: PeopleOptions) {
     async endTeamMembership(v: Viewer, input: C.EndTeamInput) {
       return tx((u, ctx) => {
         const p = find(u.state, input.personId)
-        const a = activeOrFail(u, p.id, `team:${input.teamId}`, "Not in this team")
+        const a = activeOrFail(
+          u,
+          p.id,
+          `team:${input.teamId}`,
+          "not_in_team",
+          `${nameOf(p)} isn't in ${C.TEAMS[input.teamId].name}.`
+        )
         authorize(ctx, u, v, p, `team:${input.teamId}:${a.teamRole}`, "unassign")
         end(a, input.reason)
         log(u, p.id, v.sub, `Left ${input.teamId}: ${input.reason}`, now())
@@ -725,8 +897,8 @@ export function createPeopleService(options: PeopleOptions) {
                   personId: p.id,
                   name: nameOf(p),
                   email: invite.email,
-                  sentOn: invite.sentAt.slice(0, 10),
-                  expiresOn: invite.expiresAt.slice(0, 10),
+                  sentOn: romeDay(invite.sentAt),
+                  expiresOn: romeDay(invite.expiresAt),
                   sentBy: invite.sentBy,
                 },
               ]
@@ -738,9 +910,12 @@ export function createPeopleService(options: PeopleOptions) {
       return tx((u, ctx) => {
         const p = find(u.state, input.personId)
         inviteAccess(ctx, u, v, p)
-        if (p.accountSub || !p.contactEmail) fail("CONFLICT", "Account already linked or contact email missing")
+        if (p.accountSub)
+          fail("CONFLICT", "record_linked", `${nameOf(p)} is already linked to an account: no invite is needed.`)
+        if (!p.contactEmail)
+          fail("CONFLICT", "no_contact_email", `${nameOf(p)} has no contact email: add one to send an invite.`)
         const previous = openInvite(u.state, p.id)
-        if (previous) previous.revokedAt = now().toISOString()
+        if (previous) Object.assign(previous, { revokedAt: now().toISOString(), revokeReason: "replaced" })
         const token = randomBytes(32).toString("base64url")
         const invite = {
           id: randomUUID(),
@@ -751,6 +926,7 @@ export function createPeopleService(options: PeopleOptions) {
           sentAt: now().toISOString(),
           expiresAt: new Date(now().getTime() + 14 * 86_400_000).toISOString(),
           revokedAt: null,
+          revokeReason: null,
           acceptedAt: null,
           acceptedBy: null,
         }
@@ -770,14 +946,16 @@ export function createPeopleService(options: PeopleOptions) {
       return tx((u, ctx) => {
         const p = find(u.state, input.personId)
         inviteAccess(ctx, u, v, p)
-        const invite = openInvite(u.state, p.id) ?? fail("CONFLICT", "No open invite")
-        invite.revokedAt = now().toISOString()
+        const invite =
+          openInvite(u.state, p.id) ??
+          fail("CONFLICT", "invite_not_open", `${nameOf(p)} has no open invite to withdraw.`)
+        Object.assign(invite, { revokedAt: now().toISOString(), revokeReason: "revoked" })
         log(u, p.id, v.sub, "Revoked the account invite", now())
       })
     },
     async searchAccounts(v: Viewer, input: C.SearchAccountsInput): Promise<C.AccountMatch[]> {
       requireGeneral(v, "people:link")
-      const accounts = await options.directory()
+      const accounts = await accountsOrFail()
       return tx((u) => {
         const q = input.query.toLowerCase()
         return accounts
@@ -792,10 +970,12 @@ export function createPeopleService(options: PeopleOptions) {
     /** Links by hand, then sends the record's pending assignments to Auth acting as whoever linked it. */
     async linkAccount(v: Viewer, input: C.LinkAccountInput) {
       requireGeneral(v, "people:link")
-      const account = (await options.directory()).find((a) => a.sub === input.accountId)
-      if (!account) fail("NOT_FOUND", "IdP account not found")
+      const account = (await accountsOrFail()).find((a) => a.sub === input.accountId)
+      if (!account)
+        fail("NOT_FOUND", "account_not_found", "That account is no longer in PoliNetwork Auth: search again.")
       // Its pending assignments would be sent as self-grants, which Auth refuses.
-      if (account.sub === v.sub) fail("FORBIDDEN", "Ask someone else to link your own account")
+      if (account.sub === v.sub)
+        fail("FORBIDDEN", "self_link", "You can't link your own account: ask someone else in HR to do it.")
       return tx((u, ctx) => {
         const p = link(u, find(u.state, input.personId), account.sub, v.sub, "manual", input.reason)
         sendPending(u, ctx, p, () => v.sub, `Linked from People: ${input.reason}`)
@@ -810,8 +990,9 @@ export function createPeopleService(options: PeopleOptions) {
       requireGeneral(v, "people:link")
       return tx((u, ctx) => {
         const p = find(u.state, input.personId)
-        if (!p.accountSub) fail("CONFLICT", "Account not linked")
-        if (waiting(u.state, p.id)) fail("CONFLICT", WAITING)
+        if (!p.accountSub)
+          fail("CONFLICT", "record_not_linked", `${nameOf(p)} isn't linked to an account: nothing to unlink.`)
+        if (waiting(u.state, p.id)) fail("CONFLICT", "auth_pending", WAITING)
         const held = assignmentsOf(u.state, p.id).filter(
           (a) => !a.endedOn && !!ctx.directory && isBound(ctx.directory.roles, conceptOf(a))
         )
@@ -831,6 +1012,26 @@ export function createPeopleService(options: PeopleOptions) {
         log(u, p.id, v.sub, "Asked PoliNetwork Auth to take the record's roles back before unlinking", now())
       }, true)
     },
+    /** Records flagged for HR, e.g. unlinked by an account merge in PoliNetwork Auth until they are merged. */
+    async listAttention(v: Viewer): Promise<C.Attention[]> {
+      requireGeneral(v, "people:read")
+      return tx((u) =>
+        Object.values(u.state.persons)
+          .flatMap((p) => (p.needsAttention ? [{ person: ref(p), reason: p.needsAttention }] : []))
+          .sort((a, b) => a.person.id.localeCompare(b.person.id))
+      )
+    },
+    /** Clears a record's flag once HR has dealt with it some other way; linking the record clears it too. */
+    async dismissAttention(v: Viewer, input: C.DismissAttentionInput) {
+      requireGeneral(v, "people:link")
+      return tx((u) => {
+        const p = find(u.state, input.personId)
+        if (!p.needsAttention) fail("CONFLICT", "record_not_flagged", "The record isn't flagged")
+        p.needsAttention = null
+        touch(p, v.sub, now())
+        log(u, p.id, v.sub, `Dismissed the attention flag: ${input.reason}`, now())
+      })
+    },
     async listRecentLinks(v: Viewer): Promise<C.RecentLink[]> {
       requireGeneral(v, "people:read")
       const since = new Date(now().getTime() - 30 * 86_400_000).toISOString()
@@ -842,7 +1043,7 @@ export function createPeopleService(options: PeopleOptions) {
             person: ref(p),
             sub: p.accountSub as string,
             method: p.linkMethod ?? "manual",
-            linkedOn: (p.linkedAt as string).slice(0, 10),
+            linkedOn: romeDay(p.linkedAt as string),
             linkedBy: p.linkedBy,
           }))
       )
@@ -855,14 +1056,24 @@ export function createPeopleService(options: PeopleOptions) {
       return links.map((link) => ({ ...link, email: accounts.find((a) => a.sub === link.sub)?.email ?? null }))
     },
     /**
-     * The record an invite is for, so the landing page can ask "Link this account to <name>?". It only reads the
+     * The record an invite is for, so the landing page can ask "Link this account to <name>?", and whether the
+     * signed-in account is already linked to another record, so it can warn before the click. It only reads the
      * register, so it neither waits for Auth nor lays Auth's answer over it.
      */
-    async previewInvite(_v: Viewer, input: { token: string }): Promise<C.InvitePreview> {
+    async previewInvite(v: Viewer, input: { token: string }): Promise<C.InvitePreview> {
       return store.transaction(async (u) => {
         const invite = inviteFor(u, input.token)
         const p = find(u.state, invite.personId)
-        return { personId: p.id, name: nameOf(p), expiresOn: invite.expiresAt.slice(0, 10) }
+        // A record People made on its own for the account's roles is folded into this one on accepting: no conflict
+        const other = Object.values(u.state.persons).find(
+          (o) => o.id !== p.id && o.accountSub === v.sub && !automatic(u, o)
+        )
+        return {
+          personId: p.id,
+          name: nameOf(p),
+          expiresOn: romeDay(invite.expiresAt),
+          account: { linkedTo: other ? ref(other) : null },
+        }
       })
     },
     /**
@@ -875,8 +1086,23 @@ export function createPeopleService(options: PeopleOptions) {
       return tx((u, ctx) => {
         const invite = inviteFor(u, input.token)
         const p = link(u, find(u.state, invite.personId), v.sub, v.sub, "invite", "Accepted the email invite")
-        Object.assign(invite, { revokedAt: null, acceptedAt: now().toISOString(), acceptedBy: v.sub })
-        sendPending(u, ctx, p, (a) => a.assignedBy, "Linked by accepting an invite in People")
+        // `link` closed it with the record's other open invites: this one was accepted instead
+        Object.assign(invite, {
+          revokedAt: null,
+          revokeReason: null,
+          acceptedAt: now().toISOString(),
+          acceptedBy: v.sub,
+        })
+        // An assignment made in Auth (kept by a record an account merge unlinked) has no person to act for it: whoever
+        // sent the invite does.
+        sendPending(
+          u,
+          ctx,
+          p,
+          (a) => (a.assignedBy === "auth" ? invite.sentBy : a.assignedBy),
+          "Linked by accepting an invite in People"
+        )
+        return p.id
       })
     },
 
@@ -935,7 +1161,7 @@ export function createPeopleService(options: PeopleOptions) {
       return tx((u) => {
         const p = requireOwn(u.state, v)
         const scope = confirmedOf(u.state, p.id, "capo")?.capoScope
-        if (!scope) fail("FORBIDDEN", "You are not a current Capo Admin")
+        if (!scope) fail("FORBIDDEN", "not_current_capo", "This area is for current Capo Admins.")
         return {
           scope,
           admins: Object.values(u.state.persons)

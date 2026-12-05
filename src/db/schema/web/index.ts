@@ -1,3 +1,4 @@
+import * as acknowledgements from "./acknowledgements"
 import * as associationPortal from "./association-portal"
 import * as associations from "./associations"
 import * as documents from "./documents"
@@ -9,6 +10,7 @@ import * as projects from "./projects"
 import * as test from "./test"
 
 export const schema = {
+  ...acknowledgements,
   ...associations,
   ...associationPortal,
   ...test,

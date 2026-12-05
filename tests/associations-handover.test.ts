@@ -5,7 +5,7 @@ import { createHomeService } from "@/associations/home"
 import type { Viewer } from "@/associations/service"
 import { harness, outsider, owner, staff } from "./associations-fixture"
 
-const successor: Viewer = { sub: "next", name: "Next", email: "next@example.org", operator: false }
+const successor: Viewer = { sub: "next", name: "Next", email: "next@example.org", operator: false, manage: true }
 const personal = (extra: Partial<Contact> = {}): Contact => ({
   id: randomUUID(),
   function: "presidency",
@@ -39,7 +39,7 @@ async function approveSuccessor(h: Awaited<ReturnType<typeof setup>>["h"], id: s
     role: "responsible",
     explanation: "Nuovo presidente",
   })
-  const token = h.mails.at(-1)?.text.split("token=")[1] ?? ""
+  const token = new URL(h.mails.at(-1)?.action?.url ?? "").searchParams.get("token") ?? ""
   await h.service.accept(successor, token)
   await h.command(staff, id, {
     action: "review",
@@ -62,7 +62,10 @@ describe("Guided handover", () => {
     await expect(h.command(owner, id, { action: "handoverComplete", leave: true })).rejects.toMatchObject({
       code: "CONFLICT",
     })
+    const queued = h.roles.length
     await approveSuccessor(h, id)
+    // The successor's role comes from the Direttivo's approval, as for any representative, never from the handover.
+    expect(h.roles.slice(queued)).toMatchObject([{ sub: successor.sub, actor: staff.sub, intent: "give" }])
     expect((await h.service.get(successor, id)).handoverState?.successorReady).toBe(true)
     // The successor sees it but only the outgoing responsible runs it.
     await expect(h.command(successor, id, { action: "handoverComplete", leave: false })).rejects.toMatchObject({
@@ -77,7 +80,12 @@ describe("Guided handover", () => {
     await h.command(owner, id, { action: "handoverConfirm", contactIds: [contact.id] })
     state = (await h.service.get(owner, id)).handoverState
     expect(state?.contactsToReview).toEqual([])
+    const beforeLeaving = h.roles.length
     await h.command(owner, id, { action: "handoverComplete", leave: true })
+    // Leaving at the end is a `leave`: the outgoing responsible gives up their own role.
+    expect(h.roles.slice(beforeLeaving)).toEqual([
+      expect.objectContaining({ sub: owner.sub, actor: owner.sub, intent: "drop" }),
+    ])
     const after = await h.service.get(successor, id)
     expect(after.handoverState).toBeNull()
     expect(after.members.find((m) => m.sub === owner.sub)?.active).toBe(false)
@@ -103,6 +111,27 @@ describe("Guided handover", () => {
     await h.command(successor, id, { action: "handoverStart" })
     await h.command(staff, id, { action: "handoverCancel" })
     expect((await h.service.get(successor, id)).handoverState).toBeNull()
+  })
+
+  it("needs the representative role in Auth to continue, and completing without leaving changes no role", async () => {
+    const { h, id, contact } = await setup()
+    await h.command(owner, id, { action: "handoverStart" })
+    await approveSuccessor(h, id)
+    // Approved here but without `associations:manage` in Auth (taken back, or not delivered yet): nothing opens.
+    const withoutRole = { ...owner, manage: false }
+    await expect(
+      h.command(withoutRole, id, { action: "handoverConfirm", contactIds: [contact.id] })
+    ).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    })
+    await h.command(owner, id, { action: "handoverConfirm", contactIds: [contact.id] })
+    const queued = h.roles.length
+    await h.command(owner, id, { action: "handoverComplete", leave: false })
+    expect(h.roles.slice(queued)).toEqual([])
+    expect((await h.service.get(owner, id)).members.filter((m) => m.active).map((m) => m.sub)).toEqual([
+      owner.sub,
+      successor.sub,
+    ])
   })
 
   it("is visible only to representatives and operators", async () => {

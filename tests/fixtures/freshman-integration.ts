@@ -35,6 +35,11 @@ try {
   const title = "Le lezioni della prima settimana si tengono regolarmente?"
   const [retained] =
     await connection`INSERT INTO web_faqs (title_it, title_en, description_it, description_en, category_id, created_by_sub) VALUES (${title}, 'Retained English', 'Retained answer', 'Retained English answer', ${category.id}, 'retained') RETURNING id`
+  // Groups behind the seeded Telegram links: by public tag (Generale) and by the t.me/+ form of a joinchat link (Ripetizioni).
+  await connection`INSERT INTO tg_groups (telegram_id, title, tag, link) VALUES
+    (-1001, 'PoliGruppo', 'PoliGruppo', 'https://t.me/+general'),
+    (-1003, 'Ripetizioni Polimi', NULL, 'https://t.me/+l10OF3vF6fEzOTRk'),
+    (-1009, 'Unlinked', 'polimatricole', NULL)`
 
   Object.assign(process.env, {
     NODE_ENV: "test",
@@ -77,6 +82,80 @@ try {
   assert.equal(before.faqs[0].titleEn, "Retained English")
   assert.equal("modifiedBySub" in before.resources[0], false)
 
+  // Migration 0046 links the slots whose link names a known group and keeps the others' legacy links.
+  const telegram = Object.fromEntries(before.telegram.map((slot) => [slot.id, slot]))
+  assert.equal(telegram["telegram-1"].telegramGroup?.telegramId, -1001)
+  assert.equal(telegram["telegram-1"].href, "https://t.me/+general")
+  assert.equal(telegram["telegram-1"].title, "Generale")
+  // Migration 0053 translates the cards still showing migration 0026's Italian text
+  assert.equal(telegram["telegram-1"].titleEn, "General")
+  assert.deepEqual(
+    { titleEn: before.resources[0].titleEn, descriptionEn: before.resources[0].descriptionEn },
+    { titleEn: "Rankings", descriptionEn: "Past results and admission thresholds for each degree programme." }
+  )
+  assert.equal(telegram["telegram-3"].telegramGroup?.telegramId, -1003)
+  assert.equal(telegram["telegram-3"].href, "https://t.me/+l10OF3vF6fEzOTRk")
+  assert.equal(telegram["telegram-2"].telegramGroup, null)
+  assert.equal(telegram["telegram-2"].href, "https://t.me/polimatricole")
+  assert.deepEqual(
+    // A plain array: Bun's result array carries the command and row count too
+    [...(await connection`SELECT id, href FROM web_freshman_cards WHERE telegram_group_id IS NOT NULL ORDER BY id`)],
+    [
+      { id: "telegram-1", href: "" },
+      { id: "telegram-3", href: "" },
+    ]
+  )
+
+  // An empty title shows the group's own, and follows it when the group is renamed.
+  await editor.updateTelegramCard({ id: "telegram-2", title: "", icon: "user", telegramGroupId: -1003 })
+  await connection`UPDATE tg_groups SET title = 'Ripetizioni', link = 'https://t.me/+rotated' WHERE telegram_id = -1003`
+  const linked = (await website.getContent()).telegram[1]
+  assert.deepEqual(
+    { title: linked.title, customTitle: linked.customTitle, href: linked.href },
+    { title: "Ripetizioni", customTitle: "", href: "https://t.me/+rotated" }
+  )
+  await assert.rejects(
+    editor.updateTelegramCard({ id: "telegram-2", title: "", icon: "user", telegramGroupId: -1009 }),
+    { code: "BAD_REQUEST" }
+  )
+  await assert.rejects(editor.updateTelegramCard({ id: "telegram-2", title: "", icon: "user", telegramGroupId: -1 }), {
+    code: "NOT_FOUND",
+  })
+  await assert.rejects(
+    editor.updateCard({ id: "telegram-2", title: "x", description: "", icon: "user", href: "https://t.me/x" }),
+    { code: "BAD_REQUEST" }
+  )
+  await assert.rejects(connection`UPDATE web_freshman_cards SET telegram_group_id = -1003 WHERE id = 'featured-1'`, {
+    constraint: "web_freshman_cards_telegram_group_check",
+  })
+  // The English name changes only when sent
+  await editor.updateTelegramCard({
+    id: "telegram-2",
+    title: "",
+    titleEn: "Tutoring",
+    icon: "user",
+    telegramGroupId: -1003,
+  })
+  await editor.updateTelegramCard({ id: "telegram-2", title: "", icon: "user", telegramGroupId: -1003 })
+  assert.equal((await website.getContent()).telegram[1].titleEn, "Tutoring")
+  // Moving swaps the linked groups and the English texts too; deleting a group leaves its slot without a link.
+  await editor.moveCard({ id: "telegram-1", direction: 1 })
+  const moved = (await website.getContent()).telegram
+  assert.deepEqual(
+    moved.slice(0, 2).map((slot) => [slot.telegramGroup?.telegramId, slot.titleEn]),
+    [
+      [-1003, "Tutoring"],
+      [-1001, "General"],
+    ]
+  )
+  await connection`DELETE FROM tg_groups WHERE telegram_id = -1001`
+  const orphan = (await website.getContent()).telegram[1]
+  assert.deepEqual({ group: orphan.telegramGroup, href: orphan.href }, { group: null, href: "" })
+  // A slot without a display name whose group is deleted is still served, with an empty title.
+  await connection`DELETE FROM tg_groups WHERE telegram_id = -1003`
+  const unnamed = (await website.getContent()).telegram[0]
+  assert.deepEqual({ title: unnamed.title, href: unnamed.href }, { title: "", href: "" })
+
   const card = before.resources[0]
   const fields = {
     title: "Updated graduation resource",
@@ -86,6 +165,13 @@ try {
   }
   await editor.updateCard({ id: card.id, ...fields })
   assert.equal((await website.getContent()).resources[0].title, fields.title)
+  // Left out, the English texts stay; sent, they are saved trimmed
+  assert.equal((await website.getContent()).resources[0].titleEn, "Rankings")
+  await editor.updateCard({ id: card.id, ...fields, titleEn: " Updated ", descriptionEn: "" })
+  assert.deepEqual(
+    (({ titleEn, descriptionEn }) => ({ titleEn, descriptionEn }))((await website.getContent()).resources[0]),
+    { titleEn: "Updated", descriptionEn: "" }
+  )
   assert.deepEqual(
     (
       await connection`SELECT legacy_modified_by_tg_id, modified_by_sub FROM web_freshman_cards WHERE id = ${card.id}`
@@ -216,7 +302,7 @@ try {
   assert.equal((await connection`SELECT count(*)::int AS count FROM web_freshman_cards`)[0].count, 18)
   assert.equal((await connection`SELECT count(*)::int AS count FROM web_freshman_faqs`)[0].count, 5)
   console.log(
-    "PASS: migration FAQ reuse, fixed counts, public reads, durable writes, authorship, invalid inputs, concurrent swaps, catalog propagation and deletion protection"
+    "PASS: migration FAQ reuse, Telegram group links, fixed counts, public reads, durable writes, authorship, invalid inputs, concurrent swaps, catalog propagation and deletion protection"
   )
 } finally {
   await closeBackend?.()

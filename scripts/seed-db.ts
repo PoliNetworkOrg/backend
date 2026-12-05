@@ -1,8 +1,9 @@
 import { argv } from "bun"
-import { like, sql } from "drizzle-orm"
+import { eq, inArray, like, or, sql } from "drizzle-orm"
 import type { PgInsertValue, PgTable } from "drizzle-orm/pg-core"
 import { DB, SCHEMA } from "@/db"
 import { ARRAY_AUDIT_TYPE, AUDIT_BASIS, AUDIT_REVIEW, AUDIT_TYPE } from "@/db/schema/tg/audit-log"
+import type { ProjectResourceKind } from "@/db/schema/web/projects"
 import { tgMessagesCipher } from "@/routers/tg/messages"
 import { defaultFreshmanCards } from "@/routers/web/freshman/seed"
 import { encryptUser } from "@/utils/users"
@@ -533,6 +534,32 @@ await seedTable("web_projects", SCHEMA.WEB.projects, () =>
   ].map((p, order) => ({ ...p, order, logo: null, ...seedAuthor }))
 )
 
+const seededProjects = await DB.select({ id: SCHEMA.WEB.projects.id, title: SCHEMA.WEB.projects.title }).from(
+  SCHEMA.WEB.projects
+)
+const projectId = (title: string) => seededProjects.find((project) => project.title === title)?.id
+const projectResources: { project: string; kind: ProjectResourceKind; url: string }[] = [
+  {
+    project: "PoliNetwork App",
+    kind: "android",
+    url: "https://play.google.com/store/apps/details?id=org.polinetwork.seed",
+  },
+  { project: "PoliNetwork App", kind: "ios", url: "https://apps.apple.com/app/id0000000000" },
+  { project: "PoliNetwork App", kind: "source", url: "https://github.com/PoliNetworkOrg/seed-app" },
+  { project: "Guida Matricole", kind: "web", url: "https://polinetwork.org/matricole" },
+  { project: "Bot Telegram", kind: "source", url: "https://github.com/PoliNetworkOrg/seed-bot" },
+  { project: "Materiale Didattico", kind: "windows", url: "https://example.com/materiale/setup.exe" },
+  { project: "Materiale Didattico", kind: "macos", url: "https://example.com/materiale/setup.dmg" },
+  { project: "Materiale Didattico", kind: "linux", url: "https://example.com/materiale/setup.AppImage" },
+]
+
+await seedTable("web_project_resources", SCHEMA.WEB.projectResources, () =>
+  projectResources.flatMap(({ project, kind, url }, order) => {
+    const id = projectId(project)
+    return id === undefined ? [] : [{ projectId: id, kind, url, order, ...seedAuthor }]
+  })
+)
+
 await seedTable("web_associations", SCHEMA.WEB.associations, () =>
   [
     {
@@ -758,13 +785,22 @@ const DOCUMENT_CONTENT: {
     documents: [{ slug: "esempio-bilancio-bozza", title: "Bilancio in bozza", description: null, versions: [] }],
   },
 ]
-const [firstDocumentCategory] = await DB.select().from(SCHEMA.WEB.webDocumentCategories).limit(1)
-if (firstDocumentCategory && !force) console.log("SEED: web_document_categories already contains data, skipping")
+// The unlisted "Non pubblicati" category comes from migration 0050: it does not count as content, and is kept.
+const listedCategories = await DB.select({ id: SCHEMA.WEB.webDocumentCategories.id })
+  .from(SCHEMA.WEB.webDocumentCategories)
+  .where(eq(SCHEMA.WEB.webDocumentCategories.listed, true))
+if (listedCategories.length && !force) console.log("SEED: web_document_categories already contains data, skipping")
 else {
   await DB.transaction(async (tx) => {
-    if (firstDocumentCategory) {
-      await tx.delete(SCHEMA.WEB.webDocuments) // Their versions are deleted with them.
-      await tx.delete(SCHEMA.WEB.webDocumentCategories)
+    if (listedCategories.length) {
+      const ids = listedCategories.map((category) => category.id)
+      // Their versions are deleted with them. So is a sample document moved into the unlisted category, which would
+      // otherwise hold its slug when the samples are inserted again.
+      const sampleSlugs = DOCUMENT_CONTENT.flatMap((category) => category.documents.map((document) => document.slug))
+      await tx
+        .delete(SCHEMA.WEB.webDocuments)
+        .where(or(inArray(SCHEMA.WEB.webDocuments.categoryId, ids), inArray(SCHEMA.WEB.webDocuments.slug, sampleSlugs)))
+      await tx.delete(SCHEMA.WEB.webDocumentCategories).where(inArray(SCHEMA.WEB.webDocumentCategories.id, ids))
     }
     for (const [position, { documents, ...category }] of DOCUMENT_CONTENT.entries()) {
       const [{ id: categoryId }] = await tx
@@ -790,6 +826,122 @@ else {
     }
   })
   console.log(`SEED: web_document_categories → ${DOCUMENT_CONTENT.length} rows, with sample documents`)
+}
+
+// The unlisted category comes from migration 0050; a database emptied since then gets it back here. It then holds a
+// form's privacy notice: not listed on the website, it opens from its link (/documenti/view/<slug>). Both are kept by
+// --force, like any unlisted document, and added only when missing.
+await DB.transaction(async (tx) => {
+  const CATEGORIES = SCHEMA.WEB.webDocumentCategories
+  let [unlisted] = await tx.select({ id: CATEGORIES.id }).from(CATEGORIES).where(eq(CATEGORIES.listed, false)).limit(1)
+  if (!unlisted) {
+    // As in the migration: the first free slug among non-pubblicati, non-pubblicati-2, non-pubblicati-3…
+    const taken = new Set(
+      (await tx.select({ slug: CATEGORIES.slug }).from(CATEGORIES).where(like(CATEGORIES.slug, "non-pubblicati%"))).map(
+        (row) => row.slug
+      )
+    )
+    let suffix = 1
+    while (taken.has(suffix === 1 ? "non-pubblicati" : `non-pubblicati-${suffix}`)) suffix++
+    ;[unlisted] = await tx
+      .insert(CATEGORIES)
+      .values({
+        slug: suffix === 1 ? "non-pubblicati" : `non-pubblicati-${suffix}`,
+        title: "Non pubblicati",
+        description:
+          "Documenti in vigore che il sito non elenca, come le informative privacy dei moduli: si aprono solo dal loro link.",
+        position: 0,
+        listed: false,
+        ...seedAuthor,
+      })
+      .returning({ id: CATEGORIES.id })
+  }
+  const [notice] = await tx
+    .insert(SCHEMA.WEB.webDocuments)
+    .values({
+      categoryId: unlisted.id,
+      slug: "esempio-informativa-privacy",
+      title: "Informativa privacy di esempio",
+      description: "Un documento non elencato sul sito, aperto solo dal suo link.",
+      position: 0,
+      ...seedAuthor,
+    })
+    .onConflictDoNothing({ target: SCHEMA.WEB.webDocuments.slug })
+    .returning({ id: SCHEMA.WEB.webDocuments.id })
+  if (!notice) return
+  await tx.insert(SCHEMA.WEB.webDocumentVersions).values({
+    documentId: notice.id,
+    version: "1.0",
+    date: "2026-01-01",
+    file: "https://example.com/seed/esempio-informativa-privacy-1.0.pdf",
+    ...seedAuthor,
+  })
+  console.log("SEED: web_documents → an unlisted sample privacy notice")
+})
+
+// The acknowledgements page's sample credits, in the layout of its design: role groups for the website, then the
+// people behind the projects. Groups and people are seeded (or replaced) together.
+const ACKNOWLEDGEMENT_GROUPS: {
+  title: string
+  icon: (typeof SCHEMA.WEB.acknowledgementGroups.$inferInsert)["icon"]
+  people: [name: string, detail?: string][]
+}[] = [
+  { title: "Project manager", icon: "settings", people: [["Mario Rossi"]] },
+  {
+    title: "Designer",
+    icon: "palette",
+    people: [["Giulia Bianchi", "Design system"], ["Luca Verdi"], ["Sara Neri"], ["Marco Gallo"]],
+  },
+  {
+    title: "Developer",
+    icon: "code",
+    people: [["Paolo Conti", "Responsabile"], ["Elena Ricci", "Backend"], ["Andrea Greco"], ["Chiara Bruno"]],
+  },
+  { title: "Altri contributi", icon: "smile", people: [["Davide Costa"], ["Francesca Moretti"]] },
+]
+const ACKNOWLEDGED_PROJECTS: [name: string, project: string][] = [
+  ["Matteo Romano", "PoliAule"],
+  ["Laura Colombo", "Orario"],
+  ["Simone Marino", "MyPoliFile"],
+  ["Alessia Ferrari", "PoliMi Schedule"],
+  ["Federico Esposito", "Graduatorie"],
+  ["Martina Rizzo", "The TOL Project"],
+]
+const [firstAcknowledgementGroup] = await DB.select().from(SCHEMA.WEB.acknowledgementGroups).limit(1)
+const [firstAcknowledgement] = await DB.select().from(SCHEMA.WEB.acknowledgements).limit(1)
+if ((firstAcknowledgementGroup || firstAcknowledgement) && !force)
+  console.log("SEED: web_acknowledgements already contains data, skipping")
+else {
+  await DB.transaction(async (tx) => {
+    await tx.delete(SCHEMA.WEB.acknowledgementGroups) // Their people are deleted with them.
+    await tx.delete(SCHEMA.WEB.acknowledgements)
+    for (const [position, { people, ...group }] of ACKNOWLEDGEMENT_GROUPS.entries()) {
+      const [{ id: groupId }] = await tx
+        .insert(SCHEMA.WEB.acknowledgementGroups)
+        .values({ ...group, position, ...seedAuthor })
+        .returning({ id: SCHEMA.WEB.acknowledgementGroups.id })
+      await tx.insert(SCHEMA.WEB.acknowledgements).values(
+        people.map(([name, detail], index) => ({
+          section: "website" as const,
+          groupId,
+          name,
+          detail: detail ?? null,
+          position: index,
+          ...seedAuthor,
+        }))
+      )
+    }
+    await tx.insert(SCHEMA.WEB.acknowledgements).values(
+      ACKNOWLEDGED_PROJECTS.map(([name, detail], position) => ({
+        section: "projects" as const,
+        name,
+        detail,
+        position,
+        ...seedAuthor,
+      }))
+    )
+  })
+  console.log(`SEED: web_acknowledgement_groups → ${ACKNOWLEDGEMENT_GROUPS.length} rows, with sample people`)
 }
 
 const waGroupIds = (await DB.select({ id: SCHEMA.WA.waGroups.id }).from(SCHEMA.WA.waGroups)).map((g) => g.id)

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lt, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNull, lt, max, type SQL } from "drizzle-orm"
 import type { DB } from "@/db"
 import { activity, fees, files, mail, members, numbers } from "@/db/schema/soci"
 import type {
@@ -132,6 +132,10 @@ export function createSociPgStore(db: Database): SociStore {
     async numberOwner(number) {
       const [row] = await db.select({ memberId: numbers.memberId }).from(numbers).where(eq(numbers.number, number))
       return row?.memberId ?? null
+    },
+    async highestNumber() {
+      const [row] = await db.select({ highest: max(numbers.number) }).from(numbers)
+      return row?.highest ?? null
     },
     async activity(memberId) {
       const rows = await db.select().from(activity).where(eq(activity.memberId, memberId)).orderBy(desc(activity.id))

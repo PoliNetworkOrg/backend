@@ -1,7 +1,11 @@
+import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
-import { beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 import type { Context } from "@/trpc"
-import { harness, owner, promotionHarness } from "./associations-fixture"
+import { harness, owner, promotionHarness, staff } from "./associations-fixture"
+
+const audited: Record<string, unknown>[] = []
+vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
 
 Object.assign(process.env, {
   NODE_ENV: "test",
@@ -46,7 +50,9 @@ describe("Association API policies", () => {
     const h = harness()
     const id = await h.registered()
     const router = makeRouter(h.service)
-    expect((await router.createCaller(context()).get({ id })).role).toBe("responsible")
+    // Approved, but the portal opens on the record only with the role Auth gives: associations:manage.
+    expect((await router.createCaller(context()).get({ id })).role).toBeNull()
+    expect((await router.createCaller(context(["associations:manage"])).get({ id })).role).toBe("responsible")
     const stranger = router.createCaller(
       context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
     )
@@ -64,16 +70,80 @@ describe("Association API policies", () => {
         collaboration: { open: false, contactId: null },
       },
     ])
-    expect((await router.createCaller(context(["web:content:write"])).list()).operator).toBe(false)
-    expect((await router.createCaller(context(["admin:access", "web:content:write"])).list()).operator).toBe(true)
+    // Approving needs associations:review with admin:access; editing website content is not enough any more.
+    expect((await router.createCaller(context(["associations:review"])).list()).operator).toBe(false)
+    expect((await router.createCaller(context(["admin:access", "web:content:write"])).list()).operator).toBe(false)
+    expect((await router.createCaller(context(["admin:access", "associations:review"])).list()).operator).toBe(true)
+  })
+  it("records a command once, not its retries, with the association as target and no free text", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const router = makeRouter(h.service)
+    const approver = router.createCaller(
+      context(["admin:access", "associations:review"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    const note = { id, revision: h.rows.get(id)!.revision, commandId: randomUUID(), action: "note", note: "Secret" }
+    audited.length = 0
+    expect(await approver.command(note as never)).toEqual({ id })
+    expect(await approver.command(note as never)).toEqual({ id })
+    await vi.waitFor(() => expect(audited).toHaveLength(1))
+    expect(audited[0]).toMatchObject({ action: "command", targetType: "web.association", targetId: id })
+    expect(JSON.stringify(audited[0])).not.toContain("Secret")
+  })
+  it("lists role issues by name to operators only, and lets them retry or dismiss one once, recorded", async () => {
+    const h = harness()
+    const id = randomUUID()
+    h.issues.push({
+      id,
+      sub: owner.sub,
+      intent: "give",
+      state: "refused",
+      message: "Missing associations:review",
+      attempts: 0,
+      at: new Date().toISOString(),
+    })
+    const delivered = vi.fn(async () => undefined)
+    const router = makeRouter(h.service, async (sub) => ({ name: sub === owner.sub ? "Owner Name" : sub }), delivered)
+    const approver = router.createCaller(
+      context(["admin:access", "associations:review"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    expect((await router.createCaller(context()).list()).roleIssues).toEqual([])
+    await expect(router.createCaller(context()).roleIssue({ id, action: "retry" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    })
+    expect((await approver.list()).roleIssues).toMatchObject([{ id, sub: owner.sub, name: "Owner Name" }])
+    audited.length = 0
+    expect(await approver.roleIssue({ id, action: "retry" })).toEqual({ id })
+    expect(h.resolved).toEqual([{ id, operator: staff.sub, action: "retry" }])
+    // The retry is delivered right away.
+    expect(delivered).toHaveBeenCalled()
+    await expect(approver.roleIssue({ id, action: "dismiss" })).rejects.toMatchObject({ code: "CONFLICT" })
+    await vi.waitFor(() => expect(audited).toHaveLength(2))
+    expect(audited[0]).toMatchObject({
+      action: "roleIssue",
+      targetType: "web.association.role",
+      targetId: id,
+      targetLabel: "Owner Name",
+    })
   })
   it("opens the promotion queue only to operators holding both permissions", async () => {
     const h = harness()
     await h.registered()
-    const router = makeRouter(h.service, undefined, promotionHarness(h).service)
-    await expect(router.createCaller(context(["web:content:write"])).promotions.queue({})).rejects.toMatchObject({
-      code: "FORBIDDEN",
-    })
-    expect(await router.createCaller(context(["admin:access", "web:content:write"])).promotions.queue({})).toEqual([])
+    const router = makeRouter(h.service, undefined, undefined, { promotions: promotionHarness(h).service })
+    for (const permissions of [["associations:review"], ["admin:access", "web:content:write"]])
+      await expect(router.createCaller(context(permissions)).promotions.queue({})).rejects.toMatchObject({
+        code: "FORBIDDEN",
+      })
+    expect(await router.createCaller(context(["admin:access", "associations:review"])).promotions.queue({})).toEqual([])
   })
 })

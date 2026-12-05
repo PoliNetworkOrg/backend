@@ -1,5 +1,5 @@
 {
-  "id": "97f92c69-f4e6-4bb8-ae10-87da48dbaa46",
+  "id": "70a19b6e-a9d0-4fa3-be5b-884985195ad1",
   "prevId": "81933ec6-6410-441f-8f8d-77f4baeedae8",
   "version": "7",
   "dialect": "postgresql",
@@ -2662,7 +2662,40 @@
           "name": "procedure",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
+        },
+        "storage": {
+          "name": "storage",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'repo'"
+        },
+        "origin": {
+          "name": "origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'latex'"
+        },
+        "template": {
+          "name": "template",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "creation": {
+          "name": "creation",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -2684,7 +2717,32 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "regulations_documents_procedure_check": {
+          "name": "regulations_documents_procedure_check",
+          "value": "\"regulations_documents\".\"procedure\" is null or \"regulations_documents\".\"procedure\" in ('rri', 'documento')"
+        },
+        "regulations_documents_storage_check": {
+          "name": "regulations_documents_storage_check",
+          "value": "\"regulations_documents\".\"storage\" in ('repo', 'private')"
+        },
+        "regulations_documents_origin_check": {
+          "name": "regulations_documents_origin_check",
+          "value": "\"regulations_documents\".\"origin\" in ('latex', 'upload')"
+        },
+        "regulations_documents_status_check": {
+          "name": "regulations_documents_status_check",
+          "value": "\"regulations_documents\".\"status\" in ('active', 'creating', 'failed')"
+        },
+        "regulations_documents_private_check": {
+          "name": "regulations_documents_private_check",
+          "value": "\"regulations_documents\".\"storage\" = 'repo' or (\"regulations_documents\".\"status\" = 'active' and \"regulations_documents\".\"creation\" is null)"
+        },
+        "regulations_documents_upload_check": {
+          "name": "regulations_documents_upload_check",
+          "value": "\"regulations_documents\".\"origin\" = 'latex' or (\"regulations_documents\".\"storage\" = 'private' and \"regulations_documents\".\"procedure\" is null)"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.regulations_draft_compiles": {
@@ -2959,7 +3017,7 @@
         },
         "regulations_drafts_state_check": {
           "name": "regulations_drafts_state_check",
-          "value": "\"regulations_drafts\".\"state\" in ('bozza', 'in_approvazione', 'approvata', 'emanata')"
+          "value": "\"regulations_drafts\".\"state\" in ('bozza', 'in_approvazione', 'approvata', 'emanata', 'pubblicata')"
         },
         "regulations_drafts_base_check": {
           "name": "regulations_drafts_base_check",
@@ -3495,6 +3553,19 @@
           "primaryKey": false,
           "notNull": true
         },
+        "origin": {
+          "name": "origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'import'"
+        },
+        "entry": {
+          "name": "entry",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "files": {
           "name": "files",
           "type": "jsonb",
@@ -3619,7 +3690,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "regulations_versions_origin_check": {
+          "name": "regulations_versions_origin_check",
+          "value": "\"regulations_versions\".\"origin\" in ('import', 'draft', 'template', 'upload')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.regulations_ydocs": {
@@ -5260,90 +5336,6 @@
           "nullsNotDistinct": false,
           "columns": [
             "link"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.web_association_mail": {
-      "name": "web_association_mail",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "mail": {
-          "name": "mail",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "attempts": {
-          "name": "attempts",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "next_attempt": {
-          "name": "next_attempt",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "sent_at": {
-          "name": "sent_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.web_association_registry": {
-      "name": "web_association_registry",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "state": {
-          "name": "state",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "creation_key": {
-          "name": "creation_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "web_association_registry_creation_key_unique": {
-          "name": "web_association_registry_creation_key_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "creation_key"
           ]
         }
       },

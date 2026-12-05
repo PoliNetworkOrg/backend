@@ -4,8 +4,14 @@ import type { Contact } from "@/associations/contract"
 import { normalizeRecord, type Record, type Viewer } from "@/associations/service"
 import { harness, outsider, owner, profile, programme, staff } from "./associations-fixture"
 
-const other: Viewer = { sub: "other", name: "Other", email: "other@example.org", operator: false }
-const collaborator: Viewer = { sub: "collab", name: "Collab", email: "collab@example.org", operator: false }
+const other: Viewer = { sub: "other", name: "Other", email: "other@example.org", operator: false, manage: true }
+const collaborator: Viewer = {
+  sub: "collab",
+  name: "Collab",
+  email: "collab@example.org",
+  operator: false,
+  manage: true,
+}
 const contact = (visibility: Contact["visibility"], extra: Partial<Contact> = {}): Contact => ({
   id: randomUUID(),
   function: "events",

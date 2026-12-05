@@ -45,7 +45,7 @@ vi.mock("@/db", async () => {
         then: (resolve: (value: unknown[]) => unknown, reject: (reason: unknown) => unknown) =>
           Promise.resolve(rows).then(resolve, reject),
       }
-      for (const method of ["leftJoin", "innerJoin", "groupBy", "orderBy", "limit"]) query[method] = () => query
+      for (const method of ["leftJoin", "innerJoin", "groupBy", "orderBy", "limit", "for"]) query[method] = () => query
       query.where = (condition: unknown) => {
         db.wheres.push(condition)
         return query
@@ -75,6 +75,8 @@ vi.mock("@/db", async () => {
   }
 })
 vi.mock("@/server", () => ({ WSS: {} }))
+const audited = vi.hoisted(() => [] as Array<Record<string, unknown>>)
+vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
 
 let appRouter: typeof import("@/routers").appRouter
 
@@ -82,7 +84,9 @@ beforeAll(async () => {
   ;({ appRouter } = await import("@/routers"))
 })
 
-type ProcedureDef = { _def: { meta?: { policy?: unknown } } }
+type ProcedureDef = {
+  _def: { type: string; meta?: { policy?: unknown; audit?: { capture: string; why?: string } } }
+}
 
 function procedures(): Array<[string, ProcedureDef]> {
   return Object.entries(
@@ -91,6 +95,36 @@ function procedures(): Array<[string, ProcedureDef]> {
 }
 
 describe("app router", () => {
+  it("records People changes without their details, naming a person only by a valid People id", () => {
+    const people = procedures().filter(
+      ([path, procedure]) => path.startsWith("people.") && procedure._def.type === "mutation"
+    )
+    expect(people.length).toBeGreaterThan(10)
+    for (const [, procedure] of people) expect(procedure._def.meta?.audit?.capture).toBe("minimal")
+    const target = (
+      procedures().find(([path]) => path === "people.persons.setNote")?.[1]._def.meta?.audit as unknown as {
+        target: (call: { input: unknown; data: unknown }) => unknown
+      }
+    ).target
+    expect(target({ input: { id: "P-0001", note: "" }, data: undefined })).toEqual({
+      type: "people.person",
+      id: "P-0001",
+    })
+    expect(target({ input: { personId: "P-0002" }, data: undefined })).toEqual({ type: "people.person", id: "P-0002" })
+    expect(target({ input: { name: "Ada" }, data: { id: "P-0003" } })).toEqual({ type: "people.person", id: "P-0003" })
+    expect(target({ input: { id: "ada@example.org" }, data: undefined })).toEqual({ type: "people.person", id: null })
+  })
+
+  it("gives every mutation an audit option, and says why one is not recorded", () => {
+    const mutations = procedures().filter(([, procedure]) => procedure._def.type === "mutation")
+    expect(mutations.length).toBeGreaterThan(60)
+    expect(mutations.filter(([, procedure]) => !procedure._def.meta?.audit).map(([path]) => path)).toEqual([])
+    const unexplained = mutations.filter(
+      ([, procedure]) => procedure._def.meta?.audit?.capture === "none" && !procedure._def.meta.audit.why?.trim()
+    )
+    expect(unexplained.map(([path]) => path)).toEqual([])
+  })
+
   it("gives every procedure a policy", () => {
     const missing = procedures()
       .filter(([, procedure]) => !procedure._def.meta?.policy)
@@ -140,6 +174,14 @@ describe("app router", () => {
     expect(policyOf("tg.groups.leaveChat")?.policy).toEqual({
       user: { scope: "backend:admin", permission: "tg:groups:manage" },
     })
+    expect(policyOf("web.projects.getProject")?.policy).toEqual(policyOf("web.projects.getAllProjects")?.policy)
+    for (const path of [
+      "web.projects.addProjectResource",
+      "web.projects.editProjectResource",
+      "web.projects.reorderProjectResources",
+      "web.projects.deleteProjectResource",
+    ])
+      expect(policyOf(path)?.policy).toEqual(policyOf("web.projects.editProject")?.policy)
   })
 
   it("refuses every procedure to a caller without a token", async () => {
@@ -358,6 +400,7 @@ describe("tg.auditLog.record", () => {
     db.deleted = []
     db.conflict = false
     db.rows = {}
+    audited.length = 0
   })
 
   it("stores the actor's subject and the executing client", async () => {
@@ -385,6 +428,14 @@ describe("tg.auditLog.record", () => {
     db.conflict = true
     db.rows = { tg_audit_log: [{ id: 41 }] }
     expect(await record(access(true, ["usr_10"]), {})).toEqual({ id: 41, duplicate: true })
+    expect(audited).toEqual([])
+  })
+
+  it("keeps moderation out of the backend audit log, which has no moderation retention", async () => {
+    await record(access(true, ["usr_10"]), { reason: "spam" })
+    await record(access(true, []), { basis: "automatic", actorTelegramId: null, idempotencyKey: "key-2" })
+    expect(db.inserted).toHaveLength(2)
+    expect(audited).toEqual([])
   })
 
   it("deletes the records of the measures a revocation lifts", async () => {
@@ -404,5 +455,246 @@ describe("tg.auditLog.record", () => {
 
   it("needs an actor unless the action was automatic or made in Telegram's UI", async () => {
     await expect(record(access(true, []), { actorTelegramId: null })).rejects.toMatchObject({ code: "BAD_REQUEST" })
+  })
+})
+
+describe("web.projects resources", () => {
+  const admin: Actor = { kind: "user", client: "admin-dashboard", sub: "usr_editor", telegramId: null }
+  const access: NonNullable<Context["access"]> = {
+    has: () => true,
+    current: () => null,
+    subjectBySub: () => undefined,
+    subjectByTelegramId: () => undefined,
+    status: () => ({ lastSyncAt: 1, fresh: true, generation: 1, subjects: 1 }),
+  }
+  const editor = () =>
+    appRouter.createCaller({ auth: { kind: "token", actor: admin, scopes: new Set(["backend:admin"]) }, access }).web
+      .projects
+  const website = () =>
+    appRouter.createCaller({
+      auth: {
+        kind: "token",
+        actor: { kind: "service", client: "website" },
+        scopes: new Set(["backend:public:read"]),
+      },
+    }).web.projects
+
+  beforeEach(() => {
+    db.rows = {}
+    db.inserted = []
+    audited.length = 0
+  })
+
+  it("attributes new resources to an IdP user without a Telegram account", async () => {
+    db.rows = { web_projects: [{ id: 1 }] }
+    await editor().addProjectResource({ projectId: 1, kind: "source", url: "https://github.com/PoliNetworkOrg/web" })
+    expect(db.inserted).toEqual([
+      {
+        table: "web_project_resources",
+        values: {
+          projectId: 1,
+          kind: "source",
+          url: "https://github.com/PoliNetworkOrg/web",
+          labelIt: null,
+          labelEn: null,
+          order: 0,
+          createdBySub: "usr_editor",
+        },
+      },
+    ])
+    expect(audited).toEqual([
+      expect.objectContaining({
+        action: "web.projects.addProjectResource",
+        outcome: "success",
+        targetType: "web.projectResource",
+        targetLabel: "https://github.com/PoliNetworkOrg/web",
+        input: { projectId: 1, kind: "source", url: "https://github.com/PoliNetworkOrg/web" },
+        after: expect.objectContaining({ projectId: 1, kind: "source", order: 0 }),
+      }),
+    ])
+  })
+
+  it("exposes a project's platform resources to the website token", async () => {
+    const project = {
+      id: 1,
+      title: "App",
+      descriptionIt: "IT",
+      descriptionEn: "EN",
+      logo: null,
+      link: null,
+      category: "general",
+    }
+    const resource = {
+      id: 2,
+      kind: "android",
+      url: "https://play.google.com/store/apps/details?id=test",
+      labelIt: null,
+      labelEn: null,
+    }
+    db.rows = { web_projects: [project], web_project_resources: [resource] }
+    await expect(website().getProject({ id: 1 })).resolves.toEqual({ ...project, resources: [resource] })
+  })
+
+  it("returns null for a missing project and refuses resources for it", async () => {
+    await expect(website().getProject({ id: 999 })).resolves.toBeNull()
+    await expect(
+      editor().addProjectResource({ projectId: 999, kind: "web", url: "https://example.com" })
+    ).resolves.toEqual({ error: "NOT_FOUND" })
+    expect(db.inserted).toEqual([])
+  })
+
+  it("rejects unsafe resource URLs and website-token writes", async () => {
+    await expect(
+      editor().addProjectResource({ projectId: 1, kind: "web", url: "javascript:alert(1)" })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    await expect(
+      editor().addProjectResource({ projectId: 1, kind: "web", url: `https://example.com/${"a".repeat(2048)}` })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    // Short as typed, but over the cap once written out in full.
+    await expect(
+      editor().addProjectResource({ projectId: 1, kind: "web", url: `https://example.com/${"é".repeat(400)}` })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    await expect(
+      website().addProjectResource({ projectId: 1, kind: "web", url: "https://example.com" })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(db.inserted).toEqual([])
+  })
+
+  it("saves resource addresses written out in full", async () => {
+    db.rows = { web_projects: [{ id: 1 }] }
+    await editor().addProjectResource({ projectId: 1, kind: "linux", url: "https:downloads.example.org/app" })
+    await editor().addProjectResource({ projectId: 1, kind: "telegram", url: "HTTPS://T.me/PoliNetwork" })
+    expect(db.inserted.map(({ values }) => values.url)).toEqual([
+      "https://downloads.example.org/app",
+      "https://t.me/PoliNetwork",
+    ])
+  })
+})
+
+describe("audit log", () => {
+  const admin: Actor = { kind: "user", client: "admin-dashboard", sub: "usr_admin", telegramId: "5" }
+  const caller = (permissions: string[], token = true) =>
+    appRouter.createCaller({
+      auth: token ? { kind: "token", actor: admin, scopes: new Set(["backend:admin"]) } : undefined,
+      access: {
+        has: (_actor, permission) => permissions.includes(permission),
+        current: () => null,
+        subjectBySub: () => undefined,
+        subjectByTelegramId: () => undefined,
+        status: () => ({ lastSyncAt: 1, fresh: true, generation: 1, subjects: 1 }),
+      },
+    })
+
+  beforeEach(() => {
+    db.inserted = []
+    db.rows = {}
+    audited.length = 0
+  })
+
+  it("offers every area of the router as a filter", async () => {
+    const { AUDIT_AREAS } = await import("@/routers/audit")
+    const areas = new Set(procedures().map(([path]) => path.split(".")[0]))
+    areas.delete("audit")
+    expect([...AUDIT_AREAS].sort()).toEqual([...areas].sort())
+  })
+
+  it("is readable only with audit:read", () => {
+    const meta = procedures().find(([name]) => name === "audit.list")?.[1]._def.meta
+    expect(meta?.policy).toEqual({ user: { scope: "backend:admin", permission: "audit:read" } })
+  })
+
+  it("refuses anonymous readers", async () => {
+    await expect(appRouter.createCaller({}).audit.list({})).rejects.toMatchObject({ code: "UNAUTHORIZED" })
+  })
+
+  it("records a denied mutation with the caller, without its input", async () => {
+    await expect(caller([]).web.faqs.deleteFaqs({ id: 3 })).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(audited).toEqual([
+      expect.objectContaining({
+        action: "web.faqs.deleteFaqs",
+        actorKind: "user",
+        actorSub: "usr_admin",
+        actorTgId: 5,
+        actorClient: "admin-dashboard",
+        outcome: "denied",
+        error: "Missing permission",
+        input: null,
+        targetType: null,
+      }),
+    ])
+  })
+
+  it("records a returned error as a failure, with what the handler adds", async () => {
+    db.rows = { tg_grants: [{ telegramUserId: 456, validUntil: new Date(Date.now() + 3_600_000) }] }
+    const since = new Date()
+    const until = new Date(Date.now() + 7_200_000)
+    expect(
+      await caller(["tg:grants:manage"]).tg.grants.create({ userId: 456, since, until, reason: "exam week" })
+    ).toEqual({ success: false, error: "ALREADY_EXISTING" })
+    expect(audited).toEqual([
+      expect.objectContaining({
+        action: "tg.grants.create",
+        outcome: "failure",
+        error: "ALREADY_EXISTING",
+        targetType: "tg.user",
+        targetId: "456",
+        reason: "exam week",
+        // Nothing was saved, so there is no state after.
+        after: null,
+      }),
+    ])
+  })
+
+  it("does not read the body of a call it will not record", async () => {
+    const { fetchRequestHandler } = await import("@trpc/server/adapters/fetch")
+    const send = async (auth: Context["auth"]) => {
+      let read = false
+      // No buffering, so `pull` runs only when someone reads the body.
+      const body = new ReadableStream(
+        {
+          pull(controller) {
+            read = true
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({ json: { id: 3 } })))
+            controller.close()
+          },
+        },
+        { highWaterMark: 0 }
+      )
+      const res = await fetchRequestHandler({
+        endpoint: "/trpc",
+        router: appRouter,
+        req: new Request("http://backend/trpc/web.faqs.deleteFaqs", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body,
+          duplex: "half",
+        } as RequestInit),
+        createContext: () => ({
+          auth,
+          access: {
+            has: () => false,
+            current: () => null,
+            subjectBySub: () => undefined,
+            subjectByTelegramId: () => undefined,
+            status: () => ({ lastSyncAt: 1, fresh: true, generation: 1, subjects: 1 }),
+          },
+        }),
+      })
+      return { status: res.status, read }
+    }
+    expect(await send(undefined)).toEqual({ status: 401, read: false })
+    expect(await send({ kind: "token", actor: admin, scopes: new Set(["backend:admin"]) })).toEqual({
+      status: 403,
+      read: false,
+    })
+    expect(audited).toEqual([expect.objectContaining({ outcome: "denied", input: null })])
+  })
+
+  it("does not record calls refused before the caller is known, nor queries", async () => {
+    await expect(caller([], false).web.faqs.deleteFaqs({ id: 3 })).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    })
+    await caller(["admin:access"]).me.access()
+    expect(audited).toEqual([])
   })
 })

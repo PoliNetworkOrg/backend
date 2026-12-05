@@ -214,3 +214,32 @@ export const associationCreditConfig = createTable.web(
   },
   (t) => [check("web_association_credit_config_single", sql`${t.id} = 1`)]
 )
+/**
+ * Representative role changes for PoliNetwork Auth, written with the change that causes them and delivered by
+ * `deliverAssociationRoles`. `active` is decided on the first attempt and kept, since Auth applies a command ID once;
+ * `outcome` is `applied`, `skipped` (nothing to change), `dismissed` by an operator, or Auth's refusal. `lastError` is
+ * why the last attempt went unanswered. An operator resolves a refusal (retrying it or dismissing it): `resolvedAt`.
+ */
+export const associationRoleSync = createTable.web(
+  "association_role_sync",
+  {
+    id: uuid().primaryKey(),
+    sub: text().notNull(),
+    actor: text().notNull(),
+    intent: text().notNull(),
+    reason: text().notNull(),
+    active: boolean(),
+    attempts: integer().notNull().default(0),
+    nextAttempt: timestamp("next_attempt", { withTimezone: true }).notNull().defaultNow(),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+    outcome: text(),
+    lastError: text("last_error"),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedBy: text("resolved_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("web_association_role_sync_intent_check", sql`${t.intent} in ('give', 'drop')`),
+    index("web_association_role_sync_due_idx").on(t.nextAttempt).where(sql`${t.doneAt} is null`),
+  ]
+)
