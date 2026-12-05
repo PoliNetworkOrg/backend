@@ -30,8 +30,6 @@ export const persons = createTable.people(
     /** Only for sending invites. */
     contactEmail: text("contact_email"),
     phone: text(),
-    /** Informational only. */
-    telegramUsername: text("telegram_username"),
     notes: text(),
     accountSub: text("account_sub").unique(),
     linkedAt: at("linked_at"),

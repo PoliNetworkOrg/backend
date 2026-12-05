@@ -414,6 +414,13 @@
       "when": 1796438091335,
       "tag": "0058_people_invite_mail_status",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1796444812772,
+      "tag": "0059_people_drop_telegram_username",
+      "breakpoints": true
     }
   ]
 }

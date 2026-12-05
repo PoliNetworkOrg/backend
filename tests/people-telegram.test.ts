@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { createPersonInputSchema, myAreaSchema, personRowSchema, updatePersonInputSchema } from "@/people/contract"
+import { createPersonInputSchema, myAreaSchema, updatePersonInputSchema } from "@/people/contract"
 import { DIRECTORY_TTL_MS } from "@/people/service"
 import { harness, master, permissions, profile, viewer } from "./people-fixtures"
 
@@ -77,11 +77,11 @@ describe("People Telegram from the linked account", () => {
     expect(JSON.stringify(error.mock.calls)).not.toContain("202")
     error.mockRestore()
   })
-  it("gives a record not linked to an account no Telegram, whatever was typed", async () => {
+  it("gives a record not linked to an account no Telegram", async () => {
     const h = await linkedAdmins()
     const { id } = await h.service.createPerson(master, profile("Sara", "Neri"))
     const record = await h.service.getPerson(master, { id })
-    expect(record).toMatchObject({ telegramUsername: "sara_test", telegram: null })
+    expect(record.telegram).toBeNull()
   })
   it("gives an account without Telegram linked none, and follows Auth when it is unlinked", async () => {
     const h = await linkedAdmins()
@@ -186,20 +186,23 @@ describe("People Telegram from the linked account", () => {
   })
 })
 
-describe("People typed Telegram username, deprecated", () => {
-  it("is optional in inputs: omitted, empty on a new record and unchanged on an update", async () => {
+describe("People typed Telegram username, removed", () => {
+  it("drops a username an older client still sends, and neither stores nor shows one", async () => {
     const h = harness()
-    const { telegramUsername: _, ...rest } = profile("Sara", "Neri")
-    const { id } = await h.service.createPerson(master, createPersonInputSchema.parse(rest))
-    expect(h.state().persons[id].telegramUsername).toBeNull()
-    await h.service.updatePerson(master, updatePersonInputSchema.parse({ ...rest, id, telegramUsername: "@sara_n" }))
-    expect(h.state().persons[id].telegramUsername).toBe("sara_n")
-    await h.service.updatePerson(master, updatePersonInputSchema.parse({ ...rest, id, firstName: "Sarah" }))
-    expect(h.state().persons[id]).toMatchObject({ firstName: "Sarah", telegramUsername: "sara_n" })
-    await h.service.updatePerson(master, updatePersonInputSchema.parse({ ...rest, id, telegramUsername: "" }))
-    expect(h.state().persons[id].telegramUsername).toBeNull()
+    const typed = { ...profile("Sara", "Neri"), telegramUsername: "sara_typed" }
+    const { id } = await h.service.createPerson(master, createPersonInputSchema.parse(typed))
+    await h.service.updatePerson(master, updatePersonInputSchema.parse({ ...typed, id, firstName: "Sarah" }))
+    expect(h.state().persons[id]).not.toHaveProperty("telegramUsername")
+    const record = await h.service.getPerson(master, { id })
+    expect(record).toMatchObject({ firstName: "Sarah", telegram: null })
+    expect(record).not.toHaveProperty("telegramUsername")
   })
-  it("is marked deprecated in the contract", () => {
-    expect(personRowSchema.shape.telegramUsername.meta()).toMatchObject({ deprecated: true })
+  it("doesn't copy Auth's username into a record created from a role held in Auth", async () => {
+    const h = harness()
+    h.auth.give("giulia", "admin", "Giulia Neri")
+    h.auth.linkTelegram("giulia", { id: "505", username: "giulia_auth" })
+    const [created] = await h.service.listPeople(master)
+    expect(created.telegram).toEqual({ id: "505", username: "giulia_auth" })
+    expect(h.state().persons[created.id]).not.toHaveProperty("telegramUsername")
   })
 })

@@ -223,8 +223,9 @@ rows, My area's contacts and roster, and the Capo area carry `telegram: { id, us
 - **`null`** for a record not linked to an account, and for an account without Telegram linked.
 
 `persons.list` and `admins.list` take an optional `{ telegram: "linked" | "not_linked" }`, to find who still has to
-link Telegram. The username HR typed (`telegramUsername`) is deprecated: inputs may omit it, which leaves it unchanged,
-and it will be removed, with its column, once the dashboard has switched to `telegram`.
+link Telegram. People keeps no Telegram username of its own: the one HR used to type (`telegramUsername`) was removed,
+with its column, by migration `0059_people_drop_telegram_username`, without keeping its values. An older client that
+still sends it in `persons.create` or `persons.update` has it dropped, like any unknown key.
 
 ## Soci
 

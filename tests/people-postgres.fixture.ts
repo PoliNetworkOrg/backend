@@ -68,7 +68,6 @@ try {
     lastName: "Neri",
     contactEmail: `${firstName.toLowerCase()}@example.org`,
     phone: "",
-    telegramUsername: "",
   })
 
   const created = await Promise.all(["Sara", "Paolo", "Luca"].map((name) => people.createPerson(hr, input(name))))
