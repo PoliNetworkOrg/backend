@@ -308,8 +308,18 @@ export function newAssignment(
 }
 
 export function queueMail(s: PeopleState, personId: string, id: string, to: string, subject: string, text: string) {
+  // Its text was redacted when it failed: it takes the new one.
   if (s.mail[id]?.status === "failed")
-    Object.assign(s.mail[id], { status: "pending", attemptedAt: null, error: null, attempts: 0, retryAt: null })
+    Object.assign(s.mail[id], {
+      to,
+      subject,
+      text,
+      status: "pending",
+      attemptedAt: null,
+      error: null,
+      attempts: 0,
+      retryAt: null,
+    })
   s.mail[id] ??= {
     id,
     personId,

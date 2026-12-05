@@ -91,7 +91,14 @@ export type PeopleOptions = {
   directory: () => Promise<Account[]>
   /** Who holds the roles bound to People, and changes to them; null when Auth isn't configured. */
   peopleRoles: PeopleRoles | null
-  sendMail: (mail: { id: string; to: string; subject: string; text: string }) => Promise<void>
+  /**
+   * Sends an email, or throws Graph's error. It doesn't retry on its own: the outbox does, and aborts `signal` when it
+   * stops waiting, so that a request it gave up on isn't sent later.
+   */
+  sendMail: (
+    mail: { id: string; to: string; subject: string; text: string },
+    options: { signal: AbortSignal }
+  ) => Promise<void>
   /**
    * How many emails the outbox sends a minute (default {@link MAIL_PER_MINUTE}): Exchange Online accepts about 30 a
    * minute from one mailbox.
@@ -119,13 +126,18 @@ class MailTimeout extends Error {
     super(`Microsoft Graph didn't answer within ${ms / 1000} seconds`)
   }
 }
-async function withTimeout(send: Promise<void>, ms: number) {
+/** Runs `send`, and cancels it after `ms`: it then fails with a {@link MailTimeout}. */
+async function withTimeout(send: (signal: AbortSignal) => Promise<void>, ms: number) {
+  const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
-      send,
+      send(controller.signal),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new MailTimeout(ms)), ms)
+        timer = setTimeout(() => {
+          reject(new MailTimeout(ms))
+          controller.abort()
+        }, ms)
       }),
     ])
   } finally {
@@ -137,10 +149,15 @@ const statusOf = (error: unknown) =>
   typeof error === "object" && error && "statusCode" in error && typeof error.statusCode === "number"
     ? error.statusCode
     : null
-const messageOf = (error: unknown) => (error instanceof Error && error.message) || String(error)
+/** Graph's message, or its HTTP status when it gave none (e.g. a gateway's HTML error page). */
+function messageOf(error: unknown) {
+  if (error instanceof Error && error.message) return error.message
+  const status = statusOf(error)
+  return status !== null && status > 0 ? `Microsoft Graph answered HTTP ${status}` : String(error)
+}
 /**
  * Whether a failed send may work later: Graph's throttling (429), its server errors (5xx), no answer, or a timeout.
- * Anything else (a bad address, a refused mailbox) fails the email for good.
+ * Anything else (an address Graph refuses, the sender's mailbox refused) fails the email for good.
  */
 function transient(error: unknown) {
   if (error instanceof MailTimeout) return true
@@ -933,9 +950,9 @@ export function createPeopleService(options: PeopleOptions) {
   }
   function revoke(ctx: Ctx, u: UnitOfWork, v: Viewer, p: Person) {
     inviteAccess(ctx, u, v, p)
+    // An expired one too, to take it off the invites list.
     const invite =
-      openInvite(u.state, p.id, now()) ??
-      fail("CONFLICT", "invite_not_open", `${nameOf(p)} has no open invite to withdraw.`)
+      lastInvite(u.state, p.id) ?? fail("CONFLICT", "invite_not_open", `${nameOf(p)} has no invite to withdraw.`)
     closeInvite(u.state, invite, "revoked", now())
     log(u, p.id, v.sub, "Revoked the account invite", now())
   }
@@ -1427,19 +1444,21 @@ export function createPeopleService(options: PeopleOptions) {
         { dryRun: input.dryRun }
       )
     },
-    /** Withdraws each person's open invite on their own, with the checks of `revokeInvite`; none open is skipped. */
+    /**
+     * Withdraws each person's invite on their own, open or expired, with the checks of `revokeInvite`; none is skipped.
+     */
     async revokeInvites(v: Viewer, input: C.PersonIdsInput): Promise<C.PersonBulkRow[]> {
       return tx(
         (u, ctx) =>
           input.personIds.map((personId, index): C.PersonBulkRow => {
             const outcome = attempt(personId, () => {
               const p = inviteTarget(ctx, u, v, personId)
-              if (!openInvite(u.state, p.id, now()))
+              if (!lastInvite(u.state, p.id))
                 return {
                   personId,
                   status: "skipped",
                   reason: "invite_not_open",
-                  message: `${nameOf(p)} has no open invite.`,
+                  message: `${nameOf(p)} has no invite to withdraw.`,
                 }
               revoke(ctx, u, v, p)
               return { personId, status: "done", message: input.dryRun ? "Will be withdrawn." : "Invite withdrawn." }
@@ -1902,8 +1921,12 @@ export function createPeopleService(options: PeopleOptions) {
                 )
                 log(u, mail.personId, "system", `Email failed: ${mail.error}`, at)
               }
-          for (const mail of Object.values(u.state.mail)) {
-            if (mail.status !== "pending" || (mail.retryAt && mail.retryAt > at.toISOString())) continue
+          // Retries first, the longest due first, so that each stays within its hour however long the queue.
+          const due = Object.values(u.state.mail)
+            .filter((m) => m.status === "pending" && (!m.retryAt || m.retryAt <= at.toISOString()))
+            // Without a retry time, after every retry: ISO timestamps sort before "~".
+            .sort((a, b) => ((a.retryAt ?? "~") < (b.retryAt ?? "~") ? -1 : 1))
+          for (const mail of due) {
             // Its link would no longer work.
             const invite = mail.id.startsWith("invite:") ? u.state.invites[mail.id.slice("invite:".length)] : null
             if (invite && (invite.revokedAt || invite.acceptedAt || invite.expiresAt <= at.toISOString())) {
@@ -1916,21 +1939,24 @@ export function createPeopleService(options: PeopleOptions) {
           return null
         })
         if (!mail) break
+        let sent = false
         let error: unknown = null
         try {
           await withTimeout(
-            options.sendMail({ id: mail.id, to: mail.to, subject: mail.subject, text: mail.text }),
+            (signal) =>
+              options.sendMail({ id: mail.id, to: mail.to, subject: mail.subject, text: mail.text }, { signal }),
             mailTimeout
           )
+          sent = true
         } catch (err) {
-          error = err ?? new Error("Unknown error")
+          error = err
         }
         const retryIn =
-          error && transient(error) && mail.attempts < MAIL_ATTEMPTS ? backoff(mail.attempts, error) : null
+          !sent && transient(error) && mail.attempts < MAIL_ATTEMPTS ? backoff(mail.attempts, error) : null
         await store.transaction(async (u) => {
           const current = u.state.mail[mail.id]
           if (current.status !== "sending" || current.attemptedAt !== mail.attemptedAt) return
-          if (!error) {
+          if (sent) {
             settleMail(current, "sent", null)
             log(u, mail.personId, "system", `Sent email: ${mail.subject}`, now())
           } else if (retryIn !== null)
@@ -1946,8 +1972,8 @@ export function createPeopleService(options: PeopleOptions) {
             log(u, mail.personId, "system", `Email failed: ${message}`, now())
           }
         })
-        // The mailbox takes no more this minute.
-        if (error && statusOf(error) === 429) break
+        // Throttled, or Graph is down: the rest wait for the next minute rather than each wait for a timeout.
+        if (!sent && transient(error)) break
       }
     },
   }

@@ -164,8 +164,14 @@ export async function sendSignedDocumentEmail(
   )
 }
 
-/** People retains the provider's error and records a stable Message-ID for delivery reconciliation. */
-export async function sendPeopleEmail(input: { id: string; to: string; subject: string; text: string }) {
+/**
+ * People retains the provider's error and records a stable Message-ID for delivery reconciliation. Its outbox retries
+ * on its own, and cancels a request it stops waiting for.
+ */
+export async function sendPeopleEmail(
+  input: { id: string; to: string; subject: string; text: string },
+  { signal }: { signal?: AbortSignal } = {}
+) {
   const component = <PeopleInviteEmail text={input.text} />
   if (env.NODE_ENV === "development" && env.USE_DEV_MAILER) {
     await devSendMail(input.to, input.subject, component)
@@ -173,6 +179,8 @@ export async function sendPeopleEmail(input: { id: string; to: string; subject: 
     await azureSendEmail(input.to, input.subject, component, [], {
       throwOnError: true,
       messageId: `<people-${Buffer.from(input.id).toString("base64url")}@polinetwork.org>`,
+      noRetry: true,
+      signal,
     })
   }
 }

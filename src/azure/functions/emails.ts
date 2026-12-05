@@ -1,3 +1,4 @@
+import { RetryHandlerOptions } from "@microsoft/microsoft-graph-client"
 import MailComposer from "nodemailer/lib/mail-composer/index.js"
 import type { JSX } from "react"
 import { renderEmail } from "@/emails/render"
@@ -16,6 +17,13 @@ export type EmailOptions = {
   cc?: string[]
   throwOnError?: boolean
   messageId?: string
+  /** Cancels the request, e.g. when the caller stops waiting for it. */
+  signal?: AbortSignal
+  /**
+   * Turns off the Graph client's own retries of 429, 503 and 504, for a caller that retries on its own: otherwise a
+   * request it gave up on could still be sent later.
+   */
+  noRetry?: boolean
 }
 
 export async function sendEmail(
@@ -54,7 +62,10 @@ export async function sendEmail(
 
   try {
     const client = getAzureClient()
-    await client.api(`/users/${sender}/sendMail`).header("Content-Type", "text/plain").post(base64Encoded)
+    const request = client.api(`/users/${sender}/sendMail`).header("Content-Type", "text/plain")
+    if (options.noRetry) request.middlewareOptions([new RetryHandlerOptions(0, 0)])
+    if (options.signal) request.option("signal", options.signal)
+    await request.post(base64Encoded)
     logger.info({ subject, to, cc: options.cc }, "[Azure Graph API] Email sent")
 
     return true

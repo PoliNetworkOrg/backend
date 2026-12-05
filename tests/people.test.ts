@@ -942,12 +942,15 @@ describe("People mail outbox", () => {
     const { h, mail } = await invited()
     await Promise.all([h.service.deliverPending(), h.service.deliverPending()])
     expect(h.sendMail).toHaveBeenCalledTimes(1)
-    expect(h.sendMail).toHaveBeenCalledWith({
-      id: mail.id,
-      to: "luca@example.org",
-      subject: mail.subject,
-      text: expect.stringContaining("https://admin.example.org/people/invite?token="),
-    })
+    expect(h.sendMail).toHaveBeenCalledWith(
+      {
+        id: mail.id,
+        to: "luca@example.org",
+        subject: mail.subject,
+        text: expect.stringContaining("https://admin.example.org/people/invite?token="),
+      },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(h.state().mail[mail.id]).toMatchObject({ status: "sent", error: null })
     await h.service.deliverPending()
     expect(h.sendMail).toHaveBeenCalledTimes(1)
@@ -1036,12 +1039,18 @@ describe("People mail outbox", () => {
     await h.seed(false)
     await h.service.sendInvite(master, { personId: "P-0003" })
     const [mail] = Object.values(h.state().mail)
-    h.sendMail.mockImplementationOnce(() => new Promise(() => {}))
+    let signal: AbortSignal | undefined
+    h.sendMail.mockImplementationOnce((_, options) => {
+      signal = options.signal
+      return new Promise(() => {})
+    })
     await h.service.deliverPending()
     expect(h.state().mail[mail.id]).toMatchObject({
       status: "pending",
       error: "Microsoft Graph didn't answer within 0.005 seconds",
     })
+    // The request it gave up on is cancelled, so that it can't send the email too.
+    expect(signal?.aborted).toBe(true)
     h.sendMail.mockRejectedValueOnce(graphError(-1, "fetch failed"))
     h.advance(60_000)
     await h.service.deliverPending()
@@ -1086,11 +1095,9 @@ describe("People mail outbox", () => {
       },
     ])
     expect((await h.service.getPerson(master, { id: "P-0003" })).account).toEqual({ status: "none" })
-    await expect(h.service.revokeInvite(master, { personId: "P-0003" })).rejects.toMatchObject({
-      cause: { reason: "invite_not_open" },
-    })
-    expect(await h.service.revokeInvites(master, { personIds: ["P-0003"], dryRun: false })).toMatchObject([
-      { status: "skipped" },
+    // It can be withdrawn, to take it off the list.
+    expect(await h.service.revokeInvites(master, { personIds: ["P-0003"], dryRun: true })).toMatchObject([
+      { status: "done", message: "Will be withdrawn." },
     ])
     const { rows } = await h.service.sendInvites(master, { personIds: ["P-0003"], dryRun: false })
     expect(rows).toMatchObject([{ status: "done", message: "Invite queued." }])
@@ -1101,6 +1108,12 @@ describe("People mail outbox", () => {
     // The old link points to the new email.
     await expect(h.service.previewInvite(viewer("someone", []), { token })).rejects.toMatchObject({
       cause: { reason: "invite_replaced" },
+    })
+    h.advance(14 * 86_400_000)
+    await h.service.revokeInvite(master, { personId: "P-0003" })
+    expect(await h.service.listInvites(master)).toEqual([])
+    await expect(h.service.revokeInvite(master, { personId: "P-0003" })).rejects.toMatchObject({
+      cause: { reason: "invite_not_open" },
     })
   })
   it("does not resend mail whose outcome is unknown after a crash", async () => {
@@ -1113,7 +1126,52 @@ describe("People mail outbox", () => {
     expect(h.state().mail[mail.id]).toMatchObject({
       status: "failed",
       error: expect.stringContaining("outcome unknown"),
+      text: expect.stringContaining("invite?token=[redacted]"),
     })
+    expect((await h.service.getPerson(master, { id: "P-0003" })).activity[0].text).toMatch(
+      /^Email failed: Delivery outcome unknown/
+    )
+  })
+  it("cancels and redacts an email waiting for a retry once its invite expires", async () => {
+    const { h, mail } = await invited()
+    h.sendMail.mockRejectedValue(graphError(503, "Service unavailable"))
+    await h.service.deliverPending()
+    expect(h.state().mail[mail.id]).toMatchObject({ status: "pending", attempts: 1 })
+    h.advance(14 * 86_400_000)
+    await h.service.deliverPending()
+    expect(h.sendMail).toHaveBeenCalledOnce()
+    expect(h.state().mail[mail.id]).toMatchObject({
+      status: "cancelled",
+      error: "Not sent: the invite had closed",
+      retryAt: null,
+      text: expect.stringContaining("invite?token=[redacted]"),
+    })
+  })
+  it("stops the minute's sending on any transient failure, and names an error Graph gave no message for", async () => {
+    const h = harness()
+    await h.seed(false)
+    await h.service.sendInvites(master, { personIds: ["P-0002", "P-0003"], dryRun: false })
+    h.sendMail.mockRejectedValueOnce(graphError(502, ""))
+    await h.service.deliverPending()
+    expect(h.sendMail).toHaveBeenCalledOnce()
+    expect(await h.service.listInvites(master)).toMatchObject([
+      { personId: "P-0002", mail: { status: "pending", error: "Microsoft Graph answered HTTP 502" } },
+      { personId: "P-0003", mail: { status: "pending", error: null } },
+    ])
+  })
+  it("sends emails due for a retry before new ones", async () => {
+    const h = harness({ mailPerMinute: 1 })
+    await h.seed(false)
+    await h.service.sendInvite(master, { personId: "P-0002" })
+    h.sendMail.mockRejectedValueOnce(graphError(429, "Throttled"))
+    await h.service.deliverPending()
+    await h.service.sendInvite(master, { personId: "P-0003" })
+    h.advance(60_000)
+    await h.service.deliverPending()
+    expect(h.sendMail.mock.calls.map(([m]) => m.to)).toEqual(["anna@example.org", "anna@example.org"])
+    h.advance(60_000)
+    await h.service.deliverPending()
+    expect(h.sendMail.mock.calls.at(-1)?.[0].to).toBe("luca@example.org")
   })
 })
 
