@@ -1,5 +1,6 @@
 import type { AccountMerge } from "@polinetwork/auth-kit"
 import { eq, sql } from "drizzle-orm"
+import { applyAssociationMerge } from "@/associations/merge"
 import { DB, SCHEMA } from "@/db"
 import type { AccountMergeSummary } from "@/db/schema/common/account-merges"
 import { AUDIT_ACTOR_KIND, AUDIT_OUTCOME } from "@/db/schema/common/audit-events"
@@ -10,6 +11,7 @@ import { today } from "@/people/model"
 import { createPeoplePgStore } from "@/people/store-pg"
 import type { RegulationsDb } from "@/regulations/db"
 import { applyRegulationsMerge } from "@/regulations/merge"
+import { lockAccountMerge } from "./account-merge-lock"
 import { invalidateMergedSubjects } from "./merged-subjects"
 
 const MERGES = SCHEMA.COMMON.accountMerges
@@ -21,7 +23,7 @@ export const AUTH_CLIENT = "polinetwork-auth"
  * Applies an account merge announced by PoliNetwork Auth (auth-kit `docs/contract.md` §3.2): IdP user `from` became
  * part of `into`. In one transaction, once per `jti`:
  * - `from` becomes an alias of `into` in `common_merged_subjects`, so names and rights recorded under it resolve;
- * - People, Regolamenti and eSign repoint what they key on `from` (see each `apply*Merge`);
+ * - People, Regolamenti, eSign and the association portal repoint what they key on `from` (see each `apply*Merge`);
  * - the event is kept in `common_account_merges` with what changed, and in the audit log.
  *
  * Retries of the same event wait for an attempt still running, then find it applied. Applying the same `{ from, into }`
@@ -37,7 +39,7 @@ export async function applyAccountMerge(
     // A retry waits for an attempt still running, but not past the IdP's delivery timeout: it fails and comes again,
     // rather than holding a pooled connection for as long as that attempt hangs.
     await tx.execute(sql`set local lock_timeout = '5s'`)
-    await tx.execute(sql`select pg_advisory_xact_lock(198074, 2)`)
+    await lockAccountMerge(tx)
     const [done] = await tx.select({ jti: MERGES.jti }).from(MERGES).where(eq(MERGES.jti, merge.jti))
     if (done) return null
     const at = options.now?.() ?? new Date()
@@ -61,6 +63,7 @@ export async function applyAccountMerge(
       people,
       regulations: await applyRegulationsMerge(tx, target, at),
       esign: await applyEsignMerge(tx, target, { identity: !earlier }),
+      associations: await applyAssociationMerge(tx, target),
     }
     await tx.insert(MERGES).values({ jti: merge.jti, fromSub: merge.from, intoSub: merge.into, appliedAt: at, summary })
     await tx.insert(SCHEMA.COMMON.auditEvents).values({

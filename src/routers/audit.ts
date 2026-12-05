@@ -10,6 +10,7 @@ const EVENTS = SCHEMA.COMMON.auditEvents
 
 /** The first segment of an action: where in the ecosystem the change was made. A test keeps it in step with the routers. */
 export const AUDIT_AREAS = [
+  "associationPortal",
   "azure",
   "esign",
   "groups",

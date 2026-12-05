@@ -400,6 +400,13 @@
       "when": 1796426702149,
       "tag": "0056_people_needs_approval",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1796430041029,
+      "tag": "0057_association_portal",
+      "breakpoints": true
     }
   ]
 }

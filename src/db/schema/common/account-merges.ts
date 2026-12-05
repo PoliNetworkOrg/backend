@@ -8,6 +8,8 @@ export type AccountMergeSummary = {
   people: string[]
   regulations: { memberships: number; mergedMemberships: number; deleghe: number; revokedDeleghe: number }
   esign: { profile: "copied" | "kept" | "none"; signers: number; jobs: number }
+  /** Association records that named `from`; absent on merges applied before the portal. */
+  associations?: number
 }
 
 /**
