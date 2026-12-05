@@ -246,7 +246,8 @@ people_persons.account_sub → access snapshot bySub(sub).entraObjectId → soci
   lists a PoliNetwork APS account for it. A viewer with `soci:read` also gets `socio`: the register entry
   (`number`, `status` `active` or `ended`, `endReason`, `admittedOn`, `endedOn`, `currentFee`), or `null`. Without
   `soci:read` the field is absent, so its absence says nothing. When Auth's account search can't be read, `name` and
-  `email` are `null` and the rest of the record is still served.
+  `email` are `null`; when the Libro Soci can't be read, `socio` is absent (and `socioNumber` below, and `me.get`'s
+  `identity.socio` is `null`). The rest is still served.
 - **`persons.list` and `admins.list`** add each row's `socioNumber` (or `null`) for viewers with `soci:read`.
 - **`me.get`** adds `identity: { telegramLinked, microsoft365Linked, socio }` about the signed-in account, also when it
   has no record (`state: "none"`), for My area's setup checklist.

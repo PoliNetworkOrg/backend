@@ -240,7 +240,20 @@ const refusalCode = (status: number) =>
 
 export function createPeopleService(options: PeopleOptions) {
   const { store, dashboardUrl, peopleRoles } = options
-  const socios: SocioLookup = options.socios ?? (async () => new Map())
+  const lookup: SocioLookup = options.socios ?? (async () => new Map())
+  /**
+   * The Libro Soci entries of some accounts, or null when the register can't be read: callers then leave the socio out,
+   * as for a viewer without `soci:read`, rather than say the person isn't one, and still serve the rest.
+   */
+  async function socios(entraObjectIds: string[]): Promise<Map<string, AccountSocio> | null> {
+    if (!entraObjectIds.length) return new Map()
+    try {
+      return await lookup(entraObjectIds)
+    } catch (error) {
+      console.error("[PEOPLE] cannot read the Libro Soci, leaving the socio out:", error)
+      return null
+    }
+  }
   const now = options.now ?? (() => new Date())
   const mailPerMinute = options.mailPerMinute ?? MAIL_PER_MINUTE
   const mailTimeout = options.mailTimeoutMs ?? MAIL_TIMEOUT_MS
@@ -330,7 +343,8 @@ export function createPeopleService(options: PeopleOptions) {
       const id = r.account.status === "linked" ? v.entraObjectId(r.account.sub) : null
       if (id) objectIds.set(r, id)
     }
-    const found = objectIds.size ? await socios([...objectIds.values()]) : new Map<string, AccountSocio>()
+    const found = await socios([...new Set(objectIds.values())])
+    if (!found) return
     for (const r of rows) {
       const id = objectIds.get(r)
       r.socioNumber = (id ? found.get(id)?.number : null) ?? null
@@ -1120,7 +1134,8 @@ export function createPeopleService(options: PeopleOptions) {
       const objectId = v.entraObjectId(account.sub)
       const [found, socio] = await Promise.all([
         accountOf(account.sub, account.listed),
-        showSocio && objectId ? socios([objectId]).then((m) => m.get(objectId) ?? null) : null,
+        // undefined: the register couldn't be read.
+        showSocio && objectId ? socios([objectId]).then((m) => (m ? (m.get(objectId) ?? null) : undefined)) : null,
       ])
       return {
         ...view,
@@ -1131,7 +1146,7 @@ export function createPeopleService(options: PeopleOptions) {
           telegram: view.telegram,
           microsoft365Linked: !!objectId,
         },
-        ...(showSocio ? { socio } : {}),
+        ...(showSocio && socio !== undefined ? { socio } : {}),
       }
     },
     async createPerson(v: Viewer, input: C.CreatePersonInput) {
@@ -1947,7 +1962,7 @@ export function createPeopleService(options: PeopleOptions) {
       // About the account, so also without a record: a socio with no People role sees the checklist too.
       const [mine, socio] = await Promise.all([
         tx((u) => own(u.state, v)),
-        objectId ? socios([objectId]).then((m) => m.has(objectId)) : false,
+        objectId ? socios([objectId]).then((m) => (m ? m.has(objectId) : null)) : false,
       ])
       const identity: C.MyIdentity = { telegramLinked: !!v.telegramId, microsoft365Linked: !!objectId, socio }
       if (!mine) return { state: "none", identity }

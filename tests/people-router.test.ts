@@ -112,6 +112,8 @@ describe("People tRPC contract", () => {
       socio: { number: 1002, status: "active", currentFee: { status: "due" } },
     })
     expect((await hr.persons.list()).map((p) => p.socioNumber)).toEqual([null, null, 1002])
+    await hr.admins.assign({ personId: "P-0003", since: "2026-10-01", capoId: null })
+    expect((await hr.admins.list()).map((a) => [a.person.id, a.person.socioNumber])).toEqual([["P-0003", 1002]])
     expect(await caller(permissions).persons.get({ id: "P-0003" })).not.toHaveProperty("socio")
     expect((await caller(["people:self"], "member").me.get()).identity).toEqual({
       telegramLinked: false,

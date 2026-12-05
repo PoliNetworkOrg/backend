@@ -60,5 +60,5 @@ export type {
   Unregistered as SociUnregistered,
   UpdateInput as SociUpdateInput,
 } from "./soci/contract"
-export type { SocioDetail } from "./soci/router"
+export type { SocioDetail as SociMemberDetail } from "./soci/router"
 export type { TelegramSocket } from "./websocket/telegram"

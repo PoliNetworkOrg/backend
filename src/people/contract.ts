@@ -269,7 +269,7 @@ export const personRowSchema = z.object({
   /**
    * The member number of the socio whose PoliNetwork APS account is the record's linked account (see
    * {@link personDetailSchema}'s `socio`), active or not; `null` when there is none. Only in `persons.list` and
-   * `admins.list`, and only for viewers with `soci:read`: absent otherwise.
+   * `admins.list`, and only for viewers with `soci:read`: absent otherwise, and when the register can't be read.
    */
   socioNumber: z.number().nullable().optional(),
 })
@@ -322,7 +322,7 @@ export const personDetailSchema = personRecordSchema.extend({
   /**
    * The Libro Soci entry of the linked account's PoliNetwork APS account, found through its Microsoft 365 object ID;
    * `null` when there is none (see `identity.microsoft365Linked`). Only for viewers with `soci:read`: absent otherwise,
-   * so that its absence says nothing.
+   * so that its absence says nothing. Also absent when the register can't be read right now.
    */
   socio: accountSocioSchema.nullable().optional(),
 })
@@ -457,8 +457,11 @@ export const myIdentitySchema = z.object({
   telegramLinked: z.boolean(),
   /** PoliNetwork APS is linked to it (see {@link identitySchema}). */
   microsoft365Linked: z.boolean(),
-  /** That PoliNetwork APS account has an entry in the Libro Soci, active or not: `soci.me.get` answers. */
-  socio: z.boolean(),
+  /**
+   * That PoliNetwork APS account has an entry in the Libro Soci, active or not: `soci.me.get` answers. `null` when the
+   * register can't be read right now.
+   */
+  socio: z.boolean().nullable(),
 })
 export type MyIdentity = z.infer<typeof myIdentitySchema>
 

@@ -164,6 +164,28 @@ describe("People lists: the socio's member number", () => {
   })
 })
 
+describe("People when the Libro Soci can't be read", () => {
+  it("leaves the socio out instead of saying the person isn't one, and still serves the rest", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    const h = harness({
+      socios: async () => {
+        throw new Error("soci_members is unreachable")
+      },
+    })
+    await h.seed()
+    const objectIds = { member: "mock-member-alan" }
+    const hr = viewer("president", withSoci, [], {}, objectIds)
+    const person = await h.service.getPerson(hr, { id: "P-0003" })
+    expect(person.identity?.microsoft365Linked).toBe(true)
+    expect(person).not.toHaveProperty("socio")
+    for (const p of await h.service.listPeople(hr)) expect(p).not.toHaveProperty("socioNumber")
+    const area = await h.service.getMyArea(viewer("member", ["people:self"], [], {}, objectIds))
+    expect(area.identity).toEqual({ telegramLinked: false, microsoft365Linked: true, socio: null })
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("Libro Soci"), expect.any(Error))
+    error.mockRestore()
+  })
+})
+
 describe("People me.get: the signed-in account's identity", () => {
   it("says whether Telegram and PoliNetwork APS are linked, and whether the account is a socio", async () => {
     const { h, as } = await setup()
