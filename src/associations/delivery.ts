@@ -12,7 +12,7 @@ export function roleOutcomeProblem(result: RoleResult, active: boolean) {
   const bound = result.roles.filter((role) => role.binding === "association").map((role) => role.key)
   // Nothing bound means nothing to take back; a `give` then gave nothing (Auth may also refuse it, with 409).
   if (!bound.length) return active ? "PoliNetwork Auth has no role bound to association" : null
-  if (bound.some((key) => result.assigned.includes(key)) !== active)
+  if (bound.some((key) => result.held.includes(key)) !== active)
     return active ? "PoliNetwork Auth did not give the role" : "PoliNetwork Auth still lists the role"
   return null
 }
