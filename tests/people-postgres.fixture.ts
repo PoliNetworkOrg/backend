@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { SQL } from "bun"
 import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { schema } from "@/db/schema"
-import { assignments, persons } from "@/db/schema/people"
+import { assignments, mail, persons } from "@/db/schema/people"
 import { personRecordSchema } from "@/people/contract"
 import { createPeopleService } from "@/people/service"
 import { createPeoplePgStore } from "@/people/store-pg"
@@ -179,6 +180,45 @@ try {
   assert.equal(sent.length, 1)
   assert.equal((await people.listInvites(hr))[0].personId, "P-0003")
   checked.push("an invitation is delivered once from the durable outbox")
+
+  // The sent email keeps no usable link, and the outbox's attempts round-trip.
+  const [delivered] = await db.select().from(mail)
+  assert.equal(delivered.attempts, 1)
+  assert.equal(delivered.retryAt, null)
+  assert.match(delivered.text, /invite\?token=\[redacted\]/)
+  assert.deepEqual((await people.listInvites(hr))[0].mail, {
+    status: "sent",
+    error: null,
+    attemptedAt: delivered.attemptedAt?.toISOString(),
+  })
+  checked.push("a sent invite email is redacted, with its attempts saved")
+
+  // The migration redacts the links of invite emails that won't be sent again, and only those.
+  const link = (n: number) => `https://admin.example.org/people/invite?token=${String(n).repeat(43)}`
+  await db.insert(mail).values(
+    ["sent", "failed", "cancelled", "pending"].map((status, n) => ({
+      id: `invite:legacy-${status}`,
+      personId: "P-0003",
+      to: "luca@example.org",
+      subject: "Invite",
+      text: `Apri ${link(n)}\n\n${link(n)}&x=1`,
+      status: status as "sent",
+    }))
+  )
+  const migration = readFileSync("./drizzle/0058_people_invite_mail_status.sql", "utf8").split(
+    "--> statement-breakpoint"
+  )
+  await client.unsafe(migration.find((statement) => statement.includes("UPDATE")) as string)
+  const legacy = await db.select().from(mail)
+  const text = (status: string) => legacy.find((m) => m.id === `invite:legacy-${status}`)?.text
+  for (const status of ["sent", "failed", "cancelled"])
+    assert.equal(
+      text(status),
+      "Apri https://admin.example.org/people/invite?token=[redacted]\n\nhttps://admin.example.org/people/invite?token=[redacted]&x=1"
+    )
+  assert.equal(text("pending"), `Apri ${link(3)}\n\n${link(3)}&x=1`)
+  await db.update(mail).set({ status: "cancelled" }).where(eq(mail.id, "invite:legacy-pending"))
+  checked.push("the migration redacts the links of finished invite emails")
 
   // A service that hasn't read Auth yet makes the automatic record and absorbs it in the linking transaction.
   directory.push({ sub: "luca", name: "Luca Neri", email: "luca@example.org" })

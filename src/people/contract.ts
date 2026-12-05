@@ -128,7 +128,26 @@ export const assignmentSchema = z.object({
 })
 export type Assignment = z.infer<typeof assignmentSchema>
 
+export const INVITE_MAIL_STATUSES = ["pending", "sending", "sent", "failed"] as const
+/**
+ * Where an invite's email stands. `pending` also while it waits to be tried again after a transient failure (Graph's
+ * throttling, a server error, a timeout), with that failure in `error`; the outbox tries up to 5 times in an hour.
+ * `failed`: the outbox won't retry, with the reason in `error` (an address Graph refuses, the sender's mailbox refused,
+ * 5 transient failures in a row, or an unknown outcome after interruption). If the outcome is unknown, check the
+ * mailbox before resending. Correct the contact email if needed; sending the invite again creates a new link. `sent`
+ * means Graph accepted it: a recipient's server that rejects it later sends a bounce to the sender's mailbox, which
+ * People doesn't read.
+ */
+export const inviteMailSchema = z.object({
+  status: z.enum(INVITE_MAIL_STATUSES),
+  error: z.string().nullable(),
+  /** The last attempt to send it (ISO timestamp), or null before the first. */
+  attemptedAt: z.string().nullable(),
+})
+export type InviteMail = z.infer<typeof inviteMailSchema>
+
 export const accountSchema = z.discriminatedUnion("status", [
+  /** Also when the last invite expired: `linking.invites` lists it. */
   z.object({ status: z.literal("none") }),
   z.object({
     status: z.literal("invite"),
@@ -136,6 +155,7 @@ export const accountSchema = z.discriminatedUnion("status", [
     sentOn: z.string(),
     expiresOn: z.string(),
     sentBy: z.string(),
+    mail: inviteMailSchema,
   }),
   z.object({
     status: z.literal("linked"),
@@ -279,6 +299,10 @@ export const teamSummarySchema = z.object({
 })
 export type TeamSummary = z.infer<typeof teamSummarySchema>
 
+/**
+ * The last invite of a record not linked yet, unless it was withdrawn or replaced: `open` until it expires, then
+ * `expired`, so that it can be sent again, or withdrawn to take it off the list.
+ */
 export const inviteSchema = z.object({
   personId: z.string(),
   name: z.string(),
@@ -286,6 +310,8 @@ export const inviteSchema = z.object({
   sentOn: z.string(),
   expiresOn: z.string(),
   sentBy: z.string(),
+  status: z.enum(["open", "expired"]),
+  mail: inviteMailSchema,
 })
 export type Invite = z.infer<typeof inviteSchema>
 

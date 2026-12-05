@@ -407,6 +407,13 @@
       "when": 1796431717923,
       "tag": "0057_people_command_batches",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1796438091335,
+      "tag": "0058_people_invite_mail_status",
+      "breakpoints": true
     }
   ]
 }

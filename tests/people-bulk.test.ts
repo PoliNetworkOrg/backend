@@ -172,7 +172,7 @@ describe("People bulk calls", () => {
           personId: "P-0003",
           status: "skipped",
           reason: "invite_not_open",
-          message: "Luca Verdi has no open invite.",
+          message: "Luca Verdi has no invite to withdraw.",
         },
       ]
     )

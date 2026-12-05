@@ -18,6 +18,8 @@ import {
   find,
   general,
   hash,
+  inviteMail,
+  lastInvite,
   leadsOf,
   log,
   nameOf,
@@ -34,6 +36,7 @@ import {
   requireSelf,
   romeDay,
   row,
+  settleMail,
   today,
   touch,
   validateFields,
@@ -88,12 +91,21 @@ export type PeopleOptions = {
   directory: () => Promise<Account[]>
   /** Who holds the roles bound to People, and changes to them; null when Auth isn't configured. */
   peopleRoles: PeopleRoles | null
-  sendMail: (mail: { id: string; to: string; subject: string; text: string }) => Promise<void>
+  /**
+   * Sends an email, or throws Graph's error. It doesn't retry on its own: the outbox does, and aborts `signal` when it
+   * stops waiting, so that a request it gave up on isn't sent later.
+   */
+  sendMail: (
+    mail: { id: string; to: string; subject: string; text: string },
+    options: { signal: AbortSignal }
+  ) => Promise<void>
   /**
    * How many emails the outbox sends a minute (default {@link MAIL_PER_MINUTE}): Exchange Online accepts about 30 a
    * minute from one mailbox.
    */
   mailPerMinute?: number
+  /** How long to wait for `sendMail` before trying the email again later (default {@link MAIL_TIMEOUT_MS}). */
+  mailTimeoutMs?: number
   /**
    * How long a call sends its role commands to Auth before answering (default {@link DELIVERY_BUDGET_MS}); the outbox
    * sends the rest, and a bulk call's batch ID tells how they went.
@@ -103,6 +115,63 @@ export type PeopleOptions = {
 
 /** The outbox's default pace, under Exchange Online's limit of about 30 messages a minute per mailbox. */
 export const MAIL_PER_MINUTE = 20
+/** How many times the outbox tries to send an email that fails for a transient reason, all within an hour. */
+export const MAIL_ATTEMPTS = 5
+/** The longest wait before the next attempt, even when Graph asks for a longer one: 4 waits stay well under an hour. */
+const MAIL_MAX_BACKOFF_MS = 12 * 60_000
+/** How long the outbox waits for Graph to take an email, before trying it again later. */
+export const MAIL_TIMEOUT_MS = 30_000
+class MailTimeout extends Error {
+  constructor(ms: number) {
+    super(`Microsoft Graph didn't answer within ${ms / 1000} seconds`)
+  }
+}
+/** Runs `send`, and cancels it after `ms`: it then fails with a {@link MailTimeout}. */
+async function withTimeout(send: (signal: AbortSignal) => Promise<void>, ms: number) {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      send(controller.signal),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new MailTimeout(ms))
+          controller.abort()
+        }, ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+/** The HTTP status of a Graph error; -1 when the request got no answer. */
+const statusOf = (error: unknown) =>
+  typeof error === "object" && error && "statusCode" in error && typeof error.statusCode === "number"
+    ? error.statusCode
+    : null
+/** Graph's message, or its HTTP status when it gave none (e.g. a gateway's HTML error page). */
+function messageOf(error: unknown) {
+  if (error instanceof Error && error.message) return error.message
+  const status = statusOf(error)
+  return status !== null && status > 0 ? `Microsoft Graph answered HTTP ${status}` : String(error)
+}
+/**
+ * Whether a failed send may work later: Graph's throttling (429), its server errors (5xx), no answer, or a timeout.
+ * Anything else (an address Graph refuses, the sender's mailbox refused) fails the email for good.
+ */
+function transient(error: unknown) {
+  if (error instanceof MailTimeout) return true
+  const status = statusOf(error)
+  return status !== null && (status === 429 || status >= 500 || status === -1)
+}
+/** How long to wait after the `attempt`th failure: 1, 2, 4, 8 minutes, or what Graph's Retry-After asks, at most 12. */
+function backoff(attempt: number, error: unknown) {
+  const headers = (typeof error === "object" && error && "headers" in error ? error.headers : null) as {
+    get?: (name: string) => string | null
+  } | null
+  const asked = typeof headers?.get === "function" ? Number(headers.get("retry-after")) * 1000 : Number.NaN
+  return Math.min(MAIL_MAX_BACKOFF_MS, Math.max(2 ** (attempt - 1) * 60_000, Number.isFinite(asked) ? asked : 0))
+}
 /** How many of Auth's answers to role commands are saved together. */
 const DELIVERY_CHUNK = 25
 /** Well within the dashboard's request timeout, even for a slow Auth. */
@@ -157,6 +226,7 @@ export function createPeopleService(options: PeopleOptions) {
   const { store, dashboardUrl, peopleRoles } = options
   const now = options.now ?? (() => new Date())
   const mailPerMinute = options.mailPerMinute ?? MAIL_PER_MINUTE
+  const mailTimeout = options.mailTimeoutMs ?? MAIL_TIMEOUT_MS
   const deliveryBudget = options.deliveryBudgetMs ?? DELIVERY_BUDGET_MS
   const date = () => today(now())
   const clock = () => ({ date: date(), now: now() })
@@ -716,8 +786,8 @@ export function createPeopleService(options: PeopleOptions) {
         `${nameOf(p)} is already linked to an account. Sign in with that account; if you can't, tell HR.`
       )
     if (invite.revokeReason === "replaced") {
-      const newer = openInvite(u.state, invite.personId)
-      if (newer && newer.expiresAt > now().toISOString())
+      const newer = openInvite(u.state, invite.personId, now())
+      if (newer)
         fail(
           "NOT_FOUND",
           "invite_replaced",
@@ -850,7 +920,8 @@ export function createPeopleService(options: PeopleOptions) {
       fail("CONFLICT", "record_linked", `${nameOf(p)} is already linked to an account: no invite is needed.`)
     if (!p.contactEmail)
       fail("CONFLICT", "no_contact_email", `${nameOf(p)} has no contact email: add one to send an invite.`)
-    const previous = openInvite(u.state, p.id)
+    // An expired one too: its link then says that a newer invite was sent.
+    const previous = lastInvite(u.state, p.id)
     if (previous) closeInvite(u.state, previous, "replaced", now())
     const token = randomBytes(32).toString("base64url")
     const invite = {
@@ -879,8 +950,9 @@ export function createPeopleService(options: PeopleOptions) {
   }
   function revoke(ctx: Ctx, u: UnitOfWork, v: Viewer, p: Person) {
     inviteAccess(ctx, u, v, p)
+    // An expired one too, to take it off the invites list.
     const invite =
-      openInvite(u.state, p.id) ?? fail("CONFLICT", "invite_not_open", `${nameOf(p)} has no open invite to withdraw.`)
+      lastInvite(u.state, p.id) ?? fail("CONFLICT", "invite_not_open", `${nameOf(p)} has no invite to withdraw.`)
     closeInvite(u.state, invite, "revoked", now())
     log(u, p.id, v.sub, "Revoked the account invite", now())
   }
@@ -931,12 +1003,12 @@ export function createPeopleService(options: PeopleOptions) {
   return {
     async listPeople(v: Viewer) {
       requireGeneral(v, "people:read")
-      return tx((u) => Object.values(u.state.persons).map((p) => row(u.state, p, v)))
+      return tx((u) => Object.values(u.state.persons).map((p) => row(u.state, p, v, now())))
     },
     async getPerson(v: Viewer, input: { id: string }) {
       requireGeneral(v, "people:read")
       const activity = await store.activity(input.id)
-      return tx((u) => record(u.state, find(u.state, input.id), v, activity))
+      return tx((u) => record(u.state, find(u.state, input.id), v, activity, now()))
     },
     async createPerson(v: Viewer, input: C.CreatePersonInput) {
       requireGeneral(v, "people:write")
@@ -1053,7 +1125,7 @@ export function createPeopleService(options: PeopleOptions) {
           const admin = current(u.state, p.id, "admin")
           if (!admin) return []
           const capo = current(u.state, p.id, "capo")
-          const view = row(u.state, p, v)
+          const view = row(u.state, p, v, now())
           const pick = (a: Assignment | null) => (a ? (view.assignments.find((x) => x.id === a.id) ?? null) : null)
           return [{ person: view, admin: pick(admin) as C.Assignment, capo: pick(capo) }]
         })
@@ -1129,7 +1201,7 @@ export function createPeopleService(options: PeopleOptions) {
         Object.values(u.state.persons).flatMap((p) => {
           const capo = current(u.state, p.id, "capo")
           if (!capo) return []
-          const view = row(u.state, p, v)
+          const view = row(u.state, p, v, now())
           const admins = Object.values(u.state.persons).filter(
             (other) => current(u.state, other.id, "admin")?.capoOfReferenceId === p.id
           )
@@ -1212,7 +1284,7 @@ export function createPeopleService(options: PeopleOptions) {
             },
             lead: lead ? ref(lead) : null,
             members: people.map((p) => {
-              const result = row(u.state, p, v, true)
+              const result = row(u.state, p, v, now(), true)
               if (!full) result.assignments = result.assignments.filter((a) => a.team === id && !a.endedOn)
               return result
             }),
@@ -1302,7 +1374,7 @@ export function createPeopleService(options: PeopleOptions) {
       requireGeneral(v, "people:read")
       return tx((u) =>
         Object.values(u.state.persons).flatMap((p) => {
-          const invite = p.accountSub ? null : openInvite(u.state, p.id)
+          const invite = p.accountSub ? null : lastInvite(u.state, p.id)
           return invite
             ? [
                 {
@@ -1312,6 +1384,8 @@ export function createPeopleService(options: PeopleOptions) {
                   sentOn: romeDay(invite.sentAt),
                   expiresOn: romeDay(invite.expiresAt),
                   sentBy: invite.sentBy,
+                  status: openInvite(u.state, p.id, now()) ? ("open" as const) : ("expired" as const),
+                  mail: inviteMail(u.state, invite),
                 },
               ]
             : []
@@ -1326,7 +1400,8 @@ export function createPeopleService(options: PeopleOptions) {
     },
     /**
      * Invites each person on their own, with the checks of `sendInvite`. A record already linked, or with an invite
-     * that still works, is skipped: `sendInvite` sends that one again. Says how long the outbox will take to send them.
+     * that still works, is skipped: `sendInvite` sends that one again. An expired invite, or one whose email failed,
+     * is replaced. Says how long the outbox will take to send them.
      */
     async sendInvites(v: Viewer, input: C.PersonIdsInput): Promise<C.SentInvites> {
       return tx(
@@ -1341,8 +1416,9 @@ export function createPeopleService(options: PeopleOptions) {
                   reason: "record_linked",
                   message: `${nameOf(p)} is already linked to an account.`,
                 }
-              const open = openInvite(u.state, p.id)
-              if (open && open.expiresAt > now().toISOString())
+              const open = openInvite(u.state, p.id, now())
+              const failed = open && inviteMail(u.state, open).status === "failed"
+              if (open && !failed)
                 return {
                   personId,
                   status: "skipped",
@@ -1350,7 +1426,12 @@ export function createPeopleService(options: PeopleOptions) {
                   message: `${nameOf(p)} already has an invite, sent on ${messageDate(open.sentAt)}: send it again from their record to replace it.`,
                 }
               invite(ctx, u, v, p)
-              return { personId, status: "done", message: input.dryRun ? "Will be invited." : "Invite queued." }
+              const again = failed ? " again: the last email failed" : ""
+              return {
+                personId,
+                status: "done",
+                message: input.dryRun ? `Will be invited${again}.` : `Invite queued${again}.`,
+              }
             })
             return { index, ...outcome }
           })
@@ -1363,19 +1444,21 @@ export function createPeopleService(options: PeopleOptions) {
         { dryRun: input.dryRun }
       )
     },
-    /** Withdraws each person's open invite on their own, with the checks of `revokeInvite`; none open is skipped. */
+    /**
+     * Withdraws each person's invite on their own, open or expired, with the checks of `revokeInvite`; none is skipped.
+     */
     async revokeInvites(v: Viewer, input: C.PersonIdsInput): Promise<C.PersonBulkRow[]> {
       return tx(
         (u, ctx) =>
           input.personIds.map((personId, index): C.PersonBulkRow => {
             const outcome = attempt(personId, () => {
               const p = inviteTarget(ctx, u, v, personId)
-              if (!openInvite(u.state, p.id))
+              if (!lastInvite(u.state, p.id))
                 return {
                   personId,
                   status: "skipped",
                   reason: "invite_not_open",
-                  message: `${nameOf(p)} has no open invite.`,
+                  message: `${nameOf(p)} has no invite to withdraw.`,
                 }
               revoke(ctx, u, v, p)
               return { personId, status: "done", message: input.dryRun ? "Will be withdrawn." : "Invite withdrawn." }
@@ -1638,7 +1721,7 @@ export function createPeopleService(options: PeopleOptions) {
           .flatMap((a) => {
             const p = u.state.persons[a.personId]
             if (a.endedOn || a.status !== "pending" || !p || p.accountSub) return []
-            const actor = a.assignedBy === "auth" ? openInvite(u.state, p.id)?.sentBy : a.assignedBy
+            const actor = a.assignedBy === "auth" ? openInvite(u.state, p.id, now())?.sentBy : a.assignedBy
             if (!actor) return []
             const problem = grantProblem(ctx.directory, p, a, actor === v.sub ? v : v.access(actor))
             return problem ? [{ person: ref(p), assignment: assignmentView(u.state, a), problem }] : []
@@ -1743,7 +1826,7 @@ export function createPeopleService(options: PeopleOptions) {
         const team = teams[0]
         return {
           state: "linked",
-          person: record(u.state, p, v, activity),
+          person: record(u.state, p, v, activity, now()),
           contacts,
           roster: team
             ? {
@@ -1769,7 +1852,7 @@ export function createPeopleService(options: PeopleOptions) {
           scope,
           admins: Object.values(u.state.persons)
             .filter((other) => confirmedOf(u.state, other.id, "admin")?.capoOfReferenceId === p.id)
-            .map((other) => ({ ...row(u.state, other, v, true), contactEmail: null, phone: null })),
+            .map((other) => ({ ...row(u.state, other, v, now(), true), contactEmail: null, phone: null })),
         }
       })
     },
@@ -1820,47 +1903,77 @@ export function createPeopleService(options: PeopleOptions) {
       await deliver(commands, SWEEP_BUDGET_MS)
 
       // Claim and record intent before network I/O, one email at a time: an invite withdrawn while earlier emails go out
-      // is never sent. Unknown outcomes require an explicit retry.
+      // is never sent. A transient failure is tried again later; an unknown outcome is not.
       for (let count = 0; count < mailPerMinute; count++) {
         const mail = await store.transaction(async (u) => {
+          const at = now()
           if (count === 0)
             for (const mail of Object.values(u.state.mail))
               if (
                 mail.status === "sending" &&
                 mail.attemptedAt &&
-                now().getTime() - Date.parse(mail.attemptedAt) > 10 * 60000
+                at.getTime() - Date.parse(mail.attemptedAt) > 10 * 60000
               ) {
-                mail.status = "failed"
-                mail.error = "Delivery outcome unknown after interruption; check the mailbox before retrying"
+                settleMail(
+                  mail,
+                  "failed",
+                  "Delivery outcome unknown after interruption; check the mailbox before retrying"
+                )
+                log(u, mail.personId, "system", `Email failed: ${mail.error}`, at)
               }
-          for (const mail of Object.values(u.state.mail)) {
-            if (mail.status !== "pending") continue
+          // Retries first, the longest due first, so that each stays within its hour however long the queue.
+          const due = Object.values(u.state.mail)
+            .filter((m) => m.status === "pending" && (!m.retryAt || m.retryAt <= at.toISOString()))
+            // Without a retry time, after every retry: ISO timestamps sort before "~".
+            .sort((a, b) => ((a.retryAt ?? "~") < (b.retryAt ?? "~") ? -1 : 1))
+          for (const mail of due) {
             // Its link would no longer work.
             const invite = mail.id.startsWith("invite:") ? u.state.invites[mail.id.slice("invite:".length)] : null
-            if (invite && (invite.revokedAt || invite.acceptedAt || invite.expiresAt <= now().toISOString())) {
-              Object.assign(mail, { status: "cancelled", error: "Not sent: the invite had closed" })
+            if (invite && (invite.revokedAt || invite.acceptedAt || invite.expiresAt <= at.toISOString())) {
+              settleMail(mail, "cancelled", "Not sent: the invite had closed")
               continue
             }
-            mail.status = "sending"
-            mail.attemptedAt = now().toISOString()
+            Object.assign(mail, { status: "sending", attemptedAt: at.toISOString(), attempts: mail.attempts + 1 })
             return structuredClone(mail)
           }
           return null
         })
         if (!mail) break
-        let error: string | null = null
+        let sent = false
+        let error: unknown = null
         try {
-          await options.sendMail({ id: mail.id, to: mail.to, subject: mail.subject, text: mail.text })
+          await withTimeout(
+            (signal) =>
+              options.sendMail({ id: mail.id, to: mail.to, subject: mail.subject, text: mail.text }, { signal }),
+            mailTimeout
+          )
+          sent = true
         } catch (err) {
-          error = err instanceof Error ? err.message : String(err)
+          error = err
         }
+        const retryIn =
+          !sent && transient(error) && mail.attempts < MAIL_ATTEMPTS ? backoff(mail.attempts, error) : null
         await store.transaction(async (u) => {
           const current = u.state.mail[mail.id]
           if (current.status !== "sending" || current.attemptedAt !== mail.attemptedAt) return
-          current.status = error ? "failed" : "sent"
-          current.error = error
-          log(u, mail.personId, "system", error ? `Email failed: ${error}` : `Sent email: ${mail.subject}`, now())
+          if (sent) {
+            settleMail(current, "sent", null)
+            log(u, mail.personId, "system", `Sent email: ${mail.subject}`, now())
+          } else if (retryIn !== null)
+            Object.assign(current, {
+              status: "pending",
+              error: messageOf(error),
+              retryAt: new Date(now().getTime() + retryIn).toISOString(),
+            })
+          else {
+            const message =
+              mail.attempts > 1 ? `${messageOf(error)} (gave up after ${mail.attempts} attempts)` : messageOf(error)
+            settleMail(current, "failed", message)
+            log(u, mail.personId, "system", `Email failed: ${message}`, now())
+          }
         })
+        // Throttled, or Graph is down: the rest wait for the next minute rather than each wait for a timeout.
+        if (!sent && transient(error)) break
       }
     },
   }

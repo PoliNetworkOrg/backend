@@ -3,7 +3,7 @@ import { TRPCError } from "@trpc/server"
 import { ReasonError } from "@/utils/reason"
 import * as C from "./contract"
 import { type Concept, conceptOf } from "./roles"
-import type { Activity, Assignment, Invite, PeopleState, Person, UnitOfWork, Viewer } from "./types"
+import type { Activity, Assignment, Invite, Mail, PeopleState, Person, UnitOfWork, Viewer } from "./types"
 
 /**
  * Fails a People call with a reason code (`error.data.reason`, see `C.PEOPLE_REASONS`) and a message that says what
@@ -308,8 +308,42 @@ export function newAssignment(
 }
 
 export function queueMail(s: PeopleState, personId: string, id: string, to: string, subject: string, text: string) {
-  if (s.mail[id]?.status === "failed") Object.assign(s.mail[id], { status: "pending", attemptedAt: null, error: null })
-  s.mail[id] ??= { id, personId, to, subject, text, status: "pending", attemptedAt: null, error: null }
+  // Its text was redacted when it failed: it takes the new one.
+  if (s.mail[id]?.status === "failed")
+    Object.assign(s.mail[id], {
+      to,
+      subject,
+      text,
+      status: "pending",
+      attemptedAt: null,
+      error: null,
+      attempts: 0,
+      retryAt: null,
+    })
+  s.mail[id] ??= {
+    id,
+    personId,
+    to,
+    subject,
+    text,
+    status: "pending",
+    attemptedAt: null,
+    error: null,
+    attempts: 0,
+    retryAt: null,
+  }
+}
+
+/** An invite link's token, wherever it appears in an email. */
+const INVITE_TOKEN = /([?&]token=)[A-Za-z0-9_-]{43}/g
+/** The email without the tokens of its invite links, which nobody needs once it is sent, failed or cancelled. */
+export const redact = (text: string) => text.replace(INVITE_TOKEN, "$1[redacted]")
+/**
+ * Ends a mail: it won't be sent (again). Its invite link, if any, is redacted: the table keeps no usable link, and the
+ * fix for one that failed is a new invite, with a new link.
+ */
+export function settleMail(mail: Mail, status: "sent" | "failed" | "cancelled", error: string | null) {
+  Object.assign(mail, { status, error, retryAt: null, text: redact(mail.text) })
 }
 
 export function validateFields(team: C.TeamId, fields: C.TeamFields) {
@@ -336,22 +370,35 @@ export function closeInvite(s: PeopleState, invite: Invite, reason: NonNullable<
   Object.assign(invite, { revokedAt: now.toISOString(), revokeReason: reason })
   const mail = s.mail[`invite:${invite.id}`]
   if (mail?.status === "pending")
-    Object.assign(mail, {
-      status: "cancelled",
-      error: `Not sent: the invite was ${reason === "replaced" ? "replaced" : "closed"}`,
-    })
+    settleMail(mail, "cancelled", `Not sent: the invite was ${reason === "replaced" ? "replaced" : "closed"}`)
 }
 
-/** The person's open invite: not revoked, accepted or superseded. */
-export function openInvite(s: PeopleState, personId: string): Invite | null {
+/** The person's last invite that wasn't revoked, superseded or accepted, whether or not it has expired. */
+export function lastInvite(s: PeopleState, personId: string): Invite | null {
   return (
     Object.values(s.invites)
       .filter((i) => i.personId === personId && !i.revokedAt && !i.acceptedAt)
       .sort((a, b) => (a.sentAt < b.sentAt ? 1 : -1))[0] ?? null
   )
 }
+/** The person's open invite: not revoked, accepted, superseded or expired. */
+export function openInvite(s: PeopleState, personId: string, now: Date): Invite | null {
+  const invite = lastInvite(s, personId)
+  return invite && invite.expiresAt > now.toISOString() ? invite : null
+}
+/** Where an invite's email stands. A cancelled one was never sent, since its invite closed first. */
+export function inviteMail(s: PeopleState, invite: Invite): C.InviteMail {
+  const mail = s.mail[`invite:${invite.id}`]
+  if (!mail)
+    return { status: "failed", error: "No email was queued for this invite: send it again.", attemptedAt: null }
+  return {
+    status: mail.status === "cancelled" ? "failed" : mail.status,
+    error: mail.error,
+    attemptedAt: mail.attemptedAt,
+  }
+}
 
-function account(s: PeopleState, p: Person): C.Account {
+function account(s: PeopleState, p: Person, now: Date): C.Account {
   if (p.accountSub)
     return {
       status: "linked",
@@ -360,7 +407,7 @@ function account(s: PeopleState, p: Person): C.Account {
       linkedOn: p.linkedAt ? romeDay(p.linkedAt) : null,
       linkedBy: p.linkedBy,
     }
-  const invite = openInvite(s, p.id)
+  const invite = openInvite(s, p.id, now)
   return invite
     ? {
         status: "invite",
@@ -368,6 +415,7 @@ function account(s: PeopleState, p: Person): C.Account {
         sentOn: romeDay(invite.sentAt),
         expiresOn: romeDay(invite.expiresAt),
         sentBy: invite.sentBy,
+        mail: inviteMail(s, invite),
       }
     : { status: "none" }
 }
@@ -392,7 +440,8 @@ export function assignmentView(s: PeopleState, a: Assignment): C.Assignment {
   }
 }
 
-export function row(s: PeopleState, p: Person, v: Viewer, scopedContacts = false): C.PersonRow {
+/** A record as a list row; `now` tells an open invite from an expired one. */
+export function row(s: PeopleState, p: Person, v: Viewer, now: Date, scopedContacts = false): C.PersonRow {
   const self = !!p.accountSub && p.accountSub === v.sub
   const read = general(v, "people:read")
   const contacts = self || read || scopedContacts
@@ -403,17 +452,17 @@ export function row(s: PeopleState, p: Person, v: Viewer, scopedContacts = false
     contactEmail: contacts ? p.contactEmail : null,
     phone: contacts ? p.phone : null,
     telegramUsername: p.telegramUsername,
-    account: self || read ? account(s, p) : { status: "none" },
+    account: self || read ? account(s, p, now) : { status: "none" },
     assignments: assignmentsOf(s, p.id).map((a) => assignmentView(s, a)),
     course: p.courseCode === null ? null : (s.courses[p.courseCode] ?? null),
     campus: p.campus,
     needsAttention: read ? p.needsAttention : null,
   })
 }
-export function record(s: PeopleState, p: Person, v: Viewer, activity: Activity[]): C.PersonRecord {
+export function record(s: PeopleState, p: Person, v: Viewer, activity: Activity[], now: Date): C.PersonRecord {
   const read = general(v, "people:read")
   return C.personRecordSchema.parse({
-    ...row(s, p, v),
+    ...row(s, p, v, now),
     notes: read ? p.notes : null,
     activity: read ? activity.map(({ actor, text, at }) => ({ actor, text, at })) : [],
     // Associations and representative seats are personal data: People readers only, like notes.

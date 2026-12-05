@@ -109,11 +109,19 @@ export type Mail = {
   personId: string
   to: string
   subject: string
+  /** The body. An invite's link is redacted once the email is sent, failed or cancelled: see `settleMail`. */
   text: string
-  /** `cancelled`: never sent, since what it was for closed first (an invite withdrawn or replaced). */
+  /**
+   * `pending` also while it waits to be tried again after a transient failure (`error` says which, `retryAt` when);
+   * `cancelled`: never sent, since what it was for closed first (an invite withdrawn or replaced).
+   */
   status: "pending" | "sending" | "sent" | "failed" | "cancelled"
   attemptedAt: string | null
   error: string | null
+  /** How many times the outbox has tried to send it. */
+  attempts: number
+  /** Not before this, after a transient failure. */
+  retryAt: string | null
 }
 
 export type Activity = { personId: string; actor: string; text: string; at: string }

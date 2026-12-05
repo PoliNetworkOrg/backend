@@ -149,7 +149,10 @@ export const assignments = createTable.people(
   ]
 )
 
-/** Email invites to link a record to an account. Only the token's hash is stored. */
+/**
+ * Email invites to link a record to an account. Only the token's hash is stored here. The link itself is in the
+ * invite's email (`mail`) only until that is sent, fails for good or is cancelled.
+ */
 export const invites = createTable.people(
   "invites",
   {
@@ -170,7 +173,10 @@ export const invites = createTable.people(
   (t) => [index("people_invites_person_idx").on(t.personId)]
 )
 
-/** The durable mail outbox. */
+/**
+ * The durable mail outbox. An invite's email holds its link, token included, only while it may still be sent: once it
+ * is sent, fails for good or is cancelled, the token in `text` is replaced with `[redacted]`.
+ */
 export const mail = createTable.people("mail", {
   id: text().primaryKey(),
   personId: text("person_id")
@@ -182,6 +188,10 @@ export const mail = createTable.people("mail", {
   status: text().$type<"pending" | "sending" | "sent" | "failed" | "cancelled">().notNull(),
   attemptedAt: at("attempted_at"),
   error: text(),
+  /** How many times the outbox has tried to send it. */
+  attempts: integer().notNull().default(0),
+  /** After a transient failure (Graph's throttling, a server error, a timeout): not tried again before this. */
+  retryAt: at("retry_at"),
 })
 
 /** Append-only history of changes to a record. */

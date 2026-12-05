@@ -85,8 +85,8 @@ const TABLES = [
     kind: "mail",
     table: mail,
     id: mail.id,
-    load: (r: typeof mail.$inferSelect) => ({ ...r, attemptedAt: iso(r.attemptedAt) }),
-    save: (m: PeopleState["mail"][string]) => ({ ...m, attemptedAt: time(m.attemptedAt) }),
+    load: (r: typeof mail.$inferSelect) => ({ ...r, attemptedAt: iso(r.attemptedAt), retryAt: iso(r.retryAt) }),
+    save: (m: PeopleState["mail"][string]) => ({ ...m, attemptedAt: time(m.attemptedAt), retryAt: time(m.retryAt) }),
   },
 ] as const
 

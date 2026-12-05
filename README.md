@@ -119,7 +119,9 @@ A record is linked to a login account in exactly two ways, never by matching ema
 
 - **Email invite** (`people:write`, or the Lead of one of the person's teams): a single-use link to the contact
   email, stored hashed, valid for 14 days; a new invite revokes the previous one. Any signed-in account can open it
-  (`me.invite`) and accept it (`me.acceptInvite`), with no People permission and whatever its email.
+  (`me.invite`) and accept it (`me.acceptInvite`), with no People permission and whatever its email. An expired
+  invite is no longer open: the record's account block shows `none`, and `linking.invites` lists it with
+  `status: "expired"` so it can be sent again.
 - **By hand** (`admin:access` + `people:link`): search the IdP directory and link an account; nobody links their own.
 
 Unlinking (`people:link`) takes the record's roles back in Auth with a role command, then detaches the account; its
@@ -167,12 +169,35 @@ HR and agents (through the admin MCP) work on many records at once with the same
   sends `PEOPLE_MAIL_PER_MINUTE` emails a minute (default 20, at most 30). Exchange Online accepts about 30 a minute per
   mailbox, and the Soci outbox sends up to 20 a minute from the same sender, so the two together can go over it when
   both are busy. The outbox claims one email at a time, and doesn't send an invite's email once the invite has been
-  withdrawn, replaced, accepted or has expired.
+  withdrawn, replaced, accepted or has expired. An open invite whose email failed is replaced too.
 - **History:** each row writes the record's activity as the single-row procedure does, and an audit event with that
   procedure's action and the record as target (`denied` for a row refused for a missing permission, `failure` for
   another refusal). The call's own event names the counts
   (`3 done, 1 skipped, 0 failed`). Dry runs and calls that skipped every row record nothing. `approve` and `adopt`,
   which have no single-row procedure, record one event naming the records they changed.
+
+### Invite emails
+
+Each invite shows where its email stands, in `linking.invites` and in the record's account block:
+`mail: { status: "pending" | "sending" | "sent" | "failed", error, attemptedAt }`. An expired invite is listed with
+`status: "expired"`; it can be sent again, or withdrawn to take it off the list.
+
+- **Transient failures are tried again.** Graph's throttling (429), its server errors (5xx), no answer and a 30-second
+  timeout leave the email `pending`, with the failure in `error`, and the outbox tries it again after 1, 2, 4 and 8
+  minutes, or after Graph's `Retry-After` up to 12 minutes: at most 5 attempts within an hour, then `failed`. Emails
+  due for a retry go first, and a transient failure stops that minute's sending. The outbox turns off the Graph
+  client's own retries and cancels a request it stops waiting for, so that an email it tries again isn't also sent
+  by the request it gave up on.
+- **Any other failure is permanent** (an address Graph refuses, the sender's mailbox refused): `failed`, with Graph's
+  message, and the record's activity says so. Nobody received the link: correct the contact email if needed and send
+  the invite again, which issues a new link. An email whose outcome is unknown (the backend stopped while sending it)
+  is `failed` too.
+- **`sent` means Graph accepted it.** Graph accepts an email for an address that doesn't exist; the recipient's server
+  rejects it later with a bounce to the sender's mailbox, which People doesn't read. An invite that was `sent` but never
+  opened may have bounced: check the contact email.
+- **The link isn't kept.** `people_invites` stores only the token's hash. The email's text in `people_mail` holds the
+  link only until it is sent, fails for good or is cancelled; then the token is replaced with `[redacted]`. Migration
+  `0058_people_invite_mail_status` redacted the emails already in one of those states.
 
 A record's profile: their Politecnico course (`course_code`, from `polimi_courses`), campus, other associations, and
 student representative seats (CCS, school, Senate, Board, or Other with the seat's name). Which CCS and which school
