@@ -316,7 +316,8 @@ try {
   )
   await db.delete(associationRoleSync).where(eq(associationRoleSync.id, down))
   await queue(held)
-  answer = async () => ({ roles: [bound], held: [bound.key], assigned: [bound.key] })
+  // Auth may confirm the effective role through inheritance, with no direct assignment.
+  answer = async () => ({ roles: [bound], held: [bound.key], assigned: [] })
   await deliverRoleChanges(db, () => store.list(), auth, 60_000)
   assert.equal(
     (await db.select().from(associationRoleSync).where(eq(associationRoleSync.id, held)))[0]?.outcome,
