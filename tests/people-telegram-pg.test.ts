@@ -47,6 +47,9 @@ it("decrypts the usernames the bot keeps in tg_users, by Telegram ID", async () 
 
 it("asks nothing for IDs that aren't Telegram user IDs", async () => {
   const { db, where } = fakeDb([])
-  expect(await telegramUsernames(db)(["", "abc", "-5", "1".repeat(20)])).toEqual(new Map())
+  expect(await telegramUsernames(db)(["", "abc", "-5", "1".repeat(17), "9007199254740993"])).toEqual(new Map())
   expect(where).not.toHaveBeenCalled()
+  // 52-bit Telegram IDs have up to 16 digits.
+  await telegramUsernames(db)(["4503599627370495"])
+  expect(where).toHaveBeenCalledOnce()
 })

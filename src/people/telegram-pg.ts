@@ -10,7 +10,10 @@ import { userCipher } from "@/utils/users"
  */
 export function telegramUsernames(db: Pick<typeof DB, "select">) {
   return async (ids: string[]) => {
-    const numeric = ids.filter((id) => /^\d{1,15}$/.test(id)).map(Number)
+    const numeric = ids
+      .filter((id) => /^\d{1,16}$/.test(id))
+      .map(Number)
+      .filter(Number.isSafeInteger)
     if (!numeric.length) return new Map<string, string | null>()
     const rows = await db
       .select({ id: users.userId, username: users.username })

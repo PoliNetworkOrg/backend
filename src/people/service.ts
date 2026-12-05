@@ -270,10 +270,11 @@ export function createPeopleService(options: PeopleOptions) {
   type LinkTelegram = (persons: Person[]) => TelegramLinks
   /**
    * A People transaction that shows records with their Telegram. Inside it, `telegram` finds the Telegram ID linked to
-   * each record's account: from Auth's role directory, or from the access snapshot for an account the directory doesn't
-   * list (one without a bound role), with the username Auth saw at linking. Once the transaction is over, and its lock
-   * released, the usernames are updated from the bot's `tg_users`, which it keeps current: a user it knows without a
-   * username has none. A user it never saw, or a lookup that fails, keeps Auth's.
+   * each record's account: from Auth's role directory, with the username Auth saw at linking, or from the access
+   * snapshot, which has no username, for an account the directory doesn't list (one without a bound role). An account
+   * neither lists (no bound role and no permission, e.g. one whose roles wait for approval) shows none. Once the
+   * transaction is over, and its lock released, the usernames are updated from the bot's `tg_users`, which it keeps
+   * current: a user it knows without a username has none. A user it never saw, or a lookup that fails, keeps Auth's.
    */
   async function read<T>(v: Viewer, fn: (u: UnitOfWork, ctx: Ctx, telegram: LinkTelegram) => T): Promise<T> {
     const found = new Map<string, NonNullable<C.Telegram>>()
@@ -293,7 +294,9 @@ export function createPeopleService(options: PeopleOptions) {
     const current = await options
       .telegramUsernames([...new Set([...found.values()].map((link) => link.id))])
       .catch((error: unknown) => {
-        console.error(error)
+        // Not the error itself: the query's parameters, which it quotes, are People's Telegram IDs.
+        const cause = error instanceof Error && error.cause instanceof Error ? error.cause.message : null
+        console.error("[PEOPLE] cannot read Telegram usernames from tg_users, showing Auth's:", cause)
         return new Map<string, string | null>()
       })
     for (const link of found.values()) {

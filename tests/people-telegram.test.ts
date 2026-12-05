@@ -67,11 +67,14 @@ describe("People Telegram from the linked account", () => {
   })
   it("falls back to Auth's usernames when tg_users can't be read", async () => {
     const h = await linkedAdmins()
-    h.telegramUsernames.mockRejectedValueOnce(new Error("database down"))
+    // As drizzle fails a query: its message quotes the parameters, here People's Telegram IDs.
+    const failure = new Error("Failed query: select … params: 202", { cause: new Error("connection refused") })
+    h.telegramUsernames.mockRejectedValueOnce(failure)
     const error = vi.spyOn(console, "error").mockImplementation(() => {})
     const record = await h.service.getPerson(master, { id: "P-0002" })
     expect(record.telegram).toEqual({ id: "202", username: "anna_at_linking" })
-    expect(error).toHaveBeenCalled()
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("tg_users"), "connection refused")
+    expect(JSON.stringify(error.mock.calls)).not.toContain("202")
     error.mockRestore()
   })
   it("gives a record not linked to an account no Telegram, whatever was typed", async () => {
@@ -98,6 +101,27 @@ describe("People Telegram from the linked account", () => {
       { id: "101", username: "mario_now" },
       null,
       { id: "303", username: null },
+    ])
+  })
+  it("counts an account neither Auth's directory nor the snapshot lists as not linked", async () => {
+    const h = harness()
+    await h.seed()
+    // Luca linked Telegram in Auth, but holds no bound role yet and no permission, so neither source lists him.
+    h.auth.linkTelegram("member", { id: "303", username: "luca_auth" })
+    await h.service.assignAdmin(master, { personId: "P-0003", since, capoId: null })
+    h.auth.take("member", "admin")
+    h.advance(DIRECTORY_TTL_MS + 1)
+    const people = await h.service.listPeople(master, { telegram: "not_linked" })
+    expect(people.map((p) => p.id)).toEqual(["P-0001", "P-0002", "P-0003"])
+  })
+  it("shows a team's Lead the Telegram of its members, without people:read", async () => {
+    const h = await linkedAdmins()
+    h.auth.give("vice", "it-lead")
+    h.auth.give("member", "it-member")
+    const [team] = await h.service.listTeams(viewer("vice", ["people:self"]))
+    expect(team.members.map((p) => [p.id, p.telegram])).toEqual([
+      ["P-0002", { id: "202", username: "anna_now" }],
+      ["P-0003", { id: "303", username: "luca_auth" }],
     ])
   })
   it("prefers the directory's answer to the snapshot's for an account it lists", async () => {

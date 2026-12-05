@@ -226,15 +226,17 @@ export type Course = z.infer<typeof courseSchema>
 
 /**
  * The Telegram account a person linked to their PoliNetwork Auth account, through Telegram's own sign-in. `null` for a
- * record not linked to an account, and for an account without Telegram linked.
+ * record not linked to an account, and for an account without Telegram linked. Also `null` for an account that holds no
+ * People role and no permission in Auth yet (e.g. its roles wait for approval), whose Telegram People can't read.
  */
 export const telegramSchema = z
   .object({
     /** Telegram's user ID. Without a username, `tg://user?id=<id>` opens the chat in Telegram's apps. */
     id: z.string(),
     /**
-     * The current username, without `@`: the bot's own record of the user first, which it keeps current, then the one
-     * Auth saw when the account was linked. `null` when the user has none.
+     * The current username, without `@`: the bot's own record of the user, which it keeps current. For a user the bot
+     * never saw, the one Auth saw when the account was linked, which only accounts holding a People role carry. `null`
+     * when there is none.
      */
     username: z.string().nullable(),
   })
@@ -555,8 +557,9 @@ export const endTeamInputSchema = z.object({
 
 export const personRefInputSchema = z.object({ personId: personIdSchema })
 /**
- * What `persons.list` and `admins.list` keep, all optional. `telegram: "not_linked"` keeps whoever has no Telegram
- * account linked, records not linked to an account included, e.g. to remind them to link it.
+ * What `persons.list` and `admins.list` keep, all optional. `telegram` filters on the row's `telegram`: `"not_linked"`
+ * keeps the rows where it is `null`, e.g. to remind them to link Telegram. That includes records not linked to an
+ * account, and accounts that hold no People role and no permission in Auth yet, whose Telegram People can't read.
  */
 export const listFilterSchema = z.object({ telegram: z.enum(["linked", "not_linked"]).optional() }).optional()
 
