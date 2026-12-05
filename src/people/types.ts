@@ -26,8 +26,6 @@ export type Person = {
   /** Only for sending invites. Never used to match accounts. */
   contactEmail: string | null
   phone: string | null
-  /** Typed by HR, for reference only. Deprecated: Telegram comes from the account linked in Auth. */
-  telegramUsername: string | null
   notes: string | null
   /** The login account the record is linked to. */
   accountSub: string | null

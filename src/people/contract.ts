@@ -252,11 +252,6 @@ export const personRowSchema = z.object({
   contactEmail: z.string().nullable(),
   /** `null` without contact rights. */
   phone: z.string().nullable(),
-  /**
-   * The username HR typed, for reference only.
-   * @deprecated Use `telegram`, the account linked in PoliNetwork Auth. This field and its input go away.
-   */
-  telegramUsername: z.string().nullable().meta({ deprecated: true }),
   /** The Telegram account linked to the record's login account. */
   telegram: telegramSchema,
   /** `none` without `people:read`, except on one's own record. */
@@ -469,13 +464,6 @@ const reasonSchema = z.string().trim().min(1).max(500)
 /** Starts the reason an unlink sends Auth, which takes at most 500 characters; the record's history keeps the rest. */
 export const UNLINK_REASON = "Unlinked from People: "
 const capoScopeSchema = z.string().trim().min(1).max(120)
-/** Telegram's own rule: 5–32 letters, digits or underscores. Empty when unknown; a leading @ is dropped. */
-export const TELEGRAM_USERNAME_PATTERN = /^@?[A-Za-z0-9_]{5,32}$/
-const telegramUsernameSchema = z
-  .string()
-  .trim()
-  .refine((value) => value === "" || TELEGRAM_USERNAME_PATTERN.test(value), "Enter a valid Telegram username.")
-  .transform((value) => value.replace(/^@/, ""))
 
 /** Keeps the first spelling of each name, ignoring case. */
 const uniqueNames = (names: string[]) =>
@@ -492,11 +480,6 @@ export const personInputSchema = z.object({
   contactEmail: z.union([z.literal(""), z.email().max(254)]),
   /** Empty when unknown. */
   phone: z.string().trim().max(40),
-  /**
-   * Empty when unknown. Omitted, it is empty on a new record and unchanged on an update.
-   * @deprecated Telegram comes from the account linked in PoliNetwork Auth (`telegram` on a record). This input goes away.
-   */
-  telegramUsername: telegramUsernameSchema.optional().meta({ deprecated: true }),
   /** A course from `people.courses.list`; setting one needs it to be active. */
   courseCode: z.number().int().positive().nullable().optional(),
   campus: campusSchema.nullable().optional(),

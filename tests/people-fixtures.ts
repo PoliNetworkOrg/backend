@@ -15,7 +15,6 @@ export const profile = (firstName = "Mario", lastName = "Rossi") => ({
   lastName,
   contactEmail: `${firstName.toLowerCase()}@example.org`,
   phone: "+3902000000",
-  telegramUsername: `${firstName.toLowerCase()}_test`,
 })
 /** Two versions of Ingegneria Informatica (the older one no longer offered), and a design course. */
 export const COURSES: Course[] = [

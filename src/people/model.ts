@@ -136,7 +136,6 @@ export function absorb(u: UnitOfWork, p: Person, other: Person, actor: string, a
   for (const a of Object.values(s.assignments)) if (a.capoOfReferenceId === other.id) a.capoOfReferenceId = p.id
   for (const c of Object.values(s.commands)) if (c.personId === other.id) c.personId = p.id
   p.contactEmail ??= other.contactEmail
-  p.telegramUsername ??= other.telegramUsername
   delete s.persons[other.id]
   u.merges.push({ from: other.id, into: p.id })
   log(u, p.id, actor, `Absorbed ${other.id}, created for the account's roles in PoliNetwork Auth`, at.now)
@@ -175,7 +174,6 @@ export function newPerson(s: PeopleState, input: C.PersonInput, actor: string, n
     lastName: input.lastName,
     contactEmail: blank(input.contactEmail),
     phone: blank(input.phone),
-    telegramUsername: blank(input.telegramUsername ?? ""),
     notes: null,
     courseCode: null,
     campus: null,
@@ -470,7 +468,6 @@ export function row(
     lastName: p.lastName,
     contactEmail: contacts ? p.contactEmail : null,
     phone: contacts ? p.phone : null,
-    telegramUsername: p.telegramUsername,
     telegram: null,
     account: self || read ? account(s, p, now) : { status: "none" },
     assignments: assignmentsOf(s, p.id).map((a) => assignmentView(s, a)),

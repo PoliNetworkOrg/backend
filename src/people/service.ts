@@ -1123,7 +1123,6 @@ export function createPeopleService(options: PeopleOptions) {
           lastName: input.lastName,
           contactEmail: input.contactEmail || null,
           phone: input.phone || null,
-          ...(input.telegramUsername === undefined ? {} : { telegramUsername: input.telegramUsername || null }),
         })
         const profile = applyProfile(u.state, p, input)
         touch(p, v.sub, now())
