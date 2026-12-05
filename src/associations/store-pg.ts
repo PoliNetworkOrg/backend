@@ -8,9 +8,10 @@ import type { ChangeEffects, Record, RoleIssue, Store } from "./service"
 
 /** Unanswered attempts after which a role change is shown to operators as stuck; it keeps being retried. */
 export const STUCK_ATTEMPTS = 3
-/** Outcomes that need nothing more; any other is Auth's refusal. */
-const SETTLED = ["applied", "skipped", "dismissed"]
+/** Outcomes that need nothing more; any other is why Auth didn't change the role. */
+const SETTLED = ["applied", "skipped", "dismissed", "merged"]
 type RoleSyncRow = typeof associationRoleSync.$inferSelect
+type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 /** Refused and not yet resolved, or still open after `STUCK_ATTEMPTS` unanswered attempts. */
 const openIssue = or(
   and(
@@ -23,7 +24,7 @@ const openIssue = or(
 const issueOf = (r: RoleSyncRow): RoleIssue => ({
   id: r.id,
   sub: r.sub,
-  // The table's check constraint admits only `give` and `drop`.
+  // The table's check constraint admits only `give`, `drop` and `sync`.
   intent: r.intent as RoleIssue["intent"],
   state: r.doneAt ? "refused" : "stuck",
   message: (r.doneAt ? r.outcome : r.lastError) ?? "",
@@ -32,34 +33,72 @@ const issueOf = (r: RoleSyncRow): RoleIssue => ({
 })
 
 /**
- * Leases the next due representative role change for `leaseMs`, in a short transaction of its own. A person's changes go
- * one at a time, in the order they were made: a `give` waiting for a retry must not reach Auth after a later `drop` was
- * delivered, or it would bring back the role of someone revoked since.
+ * Queues role changes inside `tx`. Each person's enqueue lock is taken first (in a stable order, so two transactions
+ * can't wait on each other) and held until commit, so `seq`, assigned on insert, follows the order changes for one
+ * person commit in, whichever transaction started first.
+ */
+export async function queueRoleSync(tx: Tx, rows: (typeof associationRoleSync.$inferInsert)[]) {
+  if (!rows.length) return
+  for (const sub of [...new Set(rows.map((row) => row.sub))].sort())
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`association-role:${sub}`}, 0))`)
+  await tx.insert(associationRoleSync).values(rows)
+}
+
+/**
+ * Leases the next due representative role change for `leaseMs`, in a short transaction of its own, under a new `lease`
+ * token. A person's changes go one at a time, in `seq` order: a `give` waiting for a retry must not reach Auth after a
+ * later `drop`, or it would bring back the role of someone revoked since. An earlier change still leased holds the
+ * later ones even once closed (dismissed by an operator, or replaced by an account merge), since its attempt may still
+ * reach Auth.
  */
 export function claimRoleSync(db: typeof DB, leaseMs: number) {
   return db.transaction(async (tx) => {
+    const now = new Date()
     const [claimed] = await tx
       .select()
       .from(associationRoleSync)
       .where(
         and(
           isNull(associationRoleSync.doneAt),
-          lte(associationRoleSync.nextAttempt, new Date()),
+          lte(associationRoleSync.nextAttempt, now),
+          or(isNull(associationRoleSync.leasedUntil), lte(associationRoleSync.leasedUntil, now)),
           sql`NOT EXISTS (SELECT 1 FROM ${associationRoleSync} AS earlier WHERE earlier.sub = ${associationRoleSync.sub}
-            AND earlier.done_at IS NULL
-            AND (earlier.created_at, earlier.id) < (${associationRoleSync.createdAt}, ${associationRoleSync.id}))`
+            AND (earlier.seq, earlier.id) < (${associationRoleSync.seq}, ${associationRoleSync.id})
+            AND (earlier.done_at IS NULL OR earlier.leased_until > ${now.toISOString()}::timestamptz))`
         )
       )
-      .orderBy(associationRoleSync.createdAt, associationRoleSync.id)
+      .orderBy(associationRoleSync.seq, associationRoleSync.id)
       .limit(1)
       .for("update", { skipLocked: true })
-    if (claimed)
-      await tx
-        .update(associationRoleSync)
-        .set({ nextAttempt: new Date(Date.now() + leaseMs) })
-        .where(eq(associationRoleSync.id, claimed.id))
-    return claimed
+    if (!claimed) return undefined
+    const lease = randomUUID()
+    const leasedUntil = new Date(now.getTime() + leaseMs)
+    await tx.update(associationRoleSync).set({ lease, leasedUntil }).where(eq(associationRoleSync.id, claimed.id))
+    return { ...claimed, lease, leasedUntil }
   })
+}
+
+/**
+ * Writes `values` to a claimed row only while `lease` still holds it and it is open: an attempt that lost its lease
+ * (it stalled, and another took the row) or whose row was closed meanwhile changes nothing. Returns whether it wrote.
+ */
+export async function updateLeased(
+  db: typeof DB,
+  row: { id: string; lease: string },
+  values: Partial<typeof associationRoleSync.$inferInsert>
+) {
+  const written = await db
+    .update(associationRoleSync)
+    .set(values)
+    .where(
+      and(
+        eq(associationRoleSync.id, row.id),
+        eq(associationRoleSync.lease, row.lease),
+        isNull(associationRoleSync.doneAt)
+      )
+    )
+    .returning({ id: associationRoleSync.id })
+  return written.length > 0
 }
 
 export function createAssociationStore(db: typeof DB): Store {
@@ -96,7 +135,7 @@ export function createAssociationStore(db: typeof DB): Store {
         .from(associationRoleSync)
         .where(openIssue)
         .orderBy(desc(associationRoleSync.createdAt))
-        .limit(50)
+      // All of them: an open issue may be holding back a person's later changes, so none may drop out of the list.
       return rows.map(issueOf)
     },
     async resolveRoleIssue(id, operator, action) {
@@ -109,11 +148,14 @@ export function createAssociationStore(db: typeof DB): Store {
         if (!row) return null
         const now = new Date()
         if (!row.doneAt && action === "retry")
-          // Same ID and actor: Auth applies a command once, so a late answer to an earlier attempt changes nothing.
+          // Same ID and payload: Auth applies a command once, so a late answer to an earlier attempt changes nothing.
+          // An attempt still leased finishes first.
           await tx.update(associationRoleSync).set({ nextAttempt: now }).where(eq(associationRoleSync.id, id))
         else {
           await tx
             .update(associationRoleSync)
+            // A dismissed change keeps its lease: an attempt in flight may still reach Auth, so the person's later
+            // changes wait for it to end (see `claimRoleSync`).
             .set(
               row.doneAt
                 ? { resolvedAt: now, resolvedBy: operator }
@@ -123,13 +165,9 @@ export function createAssociationStore(db: typeof DB): Store {
           // A refusal comes back as a new change acting as the operator, after the person's others, and decided
           // again at delivery: nothing is sent for someone who no longer needs it.
           if (action === "retry")
-            await tx.insert(associationRoleSync).values({
-              id: randomUUID(),
-              sub: row.sub,
-              actor: operator,
-              intent: row.intent,
-              reason: row.reason,
-            })
+            await queueRoleSync(tx, [
+              { id: randomUUID(), sub: row.sub, actor: operator, intent: row.intent, reason: row.reason },
+            ])
         }
         return issueOf(row)
       })
@@ -236,7 +274,7 @@ export function createAssociationStore(db: typeof DB): Store {
         }
         await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, id))
         if (mail.length) await tx.insert(associationMail).values(mail.map((m) => ({ id: m.id, mail: m })))
-        if (roles.length) await tx.insert(associationRoleSync).values(roles)
+        await queueRoleSync(tx, roles)
         return result
       })
     },

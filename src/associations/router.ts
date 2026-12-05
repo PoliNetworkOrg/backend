@@ -17,6 +17,23 @@ function limitUploads(sub: string) {
   uploads.set(sub, [...recent, now])
 }
 
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+/**
+ * A whole PNG or JPEG, not just its signature: a PNG starts with its IHDR chunk (13 bytes of header data) and ends with
+ * an IEND chunk; a JPEG starts with SOI and ends with EOI. Null for anything else, a truncated file included.
+ */
+export function imageKind(bytes: Buffer): "png" | "jpeg" | null {
+  if (bytes.length >= 8 + 25 + 12 && bytes.subarray(0, 8).equals(PNG_SIGNATURE))
+    return bytes.readUInt32BE(8) === 13 &&
+      bytes.toString("latin1", 12, 16) === "IHDR" &&
+      bytes.toString("latin1", bytes.length - 8, bytes.length - 4) === "IEND"
+      ? "png"
+      : null
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+    return bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9 ? "jpeg" : null
+  return null
+}
+
 /** Approves registrations, access requests and representatives; implies `associations:manage` in Auth. */
 export const REVIEW_PERMISSION = "associations:review"
 /** The role Auth gives an approved representative. */
@@ -86,11 +103,10 @@ export function createAssociationRouter(
           throw new TRPCError({ code: "FORBIDDEN" })
         limitUploads(ctx.viewer.sub)
         const bytes = Buffer.from(await input.file.arrayBuffer())
-        const png = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-        const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
-        if ((!png && !jpeg) || (png ? input.file.type !== "image/png" : input.file.type !== "image/jpeg"))
+        const kind = imageKind(bytes)
+        if (!kind || input.file.type !== (kind === "png" ? "image/png" : "image/jpeg"))
           throw new TRPCError({ code: "BAD_REQUEST", message: "Choose a valid PNG or JPEG logo" })
-        const uploaded = await uploadBlob(bytes, png ? "png" : "jpg", png ? "image/png" : "image/jpeg")
+        const uploaded = await uploadBlob(bytes, kind === "png" ? "png" : "jpg", input.file.type)
         return { url: uploaded.url }
       }),
     list: user.output(C.dashboardSchema).query(async ({ ctx }) => {
@@ -119,7 +135,8 @@ export function createAssociationRouter(
       .output(C.detailSchema)
       .query(({ ctx, input }) => service.get(ctx.viewer, input.id)),
     create: user
-      .meta(audit.full({ fields: ["explanation", "submit"], target }))
+      // The explanation may hold contact details or proof of representation: it stays in the association's history.
+      .meta(audit.full({ fields: ["submit"], target }))
       .input(C.createSchema)
       .output(C.refSchema)
       .mutation(({ ctx, input }) => service.create(ctx.viewer, input)),

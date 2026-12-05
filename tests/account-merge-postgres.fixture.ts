@@ -164,6 +164,18 @@ try {
     { id: "00000000-0000-4000-8000-0000000000b1", sub: B.id, actor: "staff", intent: "give", reason: "Approved" },
     // B, as an approver, took someone else's role back: the command now acts as A.
     { id: "00000000-0000-4000-8000-0000000000b2", sub: "other", actor: B.id, intent: "drop", reason: "Revoked" },
+    // Already attempted, unanswered, and maybe still in flight: Auth may have recorded its payload.
+    {
+      id: "00000000-0000-4000-8000-0000000000b3",
+      sub: B.id,
+      actor: B.id,
+      intent: "drop",
+      reason: "Left",
+      active: false,
+      attempts: 1,
+      lease: "00000000-0000-4000-8000-0000000000c1",
+      leasedUntil: new Date(Date.now() + 60_000),
+    },
   ])
 
   // The event, its retry arriving while it still runs, and a later replay.
@@ -188,13 +200,28 @@ try {
     [club?.state.creator, club?.state.members.map((m) => m.sub), club?.state.commands, club?.state.revision],
     [A.id, [A.id], [`${A.id}:command-1`], 4]
   )
+  const queued = await DB.select().from(AP.roleSync).orderBy(AP.roleSync.seq, AP.roleSync.id)
   assert.deepEqual(
-    (await DB.select().from(AP.roleSync).orderBy(AP.roleSync.id)).map((r) => [r.sub, r.actor]),
+    queued.map((r) => [
+      r.id.startsWith("00000000-0000-4000-8000-0000000000b") ? r.id : "new",
+      r.sub,
+      r.actor,
+      r.intent,
+      r.active,
+      r.outcome,
+    ]),
     [
-      [A.id, "staff"],
-      ["other", A.id],
+      ["00000000-0000-4000-8000-0000000000b1", A.id, "staff", "give", null, null],
+      ["00000000-0000-4000-8000-0000000000b2", "other", A.id, "drop", null, null],
+      // The attempted change keeps its payload and is closed; a `sync` for A takes its place, decided at delivery,
+      // once the attempt's lease has ended.
+      ["00000000-0000-4000-8000-0000000000b3", B.id, B.id, "drop", false, "merged"],
+      ["new", A.id, A.id, "sync", null, null],
     ]
   )
+  const [attempted, replacement] = queued.slice(2)
+  assert.equal(replacement?.seq, attempted?.seq)
+  assert.equal(replacement?.nextAttempt.getTime(), attempted?.leasedUntil?.getTime())
   checked.push("association representations and pending role changes follow the account")
 
   const [person] = await DB.select().from(P.persons)

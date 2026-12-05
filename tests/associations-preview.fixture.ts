@@ -48,7 +48,8 @@ Bun.serve({
             scopes: new Set(["backend:admin"]),
           },
           access: {
-            has: () => sub === "staff",
+            // Staff approves; the approved owner holds the representative role Auth would give.
+            has: (_, permission) => sub === "staff" || (sub === "owner" && permission === "associations:manage"),
             current: () => null,
             subjectBySub: () => undefined,
             subjectByTelegramId: () => undefined,

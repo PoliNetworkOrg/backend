@@ -1,5 +1,5 @@
 {
-  "id": "ea8729ef-468b-4c13-93bf-6d01c680f5be",
+  "id": "28da0e67-8065-40d1-b4bf-c09da7ad1ca1",
   "prevId": "3c4d29d9-f88c-4024-b171-f4d51719978f",
   "version": "7",
   "dialect": "postgresql",
@@ -6166,6 +6166,23 @@
           "primaryKey": true,
           "notNull": true
         },
+        "seq": {
+          "name": "seq",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "identity": {
+            "type": "byDefault",
+            "name": "web_association_role_sync_seq_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
         "sub": {
           "name": "sub",
           "type": "text",
@@ -6209,6 +6226,18 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "lease": {
+          "name": "lease",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "leased_until": {
+          "name": "leased_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "done_at": {
           "name": "done_at",
@@ -6264,6 +6293,27 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "web_association_role_sync_sub_idx": {
+          "name": "web_association_role_sync_sub_idx",
+          "columns": [
+            {
+              "expression": "sub",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "seq",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -6273,7 +6323,7 @@
       "checkConstraints": {
         "web_association_role_sync_intent_check": {
           "name": "web_association_role_sync_intent_check",
-          "value": "\"web_association_role_sync\".\"intent\" in ('give', 'drop')"
+          "value": "\"web_association_role_sync\".\"intent\" in ('give', 'drop', 'sync')"
         }
       },
       "isRLSEnabled": false

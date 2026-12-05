@@ -96,7 +96,8 @@ export const roleIssueSchema = z.object({
   id: z.uuid(),
   sub: z.string(),
   name: z.string(),
-  intent: z.enum(["give", "drop"]),
+  /** `sync`: follow the records either way, queued in place of an attempted change after an account merge. */
+  intent: z.enum(["give", "drop", "sync"]),
   state: z.enum(["refused", "stuck"]),
   message: z.string(),
   attempts: z.number().int(),
