@@ -121,6 +121,10 @@ export function createSociPgStore(db: Database): SociStore {
     async byObjectId(entraObjectId) {
       return first(await db.select().from(members).where(eq(members.entraObjectId, entraObjectId)))
     },
+    async byObjectIds(entraObjectIds) {
+      if (!entraObjectIds.length) return []
+      return (await db.select().from(members).where(inArray(members.entraObjectId, entraObjectIds))).map(load)
+    },
     async activeByCodiceFiscale(codiceFiscale) {
       return first(
         await db

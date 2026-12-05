@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
+import type { AccountSocio } from "@/soci/contract"
 import { ReasonError } from "@/utils/reason"
 import * as C from "./contract"
 import { UNLINK_CANCELLED } from "./merge"
@@ -60,6 +61,9 @@ import { type BoundRole, peopleRoleChangeProblem } from "./rules"
 import { reconcile, syncDirectory } from "./sync"
 import type { Account, Actor, Assignment, PeopleStore, Person, StoredCommand, UnitOfWork, Viewer } from "./types"
 
+/** The Libro Soci entries of some PoliNetwork APS accounts, by Microsoft 365 object ID; one without is left out. */
+export type SocioLookup = (entraObjectIds: string[]) => Promise<Map<string, AccountSocio>>
+
 const longDate = (iso: string) =>
   new Intl.DateTimeFormat("it-IT", { timeZone: "Europe/Rome", day: "numeric", month: "long", year: "numeric" }).format(
     new Date(iso)
@@ -98,6 +102,11 @@ export type PeopleOptions = {
    * without one. A user the bot never saw is left out.
    */
   telegramUsernames: (ids: string[]) => Promise<Map<string, string | null>>
+  /**
+   * The Libro Soci, to show whether a person is a socio. The join is made at read time through the linked account's
+   * PoliNetwork APS account, never stored. Without it, nobody is.
+   */
+  socios?: SocioLookup
   /**
    * Sends an email, or throws Graph's error. It doesn't retry on its own: the outbox does, and aborts `signal` when it
    * stops waiting, so that a request it gave up on isn't sent later.
@@ -231,6 +240,20 @@ const refusalCode = (status: number) =>
 
 export function createPeopleService(options: PeopleOptions) {
   const { store, dashboardUrl, peopleRoles } = options
+  const lookup: SocioLookup = options.socios ?? (async () => new Map())
+  /**
+   * The Libro Soci entries of some accounts, or null when the register can't be read: callers then leave the socio out,
+   * as for a viewer without `soci:read`, rather than say the person isn't one, and still serve the rest.
+   */
+  async function socios(entraObjectIds: string[]): Promise<Map<string, AccountSocio> | null> {
+    if (!entraObjectIds.length) return new Map()
+    try {
+      return await lookup(entraObjectIds)
+    } catch (error) {
+      console.error("[PEOPLE] cannot read the Libro Soci, leaving the socio out:", error)
+      return null
+    }
+  }
   const now = options.now ?? (() => new Date())
   const mailPerMinute = options.mailPerMinute ?? MAIL_PER_MINUTE
   const mailTimeout = options.mailTimeoutMs ?? MAIL_TIMEOUT_MS
@@ -308,6 +331,36 @@ export function createPeopleService(options: PeopleOptions) {
   /** Whether a row passes the list filter. */
   const kept = (filter: C.ListFilter, person: C.PersonRow) =>
     !filter?.telegram || (filter.telegram === "linked") === !!person.telegram
+
+  /**
+   * Fills each list row's `socioNumber` for a viewer with `soci:read`, through its linked account's PoliNetwork APS
+   * account; leaves it out for anyone else. Rows come from a {@link read} by a People reader, so they show the account.
+   */
+  async function withSocioNumbers(v: Viewer, rows: C.PersonRow[]) {
+    if (!general(v, "soci:read")) return
+    const objectIds = new Map<C.PersonRow, string>()
+    for (const r of rows) {
+      const id = r.account.status === "linked" ? v.entraObjectId(r.account.sub) : null
+      if (id) objectIds.set(r, id)
+    }
+    const found = await socios([...new Set(objectIds.values())])
+    if (!found) return
+    for (const r of rows) {
+      const id = objectIds.get(r)
+      r.socioNumber = (id ? found.get(id)?.number : null) ?? null
+    }
+  }
+  /** Auth's name and email for an account, from the role directory or, for one it doesn't list, the account search. */
+  async function accountOf(sub: string, listed: Account | undefined): Promise<Account | null> {
+    if (listed) return listed
+    try {
+      return (await options.directory()).find((a) => a.sub === sub) ?? null
+    } catch (error) {
+      // The rest of the record is still worth showing: the identity says the name is unknown.
+      if (!(error instanceof TRPCError)) console.error("[PEOPLE] cannot read PoliNetwork Auth's accounts:", error)
+      return null
+    }
+  }
 
   type Ctx = {
     /** Auth's answer; null without Auth. */
@@ -1053,19 +1106,48 @@ export function createPeopleService(options: PeopleOptions) {
   return {
     async listPeople(v: Viewer, filter?: C.ListFilter) {
       requireGeneral(v, "people:read")
-      return read(v, (u, _, telegram) => {
+      const rows = await read(v, (u, _, telegram) => {
         const persons = Object.values(u.state.persons)
         const links = telegram(persons)
         return persons.map((p) => row(u.state, p, v, now(), links)).filter((person) => kept(filter, person))
       })
+      await withSocioNumbers(v, rows)
+      return rows
     },
-    async getPerson(v: Viewer, input: { id: string }) {
+    /**
+     * A record with its linked account (`identity`) and, for a viewer with `soci:read`, its socio record, joined at read
+     * time: record → account → its PoliNetwork APS account in the access snapshot → `soci_members`.
+     */
+    async getPerson(v: Viewer, input: { id: string }): Promise<C.PersonDetail> {
       requireGeneral(v, "people:read")
       const activity = await store.activity(input.id)
-      return read(v, (u, _, telegram) => {
+      const { view, account } = await read(v, (u, ctx, telegram) => {
         const p = find(u.state, input.id)
-        return record(u.state, p, v, activity, now(), telegram([p]))
+        const sub = p.accountSub
+        return {
+          view: record(u.state, p, v, activity, now(), telegram([p])),
+          account: sub ? { sub, listed: ctx.directory?.users.find((user) => user.sub === sub) } : null,
+        }
       })
+      const showSocio = general(v, "soci:read")
+      if (!account) return { ...view, identity: null, ...(showSocio ? { socio: null } : {}) }
+      const objectId = v.entraObjectId(account.sub)
+      const [found, socio] = await Promise.all([
+        accountOf(account.sub, account.listed),
+        // undefined: the register couldn't be read.
+        showSocio && objectId ? socios([objectId]).then((m) => (m ? (m.get(objectId) ?? null) : undefined)) : null,
+      ])
+      return {
+        ...view,
+        identity: {
+          name: found?.name ?? null,
+          email: found?.email ?? null,
+          ...(found?.nameVerified === undefined ? {} : { nameVerified: found.nameVerified }),
+          telegram: view.telegram,
+          microsoft365Linked: !!objectId,
+        },
+        ...(showSocio && socio !== undefined ? { socio } : {}),
+      }
     },
     async createPerson(v: Viewer, input: C.CreatePersonInput) {
       requireGeneral(v, "people:write")
@@ -1176,7 +1258,7 @@ export function createPeopleService(options: PeopleOptions) {
 
     async listAdmins(v: Viewer, filter?: C.ListFilter): Promise<C.AdminSummary[]> {
       requireGeneral(v, "people:read")
-      return read(v, (u, _, telegram) => {
+      const admins = await read(v, (u, _, telegram) => {
         const admins = Object.values(u.state.persons).filter((p) => current(u.state, p.id, "admin"))
         const links = telegram(admins)
         return admins.flatMap((p) => {
@@ -1192,6 +1274,11 @@ export function createPeopleService(options: PeopleOptions) {
           ]
         })
       })
+      await withSocioNumbers(
+        v,
+        admins.map((a) => a.person)
+      )
+      return admins
     },
     async assignAdmin(v: Viewer, input: C.AssignAdminInput) {
       return tx((u, ctx) => {
@@ -1871,12 +1958,18 @@ export function createPeopleService(options: PeopleOptions) {
     },
     async getMyArea(v: Viewer): Promise<C.MyArea> {
       requireSelf(v)
-      const mine = await tx((u) => own(u.state, v))
-      if (!mine) return { state: "none" }
+      const objectId = v.entraObjectId(v.sub)
+      // About the account, so also without a record: a socio with no People role sees the checklist too.
+      const [mine, socio] = await Promise.all([
+        tx((u) => own(u.state, v)),
+        objectId ? socios([objectId]).then((m) => (m ? m.has(objectId) : null)) : false,
+      ])
+      const identity: C.MyIdentity = { telegramLinked: !!v.telegramId, microsoft365Linked: !!objectId, socio }
+      if (!mine) return { state: "none", identity }
       const activity = await store.activity(mine.id)
       return read(v, (u, _, telegram): C.MyArea => {
         const p = own(u.state, v)
-        if (!p) return { state: "none" }
+        if (!p) return { state: "none", identity }
         const teams = assignmentsOf(u.state, p.id).flatMap((a) =>
           a.kind === "team" && confirmed(a) ? [a.team as C.TeamId] : []
         )
@@ -1899,6 +1992,7 @@ export function createPeopleService(options: PeopleOptions) {
         const links = telegram([p, ...found.map((c) => c.person), ...members.map((m) => m.person)])
         return {
           state: "linked",
+          identity,
           person: record(u.state, p, v, activity, now(), links),
           contacts: found.map((c) => ({
             role: c.role,
@@ -1916,6 +2010,28 @@ export function createPeopleService(options: PeopleOptions) {
                 })),
               }
             : null,
+        }
+      })
+    },
+    /**
+     * The record linked to the account whose PoliNetwork APS account is `entraObjectId`, for the socio's page in Soci:
+     * `entraObjectIdOf` reads each linked account's from the access snapshot. The caller checks `people:read`. Reads
+     * only the register, so it answers while Auth can't be reached.
+     */
+    async volunteerOf(
+      entraObjectId: string,
+      entraObjectIdOf: (sub: string) => string | null
+    ): Promise<C.Volunteer | null> {
+      return store.transaction(async (u) => {
+        const p = Object.values(u.state.persons).find(
+          (p) => p.accountSub !== null && entraObjectIdOf(p.accountSub) === entraObjectId
+        )
+        if (!p) return null
+        return {
+          ...ref(p),
+          roles: assignmentsOf(u.state, p.id)
+            .filter((a) => !a.endedOn)
+            .map(({ kind, team, teamRole, capoScope }) => ({ kind, team, teamRole, capoScope })),
         }
       })
     },

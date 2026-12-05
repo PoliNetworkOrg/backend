@@ -37,6 +37,9 @@ export function memoryStore() {
     async byObjectId(id) {
       return structuredClone(rows.find((r) => r.entraObjectId === id) ?? null)
     },
+    async byObjectIds(ids) {
+      return structuredClone(rows.filter((r) => ids.includes(r.entraObjectId)))
+    },
     async activeByCodiceFiscale(code) {
       return structuredClone(rows.find((r) => r.codiceFiscale === code && !r.endedOn) ?? null)
     },

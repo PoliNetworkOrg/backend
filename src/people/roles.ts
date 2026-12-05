@@ -18,6 +18,8 @@ export type RoleDirectory = {
 export type DirectoryUser = {
   sub: string
   name: string
+  /** True for the association's directory name, false for a self-declared one; absent when Auth doesn't say. */
+  nameVerified?: boolean
   /** Their PoliNetwork address when they linked it, otherwise their sign-in address. */
   email: string | null
   telegramId: string | null
