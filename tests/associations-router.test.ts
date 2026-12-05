@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest"
 import { RRI_CREDIT_RULES } from "@/associations/contract"
 import { createCreditService } from "@/associations/credits"
 import type { Context } from "@/trpc"
-import { creditHarness, eventHarness, harness, owner, promotionHarness, staff } from "./associations-fixture"
+import { creditHarness, eventHarness, harness, owner, profile, promotionHarness, staff } from "./associations-fixture"
 
 const audited: Record<string, unknown>[] = []
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
@@ -18,8 +18,9 @@ Object.assign(process.env, {
   DB_NAME: "test",
 })
 let makeRouter: typeof import("@/associations/router").createAssociationRouter
+let imageKind: typeof import("@/associations/router").imageKind
 beforeAll(async () => {
-  makeRouter = (await import("@/associations/router")).createAssociationRouter
+  ;({ createAssociationRouter: makeRouter, imageKind } = await import("@/associations/router"))
 })
 function context(
   permissions: string[] = [],
@@ -136,6 +137,8 @@ describe("Association API policies", () => {
       targetType: "web.association.role",
       targetId: id,
       targetLabel: "Owner Name",
+      input: { id, action: "retry" },
+      before: { state: "refused", intent: "give", attempts: 0 },
     })
   })
   it("opens the promotion queue only to operators holding both permissions", async () => {
@@ -227,5 +230,33 @@ describe("Association API policies", () => {
     expect((await withoutRole.get({ id })).canEdit).toBe(false)
     const withRole = router.createCaller(context(["associations:manage"]))
     expect(await withRole.promotions.create({ ...promotion, commandId: randomUUID() })).toHaveProperty("id")
+  })
+  it("keeps a registration's explanation out of the audit event", async () => {
+    const h = harness()
+    const router = makeRouter(h.service)
+    audited.length = 0
+    await router.createCaller(context()).create({
+      profile,
+      explanation: "Call me on +39 333 000 0000",
+      submit: true,
+      commandId: randomUUID(),
+    })
+    await vi.waitFor(() => expect(audited).toHaveLength(1))
+    expect(audited[0]).toMatchObject({ action: "create", input: { submit: true } })
+    expect(JSON.stringify(audited[0])).not.toContain("+39")
+  })
+  it("accepts only whole PNG and JPEG logos, not a bare signature", () => {
+    const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+    const chunk = (type: string, data: Buffer) => {
+      const length = Buffer.alloc(4)
+      length.writeUInt32BE(data.length)
+      return Buffer.concat([length, Buffer.from(type, "latin1"), data, Buffer.alloc(4)])
+    }
+    const png = Buffer.concat([signature, chunk("IHDR", Buffer.alloc(13)), chunk("IEND", Buffer.alloc(0))])
+    expect(imageKind(png)).toBe("png")
+    expect(imageKind(signature)).toBeNull()
+    expect(imageKind(png.subarray(0, png.length - 12))).toBeNull()
+    expect(imageKind(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0xff, 0xd9]))).toBe("jpeg")
+    expect(imageKind(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBeNull()
   })
 })

@@ -518,6 +518,7 @@ describe("web.projects resources", () => {
     const project = {
       id: 1,
       title: "App",
+      slug: "app",
       descriptionIt: "IT",
       descriptionEn: "EN",
       logo: null,

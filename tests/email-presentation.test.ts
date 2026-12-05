@@ -10,6 +10,7 @@ import Welcome from "@/emails/templates/welcome"
 
 const templates = [
   "welcome",
+  "people-invite",
   "member-number-changed",
   "fee-opening",
   "fee-reminder",

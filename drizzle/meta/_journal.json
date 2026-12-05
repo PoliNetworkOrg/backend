@@ -390,36 +390,50 @@
     {
       "idx": 55,
       "version": "7",
-      "when": 1796403950675,
-      "tag": "0055_association_portal",
+      "when": 1796423560586,
+      "tag": "0055_project_slugs",
       "breakpoints": true
     },
     {
       "idx": 56,
       "version": "7",
-      "when": 1796429294806,
-      "tag": "0056_association_catalogue",
+      "when": 1796426702149,
+      "tag": "0056_people_needs_approval",
       "breakpoints": true
     },
     {
       "idx": 57,
       "version": "7",
-      "when": 1796429296732,
-      "tag": "0057_association_promotions",
+      "when": 1796430041029,
+      "tag": "0057_association_portal",
       "breakpoints": true
     },
     {
       "idx": 58,
       "version": "7",
-      "when": 1796429298651,
-      "tag": "0058_association_events",
+      "when": 1796430041030,
+      "tag": "0058_association_catalogue",
       "breakpoints": true
     },
     {
       "idx": 59,
       "version": "7",
-      "when": 1796429300412,
-      "tag": "0059_association_credits",
+      "when": 1796430041031,
+      "tag": "0059_association_promotions",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796430041032,
+      "tag": "0060_association_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1796430041033,
+      "tag": "0061_association_credits",
       "breakpoints": true
     }
   ]

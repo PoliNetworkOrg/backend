@@ -133,6 +133,13 @@ is one record in `people_persons`; their roles are rows in `people_assignments`,
   Auth's reason when it refuses.
 - **A record that isn't linked yet**: its assignments stay `pending` in the backend, and are sent when the record is
   linked, acting as whoever links it by hand or, for an invite, as whoever made each assignment.
+- **A role its actor can no longer give at linking** (they lost a permission since, or it would be their own) isn't
+  sent: it stays current as `needs_approval`, with its start date and the reason, and so does one Auth refuses at
+  linking. `linking.approvals` (`people:read`) lists them, and `assignments.approve` gives them acting as whoever
+  approves, after the same rules. Before invites go out, `assignments.checkPending` (`people:read`) lists the
+  pending roles whose assigner couldn't give them now, and `assignments.adopt` takes them over. `approve` and `adopt`
+  take up to 500 assignments, with `dryRun`, and answer row by row. `me.status` tells any signed-in account its
+  record and where each of its roles stands.
 
 A record is linked to a login account in exactly two ways, never by matching emails, names or Telegram:
 

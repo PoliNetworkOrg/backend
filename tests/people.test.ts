@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { myAreaSchema, UNLINK_REASON, unlinkAccountInputSchema } from "@/people/contract"
+import { applyAccountMerge } from "@/people/merge"
 import { newAssignment } from "@/people/model"
 import { DIRECTORY_MAX_AGE_MS, DIRECTORY_TTL_MS } from "@/people/service"
 import { fakeAuth, harness, master, permissions, profile, viewer } from "./people-fixtures"
@@ -58,6 +59,9 @@ describe("People records and Auth", () => {
         refusal: "This role grants permissions you do not hold (people:read).",
         endedOn: "2026-10-18",
       },
+    ])
+    expect((await h.service.getMyStatus(viewer("member", []))).assignments).toMatchObject([
+      { team: "hr", status: "refused", refusal: "This role grants permissions you do not hold (people:read)." },
     ])
     expect(Object.values(h.state().commands)).toMatchObject([{ status: "refused" }])
     expect((await h.service.getPerson(master, { id: "P-0003" })).activity[0].text).toMatch(/PoliNetwork Auth refused/)
@@ -623,7 +627,7 @@ describe("Linking by invite", () => {
     await expect(h.service.sendInvite(lead, { personId: "P-0001" })).rejects.toMatchObject({ code: "FORBIDDEN" })
     await h.service.revokeInvite(lead, { personId: "P-0003" })
   })
-  it("keeps on the record what Auth refuses, and applies the rest", async () => {
+  it("leaves what Auth refuses at linking waiting for approval, and applies the rest", async () => {
     const h = harness()
     await h.seed(false)
     await h.service.assignAdmin(master, { personId: "P-0003", since, capoId: null })
@@ -638,9 +642,9 @@ describe("Linking by invite", () => {
       c.actor === "vice" ? { status: 403, message: "Changing this role needs people:write and admin:access." } : null
     await h.service.sendInvite(master, { personId: "P-0003" })
     await h.service.acceptInvite(viewer("member", []), { token: tokenOf(h) })
-    expect(assignmentsOf(h, "P-0003").map((a) => [a.kind, a.status, a.endedOn])).toEqual([
-      ["admin", "applied", null],
-      ["team", "refused", "2026-10-18"],
+    expect(assignmentsOf(h, "P-0003").map((a) => [a.kind, a.status, a.endedOn, a.since])).toEqual([
+      ["admin", "applied", null, since],
+      ["team", "needs_approval", null, since],
     ])
     expect(h.auth.held("member")).toEqual(["admin"])
   })
@@ -720,7 +724,7 @@ describe("Linking by hand", () => {
     expect(await h.service.listRecentLinks(master)).toEqual([])
     expect(directory).not.toHaveBeenCalled()
   })
-  it("keeps an assignment Auth refuses at link time on the record as refused", async () => {
+  it("keeps an assignment Auth refuses at link time on the record, waiting for approval", async () => {
     const h = harness()
     await h.seed(false)
     await h.service.assignAdmin(master, { personId: "P-0003", since, capoId: null })
@@ -728,7 +732,7 @@ describe("Linking by hand", () => {
     await h.service.linkAccount(viewer("vice", permissions), { personId: "P-0003", accountId: "member", reason: "x" })
     expect(h.state().persons["P-0003"].accountSub).toBe("member")
     expect(assignmentsOf(h, "P-0003")).toMatchObject([
-      { status: "refused", refusal: expect.stringContaining("people:write") },
+      { status: "needs_approval", endedOn: null, refusal: expect.stringContaining("people:write") },
     ])
   })
   it("refuses your own account and one linked elsewhere", async () => {
@@ -963,5 +967,203 @@ describe("People mail outbox", () => {
       status: "failed",
       error: expect.stringContaining("outcome unknown"),
     })
+  })
+})
+
+describe("Roles waiting for approval", () => {
+  /** Vice could give admins when assigning, and holds only admin:access by the time the invite is accepted. */
+  const demoted = viewer("vice", ["admin:access"])
+  const access = (sub: string) => (sub === "vice" ? demoted : sub === "president" ? master : null)
+  const hr = { ...master, access }
+  async function invited(assigner = viewer("vice", permissions), personId = "P-0003") {
+    const h = harness()
+    await h.seed(false)
+    await h.service.assignAdmin(assigner, { personId, since, capoId: null })
+    await h.service.sendInvite(master, { personId })
+    return h
+  }
+  it("doesn't send a role its assigner can no longer give, and keeps it waiting for approval", async () => {
+    const h = await invited()
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    expect(h.auth.state.calls).toEqual([])
+    expect(assignmentsOf(h, "P-0003")).toMatchObject([
+      {
+        kind: "admin",
+        since,
+        endedOn: null,
+        assignedBy: "vice",
+        status: "needs_approval",
+        refusal: "Changing this role needs people:write and admin:access.",
+      },
+    ])
+    expect(await h.service.getMyStatus(viewer("member", []))).toEqual({
+      person: { id: "P-0003", name: "Luca Verdi" },
+      assignments: [
+        { kind: "admin", team: null, teamRole: null, since, status: "needs_approval", refusal: expect.any(String) },
+      ],
+    })
+    // Auth doesn't hold it, and the next read of Auth keeps it waiting.
+    h.advance(DIRECTORY_TTL_MS + 1)
+    expect(await h.service.listApprovals(master)).toMatchObject([
+      { person: { id: "P-0003" }, assignment: { kind: "admin", assignedBy: "vice" }, problem: expect.any(String) },
+    ])
+  })
+  it("gives a waiting role once someone who may approves it, acting as them", async () => {
+    const h = await invited()
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    const [a] = assignmentsOf(h, "P-0003")
+    // Vice still can't.
+    expect(await h.service.approveAssignments(demoted, { assignmentIds: [a.id], dryRun: false })).toEqual([
+      {
+        index: 0,
+        assignmentId: a.id,
+        personId: "P-0003",
+        status: "failed",
+        reason: "role_change_forbidden",
+        message: "Changing this role needs people:write and admin:access.",
+      },
+    ])
+    expect(await h.service.approveAssignments(master, { assignmentIds: [a.id], dryRun: true })).toMatchObject([
+      { status: "done" },
+    ])
+    expect(h.auth.state.calls).toEqual([])
+    expect(assignmentsOf(h, "P-0003")[0].status).toBe("needs_approval")
+    expect(await h.service.approveAssignments(master, { assignmentIds: [a.id], dryRun: false })).toMatchObject([
+      { status: "done", message: "Given in PoliNetwork Auth." },
+    ])
+    expect(h.auth.state.calls).toMatchObject([
+      { actor: "president", sub: "member", changes: [{ kind: "admin", active: true }] },
+    ])
+    expect(h.auth.held("member")).toEqual(["admin"])
+    expect(assignmentsOf(h, "P-0003")).toMatchObject([
+      { status: "applied", refusal: null, assignedBy: "president", since, endedOn: null },
+    ])
+    expect(await h.service.listApprovals(master)).toEqual([])
+    expect(await h.service.approveAssignments(master, { assignmentIds: [a.id], dryRun: false })).toMatchObject([
+      { status: "skipped", reason: "not_awaiting_approval" },
+    ])
+  })
+  it("keeps waiting a role Auth refuses on approval", async () => {
+    const h = await invited()
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    const [a] = assignmentsOf(h, "P-0003")
+    h.auth.state.refusal = { status: 403, message: "This role grants permissions you do not hold (admin:access)." }
+    expect(await h.service.approveAssignments(master, { assignmentIds: [a.id], dryRun: false })).toMatchObject([
+      { status: "failed", reason: "auth_refused", message: expect.stringContaining("(admin:access)") },
+    ])
+    expect(assignmentsOf(h, "P-0003")).toMatchObject([
+      { status: "needs_approval", endedOn: null, refusal: expect.stringContaining("(admin:access)") },
+    ])
+  })
+  it("reports a refused approval when an account merge leaves the role pending", async () => {
+    const h = await invited()
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    await h.service.linkAccount(master, { personId: "P-0002", accountId: "vice", reason: "Verified account" })
+    const [a] = assignmentsOf(h, "P-0003")
+    const change = h.auth.auth.change
+    const message = "Auth refused the grant."
+    h.auth.state.refusal = { status: 403, message }
+    vi.spyOn(h.auth.auth, "change").mockImplementationOnce(async (command) => {
+      h.auth.merge("member", "vice")
+      await h.store.transaction(async (u) =>
+        applyAccountMerge(
+          u,
+          { from: "member", into: "vice" },
+          { date: "2026-10-18", now: new Date("2026-10-18T10:00:00Z") }
+        )
+      )
+      return change(command)
+    })
+    const rows = await h.service.approveAssignments(master, { assignmentIds: [a.id], dryRun: false })
+    expect(h.state().persons["P-0003"].accountSub).toBeNull()
+    expect(assignmentsOf(h, "P-0003")).toMatchObject([{ status: "pending", endedOn: null, refusal: null }])
+    expect(rows).toMatchObject([
+      { status: "failed", reason: "auth_refused", message: `PoliNetwork Auth refused the change: ${message}` },
+    ])
+  })
+  it("keeps a role someone gave themselves waiting for someone else's approval", async () => {
+    const vice = viewer("vice", permissions)
+    const h = await invited(vice, "P-0002")
+    await h.service.acceptInvite({ ...vice, access }, { token: tokenOf(h) })
+    expect(h.auth.state.calls).toEqual([])
+    const [a] = assignmentsOf(h, "P-0002")
+    expect(a).toMatchObject({ status: "needs_approval", refusal: "Nobody can give themselves a role." })
+    expect(await h.service.approveAssignments(vice, { assignmentIds: [a.id], dryRun: false })).toMatchObject([
+      { status: "failed", reason: "role_change_forbidden", message: "Nobody can give themselves a role." },
+    ])
+    await h.service.approveAssignments(master, { assignmentIds: [a.id], dryRun: false })
+    expect(h.auth.held("vice")).toEqual(["admin"])
+  })
+  it("ends a waiting role without asking Auth, keeping why it waited", async () => {
+    const h = await invited()
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    await h.service.endAdmin(master, { personId: "P-0003", reason: "Not needed" })
+    expect(h.auth.state.calls).toEqual([])
+    expect(assignmentsOf(h, "P-0003")).toMatchObject([
+      { endedOn: "2026-10-18", change: "end", status: "refused", refusal: expect.stringContaining("people:write") },
+    ])
+  })
+  it("clears the admins' reference when a waiting Capo Admin appointment ends", async () => {
+    const h = await invited()
+    await h.service.appointCapo(viewer("vice", permissions), { personId: "P-0003", since, scope: "Design" })
+    await h.service.assignAdmin(master, { personId: "P-0002", since, capoId: "P-0003" })
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    expect(assignmentsOf(h, "P-0003").map((a) => [a.kind, a.status])).toEqual([
+      ["admin", "needs_approval"],
+      ["capo", "needs_approval"],
+    ])
+    await h.service.endCapo(master, { personId: "P-0003", reason: "Not needed" })
+    expect(h.auth.state.calls).toEqual([])
+    expect(assignmentsOf(h, "P-0002")).toMatchObject([{ kind: "admin", capoOfReferenceId: null }])
+  })
+  it("marks a waiting role given once Auth holds it, however it got there", async () => {
+    const h = await invited()
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    h.auth.give("member", "admin")
+    h.advance(DIRECTORY_TTL_MS + 1)
+    await h.service.listPeople(master)
+    expect(assignmentsOf(h, "P-0003")).toMatchObject([{ status: "applied", refusal: null, endedOn: null }])
+  })
+  it("unlinks a record with a waiting role, which goes back to pending", async () => {
+    const h = await invited()
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    await h.service.unlinkAccount(master, { personId: "P-0003", reason: "Wrong account" })
+    expect(h.auth.state.calls).toEqual([])
+    expect(assignmentsOf(h, "P-0003")).toMatchObject([{ status: "pending", refusal: null, endedOn: null }])
+  })
+  it("finds roles that won't pass at linking, and lets someone who may give them take them over", async () => {
+    const h = await invited()
+    expect(await h.service.checkPending(hr)).toMatchObject([
+      {
+        person: { id: "P-0003" },
+        assignment: { kind: "admin", assignedBy: "vice", status: "pending" },
+        problem: "Changing this role needs people:write and admin:access.",
+      },
+    ])
+    const [a] = assignmentsOf(h, "P-0003")
+    expect(await h.service.adoptAssignments(demoted, { assignmentIds: [a.id], dryRun: false })).toMatchObject([
+      { status: "skipped", message: "You assigned it already." },
+    ])
+    const reader = viewer("reader", ["admin:access", "people:read"])
+    expect(await h.service.adoptAssignments(reader, { assignmentIds: [a.id], dryRun: false })).toMatchObject([
+      { status: "failed", reason: "role_change_forbidden" },
+    ])
+    expect(await h.service.adoptAssignments(hr, { assignmentIds: [a.id], dryRun: true })).toMatchObject([
+      { status: "done" },
+    ])
+    expect(assignmentsOf(h, "P-0003")[0].assignedBy).toBe("vice")
+    expect(await h.service.adoptAssignments(hr, { assignmentIds: [a.id], dryRun: false })).toEqual([
+      { index: 0, assignmentId: a.id, personId: "P-0003", status: "done", message: "It will be given acting as you." },
+    ])
+    expect(assignmentsOf(h, "P-0003")[0].assignedBy).toBe("president")
+    expect(await h.service.checkPending(hr)).toEqual([])
+    // Accepted now, it is given acting as whoever took it over.
+    await h.service.acceptInvite({ ...viewer("member", []), access }, { token: tokenOf(h) })
+    expect(h.auth.state.calls).toMatchObject([{ actor: "president", changes: [{ kind: "admin", active: true }] }])
+    expect(assignmentsOf(h, "P-0003")[0].status).toBe("applied")
+  })
+  it("can't check pending roles without the access snapshot", async () => {
+    const h = await invited()
+    await expect(h.service.checkPending(master)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" })
   })
 })

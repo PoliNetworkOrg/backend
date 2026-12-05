@@ -72,6 +72,8 @@ export type Mail = {
  * any association (`drop`), acting as `actor`. Whether to send anything is decided at delivery, against every record.
  */
 export type RoleSync = { id: string; sub: string; actor: string; intent: "give" | "drop"; reason: string }
+/** What a queued change asks: `give`, `drop`, or `sync` (whichever the records call for, after an account merge). */
+export type RoleIntent = RoleSync["intent"] | "sync"
 /** What a change may emit besides the record, and the requester's requests in the last day, counted under a lock. */
 export type ChangeEffects = { mail: Mail[]; roles: RoleSync[]; recentRequests: number }
 /**
@@ -82,7 +84,7 @@ export type ChangeEffects = { mail: Mail[]; roles: RoleSync[]; recentRequests: n
 export type RoleIssue = {
   id: string
   sub: string
-  intent: RoleSync["intent"]
+  intent: RoleIntent
   state: "refused" | "stuck"
   message: string
   attempts: number
@@ -229,8 +231,13 @@ function flagContactsOf(r: Record, v: Viewer, sub: string) {
 }
 /** The account's active representation, whether or not Auth gave it the role yet. */
 export const memberOf = (r: Record, sub: string | null) => r.members.find((m) => m.sub === sub && m.active)
-/** A representation the viewer can act on: approved here, and the role held in Auth. */
-export const activeMember = (r: Record, v: Viewer) => (v.manage ? memberOf(r, v.sub) : undefined)
+/**
+ * A representation the viewer can act on: approved here, on an association that isn't archived, and the role held in
+ * Auth. Archiving ends representation even though the member rows stay: a role kept for another association opens
+ * nothing here, as `represents` says.
+ */
+export const activeMember = (r: Record, v: Viewer) =>
+  v.manage && r.status !== "archived" ? memberOf(r, v.sub) : undefined
 /**
  * Where a queued message goes when it is delivered: `to`, or the address of its `recipient` while they still represent
  * the association; null when they no longer do (or have no address), so nothing reaches a former representative.
@@ -241,7 +248,7 @@ export async function recipientAddress(
 ) {
   if (!mail.recipient) return mail.to
   const r = await lookup.get(mail.recipient.associationId)
-  if (!r || !memberOf(r, mail.recipient.sub)) return null
+  if (!r || r.status === "archived" || !memberOf(r, mail.recipient.sub)) return null
   return (await lookup.email(mail.recipient.sub)) || null
 }
 /** Whether `sub` represents an association that isn't archived: what the role in Auth should follow. */
@@ -251,8 +258,9 @@ export const represents = (records: Record[], sub: string) =>
  * What a queued role change sends Auth: `true` to give the role, `false` to take it back, or `null` when there is
  * nothing to send (a `give` for someone revoked since, a `drop` for someone still representing another association).
  */
-export const roleDecision = (records: Record[], sub: string, intent: RoleSync["intent"]) => {
+export const roleDecision = (records: Record[], sub: string, intent: RoleIntent) => {
   const represented = represents(records, sub)
+  if (intent === "sync") return represented
   return represented === (intent === "give") ? represented : null
 }
 /**
@@ -294,20 +302,24 @@ function endRepresentation(
 ) {
   member.active = false
   roleSync(roles, v, member.sub, "drop", `${verb} ${r.profile.name}`)
-  // A pending approval must not silently bring a removed representative back.
+  withdrawPending(r, member.sub, "Referente rimosso")
+  event(r, v, action, detail)
+  leftBehind(r, v, member.sub)
+}
+/** Withdraws `sub`'s pending representative requests: a pending approval must not bring a removed one back. */
+function withdrawPending(r: Record, sub: string, response: string, except?: string) {
   for (const pending of r.requests)
     if (
-      pending.targetSub === member.sub &&
+      pending.id !== except &&
+      pending.targetSub === sub &&
       (pending.kind === "membership" || pending.kind === "access") &&
       ["submitted", "changes"].includes(pending.status)
     ) {
       pending.status = "withdrawn"
-      pending.response = "Referente rimosso"
+      pending.response = response
       pending.updatedAt = new Date().toISOString()
       r.invitations = r.invitations.filter((i) => i.requestId !== pending.id)
     }
-  event(r, v, action, detail)
-  leftBehind(r, v, member.sub)
 }
 const accessible = (r: Record, v: Viewer) =>
   v.operator ||
@@ -499,8 +511,10 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
     async command(v: Viewer, c: Command) {
       if (c.action === "redirect") {
         operator(v)
-        if (c.id === c.destinationId) fail("BAD_REQUEST", "Choose a different association")
-        return store.transfer(c.id, c.destinationId, (source, destination) => {
+        // Canonical IDs: the store returns them lowercase, and the same association must not pass as two.
+        const [from, to] = [c.id.toLowerCase(), c.destinationId.toLowerCase()]
+        if (from === to) fail("BAD_REQUEST", "Choose a different association")
+        return store.transfer(from, to, (source, destination) => {
           const key = `${v.sub}:${c.commandId}`
           if (source.commands.includes(key)) return { id: destination.id, replayed: true }
           if (source.revision !== c.revision) fail("CONFLICT", "Reload the request before continuing")
@@ -517,8 +531,12 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
             response: "",
             decidedBy: null,
           }
+          // Staff may register without an applicant: there is then no one to give access to.
+          if (!q.targetSub || !q.accepted) fail("CONFLICT", "This registration has no applicant to redirect")
           if (destination.members.some((m) => m.sub === q.targetSub && m.active))
             fail("CONFLICT", "The applicant already has access")
+          if (representatives(destination) >= MAX_REPRESENTATIVES)
+            fail("CONFLICT", `An association can have at most ${MAX_REPRESENTATIVES} representatives.`)
           destination.requests.push(forwarded)
           q.status = "withdrawn"
           q.response = c.reason
@@ -700,13 +718,17 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
                   r.members.filter((m) => m.active).length >= MAX_REPRESENTATIVES
                 )
                   fail("CONFLICT", `An association can have at most ${MAX_REPRESENTATIVES} representatives.`)
+                // Only starting a representation gives the role: editing an active one must not bring back a role
+                // Auth took away.
+                const starting = !q.remove && !target?.active
                 if (q.targetSub && target) {
                   target.role = q.role
                   target.active = !q.remove
                   if (q.remove) leftBehind(r, v, target.sub)
                 } else if (q.targetSub)
                   r.members.push({ sub: q.targetSub, name: q.targetName ?? q.targetSub, role: q.role, active: true })
-                if (q.targetSub)
+                if (q.targetSub && q.remove) withdrawPending(r, q.targetSub, "Referente rimosso", q.id)
+                if (q.targetSub && (q.remove || starting))
                   roleSync(
                     roles,
                     v,
