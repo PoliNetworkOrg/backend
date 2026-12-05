@@ -29,6 +29,7 @@ export const PEOPLE_REASONS = [
   "invite_replaced",
   "invite_revoked",
   "invite_not_open",
+  "invite_open",
   "no_contact_email",
   // Linking
   "record_linked",
@@ -45,6 +46,7 @@ export const PEOPLE_REASONS = [
   "not_current_capo",
   // Records
   "person_not_found",
+  "possible_duplicate",
   "id_space_exhausted",
   "course_invalid",
   "course_retired",
@@ -503,15 +505,90 @@ export const personRefInputSchema = z.object({ personId: personIdSchema })
 
 /** At most this many rows in one bulk call. */
 export const BULK_MAX = 500
+/** `dryRun` runs every check and returns the same rows without changing anything. */
+const dryRunSchema = z.boolean().default(false)
+const personIdsSchema = z
+  .array(personIdSchema)
+  .min(1)
+  .max(BULK_MAX)
+  .refine((ids) => new Set(ids).size === ids.length, "List each person once.")
+
+/**
+ * New records, each created or refused on its own. One that looks like an existing record, or like an earlier row (the
+ * same contact email, or the same first and last name), is skipped as `possible_duplicate` unless `allowDuplicates`
+ * lists its index.
+ */
+export const createPeopleInputSchema = z.object({
+  people: z.array(createPersonInputSchema).min(1).max(BULK_MAX),
+  allowDuplicates: z
+    .array(
+      z
+        .number()
+        .int()
+        .min(0)
+        .max(BULK_MAX - 1)
+    )
+    .max(BULK_MAX)
+    .default([]),
+  dryRun: dryRunSchema,
+})
+/** Makes each person an admin from `since`, as `admins.assign` does, with the same Capo Admin of reference (or none). */
+export const assignAdminsInputSchema = z.object({
+  personIds: personIdsSchema,
+  since: dateSchema,
+  capoId: personIdSchema.nullable().default(null),
+  dryRun: dryRunSchema,
+})
+/** Adds each person to the team from `since`, as `teams.addMember` does. */
+export const addTeamMembersInputSchema = z.object({
+  teamId: teamIdSchema,
+  since: dateSchema,
+  members: z
+    .array(z.object({ personId: personIdSchema, role: z.enum(TEAM_ROLES), fields: teamFieldsInput.default({}) }))
+    .min(1)
+    .max(BULK_MAX)
+    .refine((members) => new Set(members.map((m) => m.personId)).size === members.length, "List each person once."),
+  dryRun: dryRunSchema,
+})
+/** For `linking.sendInvites` and `linking.revokeInvites`. */
+export const personIdsInputSchema = z.object({ personIds: personIdsSchema, dryRun: dryRunSchema })
+export type CreatePeopleInput = z.infer<typeof createPeopleInputSchema>
+export type AssignAdminsInput = z.infer<typeof assignAdminsInputSchema>
+export type AddTeamMembersInput = z.infer<typeof addTeamMembersInputSchema>
+export type PersonIdsInput = z.infer<typeof personIdsInputSchema>
+
+const bulkStatusSchema = z.enum(["done", "skipped", "failed"])
+/**
+ * One row of a bulk call on people, in input order: `done`, `skipped` for an expected no-op (already an admin, already
+ * linked, an invite already open, a likely duplicate), or `failed` when a check refused it, with the reason code and a
+ * message that says what to do. `personId` is the record the row is about: the one created, or the existing record a
+ * new one looks like; null when there is none (a dry run creates none).
+ */
+export const personBulkRowSchema = z.object({
+  index: z.number().int(),
+  personId: z.string().nullable(),
+  status: bulkStatusSchema,
+  reason: peopleReasonSchema.optional(),
+  message: z.string(),
+})
+export type PersonBulkRow = z.infer<typeof personBulkRowSchema>
+/** The rows, and how long until the outbox has sent every invite queued so far (sent a batch a minute). */
+export const sentInvitesSchema = z.object({
+  rows: z.array(personBulkRowSchema),
+  /** Emails waiting in the outbox, these invites included. */
+  queuedEmails: z.number().int(),
+  /** About how long until the last of them is sent; 0 when none waits. */
+  estimatedSeconds: z.number().int(),
+})
+export type SentInvites = z.infer<typeof sentInvitesSchema>
 const assignmentIdsSchema = z
   .array(z.uuid())
   .min(1)
   .max(BULK_MAX)
   .refine((ids) => new Set(ids).size === ids.length, "List each assignment once.")
-/** `dryRun` runs every check and returns the same rows without changing anything. */
 export const assignmentsInputSchema = z.object({
   assignmentIds: assignmentIdsSchema,
-  dryRun: z.boolean().default(false),
+  dryRun: dryRunSchema,
 })
 export type AssignmentsInput = z.infer<typeof assignmentsInputSchema>
 /**
@@ -522,7 +599,7 @@ export const bulkRowSchema = z.object({
   index: z.number().int(),
   assignmentId: z.string(),
   personId: z.string().nullable(),
-  status: z.enum(["done", "skipped", "failed"]),
+  status: bulkStatusSchema,
   reason: peopleReasonSchema.optional(),
   message: z.string(),
 })

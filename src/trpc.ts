@@ -2,7 +2,7 @@ import type { AccessSnapshotClient, Actor } from "@polinetwork/auth-kit"
 import { initTRPC, TRPCError } from "@trpc/server"
 import superjson from "superjson"
 import { ZodError, z } from "zod/v4"
-import { auditEvent, auditRecorder, isDenied, noAudit } from "./audit"
+import { auditEntryEvent, auditEvent, auditRecorder, isDenied, noAudit } from "./audit"
 import type { AuditOption } from "./audit/option"
 import { env } from "./env"
 import type { RequestAuth } from "./idp/auth"
@@ -79,7 +79,8 @@ const timingMiddleware = t.middleware(async ({ next, path }) => {
 
 /**
  * Records every mutation in `common_audit_events` (see `src/audit`) as its `audit` meta option says: who called it,
- * on what, and whether it succeeded, failed or was denied, with the input and the states for `full`. It runs before
+ * on what, and whether it succeeded, failed or was denied, with the input and the states for `full`, and any entries
+ * the handler added (`ctx.audit.add`, e.g. one per row of a bulk call). It runs before
  * the policy so that denied calls are kept too, without their input. Handlers add the target and the state before and
  * after through `ctx.audit`. A failed write is logged and does not fail the call, whose change has already happened.
  */
@@ -90,7 +91,7 @@ const auditMiddleware = t.middleware(async ({ ctx, meta, path, type, getRawInput
   if (type !== "mutation" || option?.capture === "none" || ctx.auth?.kind !== "token")
     return next({ ctx: { audit: noAudit } })
 
-  const { recorder, note, skipped } = auditRecorder()
+  const { recorder, note, entries, skipped } = auditRecorder()
   const result = await next({ ctx: { audit: recorder } })
   if (skipped()) return result
 
@@ -101,7 +102,9 @@ const auditMiddleware = t.middleware(async ({ ctx, meta, path, type, getRawInput
     if (event) {
       // Imported here so that loading the router does not open the database.
       const { writeAuditEvent } = await import("./audit/store")
-      await writeAuditEvent(event)
+      // The entries a handler added describe what it did, so a failed call keeps only its own event.
+      const added = result.ok ? entries.map((entry) => auditEntryEvent(event, entry)) : []
+      await writeAuditEvent(added.length ? [event, ...added] : event)
     }
   } catch (error) {
     logger.error({ err: error, procedure: path }, "[AUDIT] cannot record the event")

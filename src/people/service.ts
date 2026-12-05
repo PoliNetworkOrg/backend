@@ -87,7 +87,23 @@ export type PeopleOptions = {
   /** Who holds the roles bound to People, and changes to them; null when Auth isn't configured. */
   peopleRoles: PeopleRoles | null
   sendMail: (mail: { id: string; to: string; subject: string; text: string }) => Promise<void>
+  /**
+   * How many emails the outbox sends a minute (default {@link MAIL_PER_MINUTE}): Exchange Online accepts about 30 a
+   * minute from one mailbox.
+   */
+  mailPerMinute?: number
 }
+
+/** The outbox's default pace, under Exchange Online's limit of about 30 messages a minute per mailbox. */
+export const MAIL_PER_MINUTE = 20
+/** Thrown inside a dry run's transaction with its result, so that nothing it changed is saved. */
+class DryRun<T> {
+  constructor(readonly result: T) {}
+}
+/** A bulk row without its index. */
+type Outcome = Omit<C.PersonBulkRow, "index">
+/** Lowercase, without accents and repeated spaces: how two spellings of a name are compared. */
+const fold = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim()
 
 /** How long People reuses Auth's answer about who holds which role. It stores no copy of it. */
 export const DIRECTORY_TTL_MS = 15_000
@@ -107,12 +123,25 @@ function rowFailure(error: unknown): { reason?: C.PeopleReason; message: string 
     return { reason: error.cause.reason as C.PeopleReason, message: error.message }
   throw error
 }
+/**
+ * Runs one row of a bulk call: a failed check makes the row `failed`, or `skipped` for the reasons that mean it is done
+ * already, and any other error fails the whole call.
+ */
+function attempt(personId: string | null, fn: () => Outcome, done: C.PeopleReason[] = []): Outcome {
+  try {
+    return fn()
+  } catch (error) {
+    const failure = rowFailure(error)
+    return { personId, status: failure.reason && done.includes(failure.reason) ? "skipped" : "failed", ...failure }
+  }
+}
 const refusalCode = (status: number) =>
   status === 403 ? "FORBIDDEN" : status === 404 ? "NOT_FOUND" : status === 409 ? "CONFLICT" : "PRECONDITION_FAILED"
 
 export function createPeopleService(options: PeopleOptions) {
   const { store, dashboardUrl, peopleRoles } = options
   const now = options.now ?? (() => new Date())
+  const mailPerMinute = options.mailPerMinute ?? MAIL_PER_MINUTE
   const date = () => today(now())
   const clock = () => ({ date: date(), now: now() })
 
@@ -152,12 +181,16 @@ export function createPeopleService(options: PeopleOptions) {
   }
   /**
    * A People transaction that first lays Auth's answer over the register, then delivers the role commands it queued.
-   * `fresh` asks Auth again instead of using the cache, and fails rather than fall back on an older answer.
+   * `fresh` asks Auth again instead of using the cache, and fails rather than fall back on an older answer. `dryRun`
+   * runs it and returns its result, then rolls it back: nothing is saved, and no command is sent.
    */
-  async function tx<T>(fn: (u: UnitOfWork, ctx: Ctx) => Promise<T> | T, fresh = false): Promise<T> {
+  async function tx<T>(
+    fn: (u: UnitOfWork, ctx: Ctx) => Promise<T> | T,
+    { fresh = false, dryRun = false } = {}
+  ): Promise<T> {
     const read = await readDirectory(fresh)
     const deliveries: { id: string; strict: boolean }[] = []
-    const result = await store.transaction(async (u) => {
+    const run = store.transaction(async (u) => {
       if (read) {
         // An older answer than the register's last confirmation, or than the last answer applied (by this or
         // another instance), would undo it: read again next time.
@@ -171,7 +204,7 @@ export function createPeopleService(options: PeopleOptions) {
           u.state.counters.directoryReadAt = read.at
         }
       }
-      return fn(u, {
+      const result = await fn(u, {
         directory: read?.value ?? null,
         send(personId, command, strict, purpose = "roles") {
           u.state.commands[command.id] = {
@@ -188,7 +221,14 @@ export function createPeopleService(options: PeopleOptions) {
           deliveries.push({ id: command.id, strict })
         },
       })
+      if (dryRun) throw new DryRun(result)
+      return result
     })
+    const result = await run.catch((error: unknown) => {
+      if (error instanceof DryRun) return error.result as T
+      throw error
+    })
+    if (dryRun) return result
     for (const delivery of deliveries) {
       const refused = await deliver(delivery.id)
       if (refused && delivery.strict)
@@ -408,7 +448,15 @@ export function createPeopleService(options: PeopleOptions) {
    * After the assignments of `p` changed: a linked record sends them to Auth as one command, acting as `actor`;
    * one that isn't linked keeps them pending.
    */
-  function push(u: UnitOfWork, ctx: Ctx, p: Person, changed: Assignment[], actor: string, reason: string) {
+  function push(
+    u: UnitOfWork,
+    ctx: Ctx,
+    p: Person,
+    changed: Assignment[],
+    actor: string,
+    reason: string,
+    strict = true
+  ) {
     // Auth never held one waiting for approval: ending it is People's alone, and keeps why it waited.
     const unheld = changed.filter((a) => a.endedOn && a.status === "needs_approval")
     for (const a of unheld) a.status = "refused"
@@ -423,7 +471,7 @@ export function createPeopleService(options: PeopleOptions) {
     ctx.send(
       p.id,
       { id, actor, sub: p.accountSub, reason: reason.slice(0, 500), changes: desired(u, p, concepts) },
-      true
+      strict
     )
     for (const a of changed) Object.assign(a, { status: "sent", refusal: null, commandId: id })
   }
@@ -652,6 +700,156 @@ export function createPeopleService(options: PeopleOptions) {
       )
   }
 
+  /** Creates a record; one that fails a check leaves nothing behind, not even its ID. */
+  function create(u: UnitOfWork, v: Viewer, input: C.CreatePersonInput) {
+    const counter = u.state.counters.person
+    const p = newPerson(u.state, input, v.sub, now())
+    try {
+      const profile = applyProfile(u.state, p, input)
+      log(u, p.id, v.sub, "Created the record", now())
+      for (const text of profile) log(u, p.id, v.sub, text, now())
+      return p
+    } catch (error) {
+      delete u.state.persons[p.id]
+      if (counter === undefined) delete u.state.counters.person
+      else u.state.counters.person = counter
+      throw error
+    }
+  }
+  /** Every check comes before the first change, so a bulk row that fails one leaves the register as it was. */
+  function makeAdmin(
+    u: UnitOfWork,
+    ctx: Ctx,
+    v: Viewer,
+    p: Person,
+    input: Omit<C.AssignAdminInput, "personId">,
+    strict = true
+  ) {
+    authorize(ctx, u, v, p, "admin", "assign")
+    if (current(u.state, p.id, "admin")) fail("CONFLICT", "already_admin", `${nameOf(p)} is already an admin.`)
+    const a = start(u, v, p, {
+      kind: "admin",
+      since: input.since,
+      capoOfReferenceId: capoOf(u, input.capoId, p.id),
+    })
+    log(u, p.id, v.sub, "Made admin", now())
+    push(u, ctx, p, [a], v.sub, "Made admin from People", strict)
+    return a
+  }
+  function joinTeam(
+    u: UnitOfWork,
+    ctx: Ctx,
+    v: Viewer,
+    p: Person,
+    input: Omit<C.AddTeamMemberInput, "personId">,
+    strict = true
+  ) {
+    authorize(ctx, u, v, p, `team:${input.teamId}:${input.role}`, "assign")
+    validateFields(input.teamId, input.fields)
+    if (current(u.state, p.id, `team:${input.teamId}`))
+      fail("CONFLICT", "already_in_team", `${nameOf(p)} is already in ${C.TEAMS[input.teamId].name}.`)
+    if (
+      input.role === "lead" &&
+      Object.values(u.state.persons).some((o) => current(u.state, o.id, `team:${input.teamId}`)?.teamRole === "lead")
+    )
+      fail("CONFLICT", "lead_taken", `${C.TEAMS[input.teamId].name} already has a Lead: end that appointment first.`)
+    const a = start(u, v, p, {
+      kind: "team",
+      team: input.teamId,
+      teamRole: input.role,
+      since: input.since,
+      fields: input.fields,
+    })
+    log(u, p.id, v.sub, `Joined ${input.teamId} as ${input.role}`, now())
+    push(u, ctx, p, [a], v.sub, `Joined ${input.teamId} as ${input.role} from People`, strict)
+    return a
+  }
+  /** Queues an invite email to the record's contact email, replacing its open invite, if any. */
+  function invite(ctx: Ctx, u: UnitOfWork, v: Viewer, p: Person) {
+    inviteAccess(ctx, u, v, p)
+    if (p.accountSub)
+      fail("CONFLICT", "record_linked", `${nameOf(p)} is already linked to an account: no invite is needed.`)
+    if (!p.contactEmail)
+      fail("CONFLICT", "no_contact_email", `${nameOf(p)} has no contact email: add one to send an invite.`)
+    const previous = openInvite(u.state, p.id)
+    if (previous) Object.assign(previous, { revokedAt: now().toISOString(), revokeReason: "replaced" })
+    const token = randomBytes(32).toString("base64url")
+    const invite = {
+      id: randomUUID(),
+      personId: p.id,
+      tokenHash: hash(token),
+      email: p.contactEmail,
+      sentBy: v.sub,
+      sentAt: now().toISOString(),
+      expiresAt: new Date(now().getTime() + 14 * 86_400_000).toISOString(),
+      revokedAt: null,
+      revokeReason: null,
+      acceptedAt: null,
+      acceptedBy: null,
+    }
+    u.state.invites[invite.id] = invite
+    queueMail(
+      u.state,
+      p.id,
+      `invite:${invite.id}`,
+      p.contactEmail,
+      "PoliNetwork · collega il tuo account",
+      inviteText(p, `${dashboardUrl}/people/invite?token=${token}`, invite.expiresAt)
+    )
+    log(u, p.id, v.sub, "Queued an account invite", now())
+  }
+  function revoke(ctx: Ctx, u: UnitOfWork, v: Viewer, p: Person) {
+    inviteAccess(ctx, u, v, p)
+    const invite =
+      openInvite(u.state, p.id) ?? fail("CONFLICT", "invite_not_open", `${nameOf(p)} has no open invite to withdraw.`)
+    Object.assign(invite, { revokedAt: now().toISOString(), revokeReason: "revoked" })
+    log(u, p.id, v.sub, "Revoked the account invite", now())
+  }
+  /** An existing record the new one looks like: the same contact email, or the same first and last name. */
+  function lookalike(u: UnitOfWork, input: C.CreatePersonInput) {
+    const email = input.contactEmail.trim().toLowerCase()
+    const name = fold(`${input.firstName} ${input.lastName}`)
+    for (const p of Object.values(u.state.persons)) {
+      if (email && p.contactEmail?.toLowerCase() === email) return { p, same: "contact email" }
+      if (fold(nameOf(p)) === name) return { p, same: "name" }
+    }
+    return null
+  }
+  /**
+   * Once the commands a bulk call queued have been delivered: a row whose role Auth refused fails with Auth's reason,
+   * and one Auth hasn't answered yet says it is sent again.
+   */
+  async function settle<R extends C.PersonBulkRow>(
+    rows: R[],
+    commandOf: (row: R) => string | null | undefined,
+    given: string
+  ): Promise<R[]> {
+    if (!rows.some(commandOf)) return rows
+    return store.transaction(async (u) =>
+      rows.map((row): R => {
+        const id = commandOf(row)
+        const command = id ? u.state.commands[id] : undefined
+        if (!command) return row
+        if (command.status === "refused")
+          return {
+            ...row,
+            status: "failed",
+            reason: "auth_refused",
+            message: `PoliNetwork Auth refused the change: ${command.error}`,
+          } as R
+        if (command.status === "queued")
+          return { ...row, message: "Sent to PoliNetwork Auth, which hasn't answered yet: it is sent again." }
+        return { ...row, message: given }
+      })
+    )
+  }
+  /** About how long until the outbox has sent `queued` emails, a batch at the start of each minute. */
+  function sendingTime(queued: number) {
+    if (!queued) return 0
+    const toNextMinute = 60 - now().getUTCSeconds()
+    return toNextMinute + (Math.ceil(queued / mailPerMinute) - 1) * 60
+  }
+
   return {
     async listPeople(v: Viewer) {
       requireGeneral(v, "people:read")
@@ -664,13 +862,46 @@ export function createPeopleService(options: PeopleOptions) {
     },
     async createPerson(v: Viewer, input: C.CreatePersonInput) {
       requireGeneral(v, "people:write")
-      return tx((u) => {
-        const p = newPerson(u.state, input, v.sub, now())
-        const profile = applyProfile(u.state, p, input)
-        log(u, p.id, v.sub, "Created the record", now())
-        for (const text of profile) log(u, p.id, v.sub, text, now())
-        return { id: p.id }
-      })
+      return tx((u) => ({ id: create(u, v, input).id }))
+    },
+    /**
+     * Creates each record on its own, with the checks of `createPerson`. A row that looks like an existing record or an
+     * earlier row is skipped, unless `allowDuplicates` lists it.
+     */
+    async createPeople(v: Viewer, input: C.CreatePeopleInput): Promise<C.PersonBulkRow[]> {
+      requireGeneral(v, "people:write")
+      const allowed = new Set(input.allowDuplicates)
+      return tx(
+        (u) => {
+          /** The row each record created in this call came from. */
+          const rowOf = new Map<string, number>()
+          return input.people.map((person, index): C.PersonBulkRow => {
+            const like = allowed.has(index) ? null : lookalike(u, person)
+            if (like) {
+              const earlier = rowOf.get(like.p.id)
+              return {
+                index,
+                personId: earlier === undefined ? like.p.id : null,
+                status: "skipped",
+                reason: "possible_duplicate",
+                message:
+                  earlier === undefined
+                    ? `Possibly already in People as ${like.p.id}, with the same ${like.same}. If it's someone else, create it anyway.`
+                    : `Possibly the same person as row ${earlier + 1}, with the same ${like.same}. If it's someone else, create it anyway.`,
+              }
+            }
+            const outcome = attempt(null, () => {
+              const p = create(u, v, person)
+              rowOf.set(p.id, index)
+              return input.dryRun
+                ? { personId: null, status: "done", message: "Will be created." }
+                : { personId: p.id, status: "done", message: `Created as ${p.id}.` }
+            })
+            return { index, ...outcome }
+          })
+        },
+        { dryRun: input.dryRun }
+      )
     },
     async updatePerson(v: Viewer, input: C.UpdatePersonInput) {
       requireGeneral(v, "people:write")
@@ -748,17 +979,33 @@ export function createPeopleService(options: PeopleOptions) {
     },
     async assignAdmin(v: Viewer, input: C.AssignAdminInput) {
       return tx((u, ctx) => {
-        const p = find(u.state, input.personId)
-        authorize(ctx, u, v, p, "admin", "assign")
-        if (current(u.state, p.id, "admin")) fail("CONFLICT", "already_admin", `${nameOf(p)} is already an admin.`)
-        const a = start(u, v, p, {
-          kind: "admin",
-          since: input.since,
-          capoOfReferenceId: capoOf(u, input.capoId, p.id),
-        })
-        log(u, p.id, v.sub, "Made admin", now())
-        push(u, ctx, p, [a], v.sub, "Made admin from People")
+        makeAdmin(u, ctx, v, find(u.state, input.personId), input)
       })
+    },
+    /** Makes each person an admin on their own, with the checks of `assignAdmin`; one already an admin is skipped. */
+    async assignAdmins(v: Viewer, input: C.AssignAdminsInput): Promise<C.PersonBulkRow[]> {
+      const commandIds = new Map<number, string | null>()
+      const rows = await tx(
+        (u, ctx) =>
+          input.personIds.map((personId, index): C.PersonBulkRow => {
+            const outcome = attempt(personId, () => {
+              const a = makeAdmin(u, ctx, v, find(u.state, personId), input, false)
+              commandIds.set(index, a.commandId)
+              if (input.dryRun) return { personId, status: "done", message: "Will be made admin." }
+              return {
+                personId,
+                status: "done",
+                message:
+                  a.status === "pending"
+                    ? "Made admin: given in PoliNetwork Auth once the record is linked."
+                    : "Made admin.",
+              }
+            }, ["already_admin"])
+            return { index, ...outcome }
+          }),
+        { dryRun: input.dryRun }
+      )
+      return input.dryRun ? rows : settle(rows, (row) => commandIds.get(row.index), "Made admin in PoliNetwork Auth.")
     },
     async endAdmin(v: Viewer, input: C.EndAssignmentInput) {
       return tx((u, ctx) => {
@@ -896,32 +1143,35 @@ export function createPeopleService(options: PeopleOptions) {
     },
     async addTeamMember(v: Viewer, input: C.AddTeamMemberInput) {
       return tx((u, ctx) => {
-        const p = find(u.state, input.personId)
-        authorize(ctx, u, v, p, `team:${input.teamId}:${input.role}`, "assign")
-        validateFields(input.teamId, input.fields)
-        if (current(u.state, p.id, `team:${input.teamId}`))
-          fail("CONFLICT", "already_in_team", `${nameOf(p)} is already in ${C.TEAMS[input.teamId].name}.`)
-        if (
-          input.role === "lead" &&
-          Object.values(u.state.persons).some(
-            (o) => current(u.state, o.id, `team:${input.teamId}`)?.teamRole === "lead"
-          )
-        )
-          fail(
-            "CONFLICT",
-            "lead_taken",
-            `${C.TEAMS[input.teamId].name} already has a Lead: end that appointment first.`
-          )
-        const a = start(u, v, p, {
-          kind: "team",
-          team: input.teamId,
-          teamRole: input.role,
-          since: input.since,
-          fields: input.fields,
-        })
-        log(u, p.id, v.sub, `Joined ${input.teamId} as ${input.role}`, now())
-        push(u, ctx, p, [a], v.sub, `Joined ${input.teamId} as ${input.role} from People`)
+        joinTeam(u, ctx, v, find(u.state, input.personId), input)
       })
+    },
+    /** Adds each person to the team on their own, with the checks of `addTeamMember`; one already in it is skipped. */
+    async addTeamMembers(v: Viewer, input: C.AddTeamMembersInput): Promise<C.PersonBulkRow[]> {
+      const team = C.TEAMS[input.teamId].name
+      const commandIds = new Map<number, string | null>()
+      const rows = await tx(
+        (u, ctx) =>
+          input.members.map(({ personId, role, fields }, index): C.PersonBulkRow => {
+            const outcome = attempt(personId, () => {
+              const member = { teamId: input.teamId, since: input.since, role, fields }
+              const a = joinTeam(u, ctx, v, find(u.state, personId), member, false)
+              commandIds.set(index, a.commandId)
+              if (input.dryRun) return { personId, status: "done", message: `Will join ${team} as ${role}.` }
+              return {
+                personId,
+                status: "done",
+                message:
+                  a.status === "pending"
+                    ? `Joined ${team} as ${role}: given in PoliNetwork Auth once the record is linked.`
+                    : `Joined ${team} as ${role}.`,
+              }
+            }, ["already_in_team"])
+            return { index, ...outcome }
+          }),
+        { dryRun: input.dryRun }
+      )
+      return input.dryRun ? rows : settle(rows, (row) => commandIds.get(row.index), "Given in PoliNetwork Auth.")
     },
     async updateTeamFields(v: Viewer, input: C.TeamFieldsInput) {
       return tx((u, ctx) => {
@@ -977,51 +1227,70 @@ export function createPeopleService(options: PeopleOptions) {
       )
     },
     async sendInvite(v: Viewer, input: { personId: string }) {
-      return tx((u, ctx) => {
-        const p = find(u.state, input.personId)
-        inviteAccess(ctx, u, v, p)
-        if (p.accountSub)
-          fail("CONFLICT", "record_linked", `${nameOf(p)} is already linked to an account: no invite is needed.`)
-        if (!p.contactEmail)
-          fail("CONFLICT", "no_contact_email", `${nameOf(p)} has no contact email: add one to send an invite.`)
-        const previous = openInvite(u.state, p.id)
-        if (previous) Object.assign(previous, { revokedAt: now().toISOString(), revokeReason: "replaced" })
-        const token = randomBytes(32).toString("base64url")
-        const invite = {
-          id: randomUUID(),
-          personId: p.id,
-          tokenHash: hash(token),
-          email: p.contactEmail,
-          sentBy: v.sub,
-          sentAt: now().toISOString(),
-          expiresAt: new Date(now().getTime() + 14 * 86_400_000).toISOString(),
-          revokedAt: null,
-          revokeReason: null,
-          acceptedAt: null,
-          acceptedBy: null,
-        }
-        u.state.invites[invite.id] = invite
-        queueMail(
-          u.state,
-          p.id,
-          `invite:${invite.id}`,
-          p.contactEmail,
-          "PoliNetwork · collega il tuo account",
-          inviteText(p, `${dashboardUrl}/people/invite?token=${token}`, invite.expiresAt)
-        )
-        log(u, p.id, v.sub, "Queued an account invite", now())
-      })
+      return tx((u, ctx) => invite(ctx, u, v, find(u.state, input.personId)))
     },
     async revokeInvite(v: Viewer, input: { personId: string }) {
-      return tx((u, ctx) => {
-        const p = find(u.state, input.personId)
-        inviteAccess(ctx, u, v, p)
-        const invite =
-          openInvite(u.state, p.id) ??
-          fail("CONFLICT", "invite_not_open", `${nameOf(p)} has no open invite to withdraw.`)
-        Object.assign(invite, { revokedAt: now().toISOString(), revokeReason: "revoked" })
-        log(u, p.id, v.sub, "Revoked the account invite", now())
-      })
+      return tx((u, ctx) => revoke(ctx, u, v, find(u.state, input.personId)))
+    },
+    /**
+     * Invites each person on their own, with the checks of `sendInvite`. A record already linked, or with an invite
+     * that still works, is skipped: `sendInvite` sends that one again. Says how long the outbox will take to send them.
+     */
+    async sendInvites(v: Viewer, input: C.PersonIdsInput): Promise<C.SentInvites> {
+      return tx(
+        (u, ctx) => {
+          const rows = input.personIds.map((personId, index): C.PersonBulkRow => {
+            const outcome = attempt(personId, () => {
+              const p = find(u.state, personId)
+              inviteAccess(ctx, u, v, p)
+              if (p.accountSub)
+                return {
+                  personId,
+                  status: "skipped",
+                  reason: "record_linked",
+                  message: `${nameOf(p)} is already linked to an account.`,
+                }
+              const open = openInvite(u.state, p.id)
+              if (open && open.expiresAt > now().toISOString())
+                return {
+                  personId,
+                  status: "skipped",
+                  reason: "invite_open",
+                  message: `${nameOf(p)} already has an invite, sent on ${messageDate(open.sentAt)}: send it again from their record to replace it.`,
+                }
+              invite(ctx, u, v, p)
+              return { personId, status: "done", message: input.dryRun ? "Will be invited." : "Invite queued." }
+            })
+            return { index, ...outcome }
+          })
+          const queuedEmails = Object.values(u.state.mail).filter((m) => m.status === "pending").length
+          return { rows, queuedEmails, estimatedSeconds: sendingTime(queuedEmails) }
+        },
+        { dryRun: input.dryRun }
+      )
+    },
+    /** Withdraws each person's open invite on their own, with the checks of `revokeInvite`; none open is skipped. */
+    async revokeInvites(v: Viewer, input: C.PersonIdsInput): Promise<C.PersonBulkRow[]> {
+      return tx(
+        (u, ctx) =>
+          input.personIds.map((personId, index): C.PersonBulkRow => {
+            const outcome = attempt(personId, () => {
+              const p = find(u.state, personId)
+              inviteAccess(ctx, u, v, p)
+              if (!openInvite(u.state, p.id))
+                return {
+                  personId,
+                  status: "skipped",
+                  reason: "invite_not_open",
+                  message: `${nameOf(p)} has no open invite.`,
+                }
+              revoke(ctx, u, v, p)
+              return { personId, status: "done", message: input.dryRun ? "Will be withdrawn." : "Invite withdrawn." }
+            })
+            return { index, ...outcome }
+          }),
+        { dryRun: input.dryRun }
+      )
     },
     async searchAccounts(v: Viewer, input: C.SearchAccountsInput): Promise<C.AccountMatch[]> {
       requireGeneral(v, "people:link")
@@ -1058,28 +1327,34 @@ export function createPeopleService(options: PeopleOptions) {
      */
     async unlinkAccount(v: Viewer, input: C.UnlinkAccountInput) {
       requireGeneral(v, "people:link")
-      return tx((u, ctx) => {
-        const p = find(u.state, input.personId)
-        if (!p.accountSub)
-          fail("CONFLICT", "record_not_linked", `${nameOf(p)} isn't linked to an account: nothing to unlink.`)
-        if (waiting(u.state, p.id)) fail("CONFLICT", "auth_pending", WAITING)
-        // One waiting for approval isn't held: it goes back to pending with the rest.
-        const held = assignmentsOf(u.state, p.id).filter(
-          (a) =>
-            !a.endedOn && a.status !== "needs_approval" && !!ctx.directory && isBound(ctx.directory.roles, conceptOf(a))
-        )
-        for (const a of held) authorize(ctx, u, v, p, bindingOf(a), "unassign")
-        if (!held.length) return detach(u, p, v.sub, input.reason)
-        const id = randomUUID()
-        const changes = desired(u, p, [...new Set(held.map(conceptOf))]).map((c) =>
-          c.kind === "team" ? { ...c, role: null } : { ...c, active: false }
-        )
-        const reason = `${C.UNLINK_REASON}${input.reason}`
-        ctx.send(p.id, { id, actor: v.sub, sub: p.accountSub, reason, changes }, true, "unlink")
-        // An earlier refusal to end one stays: it shows again if Auth refuses the unlink.
-        for (const a of held) Object.assign(a, { status: "sent", commandId: id })
-        log(u, p.id, v.sub, "Asked PoliNetwork Auth to take the record's roles back before unlinking", now())
-      }, true)
+      return tx(
+        (u, ctx) => {
+          const p = find(u.state, input.personId)
+          if (!p.accountSub)
+            fail("CONFLICT", "record_not_linked", `${nameOf(p)} isn't linked to an account: nothing to unlink.`)
+          if (waiting(u.state, p.id)) fail("CONFLICT", "auth_pending", WAITING)
+          // One waiting for approval isn't held: it goes back to pending with the rest.
+          const held = assignmentsOf(u.state, p.id).filter(
+            (a) =>
+              !a.endedOn &&
+              a.status !== "needs_approval" &&
+              !!ctx.directory &&
+              isBound(ctx.directory.roles, conceptOf(a))
+          )
+          for (const a of held) authorize(ctx, u, v, p, bindingOf(a), "unassign")
+          if (!held.length) return detach(u, p, v.sub, input.reason)
+          const id = randomUUID()
+          const changes = desired(u, p, [...new Set(held.map(conceptOf))]).map((c) =>
+            c.kind === "team" ? { ...c, role: null } : { ...c, active: false }
+          )
+          const reason = `${C.UNLINK_REASON}${input.reason}`
+          ctx.send(p.id, { id, actor: v.sub, sub: p.accountSub, reason, changes }, true, "unlink")
+          // An earlier refusal to end one stays: it shows again if Auth refuses the unlink.
+          for (const a of held) Object.assign(a, { status: "sent", commandId: id })
+          log(u, p.id, v.sub, "Asked PoliNetwork Auth to take the record's roles back before unlinking", now())
+        },
+        { fresh: true }
+      )
     },
     /** Records flagged for HR, e.g. unlinked by an account merge in PoliNetwork Auth until they are merged. */
     async listAttention(v: Viewer): Promise<C.Attention[]> {
@@ -1235,23 +1510,7 @@ export function createPeopleService(options: PeopleOptions) {
       })
       if (input.dryRun) return rows
       // The assignment can go back to pending after a merge; the command still records Auth's answer.
-      return store.transaction(async (u) =>
-        rows.map((row): C.BulkRow => {
-          const id = commandIds.get(row.assignmentId)
-          const command = id ? u.state.commands[id] : undefined
-          if (!command) return row
-          if (command.status === "refused")
-            return {
-              ...row,
-              status: "failed",
-              reason: "auth_refused",
-              message: `PoliNetwork Auth refused the change: ${command.error}`,
-            }
-          if (command.status === "queued")
-            return { ...row, message: "Sent to PoliNetwork Auth, which hasn't answered yet: it is sent again." }
-          return { ...row, message: "Given in PoliNetwork Auth." }
-        })
-      )
+      return settle(rows, (row) => commandIds.get(row.assignmentId), "Given in PoliNetwork Auth.")
     },
     /**
      * Roles on records not linked yet that won't be given when their invite is accepted: each is sent acting as its
@@ -1437,7 +1696,7 @@ export function createPeopleService(options: PeopleOptions) {
           }
         const pending = Object.values(u.state.mail)
           .filter((m) => m.status === "pending")
-          .slice(0, 20)
+          .slice(0, mailPerMinute)
         for (const mail of pending) {
           mail.status = "sending"
           mail.attemptedAt = now().toISOString()

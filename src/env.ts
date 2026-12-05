@@ -71,6 +71,8 @@ export const env = createEnv({
       ),
     /** Dashboard origin, for links in signature emails. */
     ESIGN_DASHBOARD_URL: z.url().default("https://admin.polinetwork.org"),
+    /** How many emails the People outbox sends a minute; Exchange Online accepts about 30 a minute per mailbox. */
+    PEOPLE_MAIL_PER_MINUTE: z.coerce.number().int().min(1).max(30).default(20),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()
