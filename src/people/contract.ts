@@ -76,6 +76,7 @@ export const PEOPLE_REASONS = [
   "assignment_not_found",
   "not_awaiting_approval",
   "not_pending",
+  "batch_not_found",
 ] as const
 export const peopleReasonSchema = z.enum(PEOPLE_REASONS)
 export type PeopleReason = z.infer<typeof peopleReasonSchema>
@@ -572,15 +573,36 @@ export const personBulkRowSchema = z.object({
   message: z.string(),
 })
 export type PersonBulkRow = z.infer<typeof personBulkRowSchema>
-/** The rows, and how long until the outbox has sent every invite queued so far (sent a batch a minute). */
+/** The rows, and about how long until the outbox has sent this call's invites. */
 export const sentInvitesSchema = z.object({
   rows: z.array(personBulkRowSchema),
-  /** Emails waiting in the outbox, these invites included. */
+  /** The emails this call queued (or, in a dry run, would queue): one per `done` row. */
   queuedEmails: z.number().int(),
-  /** About how long until the last of them is sent; 0 when none waits. */
+  /** At most about how long until the last of them is sent; 0 when it queued none. */
   estimatedSeconds: z.number().int(),
 })
 export type SentInvites = z.infer<typeof sentInvitesSchema>
+
+/**
+ * The rows of a bulk role change, and the batch that tells how Auth answers its changes on linked records. The call
+ * sends them to Auth for a while (rows then say whether Auth gave the role), and leaves the rest to the outbox: their
+ * rows say Auth hasn't answered yet, and `batches.get` shows them as it does. `batchId` is null when the call sent no
+ * change to Auth (records not linked yet, or a dry run).
+ */
+export const roleBatchSchema = z.object({ batchId: z.string().nullable(), rows: z.array(personBulkRowSchema) })
+export type RoleBatch = z.infer<typeof roleBatchSchema>
+export const batchInputSchema = z.object({ batchId: z.uuid() })
+export type BatchInput = z.infer<typeof batchInputSchema>
+/** One role change of a batch: `waiting` while Auth hasn't answered it, then `done` or `failed`. */
+export const batchRowSchema = z.object({
+  personId: z.string(),
+  status: z.enum(["waiting", "done", "failed"]),
+  reason: peopleReasonSchema.optional(),
+  message: z.string(),
+})
+export type BatchRow = z.infer<typeof batchRowSchema>
+export const batchStatusSchema = z.object({ batchId: z.string(), rows: z.array(batchRowSchema) })
+export type BatchStatus = z.infer<typeof batchStatusSchema>
 const assignmentIdsSchema = z
   .array(z.uuid())
   .min(1)

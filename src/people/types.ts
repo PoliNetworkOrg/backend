@@ -83,6 +83,8 @@ export type StoredCommand = {
   error: string | null
   createdAt: string
   answeredAt: string | null
+  /** The bulk call that queued it; null for a single-row call. */
+  batchId: string | null
 }
 
 export type InviteRevokeReason = "linked" | "replaced" | "revoked"

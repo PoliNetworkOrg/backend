@@ -201,15 +201,17 @@ describe("People tRPC contract", () => {
     await h.seed(false)
     const caller = makeRouter(h.service).createCaller(context(["admin:access", "people:write", "people:self"]))
     events.write.mockClear()
-    const rows = await caller.teams.addMembers({
-      teamId: "it",
-      since: "2026-10-01",
-      members: [
-        { personId: "P-0001", role: "member" },
-        { personId: "P-0002", role: "lead" },
-        { personId: "P-0003", role: "member", fields: { nope: "x" } },
-      ],
-    })
+    const rows = await caller.teams
+      .addMembers({
+        teamId: "it",
+        since: "2026-10-01",
+        members: [
+          { personId: "P-0001", role: "member" },
+          { personId: "P-0002", role: "lead" },
+          { personId: "P-0003", role: "member", fields: { nope: "x" } },
+        ],
+      })
+      .then((r) => r.rows)
     expect(rows.map((row) => [row.status, row.reason])).toEqual([
       ["done", undefined],
       ["failed", "role_change_forbidden"],
@@ -361,6 +363,7 @@ describe("People tRPC contract", () => {
       "assignments.approve",
       "assignments.checkPending",
       "associations.suggest",
+      "batches.get",
       "capo.get",
       "capos.appoint",
       "capos.end",

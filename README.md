@@ -179,15 +179,22 @@ HR and agents (through the admin MCP) work on many records at once with the same
   nothing is sent to Auth. The dashboard's confirmation dialog and agents use it to say what will happen.
 - **One transaction per batch** (one lock, one read of the register), of at most 500 rows, each person once. Role
   changes on linked records are then sent to Auth one command per record, with the register read once before and
-  written once after, and a row Auth refused fails with `auth_refused`.
+  Auth's answers saved 25 at a time, and a row Auth refused fails with `auth_refused`.
+- **Role changes answer within about 20 seconds.** `assignMany` and `addMembers` send commands to Auth only while
+  their delivery budget lasts, then answer `{ batchId, rows }`: the rows not sent yet say Auth hasn't answered, and
+  the outbox sends them (the cron sweep sends queued commands for up to 30 seconds a minute). `batches.get({ batchId })`
+  shows each of the batch's changes as `waiting`, `done` or `failed`, to whoever made the call and to People readers.
+  `batchId` is null when nothing went to Auth (records not linked yet, or a dry run).
 - **`createMany` flags likely duplicates**: a row with the contact email, or the first and last name (ignoring case,
   accents and spacing), of an existing record or of an earlier row is skipped as `possible_duplicate`, unless
   `allowDuplicates` lists its index.
 - **`sendInvites`** skips records whose invite still works (`sendInvite` sends one again), replaces expired ones, and
-  says how many emails the outbox holds and about how long it will take to send them (`estimatedSeconds`). The outbox
+  says how many emails it queued and at most about how long the outbox will take to send them (`estimatedSeconds`).
+  To a caller without `people:read`, an ID that doesn't exist answers like a record they may not invite to. The outbox
   sends `PEOPLE_MAIL_PER_MINUTE` emails a minute (default 20, at most 30). Exchange Online accepts about 30 a minute per
   mailbox, and the Soci outbox sends up to 20 a minute from the same sender, so the two together can go over it when
-  both are busy. Withdrawing or replacing an invite cancels its email if it hasn't gone out yet.
+  both are busy. The outbox claims one email at a time, and doesn't send an invite's email once the invite has been
+  withdrawn, replaced, accepted or has expired.
 - **History:** each row writes the record's activity as the single-row procedure does, and an audit event with that
   procedure's action and the record as target (`denied` for a row refused for a missing permission, `failure` for
   another refusal). The call's own event names the counts

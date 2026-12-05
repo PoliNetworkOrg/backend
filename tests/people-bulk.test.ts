@@ -102,7 +102,6 @@ describe("People bulk calls", () => {
     await h.service.sendInvites(master, { personIds: ["P-0001", "P-0002", "P-0003"], dryRun: false })
     await h.service.revokeInvites(master, { personIds: ["P-0001", "P-0002"], dryRun: false })
     await h.service.sendInvite(master, { personId: "P-0003" })
-    expect((await h.service.sendInvites(master, { personIds: ["P-0003"], dryRun: true })).queuedEmails).toBe(1)
     await h.service.deliverPending()
     expect(h.sendMail).toHaveBeenCalledOnce()
     const mail = Object.values(h.state().mail)
@@ -113,6 +112,46 @@ describe("People bulk calls", () => {
       ["P-0003", "sent"],
     ])
     expect(h.sendMail.mock.calls[0][0].id).toBe(mail[3].id)
+  })
+  it("checks that an invite is still open as it claims each email, not once for the minute's batch", async () => {
+    const h = await unlinked()
+    await h.service.sendInvites(master, { personIds: ["P-0001", "P-0002"], dryRun: false })
+    // HR withdraws the second invite while the first email is going out.
+    h.sendMail.mockImplementationOnce(async () => {
+      await h.service.revokeInvite(master, { personId: "P-0002" })
+    })
+    await h.service.deliverPending()
+    expect(h.sendMail).toHaveBeenCalledOnce()
+    expect(Object.values(h.state().mail).map((m) => [m.personId, m.status])).toEqual([
+      ["P-0001", "sent"],
+      ["P-0002", "cancelled"],
+    ])
+  })
+  it("answers a Lead alike for a record that doesn't exist and one they may not invite to", async () => {
+    const h = await unlinked()
+    const lead = viewer("member", ["people:self"])
+    const refused = {
+      status: "failed",
+      reason: "missing_permission",
+      message: "Inviting needs the people:write and admin:access permissions, or leading one of the person's teams.",
+    }
+    const sent = await h.service.sendInvites(lead, { personIds: ["P-0099", "P-0001"], dryRun: false })
+    expect(sent).toEqual({
+      rows: [
+        { index: 0, personId: "P-0099", ...refused },
+        { index: 1, personId: "P-0001", ...refused },
+      ],
+      queuedEmails: 0,
+      estimatedSeconds: 0,
+    })
+    expect(await h.service.revokeInvites(lead, { personIds: ["P-0099", "P-0001"], dryRun: false })).toEqual([
+      { index: 0, personId: "P-0099", ...refused },
+      { index: 1, personId: "P-0001", ...refused },
+    ])
+    // HR can read the register, so it is told which record doesn't exist.
+    expect((await h.service.sendInvites(master, { personIds: ["P-0099"], dryRun: true })).rows[0].reason).toBe(
+      "person_not_found"
+    )
   })
   it("withdraws each open invite on its own, skipping records without one", async () => {
     const h = await unlinked()
@@ -238,12 +277,14 @@ describe("People bulk calls", () => {
   it("makes each person an admin on their own, skipping current admins", async () => {
     const h = await unlinked()
     await h.service.assignAdmin(master, { personId: "P-0002", since, capoId: null })
-    const rows = await h.service.assignAdmins(master, {
-      personIds: ["P-0099", "P-0002", "P-0003"],
-      since,
-      capoId: null,
-      dryRun: false,
-    })
+    const rows = await h.service
+      .assignAdmins(master, {
+        personIds: ["P-0099", "P-0002", "P-0003"],
+        since,
+        capoId: null,
+        dryRun: false,
+      })
+      .then((r) => r.rows)
     expect(rows).toEqual([
       {
         index: 0,
@@ -270,12 +311,14 @@ describe("People bulk calls", () => {
     expect(assignmentsOf(h, "P-0003")).toMatchObject([{ kind: "admin", status: "pending", since }])
     // A caller without the permission can't learn who is an admin: the check comes first, as for one record.
     expect(
-      await h.service.assignAdmins(viewer("reader", ["admin:access"]), {
-        personIds: ["P-0002"],
-        since,
-        capoId: null,
-        dryRun: false,
-      })
+      await h.service
+        .assignAdmins(viewer("reader", ["admin:access"]), {
+          personIds: ["P-0002"],
+          since,
+          capoId: null,
+          dryRun: false,
+        })
+        .then((r) => r.rows)
     ).toMatchObject([{ status: "failed", reason: "role_change_forbidden" }])
   })
   it("reports Auth's answer for each linked record, without failing the others", async () => {
@@ -285,12 +328,14 @@ describe("People bulk calls", () => {
     h.accounts.push({ sub: "sara", name: "Sara Neri", email: null })
     await h.service.linkAccount(master, { personId: id, accountId: "sara", reason: "Checked" })
     h.auth.state.refuse = (command) => (command.sub === "member" ? { status: 409, message: "Refused for Luca." } : null)
-    const rows = await h.service.assignAdmins(master, {
-      personIds: ["P-0003", id, "P-0002"],
-      since,
-      capoId: null,
-      dryRun: false,
-    })
+    const rows = await h.service
+      .assignAdmins(master, {
+        personIds: ["P-0003", id, "P-0002"],
+        since,
+        capoId: null,
+        dryRun: false,
+      })
+      .then((r) => r.rows)
     expect(rows).toEqual([
       {
         index: 0,
@@ -312,16 +357,18 @@ describe("People bulk calls", () => {
     const lead = viewer("member", ["people:self"])
     h.auth.give("member", "it-lead")
     h.advance(DIRECTORY_TTL_MS + 1)
-    const rows = await h.service.addTeamMembers(lead, {
-      teamId: "it",
-      since,
-      members: [
-        { personId: "P-0001", role: "member", fields: { github: "mario" } },
-        { personId: "P-0002", role: "lead", fields: {} },
-        { personId: id, role: "member", fields: { nope: "x" } },
-      ],
-      dryRun: false,
-    })
+    const rows = await h.service
+      .addTeamMembers(lead, {
+        teamId: "it",
+        since,
+        members: [
+          { personId: "P-0001", role: "member", fields: { github: "mario" } },
+          { personId: "P-0002", role: "lead", fields: {} },
+          { personId: id, role: "member", fields: { nope: "x" } },
+        ],
+        dryRun: false,
+      })
+      .then((r) => r.rows)
     expect(rows).toMatchObject([
       { personId: "P-0001", status: "done" },
       { personId: "P-0002", status: "failed", reason: "role_change_forbidden" },
@@ -331,16 +378,18 @@ describe("People bulk calls", () => {
     h.auth.take("member", "it-lead")
     h.advance(DIRECTORY_TTL_MS + 1)
     expect(
-      await h.service.addTeamMembers(master, {
-        teamId: "it",
-        since,
-        members: [
-          { personId: "P-0001", role: "member", fields: {} },
-          { personId: "P-0002", role: "lead", fields: {} },
-          { personId: id, role: "lead", fields: {} },
-        ],
-        dryRun: false,
-      })
+      await h.service
+        .addTeamMembers(master, {
+          teamId: "it",
+          since,
+          members: [
+            { personId: "P-0001", role: "member", fields: {} },
+            { personId: "P-0002", role: "lead", fields: {} },
+            { personId: id, role: "lead", fields: {} },
+          ],
+          dryRun: false,
+        })
+        .then((r) => r.rows)
     ).toEqual([
       {
         index: 0,
@@ -378,14 +427,19 @@ describe("People bulk calls", () => {
     const before = saved(h)
     const calls = [
       () => h.service.createPeople(master, { people: newPeople(2), allowDuplicates: [], dryRun: true }),
-      () => h.service.assignAdmins(master, { personIds: ["P-0002", "P-0003"], since, capoId: null, dryRun: true }),
       () =>
-        h.service.addTeamMembers(master, {
-          teamId: "hr",
-          since,
-          members: [{ personId: "P-0002", role: "member", fields: {} }],
-          dryRun: true,
-        }),
+        h.service
+          .assignAdmins(master, { personIds: ["P-0002", "P-0003"], since, capoId: null, dryRun: true })
+          .then((r) => r.rows),
+      () =>
+        h.service
+          .addTeamMembers(master, {
+            teamId: "hr",
+            since,
+            members: [{ personId: "P-0002", role: "member", fields: {} }],
+            dryRun: true,
+          })
+          .then((r) => r.rows),
       () => h.service.sendInvites(master, { personIds: ["P-0002", "P-0003"], dryRun: true }),
       () => h.service.revokeInvites(master, { personIds: ["P-0003"], dryRun: true }),
     ]
@@ -408,17 +462,20 @@ describe("People bulk calls", () => {
           { personId: "P-0002", status: "skipped", reason: "record_linked" },
           { personId: "P-0003", status: "skipped", reason: "invite_open" },
         ],
-        queuedEmails: 1,
+        queuedEmails: 0,
+        estimatedSeconds: 0,
       },
       [{ personId: "P-0003", status: "done", message: "Will be withdrawn." }],
     ])
     // And the real calls agree with the previews.
-    const real = await h.service.assignAdmins(master, {
-      personIds: ["P-0002", "P-0003"],
-      since,
-      capoId: null,
-      dryRun: false,
-    })
+    const real = await h.service
+      .assignAdmins(master, {
+        personIds: ["P-0002", "P-0003"],
+        since,
+        capoId: null,
+        dryRun: false,
+      })
+      .then((r) => r.rows)
     expect(real.map((row) => row.status)).toEqual(["done", "done"])
     expect(h.auth.held("vice")).toEqual(["admin"])
   })
@@ -438,7 +495,7 @@ describe("People bulk calls", () => {
       }))
       const rows = await h.service.createPeople(master, { people, allowDuplicates: [], dryRun: false })
       const personIds = rows.map((row) => row.personId as string)
-      await h.service.assignAdmins(master, { personIds, since, capoId: null, dryRun: false })
+      await h.service.assignAdmins(master, { personIds, since, capoId: null, dryRun: false }).then((r) => r.rows)
       await h.service.sendInvites(master, { personIds, dryRun: false })
       await h.service.revokeInvites(master, { personIds, dryRun: true })
       counts.push(transaction.mock.calls.length)
@@ -464,7 +521,9 @@ describe("People bulk calls", () => {
       await h.service.listPeople(master)
       // One to check and save, one to read the commands, one per 25 of Auth's answers.
       transaction.mockClear()
-      const result = await h.service.assignAdmins(master, { personIds, since, capoId: null, dryRun: false })
+      const result = await h.service
+        .assignAdmins(master, { personIds, since, capoId: null, dryRun: false })
+        .then((r) => r.rows)
       counts.push(transaction.mock.calls.length)
       expect(result.every((row) => row.status === "done" && row.message === "Made admin in PoliNetwork Auth.")).toBe(
         true
@@ -473,6 +532,54 @@ describe("People bulk calls", () => {
     }
     expect(counts).toEqual([3, 3, 4])
     expect(Object.values(h.state().assignments).every((a) => a.status === "applied")).toBe(true)
+  })
+  it("answers within its delivery budget, and shows the rest of the batch as the outbox delivers it", async () => {
+    const h = harness({ deliveryBudgetMs: 500 })
+    await h.seed()
+    const change = h.auth.auth.change
+    // Auth takes 600 ms a command: past the budget after the first, the second is left to the outbox.
+    vi.spyOn(h.auth.auth, "change").mockImplementation(async (command) => {
+      h.advance(600)
+      return change(command)
+    })
+    const unlinkedBatch = await h.service.createPerson(master, profile("Sara", "Neri"))
+    const result = await h.service.assignAdmins(master, {
+      personIds: ["P-0002", "P-0003", unlinkedBatch.id],
+      since,
+      capoId: null,
+      dryRun: false,
+    })
+    expect(result.rows.map((row) => row.message)).toEqual([
+      "Made admin in PoliNetwork Auth.",
+      "Sent to PoliNetwork Auth, which hasn't answered yet: the batch shows when it does.",
+      "Made admin: given in PoliNetwork Auth once the record is linked.",
+    ])
+    expect(h.auth.held("vice")).toEqual(["admin"])
+    expect(h.auth.held("member")).toEqual([])
+    const batchId = result.batchId as string
+    expect(await h.service.getBatch(master, { batchId })).toEqual({
+      batchId,
+      rows: [
+        { personId: "P-0002", status: "done", message: "Given in PoliNetwork Auth." },
+        { personId: "P-0003", status: "waiting", message: "Waiting to be sent to PoliNetwork Auth." },
+      ],
+    })
+    await h.service.deliverPending()
+    expect(h.auth.held("member")).toEqual(["admin"])
+    expect((await h.service.getBatch(master, { batchId })).rows.map((row) => row.status)).toEqual(["done", "done"])
+    // Only to whoever made the call, or People readers.
+    for (const other of [viewer("vice", ["admin:access", "people:write"]), master])
+      await expect(
+        h.service.getBatch(other, { batchId: other === master ? crypto.randomUUID() : batchId })
+      ).rejects.toMatchObject({ code: "NOT_FOUND", cause: { reason: "batch_not_found" } })
+    // A call that sent nothing to Auth has no batch.
+    const none = await h.service.assignAdmins(master, {
+      personIds: [unlinkedBatch.id],
+      since,
+      capoId: null,
+      dryRun: false,
+    })
+    expect(none.batchId).toBeNull()
   })
   it("takes at most 500 rows, each person once", () => {
     const ids = (n: number) => Array.from({ length: n }, (_, i) => `P-${String(i + 1).padStart(4, "0")}`)

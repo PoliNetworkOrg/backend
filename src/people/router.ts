@@ -183,11 +183,11 @@ export function createPeopleRouter(people: PeopleService) {
       }),
       assignMany: write
         .input(C.assignAdminsInputSchema)
-        .output(C.personBulkRowSchema.array())
+        .output(C.roleBatchSchema)
         .mutation(async ({ ctx, input, path }) => {
-          const rows = await people.assignAdmins(ctx.viewer, input)
-          auditRows(ctx.audit, path, "assign", input.dryRun, rows)
-          return rows
+          const result = await people.assignAdmins(ctx.viewer, input)
+          auditRows(ctx.audit, path, "assign", input.dryRun, result.rows)
+          return result
         }),
       end: write.input(C.endAssignmentInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
@@ -226,11 +226,11 @@ export function createPeopleRouter(people: PeopleService) {
       // The team's Lead or a People writer, by the same rules as `addMember`: the service decides, row by row.
       addMembers: user
         .input(C.addTeamMembersInputSchema)
-        .output(C.personBulkRowSchema.array())
+        .output(C.roleBatchSchema)
         .mutation(async ({ ctx, input, path }) => {
-          const rows = await people.addTeamMembers(ctx.viewer, input)
-          auditRows(ctx.audit, path, "addMember", input.dryRun, rows)
-          return rows
+          const result = await people.addTeamMembers(ctx.viewer, input)
+          auditRows(ctx.audit, path, "addMember", input.dryRun, result.rows)
+          return result
         }),
       updateFields: user.input(C.teamFieldsInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
@@ -309,6 +309,13 @@ export function createPeopleRouter(people: PeopleService) {
           auditAssignments(ctx.audit, input, rows)
           return rows
         }),
+    }),
+    // Whoever made the bulk call, or People readers: the service decides.
+    batches: createTRPCRouter({
+      get: user
+        .input(C.batchInputSchema)
+        .output(C.batchStatusSchema)
+        .query(({ ctx, input }) => people.getBatch(ctx.viewer, input)),
     }),
     capo: createTRPCRouter({
       get: self.output(C.capoAreaSchema).query(({ ctx }) => people.getCapoArea(ctx.viewer)),

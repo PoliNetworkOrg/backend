@@ -94,12 +94,21 @@ export type PeopleOptions = {
    * minute from one mailbox.
    */
   mailPerMinute?: number
+  /**
+   * How long a call sends its role commands to Auth before answering (default {@link DELIVERY_BUDGET_MS}); the outbox
+   * sends the rest, and a bulk call's batch ID tells how they went.
+   */
+  deliveryBudgetMs?: number
 }
 
 /** The outbox's default pace, under Exchange Online's limit of about 30 messages a minute per mailbox. */
 export const MAIL_PER_MINUTE = 20
 /** How many of Auth's answers to role commands are saved together. */
 const DELIVERY_CHUNK = 25
+/** Well within the dashboard's request timeout, even for a slow Auth. */
+export const DELIVERY_BUDGET_MS = 20_000
+/** How long the minute's sweep sends role commands, before it sends the mail. */
+const SWEEP_BUDGET_MS = 30_000
 /** Thrown inside a dry run's transaction with its result, so that nothing it changed is saved. */
 class DryRun<T> {
   constructor(readonly result: T) {}
@@ -148,6 +157,7 @@ export function createPeopleService(options: PeopleOptions) {
   const { store, dashboardUrl, peopleRoles } = options
   const now = options.now ?? (() => new Date())
   const mailPerMinute = options.mailPerMinute ?? MAIL_PER_MINUTE
+  const deliveryBudget = options.deliveryBudgetMs ?? DELIVERY_BUDGET_MS
   const date = () => today(now())
   const clock = () => ({ date: date(), now: now() })
 
@@ -189,11 +199,17 @@ export function createPeopleService(options: PeopleOptions) {
    * A People transaction that first lays Auth's answer over the register, then delivers the role commands it queued.
    * `fresh` asks Auth again instead of using the cache, and fails rather than fall back on an older answer. `dryRun`
    * runs it and returns its result, then rolls it back: nothing is saved, and no command is sent. `delivered` receives
-   * where each command stands once delivered.
+   * where each command stands once delivered, and `batchId` tags the commands it queues. Commands still queued when the
+   * delivery budget runs out are left to the outbox.
    */
   async function tx<T>(
     fn: (u: UnitOfWork, ctx: Ctx) => Promise<T> | T,
-    { fresh = false, dryRun = false, delivered }: { fresh?: boolean; dryRun?: boolean; delivered?: Delivered } = {}
+    {
+      fresh = false,
+      dryRun = false,
+      delivered,
+      batchId = null,
+    }: { fresh?: boolean; dryRun?: boolean; delivered?: Delivered; batchId?: string | null } = {}
   ): Promise<T> {
     const read = await readDirectory(fresh)
     const deliveries: { id: string; strict: boolean }[] = []
@@ -224,6 +240,7 @@ export function createPeopleService(options: PeopleOptions) {
             error: null,
             createdAt: now().toISOString(),
             answeredAt: null,
+            batchId,
           }
           deliveries.push({ id: command.id, strict })
         },
@@ -236,7 +253,10 @@ export function createPeopleService(options: PeopleOptions) {
       throw error
     })
     if (dryRun) return result
-    const answers = await deliver(deliveries.map((delivery) => delivery.id))
+    const answers = await deliver(
+      deliveries.map((delivery) => delivery.id),
+      deliveryBudget
+    )
     for (const [id, answer] of answers) delivered?.set(id, answer)
     for (const delivery of deliveries) {
       const refused = answers.get(delivery.id)?.refusal
@@ -250,9 +270,11 @@ export function createPeopleService(options: PeopleOptions) {
    * Sends queued role commands to Auth, one after the other, and applies its answers. The register is read once before,
    * and written once per {@link DELIVERY_CHUNK} answers, so that a crash midway loses at most that many. A command without an answer stays queued, and the sweep
    * sends it again with the same ID, which Auth applies at most once. Returns where each command stands, with Auth's
-   * refusal, if any.
+   * refusal, if any. Once `budget` milliseconds have passed, it sends no further command (always the first one): the rest
+   * stay queued for the outbox.
    */
-  async function deliver(ids: string[]): Promise<Delivered> {
+  async function deliver(ids: string[], budget: number): Promise<Delivered> {
+    const deadline = now().getTime() + budget
     const delivered: Delivered = new Map()
     if (!ids.length) return delivered
     const [pending, revision] = await store.transaction(async (u) => {
@@ -267,9 +289,12 @@ export function createPeopleService(options: PeopleOptions) {
     })
     if (!pending.length || !peopleRoles) return delivered
     let expected = revision
-    for (let start = 0; start < pending.length; start += DELIVERY_CHUNK) {
+    let sent = 0
+    for (let start = 0; start < pending.length && sent === start; start += DELIVERY_CHUNK) {
       const answers: ({ id: string } & ({ result: RoleResult } | { failure: RoleChangeError }))[] = []
       for (const command of pending.slice(start, start + DELIVERY_CHUNK)) {
+        if (sent && now().getTime() >= deadline) break
+        sent++
         try {
           answers.push({ id: command.id, result: await peopleRoles.change(command.request) })
         } catch (error) {
@@ -295,6 +320,9 @@ export function createPeopleService(options: PeopleOptions) {
       })
       stale = true
     }
+    // Not sent in time: the outbox sends them.
+    for (const command of pending.slice(sent))
+      delivered.set(command.id, { refusal: null, status: "queued", error: null })
     return delivered
   }
   /** Applies Auth's refusal of a command, or counts an attempt it didn't answer; returns the refusal. */
@@ -645,12 +673,24 @@ export function createPeopleService(options: PeopleOptions) {
   function inviteAccess(ctx: Ctx, u: UnitOfWork, v: Viewer, p: Person) {
     if (general(v, "people:write")) return
     const teams = assignmentsOf(u.state, p.id).flatMap((a) => (a.kind === "team" && !a.endedOn ? [a.team] : []))
-    if (!teams.some((team) => leads(ctx, u, v, team as C.TeamId)))
-      fail(
-        "FORBIDDEN",
-        "missing_permission",
-        "Inviting needs the people:write and admin:access permissions, or leading one of the person's teams."
-      )
+    if (!teams.some((team) => leads(ctx, u, v, team as C.TeamId))) noInviteAccess()
+  }
+  function noInviteAccess(): never {
+    return fail(
+      "FORBIDDEN",
+      "missing_permission",
+      "Inviting needs the people:write and admin:access permissions, or leading one of the person's teams."
+    )
+  }
+  /**
+   * The record a bulk invite row is for, if the viewer may invite to it. To someone who can't read the register, a
+   * record that doesn't exist answers like one they may not invite to, so that rows don't tell which IDs exist.
+   */
+  function inviteTarget(ctx: Ctx, u: UnitOfWork, v: Viewer, personId: string) {
+    const p = u.state.persons[personId]
+    if (!p) return general(v, "people:read") ? find(u.state, personId) : noInviteAccess()
+    inviteAccess(ctx, u, v, p)
+    return p
   }
   /** The open invite a link is for, or why it can't be used: each closed invite says how it closed. */
   function inviteFor(u: UnitOfWork, token: string) {
@@ -862,7 +902,9 @@ export function createPeopleService(options: PeopleOptions) {
     rows: R[],
     commandOf: (row: R) => string | null | undefined,
     delivered: Delivered,
-    given: string
+    given: string,
+    /** For a command Auth hasn't answered yet. */
+    waiting = "Sent to PoliNetwork Auth, which hasn't answered yet: the batch shows when it does."
   ): R[] {
     return rows.map((row): R => {
       const id = commandOf(row)
@@ -875,8 +917,7 @@ export function createPeopleService(options: PeopleOptions) {
           reason: "auth_refused",
           message: `PoliNetwork Auth refused the change: ${command.error}`,
         } as R
-      if (command.status === "queued")
-        return { ...row, message: "Sent to PoliNetwork Auth, which hasn't answered yet: it is sent again." }
+      if (command.status === "queued") return { ...row, message: waiting }
       return { ...row, message: given }
     })
   }
@@ -1024,9 +1065,10 @@ export function createPeopleService(options: PeopleOptions) {
       })
     },
     /** Makes each person an admin on their own, with the checks of `assignAdmin`; one already an admin is skipped. */
-    async assignAdmins(v: Viewer, input: C.AssignAdminsInput): Promise<C.PersonBulkRow[]> {
+    async assignAdmins(v: Viewer, input: C.AssignAdminsInput): Promise<C.RoleBatch> {
       const commandIds = new Map<number, string | null>()
       const delivered: Delivered = new Map()
+      const batchId = randomUUID()
       const rows = await tx(
         (u, ctx) =>
           input.personIds.map((personId, index): C.PersonBulkRow => {
@@ -1045,9 +1087,12 @@ export function createPeopleService(options: PeopleOptions) {
             }, ["already_admin"])
             return { index, ...outcome }
           }),
-        { dryRun: input.dryRun, delivered }
+        { dryRun: input.dryRun, delivered, batchId }
       )
-      return settle(rows, (row) => commandIds.get(row.index), delivered, "Made admin in PoliNetwork Auth.")
+      return {
+        batchId: [...commandIds.values()].some(Boolean) && !input.dryRun ? batchId : null,
+        rows: settle(rows, (row) => commandIds.get(row.index), delivered, "Made admin in PoliNetwork Auth."),
+      }
     },
     async endAdmin(v: Viewer, input: C.EndAssignmentInput) {
       return tx((u, ctx) => {
@@ -1189,10 +1234,11 @@ export function createPeopleService(options: PeopleOptions) {
       })
     },
     /** Adds each person to the team on their own, with the checks of `addTeamMember`; one already in it is skipped. */
-    async addTeamMembers(v: Viewer, input: C.AddTeamMembersInput): Promise<C.PersonBulkRow[]> {
+    async addTeamMembers(v: Viewer, input: C.AddTeamMembersInput): Promise<C.RoleBatch> {
       const team = C.TEAMS[input.teamId].name
       const commandIds = new Map<number, string | null>()
       const delivered: Delivered = new Map()
+      const batchId = randomUUID()
       const rows = await tx(
         (u, ctx) =>
           input.members.map(({ personId, role, fields }, index): C.PersonBulkRow => {
@@ -1212,9 +1258,12 @@ export function createPeopleService(options: PeopleOptions) {
             }, ["already_in_team"])
             return { index, ...outcome }
           }),
-        { dryRun: input.dryRun, delivered }
+        { dryRun: input.dryRun, delivered, batchId }
       )
-      return settle(rows, (row) => commandIds.get(row.index), delivered, "Given in PoliNetwork Auth.")
+      return {
+        batchId: [...commandIds.values()].some(Boolean) && !input.dryRun ? batchId : null,
+        rows: settle(rows, (row) => commandIds.get(row.index), delivered, "Given in PoliNetwork Auth."),
+      }
     },
     async updateTeamFields(v: Viewer, input: C.TeamFieldsInput) {
       return tx((u, ctx) => {
@@ -1284,8 +1333,7 @@ export function createPeopleService(options: PeopleOptions) {
         (u, ctx) => {
           const rows = input.personIds.map((personId, index): C.PersonBulkRow => {
             const outcome = attempt(personId, () => {
-              const p = find(u.state, personId)
-              inviteAccess(ctx, u, v, p)
+              const p = inviteTarget(ctx, u, v, personId)
               if (p.accountSub)
                 return {
                   personId,
@@ -1306,8 +1354,11 @@ export function createPeopleService(options: PeopleOptions) {
             })
             return { index, ...outcome }
           })
-          const queuedEmails = Object.values(u.state.mail).filter((m) => m.status === "pending").length
-          return { rows, queuedEmails, estimatedSeconds: sendingTime(queuedEmails) }
+          // Only this call's emails: the outbox's other mail is no business of a Lead inviting their team. They wait at
+          // most behind all of it, whose order the outbox doesn't keep.
+          const queuedEmails = rows.filter((row) => row.status === "done").length
+          const waiting = Object.values(u.state.mail).filter((m) => m.status === "pending").length
+          return { rows, queuedEmails, estimatedSeconds: queuedEmails ? sendingTime(waiting) : 0 }
         },
         { dryRun: input.dryRun }
       )
@@ -1318,8 +1369,7 @@ export function createPeopleService(options: PeopleOptions) {
         (u, ctx) =>
           input.personIds.map((personId, index): C.PersonBulkRow => {
             const outcome = attempt(personId, () => {
-              const p = find(u.state, personId)
-              inviteAccess(ctx, u, v, p)
+              const p = inviteTarget(ctx, u, v, personId)
               if (!openInvite(u.state, p.id))
                 return {
                   personId,
@@ -1556,7 +1606,13 @@ export function createPeopleService(options: PeopleOptions) {
         { delivered }
       )
       // The assignment can go back to pending after a merge; the command still records Auth's answer.
-      return settle(rows, (row) => commandIds.get(row.assignmentId), delivered, "Given in PoliNetwork Auth.")
+      return settle(
+        rows,
+        (row) => commandIds.get(row.assignmentId),
+        delivered,
+        "Given in PoliNetwork Auth.",
+        "Sent to PoliNetwork Auth, which hasn't answered yet: it is sent again."
+      )
     },
     /**
      * Roles on records not linked yet that won't be given when their invite is accepted: each is sent acting as its
@@ -1718,38 +1774,80 @@ export function createPeopleService(options: PeopleOptions) {
       })
     },
 
+    /**
+     * Where the role changes of a bulk call stand with Auth, one row per record, as the outbox delivers them. Open to
+     * People readers and to whoever made the call; anyone else is told there is no such batch.
+     */
+    async getBatch(v: Viewer, input: C.BatchInput): Promise<C.BatchStatus> {
+      return store.transaction(async (u) => {
+        const commands = Object.values(u.state.commands)
+          .filter((c) => c.batchId === input.batchId)
+          .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
+        if (!commands.length || !(general(v, "people:read") || commands.every((c) => c.request.actor === v.sub)))
+          fail("NOT_FOUND", "batch_not_found", "No such batch: check its ID, which the bulk call returned.")
+        return {
+          batchId: input.batchId,
+          rows: commands.map((c): C.BatchRow => {
+            if (c.status === "applied")
+              return { personId: c.personId, status: "done", message: "Given in PoliNetwork Auth." }
+            if (c.status === "refused")
+              return {
+                personId: c.personId,
+                status: "failed",
+                reason: "auth_refused",
+                message: `PoliNetwork Auth refused the change: ${c.error}`,
+              }
+            return {
+              personId: c.personId,
+              status: "waiting",
+              message: c.attempts
+                ? `PoliNetwork Auth hasn't answered yet (${c.error ?? "no answer"}): it is sent again.`
+                : "Waiting to be sent to PoliNetwork Auth.",
+            }
+          }),
+        }
+      })
+    },
+
     /** Sends queued mail and role commands; the cron calls it every minute. */
     async deliverPending() {
       const commands = await store.transaction(async (u) =>
         Object.values(u.state.commands)
           .filter((c) => c.status === "queued")
           .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))
-          .slice(0, 20)
           .map((c) => c.id)
       )
-      await deliver(commands)
+      await deliver(commands, SWEEP_BUDGET_MS)
 
-      // Claim and record intent before network I/O. Unknown outcomes require an explicit retry.
-      const claimed = await store.transaction(async (u) => {
-        for (const mail of Object.values(u.state.mail))
-          if (
-            mail.status === "sending" &&
-            mail.attemptedAt &&
-            now().getTime() - Date.parse(mail.attemptedAt) > 10 * 60000
-          ) {
-            mail.status = "failed"
-            mail.error = "Delivery outcome unknown after interruption; check the mailbox before retrying"
+      // Claim and record intent before network I/O, one email at a time: an invite withdrawn while earlier emails go out
+      // is never sent. Unknown outcomes require an explicit retry.
+      for (let count = 0; count < mailPerMinute; count++) {
+        const mail = await store.transaction(async (u) => {
+          if (count === 0)
+            for (const mail of Object.values(u.state.mail))
+              if (
+                mail.status === "sending" &&
+                mail.attemptedAt &&
+                now().getTime() - Date.parse(mail.attemptedAt) > 10 * 60000
+              ) {
+                mail.status = "failed"
+                mail.error = "Delivery outcome unknown after interruption; check the mailbox before retrying"
+              }
+          for (const mail of Object.values(u.state.mail)) {
+            if (mail.status !== "pending") continue
+            // Its link would no longer work.
+            const invite = mail.id.startsWith("invite:") ? u.state.invites[mail.id.slice("invite:".length)] : null
+            if (invite && (invite.revokedAt || invite.acceptedAt || invite.expiresAt <= now().toISOString())) {
+              Object.assign(mail, { status: "cancelled", error: "Not sent: the invite had closed" })
+              continue
+            }
+            mail.status = "sending"
+            mail.attemptedAt = now().toISOString()
+            return structuredClone(mail)
           }
-        const pending = Object.values(u.state.mail)
-          .filter((m) => m.status === "pending")
-          .slice(0, mailPerMinute)
-        for (const mail of pending) {
-          mail.status = "sending"
-          mail.attemptedAt = now().toISOString()
-        }
-        return structuredClone(pending)
-      })
-      for (const mail of claimed) {
+          return null
+        })
+        if (!mail) break
         let error: string | null = null
         try {
           await options.sendMail({ id: mail.id, to: mail.to, subject: mail.subject, text: mail.text })

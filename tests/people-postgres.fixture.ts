@@ -252,12 +252,14 @@ try {
   checked.push("a bulk call saves its rows in one transaction, and a dry run saves nothing")
 
   // A bulk role change on a linked record goes to Auth, and its answer is saved with the others'.
-  const joined = await service().addTeamMembers(hr, {
-    teamId: "hr",
-    since: "2026-10-01",
-    members: [{ personId: hrLuca, role: "member", fields: {} }],
-    dryRun: false,
-  })
+  const joined = await service()
+    .addTeamMembers(hr, {
+      teamId: "hr",
+      since: "2026-10-01",
+      members: [{ personId: hrLuca, role: "member", fields: {} }],
+      dryRun: false,
+    })
+    .then((r) => r.rows)
   assert.deepEqual(
     joined.map((row) => [row.status, row.message]),
     [["done", "Given in PoliNetwork Auth."]]
