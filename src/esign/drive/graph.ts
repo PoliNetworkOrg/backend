@@ -5,6 +5,7 @@ import {
   DriveError,
   type DriveItem,
   type DriveListing,
+  type DriveLocation,
   folderNameError,
   isPdfName,
   MAX_PDF_BYTES,
@@ -170,6 +171,40 @@ export function createGraphDrive(options: {
         return item.folder ? { id: item.id ?? folderId, path } : null
       } catch (error) {
         if (error instanceof DriveError) return null
+        throw error
+      }
+    },
+    async locate(itemId): Promise<DriveLocation | null> {
+      try {
+        const { item, path } = await inside(itemId)
+        const parentId = item.parentReference?.id
+        if (path === "" || !item.file || !parentId) return null
+        const parent = await getItem(parentId)
+        return {
+          item: toItem(item),
+          folder: {
+            id: parent.id ?? parentId,
+            path: path.split("/").slice(0, -1).join("/"),
+            webUrl: parent.webUrl ?? null,
+          },
+        }
+      } catch (error) {
+        if (error instanceof DriveError) return null
+        throw error
+      }
+    },
+    async delete(itemId) {
+      const { item, path } = await inside(itemId)
+      if (path === "" || !item.file || !isPdfName(item.name ?? ""))
+        throw new DriveError("not_pdf", "Only PDF files can be deleted")
+      try {
+        // Without `permanentDelete`, OneDrive and SharePoint keep the file in the recycle bin.
+        await options
+          .client()
+          .api(`${base}/items/${encodeURIComponent(item.id ?? itemId)}`)
+          .delete()
+      } catch (error) {
+        if (isNotFound(error)) throw new DriveError("not_found", "Item not found")
         throw error
       }
     },

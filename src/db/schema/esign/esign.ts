@@ -36,6 +36,11 @@ export type DeliveryJson = {
   emailedTo: string[]
   error: string | null
   attemptedAt: string | null
+  /**
+   * Set when a manager deleted the saved copy from its drive (to the recycle bin): `driveItem` keeps naming it, so a
+   * retry never saves it again. Absent on deliveries recorded before files could be deleted.
+   */
+  fileDeleted?: { at: string; by: string } | null
 }
 export type SourceJson =
   | { kind: "upload" }

@@ -94,6 +94,25 @@ const now = new Date()
 check("claim pending delivery", await store.claimDelivery(a.id, now, new Date(now.getTime() - 1000), false))
 check("second claim refused", !(await store.claimDelivery(a.id, now, new Date(now.getTime() - 1000), false)))
 check("stale claim resumable", (await store.pendingDeliveries(new Date(now.getTime() + 1000))).includes(a.id))
+check("file deletion refused while claimed", !(await store.setFileDeleted(a.id, { at: now.toISOString(), by: sub })))
+check(
+  "delivery finished",
+  await store.finishDelivery(a.id, now, {
+    status: "delivered",
+    driveItem: { id: "item", name: "smoke.pdf", webUrl: null },
+    emailedTo: [],
+    error: null,
+    attemptedAt: now.toISOString(),
+  })
+)
+check("file deletion recorded", await store.setFileDeleted(a.id, { at: now.toISOString(), by: sub }))
+const deleted = (await store.getRequest(a.id))?.delivery
+check(
+  "file deletion is an object, not a string",
+  deleted?.fileDeleted?.by === sub && deleted.status === "delivered" && deleted.driveItem?.id === "item"
+)
+check("file deletion cleared", await store.setFileDeleted(a.id, null))
+check("cleared deletion reads null", (await store.getRequest(a.id))?.delivery?.fileDeleted === null)
 
 const b = await create()
 const job2 = await store.createJob({

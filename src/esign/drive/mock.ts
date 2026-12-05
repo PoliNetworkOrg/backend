@@ -131,5 +131,17 @@ export function createMockDrive(options = { id: "dev", label: "OneDrive (develop
       const n = nodes.get(folderId)
       return n && !n.bytes ? { id: n.id, path: pathOf(n) } : null
     },
+    async locate(itemId) {
+      const n = nodes.get(itemId)
+      const parent = n?.parentId ? nodes.get(n.parentId) : undefined
+      if (!n?.bytes || !parent) return null
+      return { item: toItem(n), folder: { id: parent.id, path: pathOf(parent), webUrl: null } }
+    },
+    async delete(itemId) {
+      const n = nodes.get(itemId)
+      if (!n) throw new DriveError("not_found", "File not found")
+      if (!n.bytes || !isPdfName(n.name)) throw new DriveError("not_pdf", "Only PDF files can be deleted")
+      nodes.delete(itemId)
+    },
   }
 }

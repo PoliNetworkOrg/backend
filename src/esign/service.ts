@@ -204,6 +204,8 @@ export type RequestView = Omit<SigningRequest, "signers"> & {
   myTurn: boolean
   signedCount: number
   createdByName: string
+  /** The label of the drive `output` saves to, null without one. */
+  outputDriveLabel: string | null
 }
 
 const sha256Hex = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex")
@@ -325,6 +327,21 @@ export function createEsignService(options: ServiceOptions) {
     return drives.find((d) => d.id === id)?.label ?? "this drive"
   }
 
+  /**
+   * A completed request's copy saved to a drive, for a manager allowed on that drive: finding and deleting it reach
+   * into the drive, which the request's other viewers may not use.
+   */
+  async function savedFile(caller: Caller, id: string) {
+    const request = await requestFor(caller, id)
+    if (!caller.canManage) throw new EsignError("forbidden", "Only managers can manage saved files")
+    const output = request.output
+    const item = request.delivery?.driveItem
+    if (request.status !== "completed" || !output || !item)
+      throw new EsignError("conflict", "This request has no signed file saved to a drive")
+    await requireRequest(caller, output.driveId)
+    return { request, output, item, drive: driveFor(output.driveId) }
+  }
+
   async function requireRequest(caller: Caller, driveId: string) {
     if (!mayRequest(await accessRules(), caller, driveId))
       throw new EsignError("forbidden", `You don't have access to ${driveLabel(driveId)}`)
@@ -386,6 +403,7 @@ export function createEsignService(options: ServiceOptions) {
       myTurn: turn.includes(caller.sub) && !signers.some((s) => s.sub === caller.sub && s.lostAccess),
       signedCount: request.signers.filter((s) => s.status === "signed").length,
       createdByName: await profileName(request.createdBySub),
+      outputDriveLabel: request.output ? driveLabel(request.output.driveId) : null,
     }
   }
 
@@ -741,7 +759,10 @@ export function createEsignService(options: ServiceOptions) {
       emailedTo: request.delivery?.emailedTo ?? [],
       error: null as string | null,
       attemptedAt: now().toISOString(),
+      fileDeleted: request.delivery?.fileDeleted ?? null,
     }
+    // A copy deleted from the drive can't be linked from the email.
+    const link = () => (delivery.fileDeleted ? null : (delivery.driveItem?.webUrl ?? null))
     let step: "save" | "email" = "save"
     try {
       if (request.output && !delivery.driveItem) {
@@ -758,7 +779,7 @@ export function createEsignService(options: ServiceOptions) {
       step = "email"
       if (request.email && request.email.to.length > 0 && delivery.emailedTo.length === 0) {
         const attach = document.size <= MAX_ATTACHMENT_BYTES
-        if (!attach && !delivery.driveItem?.webUrl)
+        if (!attach && !link())
           throw new Error("The PDF is too large to email and there is no OneDrive link to send instead")
         const creator = await store.getProfile(request.createdBySub)
         const sent = await mailer.signedDocument(
@@ -767,7 +788,7 @@ export function createEsignService(options: ServiceOptions) {
             title: request.title,
             signers: request.signers.map((s) => ({ name: s.name, role: s.role })),
             message: request.email.message,
-            link: attach ? null : (delivery.driveItem?.webUrl ?? null),
+            link: attach ? null : link(),
             sentBy: creator ? { name: creator.name, email: creator.email } : null,
           },
           attach ? { filename: document.fileName, content: document.content, contentType: "application/pdf" } : null
@@ -1141,13 +1162,14 @@ export function createEsignService(options: ServiceOptions) {
       return view(caller, request, rules)
     },
 
-    async listRequests(caller: Caller, scope: "inbox" | "mine" | "all") {
+    /** `status` narrows "mine" and "all" before the store's list limit, e.g. to the completed requests. */
+    async listRequests(caller: Caller, scope: "inbox" | "mine" | "all", status?: SigningRequest["status"][]) {
       if (scope === "all" && !caller.canManage) throw new EsignError("forbidden", "You cannot see every request")
       // Filter by turn before the store's list limit, while preserving drive visibility checks.
       const requests = await store.listRequests(
         scope === "inbox"
           ? { awaiting: caller.sub }
-          : { involving: scope === "all" ? undefined : [caller.sub, ...(caller.formerSubs ?? [])] }
+          : { involving: scope === "all" ? undefined : [caller.sub, ...(caller.formerSubs ?? [])], status }
       )
       const rules = await accessRules()
       const visible = requests.filter((r) => canView(rules, caller, r))
@@ -1204,6 +1226,59 @@ export function createEsignService(options: ServiceOptions) {
       const result = await store.deleteRequest(id)
       if (result === "conflict") throw new EsignError("conflict", "The request is being delivered or signed; try again")
       logger.info({ requestId: id, title: request.title, by: caller.sub }, "[ESIGN] request deleted")
+    },
+
+    /**
+     * Where a completed request's saved copy is now, read from the drive: it keeps its id when someone moves or renames
+     * it inside the shared folder. "deleted" when it was deleted from the dashboard, "missing" when it is no longer in
+     * the shared folder.
+     */
+    async locateFile(caller: Caller, id: string) {
+      const { output, item, drive, request } = await savedFile(caller, id)
+      const deleted = request.delivery?.fileDeleted
+      if (deleted) return { status: "deleted" as const, driveLabel: drive.label, deletedAt: deleted.at }
+      const found = await drive.locate(item.id)
+      if (!found) return { status: "missing" as const, driveLabel: drive.label, folderPath: output.folderPath }
+      return {
+        status: "found" as const,
+        driveLabel: drive.label,
+        file: { name: found.item.name, webUrl: found.item.webUrl },
+        folder: { path: found.folder.path, webUrl: found.folder.webUrl },
+      }
+    },
+
+    /**
+     * Deletes a completed request's saved copy from its drive, to the recycle bin. The request and its versions stay;
+     * deleting it is `deleteRequest`. A copy already gone from the drive is recorded as deleted.
+     */
+    async deleteFile(caller: Caller, id: string) {
+      const { request, output, item, drive } = await savedFile(caller, id)
+      if (request.delivery?.fileDeleted) throw new EsignError("conflict", "The file was already deleted")
+      // Recorded first, atomically with delivery claims: a retry starting now keeps it and never links the file.
+      if (!(await store.setFileDeleted(id, { at: now().toISOString(), by: caller.sub })))
+        throw new EsignError("conflict", "The request is being delivered; try again")
+      let alreadyGone = false
+      try {
+        await drive.delete(item.id)
+      } catch (error) {
+        if (error instanceof DriveError && error.code === "not_found") alreadyGone = true
+        else {
+          await store.setFileDeleted(id, null)
+          if (error instanceof DriveError && error.code === "outside_root")
+            throw new EsignError("conflict", `The file was moved out of ${drive.label}'s shared folder`)
+          if (error instanceof DriveError) throw new EsignError("conflict", error.message)
+          logger.error({ error, requestId: id }, "[ESIGN] cannot delete the saved file")
+          throw new EsignError("unavailable", `${drive.label} couldn't delete the file; try again`)
+        }
+      }
+      await store.addEvent({
+        requestId: id,
+        actorSub: caller.sub,
+        type: "file_deleted",
+        data: { name: item.name, path: output.folderPath, drive: drive.label, alreadyGone },
+      })
+      logger.info({ requestId: id, by: caller.sub, alreadyGone }, "[ESIGN] saved file deleted")
+      return { alreadyGone }
     },
 
     async declineRequest(caller: Caller, id: string, reason: string | null) {
