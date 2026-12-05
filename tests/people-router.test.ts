@@ -56,6 +56,25 @@ describe("People tRPC contract", () => {
       r.createCaller(context(permissions, undefined, ["backend:public:read"])).me.get()
     ).rejects.toMatchObject({ code: "FORBIDDEN" })
   })
+  it("reads a Telegram ID from the access snapshot, and filters the lists by it", async () => {
+    const h = harness()
+    await h.seed()
+    const ctx = context()
+    const subjects: Record<string, string | null> = { president: null, vice: "202" }
+    ;(ctx.access as { current: () => unknown }).current = () => ({
+      bySub: (sub: string) => (sub in subjects ? { sub, telegramId: subjects[sub] } : undefined),
+      hasRole: () => false,
+    })
+    const caller = makeRouter(h.service).createCaller(ctx)
+    expect((await caller.persons.list()).map((p) => [p.id, p.telegram])).toEqual([
+      ["P-0001", null],
+      ["P-0002", { id: "202", username: null }],
+      ["P-0003", null],
+    ])
+    expect((await caller.persons.list({ telegram: "linked" })).map((p) => p.id)).toEqual(["P-0002"])
+    expect(await caller.admins.list({ telegram: "not_linked" })).toEqual([])
+    await expect(caller.persons.list({ telegram: "maybe" } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" })
+  })
   it("uses the validated mutation target when extra ids are stripped", async () => {
     const h = harness()
     await h.seed()

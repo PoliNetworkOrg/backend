@@ -50,12 +50,19 @@ export const COURSES: Course[] = [
     active: true,
   },
 ]
-export const viewer = (sub: string, permissions: string[], roles: string[] = []): Viewer => ({
+/** `snapshot` is the Telegram ID the access snapshot lists for each account, by sub. */
+export const viewer = (
+  sub: string,
+  permissions: string[],
+  roles: string[] = [],
+  snapshot: Record<string, string> = {}
+): Viewer => ({
   sub,
-  telegramId: null,
+  telegramId: snapshot[sub] ?? null,
   can: (key) => permissions.includes(key),
   holdsRole: (key) => roles.includes(key),
   access: () => null,
+  linkedTelegram: (other) => snapshot[other] ?? null,
 })
 export const permissions = [
   "admin:access",
@@ -100,6 +107,11 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
     },
   }
   const auth = fakeAuth()
+  /** `tg_users`: the username the bot last saw for each Telegram ID. */
+  const telegramUsers = new Map<string, string>()
+  const telegramUsernames = vi.fn<PeopleOptions["telegramUsernames"]>(
+    async (ids) => new Map(ids.flatMap((id) => (telegramUsers.has(id) ? [[id, telegramUsers.get(id) as string]] : [])))
+  )
   const sendMail = vi.fn<PeopleOptions["sendMail"]>().mockResolvedValue(undefined)
   const service = createPeopleService({
     store,
@@ -107,6 +119,7 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
     now: () => clock,
     directory: async () => accounts,
     peopleRoles: auth.auth,
+    telegramUsernames,
     sendMail,
     ...overrides,
   })
@@ -130,6 +143,8 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
     history: () => [...history],
     accounts,
     sendMail,
+    telegramUsers,
+    telegramUsernames,
     seed,
     advance: (ms: number) => {
       clock = new Date(clock.getTime() + ms)

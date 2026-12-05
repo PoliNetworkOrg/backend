@@ -12,6 +12,7 @@ export type {
   PersonRow as PeoplePersonRow,
   TeamId as PeopleTeamId,
   TeamSummary as PeopleTeamSummary,
+  Telegram as PeopleTelegram,
 } from "./people/contract"
 export type {
   ArticleChange as RegulationsArticleChange,

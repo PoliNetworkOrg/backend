@@ -5,6 +5,7 @@ import { idp } from "@/idp"
 import { fail } from "./model"
 import { createPeopleService } from "./service"
 import { createPeoplePgStore } from "./store-pg"
+import { telegramUsernames } from "./telegram-pg"
 
 export const people = createPeopleService({
   store: createPeoplePgStore(DB),
@@ -19,6 +20,7 @@ export const people = createPeopleService({
     return idp.directory()
   },
   peopleRoles: idp?.peopleRoles ?? null,
+  telegramUsernames: telegramUsernames(DB),
   sendMail: sendPeopleEmail,
   mailPerMinute: env.PEOPLE_MAIL_PER_MINUTE,
 })

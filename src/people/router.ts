@@ -124,6 +124,7 @@ export function createPeopleRouter(people: PeopleService) {
             holdsRole: (role) => index.hasRole(subject, role),
           }
         },
+        linkedTelegram: (other) => ctx.access?.current()?.bySub(other)?.telegramId ?? null,
       }
       return next({ ctx: { viewer } })
     })
@@ -143,7 +144,10 @@ export function createPeopleRouter(people: PeopleService) {
   const link = admin("people:link")
   return createTRPCRouter({
     persons: createTRPCRouter({
-      list: read.output(C.personRowSchema.array()).query(({ ctx }) => people.listPeople(ctx.viewer)),
+      list: read
+        .input(C.listFilterSchema)
+        .output(C.personRowSchema.array())
+        .query(({ ctx, input }) => people.listPeople(ctx.viewer, input)),
       get: read
         .input(z.object({ id: C.personIdSchema }))
         .output(C.personRecordSchema)
@@ -176,7 +180,10 @@ export function createPeopleRouter(people: PeopleService) {
       suggest: read.output(z.string().array()).query(({ ctx }) => people.suggestAssociations(ctx.viewer)),
     }),
     admins: createTRPCRouter({
-      list: read.output(C.adminSummarySchema.array()).query(({ ctx }) => people.listAdmins(ctx.viewer)),
+      list: read
+        .input(C.listFilterSchema)
+        .output(C.adminSummarySchema.array())
+        .query(({ ctx, input }) => people.listAdmins(ctx.viewer, input)),
       assign: write.input(C.assignAdminInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
         return people.assignAdmin(ctx.viewer, input)

@@ -206,6 +206,22 @@ returned only with `people:read` (`courses.list` and `associations.suggest` need
 On update an omitted profile field is left unchanged, so a client that predates them never erases them. The course
 list is updated once a year from Polimi's manifesti: see `scripts/polimi-courses/README.md`.
 
+### Telegram
+
+A person's Telegram is the account they linked to their PoliNetwork Auth account with Telegram's own sign-in. Records,
+rows, My area's contacts and roster, and the Capo area carry `telegram: { id, username } | null`:
+
+- **`id`** comes from `GET /api/internal/people-roles` for the accounts it lists, and from the access snapshot for
+  the others: accounts without a bound role, as long as the snapshot lists them, which it does only for accounts
+  with a permission.
+- **`username`** comes from `tg_users`, which the bot keeps current, and otherwise from Auth, which saw it when the
+  account was linked. It is `null` when neither has one; `tg://user?id=<id>` still opens the chat.
+- **`null`** for a record not linked to an account, and for an account without Telegram linked.
+
+`persons.list` and `admins.list` take an optional `{ telegram: "linked" | "not_linked" }`, to find who still has to
+link Telegram. The username HR typed (`telegramUsername`) is deprecated: inputs may omit it, which leaves it unchanged,
+and it will be removed, with its column, once the dashboard has switched to `telegram`.
+
 ## Soci
 
 The `soci` router is the Libro Soci: one record per admission in `soci_members`, keyed on the Microsoft 365 account

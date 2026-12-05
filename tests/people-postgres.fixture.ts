@@ -41,6 +41,7 @@ try {
     can: (p) => permissionSet.has(p),
     holdsRole: () => false,
     access: () => null,
+    linkedTelegram: () => null,
   })
   const hr = viewer("hr")
   const directory = [
@@ -56,6 +57,7 @@ try {
       dashboardUrl: "https://admin.example.org",
       directory: async () => directory,
       peopleRoles: auth.auth,
+      telegramUsernames: async () => new Map(),
       sendMail: async (m) => {
         sent.push(m.id)
       },
