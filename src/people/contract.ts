@@ -132,8 +132,9 @@ export const INVITE_MAIL_STATUSES = ["pending", "sending", "sent", "failed"] as 
 /**
  * Where an invite's email stands. `pending` also while it waits to be tried again after a transient failure (Graph's
  * throttling, a server error, a timeout), with that failure in `error`; the outbox tries up to 5 times in an hour.
- * `failed`: it won't be sent, with Graph's message in `error` (a bad address, a refused mailbox, or 5 transient failures
- * in a row). Nobody received its link: correct the contact email if needed, and send the invite again for a new one.
+ * `failed`: the outbox won't retry, with the reason in `error` (a bad address, a refused mailbox, 5 transient failures
+ * in a row, or an unknown outcome after interruption). If the outcome is unknown, check the mailbox before resending.
+ * Correct the contact email if needed; sending the invite again creates a new link.
  */
 export const inviteMailSchema = z.object({
   status: z.enum(INVITE_MAIL_STATUSES),
