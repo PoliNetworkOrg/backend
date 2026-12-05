@@ -1,5 +1,7 @@
 # Agent instructions
 
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the local backend, authentication options and test databases.
+
 ## Git commits
 
 Use Conventional Commits for every commit message:
