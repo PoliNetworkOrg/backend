@@ -9,6 +9,7 @@ import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
+import { violatedUnique } from "@/utils/db"
 
 const CATEGORIES = SCHEMA.WEB.webDocumentCategories
 const DOCUMENTS = SCHEMA.WEB.webDocuments
@@ -46,6 +47,8 @@ const categoryRowSchema = z.object({
   title: z.string(),
   description: z.string(),
   position: z.number(),
+  /** False for "Non pubblicati": its documents open from a direct link but the website does not list them. */
+  listed: z.boolean(),
 })
 const documentRowSchema = z.object({
   id: z.number(),
@@ -63,6 +66,7 @@ const categoryColumns = {
   title: CATEGORIES.title,
   description: CATEGORIES.description,
   position: CATEGORIES.position,
+  listed: CATEGORIES.listed,
 }
 const documentColumns = {
   id: DOCUMENTS.id,
@@ -76,13 +80,6 @@ const documentColumns = {
 const newestFirst = [desc(VERSIONS.date), desc(VERSIONS.id)]
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
-
-/** The unique constraint a write violated (SQLSTATE 23505), looking through the driver's error wrappers. */
-function violatedUnique(error: unknown): string | null {
-  for (let cause = error; cause && typeof cause === "object"; cause = (cause as { cause?: unknown }).cause)
-    if ("errno" in cause && cause.errno === "23505" && "constraint" in cause) return String(cause.constraint)
-  return null
-}
 
 /** Maps a concurrent write that took the same slug to DUPLICATE_SLUG, rethrowing anything else. */
 function duplicateSlug(table: string) {
@@ -147,10 +144,11 @@ async function lockCategories(tx: Tx, ids: number[]) {
 async function readCatalog() {
   return DB.transaction(
     async (tx) => {
+      // The unlisted category is outside the website's order: it comes after the listed ones
       const categories = await tx
         .select(categoryColumns)
         .from(CATEGORIES)
-        .orderBy(asc(CATEGORIES.position), asc(CATEGORIES.id))
+        .orderBy(desc(CATEGORIES.listed), asc(CATEGORIES.position), asc(CATEGORIES.id))
       const documents = await tx
         .select(documentColumns)
         .from(DOCUMENTS)
@@ -224,7 +222,7 @@ export default createTRPCRouter({
             versions.length ? [{ ...document, latest: versions[0] }] : []
           ),
         }))
-        .filter((category) => category.documents.length > 0)
+        .filter((category) => category.listed && category.documents.length > 0)
     }),
 
   getDocument: policy(publicData)
@@ -233,7 +231,7 @@ export default createTRPCRouter({
       documentRowSchema
         .omit({ categoryId: true, position: true })
         .extend({
-          category: categoryRowSchema.pick({ id: true, slug: true, title: true }),
+          category: categoryRowSchema.pick({ id: true, slug: true, title: true, listed: true }),
           latest: versionSchema,
           versions: z.array(versionSchema),
         })
@@ -248,7 +246,12 @@ export default createTRPCRouter({
               slug: DOCUMENTS.slug,
               title: DOCUMENTS.title,
               description: DOCUMENTS.description,
-              category: { id: CATEGORIES.id, slug: CATEGORIES.slug, title: CATEGORIES.title },
+              category: {
+                id: CATEGORIES.id,
+                slug: CATEGORIES.slug,
+                title: CATEGORIES.title,
+                listed: CATEGORIES.listed,
+              },
             })
             .from(DOCUMENTS)
             .innerJoin(CATEGORIES, eq(DOCUMENTS.categoryId, CATEGORIES.id))
@@ -283,7 +286,10 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const result = await DB.transaction(async (tx) => {
         await lockCategoryList(tx)
-        const [{ last }] = await tx.select({ last: max(CATEGORIES.position) }).from(CATEGORIES)
+        const [{ last }] = await tx
+          .select({ last: max(CATEGORIES.position) })
+          .from(CATEGORIES)
+          .where(eq(CATEGORIES.listed, true))
         const [row] = await tx
           .insert(CATEGORIES)
           .values({ ...input, position: last === null ? 0 : last + 1, ...createdByColumns(authorOf(ctx.actor)) })
@@ -332,6 +338,12 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const result = await DB.transaction(async (tx) => {
         if (!(await lockCategories(tx, [input.id])).has(input.id)) return { error: "NOT_FOUND" as const }
+        // "Non pubblicati" is the only place for unlisted documents: it stays, even when empty
+        const [category] = await tx
+          .select({ listed: CATEGORIES.listed })
+          .from(CATEGORIES)
+          .where(eq(CATEGORIES.id, input.id))
+        if (!category?.listed) return { error: "CATEGORY_PROTECTED" as const }
         const [document] = await tx
           .select({ id: DOCUMENTS.id })
           .from(DOCUMENTS)
@@ -356,14 +368,20 @@ export default createTRPCRouter({
       const result = await DB.transaction(async (tx) => {
         await lockCategoryList(tx)
         const current = await tx
-          .select({ id: CATEGORIES.id })
+          .select({ id: CATEGORIES.id, listed: CATEGORIES.listed })
           .from(CATEGORIES)
           .orderBy(asc(CATEGORIES.id))
           .for("update")
+        // The order covers the listed categories. An unlisted one in the list (from a dashboard that predates it) is
+        // skipped: it keeps its place after them.
+        const unlisted = new Set(current.filter((row) => !row.listed).map((row) => row.id))
+        const ids = input.ids.filter((id) => !unlisted.has(id))
+        // Nothing left to order (only the unlisted category was sent) is not a reorder either
         if (
+          !ids.length ||
           !sameIds(
-            current.map((row) => row.id),
-            input.ids
+            current.filter((row) => row.listed).map((row) => row.id),
+            ids
           )
         )
           return { error: "INVALID_ORDER" as const }
@@ -371,9 +389,10 @@ export default createTRPCRouter({
           tx
             .select({ id: CATEGORIES.id, title: CATEGORIES.title, position: CATEGORIES.position })
             .from(CATEGORIES)
+            .where(eq(CATEGORIES.listed, true))
             .orderBy(asc(CATEGORIES.position), asc(CATEGORIES.id))
         const before = await order()
-        for (const [position, id] of input.ids.entries())
+        for (const [position, id] of ids.entries())
           await tx.update(CATEGORIES).set({ position }).where(eq(CATEGORIES.id, id))
         return { before, after: await order() }
       })

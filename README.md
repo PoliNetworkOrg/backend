@@ -106,6 +106,13 @@ is one record in `people_persons`; their roles are rows in `people_assignments`,
   Auth's reason when it refuses.
 - **A record that isn't linked yet**: its assignments stay `pending` in the backend, and are sent when the record is
   linked, acting as whoever links it by hand or, for an invite, as whoever made each assignment.
+- **A role its actor can no longer give at linking** (they lost a permission since, or it would be their own) isn't
+  sent: it stays current as `needs_approval`, with its start date and the reason, and so does one Auth refuses at
+  linking. `linking.approvals` (`people:read`) lists them, and `assignments.approve` gives them acting as whoever
+  approves, after the same rules. Before invites go out, `assignments.checkPending` (`people:read`) lists the
+  pending roles whose assigner couldn't give them now, and `assignments.adopt` takes them over. `approve` and `adopt`
+  take up to 500 assignments, with `dryRun`, and answer row by row. `me.status` tells any signed-in account its
+  record and where each of its roles stands.
 
 A record is linked to a login account in exactly two ways, never by matching emails, names or Telegram:
 
@@ -295,5 +302,9 @@ Each Telegram slot links a group from `tg_groups` (`updateTelegramCard`): the we
 link, and the group's title unless the editor set a display name. A slot whose group is deleted has no link until an
 editor picks another. Migration `0046_freshman_telegram_groups` linked the slots whose link matched a group's invite
 link or public tag; the others keep their old link until an editor picks a group.
+Cards keep their Italian texts in `title` and `description` and the English ones in `titleEn` and `descriptionEn` (a
+Telegram slot only has `titleEn`); an empty English text means the website shows the Italian one. Migration
+`0053_website_english_texts` translated the cards still showing 0026's text. The acknowledgements' role groups and
+people have `titleEn` and `detailEn` in the same way.
 The development seed also initializes the card slots and selections; `--force` clears those selections before
 replacing the sample FAQ catalog.

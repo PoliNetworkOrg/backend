@@ -344,6 +344,62 @@
       "when": 1796148915485,
       "tag": "0048_account_merges",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796249488397,
+      "tag": "0049_people_invite_revoke_reason",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796300384241,
+      "tag": "0050_web_unlisted_documents",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796330346968,
+      "tag": "0051_project_resources",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1796344165053,
+      "tag": "0052_project_resource_labels",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796347050611,
+      "tag": "0053_website_english_texts",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1796347905404,
+      "tag": "0054_project_resource_labels_en",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1796423560586,
+      "tag": "0055_project_slugs",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1796426702149,
+      "tag": "0056_people_needs_approval",
+      "breakpoints": true
     }
   ]
 }

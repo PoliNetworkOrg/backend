@@ -63,11 +63,19 @@ try {
   await assert.rejects(viewer.createEntry({ list: { section: "projects" }, name: "X" }), { code: "FORBIDDEN" })
   checked.push("everyone reads the page; writes need web:content:write")
 
-  const pm = ok(await editor.createGroup({ title: "Project manager", icon: "settings" }))
+  const pm = ok(await editor.createGroup({ title: "Project manager", titleEn: "Project manager", icon: "settings" }))
   const design = ok(await editor.createGroup({ title: "Designer", icon: "palette" }))
   const dev = ok(await editor.createGroup({ title: "Developer", icon: "code" }))
-  assert.deepEqual(pm, { id: pm.id, title: "Project manager", icon: "settings", position: 0 })
+  assert.deepEqual(pm, {
+    id: pm.id,
+    title: "Project manager",
+    titleEn: "Project manager",
+    icon: "settings",
+    position: 0,
+  })
   assert.deepEqual([design.position, dev.position], [1, 2])
+  // Without an English title, as callers that predate it send
+  assert.equal(design.titleEn, "")
   await assert.rejects(editor.createGroup({ title: "  ", icon: "code" }), { code: "BAD_REQUEST" })
   // @ts-expect-error: only the listed icons are accepted.
   await assert.rejects(editor.createGroup({ title: "X", icon: "rocket" }), { code: "BAD_REQUEST" })
@@ -77,16 +85,27 @@ try {
     title: "Designer UX",
     icon: "smile",
   })
+  assert.deepEqual(await editor.updateGroup({ id: design.id, titleEn: "UX designer" }), {
+    ...design,
+    title: "Designer UX",
+    titleEn: "UX designer",
+    icon: "smile",
+  })
   assert.deepEqual(
     (
       await connection`SELECT created_by_sub, modified_by_sub FROM web_acknowledgement_groups WHERE id = ${design.id}`
     )[0],
     { created_by_sub: "acknowledgements-editor", modified_by_sub: "acknowledgements-editor" }
   )
-  checked.push("groups: create goes last, update, validation and authorship")
+  checked.push("groups: create goes last, update, Italian and English titles, validation and authorship")
 
   const anna = ok(
-    await editor.createEntry({ list: { section: "website", groupId: dev.id }, name: " Anna ", detail: "Backend" })
+    await editor.createEntry({
+      list: { section: "website", groupId: dev.id },
+      name: " Anna ",
+      detail: "Backend",
+      detailEn: " Backend ",
+    })
   )
   const bruno = ok(
     await editor.createEntry({ list: { section: "website", groupId: dev.id }, name: "Bruno", detail: "" })
@@ -100,8 +119,10 @@ try {
     groupId: dev.id,
     name: "Anna",
     detail: "Backend",
+    detailEn: "Backend",
     position: 0,
   })
+  assert.deepEqual([bruno.detailEn, carla.detailEn], [null, null])
   assert.deepEqual([bruno.detail, bruno.position, carla.position, dario.groupId, elena.position], [null, 1, 0, null, 1])
   assert.deepEqual(await editor.createEntry({ list: { section: "website", groupId: 999_999 }, name: "X" }), {
     error: "GROUP_NOT_FOUND",
@@ -123,23 +144,25 @@ try {
       {
         id: pm.id,
         title: "Project manager",
+        titleEn: "Project manager",
         icon: "settings",
-        entries: [{ id: carla.id, name: "Carla", detail: null }],
+        entries: [{ id: carla.id, name: "Carla", detail: null, detailEn: null }],
       },
-      { id: design.id, title: "Designer UX", icon: "smile", entries: [] },
+      { id: design.id, title: "Designer UX", titleEn: "UX designer", icon: "smile", entries: [] },
       {
         id: dev.id,
         title: "Developer",
+        titleEn: "",
         icon: "code",
         entries: [
-          { id: anna.id, name: "Anna", detail: "Backend" },
-          { id: bruno.id, name: "Bruno", detail: null },
+          { id: anna.id, name: "Anna", detail: "Backend", detailEn: "Backend" },
+          { id: bruno.id, name: "Bruno", detail: null, detailEn: null },
         ],
       },
     ],
     projects: [
-      { id: dario.id, name: "Dario", detail: "PoliAule" },
-      { id: elena.id, name: "Elena", detail: "Orario" },
+      { id: dario.id, name: "Dario", detail: "PoliAule", detailEn: null },
+      { id: elena.id, name: "Elena", detail: "Orario", detailEn: null },
     ],
   })
   checked.push("people: added last in their list, trimmed, empty details stored as none, sections kept apart")
@@ -149,12 +172,19 @@ try {
     ...bruno,
     detail: "Frontend",
   })
+  assert.deepEqual(await editor.updateEntry({ id: bruno.id, detailEn: "Frontend" }), {
+    ...bruno,
+    detail: "Frontend",
+    detailEn: "Frontend",
+  })
+  // Each language changes on its own
   assert.deepEqual(await editor.updateEntry({ id: anna.id, name: "Anna Bianchi", detail: null }), {
     ...anna,
     name: "Anna Bianchi",
     detail: null,
   })
-  checked.push("people: update name and detail, and clear the detail")
+  assert.equal(ok(await editor.updateEntry({ id: anna.id, detailEn: "" })).detailEn, null)
+  checked.push("people: update name and each language's detail, and clear them")
 
   const before = await editor.getAll()
   for (const ids of [[pm.id], [pm.id, design.id, 999_999]])

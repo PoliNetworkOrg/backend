@@ -17,16 +17,79 @@ export type TeamId = z.infer<typeof teamIdSchema>
 const personRefSchema = z.object({ id: z.string(), name: z.string() })
 export type PersonRef = z.infer<typeof personRefSchema>
 
+/**
+ * Why a People call failed, in `error.data.reason` next to a message that says what happened and what to do. The
+ * dashboard and the MCP map the code to their own copy; the message is the backend's default wording.
+ */
+export const PEOPLE_REASONS = [
+  // Invites
+  "invite_invalid",
+  "invite_expired",
+  "invite_used",
+  "invite_replaced",
+  "invite_revoked",
+  "invite_not_open",
+  "no_contact_email",
+  // Linking
+  "record_linked",
+  "account_linked",
+  "record_not_linked",
+  "record_not_flagged",
+  "account_not_found",
+  "self_link",
+  // Access
+  "missing_permission",
+  "not_linked_to_record",
+  "not_team_lead",
+  "no_readable_teams",
+  "not_current_capo",
+  // Records
+  "person_not_found",
+  "id_space_exhausted",
+  "course_invalid",
+  "course_retired",
+  "seat_invalid",
+  "team_field_invalid",
+  "start_in_future",
+  // Assignments
+  "already_admin",
+  "not_admin",
+  "end_capo_first",
+  "admin_first",
+  "already_capo",
+  "not_capo",
+  "capo_invalid",
+  "already_in_team",
+  "not_in_team",
+  "lead_taken",
+  // PoliNetwork Auth
+  "auth_unavailable",
+  "auth_not_configured",
+  "auth_changed",
+  "auth_pending",
+  "auth_refused",
+  "role_ambiguous",
+  "role_unbound",
+  "role_change_forbidden",
+  "assignment_not_found",
+  "not_awaiting_approval",
+  "not_pending",
+] as const
+export const peopleReasonSchema = z.enum(PEOPLE_REASONS)
+export type PeopleReason = z.infer<typeof peopleReasonSchema>
+
 export const ASSIGNMENT_KINDS = ["admin", "capo", "team"] as const
 export const TEAM_ROLES = ["member", "lead"] as const
 /**
  * Where an assignment stands with PoliNetwork Auth:
  * - `pending`: the record is not linked to a login account, so Auth knows nothing of it yet;
  * - `sent`: the change was sent to Auth, which has not confirmed it yet;
+ * - `needs_approval`: a role that waited for the account to be linked, which whoever gave it can no longer give
+ *   (or Auth refused at linking): it stays current, but Auth doesn't hold it until someone who may approves it;
  * - `applied`: Auth holds it (or, for an ending, no longer holds it);
  * - `refused`: Auth refused the change; `refusal` says why.
  */
-export const ASSIGNMENT_STATUSES = ["pending", "sent", "applied", "refused"] as const
+export const ASSIGNMENT_STATUSES = ["pending", "sent", "needs_approval", "applied", "refused"] as const
 
 export const teamFieldsSchema = z.record(z.string(), z.union([z.string(), z.array(z.string())]))
 /** The team-specific fields a dashboard write may send: a handful of short keys and values. */
@@ -57,7 +120,7 @@ export const assignmentSchema = z.object({
   /** Whether `status` is about starting or ending it. */
   change: z.enum(["start", "end"]),
   status: z.enum(ASSIGNMENT_STATUSES),
-  /** Why PoliNetwork Auth refused the change, when `status` is `refused`. */
+  /** Why PoliNetwork Auth refused the change, when `status` is `refused`, or why it needs approval. */
   refusal: z.string().nullable(),
 })
 export type Assignment = z.infer<typeof assignmentSchema>
@@ -240,7 +303,14 @@ export const attentionSchema = z.object({ person: personRefSchema, reason: z.str
 export type Attention = z.infer<typeof attentionSchema>
 
 /** What the invite landing page shows before the signed-in account confirms. */
-export const invitePreviewSchema = z.object({ personId: z.string(), name: z.string(), expiresOn: z.string() })
+export const invitePreviewSchema = z.object({
+  personId: z.string(),
+  name: z.string(),
+  /** Rome date (YYYY-MM-DD) */
+  expiresOn: z.string(),
+  /** The signed-in account: the record it is already linked to, if another one, so the page warns before linking. */
+  account: z.object({ linkedTo: personRefSchema.nullable() }),
+})
 export type InvitePreview = z.infer<typeof invitePreviewSchema>
 
 export const accountMatchSchema = z.object({
@@ -430,6 +500,61 @@ export const endTeamInputSchema = z.object({
 })
 
 export const personRefInputSchema = z.object({ personId: personIdSchema })
+
+/** At most this many rows in one bulk call. */
+export const BULK_MAX = 500
+const assignmentIdsSchema = z
+  .array(z.uuid())
+  .min(1)
+  .max(BULK_MAX)
+  .refine((ids) => new Set(ids).size === ids.length, "List each assignment once.")
+/** `dryRun` runs every check and returns the same rows without changing anything. */
+export const assignmentsInputSchema = z.object({
+  assignmentIds: assignmentIdsSchema,
+  dryRun: z.boolean().default(false),
+})
+export type AssignmentsInput = z.infer<typeof assignmentsInputSchema>
+/**
+ * One row of a bulk call, in input order: `done`, `skipped` for an expected no-op (already done), or `failed`, with
+ * the reason code and a message that says what to do.
+ */
+export const bulkRowSchema = z.object({
+  index: z.number().int(),
+  assignmentId: z.string(),
+  personId: z.string().nullable(),
+  status: z.enum(["done", "skipped", "failed"]),
+  reason: peopleReasonSchema.optional(),
+  message: z.string(),
+})
+export type BulkRow = z.infer<typeof bulkRowSchema>
+
+/** A role waiting for someone who may give it, or one that won't pass when its record is linked. */
+export const assignmentIssueSchema = z.object({
+  person: personRefSchema,
+  assignment: assignmentSchema,
+  /** Why it waits, or why it would. */
+  problem: z.string(),
+})
+export type AssignmentIssue = z.infer<typeof assignmentIssueSchema>
+
+/**
+ * The signed-in account's record, if it is linked to one, with where each current role stands: it tells someone
+ * without access yet why (e.g. a role waiting for HR's approval). Open to any signed-in account.
+ */
+export const myStatusSchema = z.object({
+  person: personRefSchema.nullable(),
+  assignments: z.array(
+    z.object({
+      kind: z.enum(ASSIGNMENT_KINDS),
+      team: teamIdSchema.nullable(),
+      teamRole: z.enum(TEAM_ROLES).nullable(),
+      since: z.string(),
+      status: z.enum(ASSIGNMENT_STATUSES),
+      refusal: z.string().nullable().optional(),
+    })
+  ),
+})
+export type MyStatus = z.infer<typeof myStatusSchema>
 export const inviteTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 export const inviteTokenInputSchema = z.object({ token: inviteTokenSchema })
 export const unlinkAccountInputSchema = z.object({

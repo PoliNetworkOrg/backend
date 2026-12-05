@@ -87,16 +87,24 @@ try {
   assert.equal(telegram["telegram-1"].telegramGroup?.telegramId, -1001)
   assert.equal(telegram["telegram-1"].href, "https://t.me/+general")
   assert.equal(telegram["telegram-1"].title, "Generale")
+  // Migration 0053 translates the cards still showing migration 0026's Italian text
+  assert.equal(telegram["telegram-1"].titleEn, "General")
+  assert.deepEqual(
+    { titleEn: before.resources[0].titleEn, descriptionEn: before.resources[0].descriptionEn },
+    { titleEn: "Rankings", descriptionEn: "Past results and admission thresholds for each degree programme." }
+  )
   assert.equal(telegram["telegram-3"].telegramGroup?.telegramId, -1003)
   assert.equal(telegram["telegram-3"].href, "https://t.me/+l10OF3vF6fEzOTRk")
   assert.equal(telegram["telegram-2"].telegramGroup, null)
   assert.equal(telegram["telegram-2"].href, "https://t.me/polimatricole")
-  const linkedRows =
-    await connection`SELECT id, href FROM web_freshman_cards WHERE telegram_group_id IS NOT NULL ORDER BY id`
-  assert.deepEqual(Array.from(linkedRows), [
-    { id: "telegram-1", href: "" },
-    { id: "telegram-3", href: "" },
-  ])
+  assert.deepEqual(
+    // A plain array: Bun's result array carries the command and row count too
+    [...(await connection`SELECT id, href FROM web_freshman_cards WHERE telegram_group_id IS NOT NULL ORDER BY id`)],
+    [
+      { id: "telegram-1", href: "" },
+      { id: "telegram-3", href: "" },
+    ]
+  )
 
   // An empty title shows the group's own, and follows it when the group is renamed.
   await editor.updateTelegramCard({ id: "telegram-2", title: "", icon: "user", telegramGroupId: -1003 })
@@ -120,12 +128,25 @@ try {
   await assert.rejects(connection`UPDATE web_freshman_cards SET telegram_group_id = -1003 WHERE id = 'featured-1'`, {
     constraint: "web_freshman_cards_telegram_group_check",
   })
-  // Moving swaps the linked groups too; deleting a group leaves its slot without a link.
+  // The English name changes only when sent
+  await editor.updateTelegramCard({
+    id: "telegram-2",
+    title: "",
+    titleEn: "Tutoring",
+    icon: "user",
+    telegramGroupId: -1003,
+  })
+  await editor.updateTelegramCard({ id: "telegram-2", title: "", icon: "user", telegramGroupId: -1003 })
+  assert.equal((await website.getContent()).telegram[1].titleEn, "Tutoring")
+  // Moving swaps the linked groups and the English texts too; deleting a group leaves its slot without a link.
   await editor.moveCard({ id: "telegram-1", direction: 1 })
   const moved = (await website.getContent()).telegram
   assert.deepEqual(
-    moved.slice(0, 2).map((slot) => slot.telegramGroup?.telegramId),
-    [-1003, -1001]
+    moved.slice(0, 2).map((slot) => [slot.telegramGroup?.telegramId, slot.titleEn]),
+    [
+      [-1003, "Tutoring"],
+      [-1001, "General"],
+    ]
   )
   await connection`DELETE FROM tg_groups WHERE telegram_id = -1001`
   const orphan = (await website.getContent()).telegram[1]
@@ -144,6 +165,13 @@ try {
   }
   await editor.updateCard({ id: card.id, ...fields })
   assert.equal((await website.getContent()).resources[0].title, fields.title)
+  // Left out, the English texts stay; sent, they are saved trimmed
+  assert.equal((await website.getContent()).resources[0].titleEn, "Rankings")
+  await editor.updateCard({ id: card.id, ...fields, titleEn: " Updated ", descriptionEn: "" })
+  assert.deepEqual(
+    (({ titleEn, descriptionEn }) => ({ titleEn, descriptionEn }))((await website.getContent()).resources[0]),
+    { titleEn: "Updated", descriptionEn: "" }
+  )
   assert.deepEqual(
     (
       await connection`SELECT legacy_modified_by_tg_id, modified_by_sub FROM web_freshman_cards WHERE id = ${card.id}`

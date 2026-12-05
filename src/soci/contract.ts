@@ -123,6 +123,11 @@ export const sociListSchema = z.object({
   members: z.array(socioRowSchema),
   /** False when Microsoft 365 couldn't be read: `inSoci` and `mismatch` are then unknown. */
   directoryAvailable: z.boolean(),
+  /**
+   * The number to suggest for the next admission: one more than the highest any record has held or any PoliNetwork
+   * account has as `employeeId`. Null when the accounts can't be read, since a suggestion could then be taken.
+   */
+  nextNumber: z.number().nullable(),
 })
 export type SociList = z.infer<typeof sociListSchema>
 

@@ -8,7 +8,11 @@ export type Viewer = {
   can: (permission: string) => boolean
   /** Whether they hold the role in Auth, directly or through a parent role. */
   holdsRole: (role: string) => boolean
+  /** Another account's permissions and roles now, from the same snapshot; null when there is none to read. */
+  access: (sub: string) => Actor | null
 }
+/** Whoever a role change acts as, as Auth checks it. */
+export type Actor = Pick<Viewer, "sub" | "can" | "holdsRole">
 
 export type Person = {
   id: string
@@ -68,14 +72,20 @@ export type StoredCommand = {
   id: string
   personId: string
   request: RoleCommand
-  /** `unlink` revokes the record's roles, then detaches the account once Auth confirms. */
-  purpose: "roles" | "unlink"
+  /**
+   * `grant` sends roles that waited for the account (at linking, or approved since): Auth refusing one leaves it
+   * waiting for approval instead of ending it. `unlink` revokes the record's roles, then detaches the account once
+   * Auth confirms.
+   */
+  purpose: "roles" | "grant" | "unlink"
   status: "queued" | "applied" | "refused"
   attempts: number
   error: string | null
   createdAt: string
   answeredAt: string | null
 }
+
+export type InviteRevokeReason = "linked" | "replaced" | "revoked"
 
 export type Invite = {
   id: string
@@ -86,6 +96,8 @@ export type Invite = {
   sentAt: string
   expiresAt: string
   revokedAt: string | null
+  /** Why it closed before being accepted: linked by other means, replaced by a newer invite, or withdrawn. */
+  revokeReason: InviteRevokeReason | null
   acceptedAt: string | null
   acceptedBy: string | null
 }
