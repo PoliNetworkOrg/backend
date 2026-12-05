@@ -1,6 +1,6 @@
 import { createHash, randomBytes, X509Certificate } from "node:crypto"
 import { outdatedAgent } from "./agent-version"
-import { type Drive, DriveError, MAX_PDF_BYTES } from "./drive/types"
+import { type Drive, DriveError, folderNameError, MAX_PDF_BYTES } from "./drive/types"
 import { EsignError } from "./errors"
 import { identityOf, titleCase } from "./identity"
 import { assertSignatureOnlyUpdate } from "./pdf/diff"
@@ -972,6 +972,27 @@ export function createEsignService(options: ServiceOptions) {
         return await drive.list(folderId)
       } catch (error) {
         if (error instanceof DriveError) throw new EsignError("not_found", error.message)
+        throw error
+      }
+    },
+
+    /** A new folder in a folder of the drive, for whoever may browse it: to save signed PDFs in. */
+    async createDriveFolder(caller: Caller, driveId: string, parentId: string, name: string) {
+      const drive = driveFor(driveId)
+      await requireRequest(caller, driveId)
+      const folderName = name.trim()
+      const problem = folderNameError(folderName)
+      if (problem) throw new EsignError("bad_request", problem)
+      try {
+        const folder = await drive.createFolder(parentId, folderName)
+        logger.info({ driveId, folderId: folder.id, by: caller.sub }, "[ESIGN] drive folder created")
+        return folder
+      } catch (error) {
+        if (error instanceof DriveError)
+          throw new EsignError(
+            error.code === "conflict" ? "conflict" : error.code === "invalid_name" ? "bad_request" : "not_found",
+            error.message
+          )
         throw error
       }
     },

@@ -127,6 +127,17 @@ export const esignRouter = createTRPCRouter({
         requireManage(callerOf(ctx))
         return run(() => esign.listDrive(callerOf(ctx), input.driveId, input.folderId))
       }),
+    /** A new folder inside the drive's root, e.g. to save a signed PDF in; a name already taken there is a conflict. */
+    createFolder: user
+      .meta(audit.full())
+      .input(z.object({ driveId: z.string().min(1), parentId: z.string().min(1), name: z.string().min(1).max(250) }))
+      .mutation(async ({ ctx, input }) => {
+        const caller = callerOf(ctx)
+        requireManage(caller)
+        const folder = await run(() => esign.createDriveFolder(caller, input.driveId, input.parentId, input.name))
+        ctx.audit.set({ target: { type: "esign.drive.folder", id: folder.id, label: folder.name }, after: folder })
+        return folder
+      }),
     /** Every drive's access rules and the roles and permissions they can name. */
     access: user.query(({ ctx }) => run(() => esign.driveAccess(callerOf(ctx)))),
     /** The in-progress requests and signers a new "be asked to sign" rule would strand, before saving it. */

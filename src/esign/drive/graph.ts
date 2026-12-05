@@ -1,6 +1,14 @@
 import { type Client, ResponseType } from "@microsoft/microsoft-graph-client"
 import type { DriveItem as GraphDriveItem } from "@microsoft/microsoft-graph-types"
-import { type Drive, DriveError, type DriveItem, isPdfName, MAX_PDF_BYTES } from "./types"
+import {
+  type Drive,
+  DriveError,
+  type DriveItem,
+  type DriveListing,
+  folderNameError,
+  isPdfName,
+  MAX_PDF_BYTES,
+} from "./types"
 
 const SELECT = "id,name,size,file,folder,lastModifiedDateTime,webUrl,parentReference"
 
@@ -25,8 +33,12 @@ function toItem(item: GraphDriveItem): DriveItem {
   }
 }
 
+function isStatus(error: unknown, status: number) {
+  return typeof error === "object" && error !== null && "statusCode" in error && error.statusCode === status
+}
+
 function isNotFound(error: unknown) {
-  return typeof error === "object" && error !== null && "statusCode" in error && error.statusCode === 404
+  return isStatus(error, 404)
 }
 
 /**
@@ -87,6 +99,14 @@ export function createGraphDrive(options: {
       }
       items.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "folder" ? -1 : 1))
       const isRoot = path === ""
+      // One folder above per segment of the path: the last one read is the root.
+      const ancestors: DriveListing["ancestors"] = []
+      let parentId = folder.parentReference?.id
+      for (let depth = isRoot ? 0 : path.split("/").length; depth > 0 && parentId; depth--) {
+        const parent = await getItem(parentId)
+        ancestors.unshift({ id: parent.id ?? parentId, name: parent.name ?? "" })
+        parentId = parent.parentReference?.id
+      }
       return {
         folder: {
           id: folder.id ?? folderId,
@@ -95,6 +115,7 @@ export function createGraphDrive(options: {
           isRoot,
         },
         path,
+        ancestors,
         items,
       }
     },
@@ -120,6 +141,22 @@ export function createGraphDrive(options: {
         .header("Content-Type", "application/pdf")
         .put(Buffer.from(bytes))
       return toItem(created)
+    },
+    async createFolder(parentId, name) {
+      const problem = folderNameError(name)
+      if (problem) throw new DriveError("invalid_name", problem)
+      const { item: parent } = await inside(parentId)
+      if (!parent.folder) throw new DriveError("not_found", "Not a folder")
+      try {
+        const created: GraphDriveItem = await options
+          .client()
+          .api(`${base}/items/${encodeURIComponent(parent.id ?? parentId)}/children`)
+          .post({ name, folder: {}, "@microsoft.graph.conflictBehavior": "fail" })
+        return toItem(created)
+      } catch (error) {
+        if (isStatus(error, 409)) throw new DriveError("conflict", `There is already an item named "${name}" here`)
+        throw error
+      }
     },
     async folder(folderId) {
       try {

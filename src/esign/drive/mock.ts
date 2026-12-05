@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { PDFDocument, StandardFonts } from "pdf-lib"
-import { type Drive, DriveError, type DriveItem, isPdfName } from "./types"
+import { type Drive, DriveError, type DriveItem, folderNameError, isPdfName } from "./types"
 
 type Node = { id: string; name: string; parentId: string | null; bytes: Uint8Array | null; modifiedAt: string }
 
@@ -89,9 +89,16 @@ export function createMockDrive(options = { id: "dev", label: "OneDrive (develop
         .filter((n) => n.parentId === folder.id && (!n.bytes || isPdfName(n.name)))
         .map(toItem)
         .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "folder" ? -1 : 1))
+      const ancestors: { id: string; name: string }[] = []
+      if (folder.id !== root.id)
+        for (let c = folder.parentId ? nodes.get(folder.parentId) : undefined; c; ) {
+          ancestors.unshift({ id: c.id, name: c.name })
+          c = c.id !== root.id && c.parentId ? nodes.get(c.parentId) : undefined
+        }
       return {
         folder: { id: folder.id, name: folder.name, parentId: folder.parentId, isRoot: folder.id === root.id },
         path: pathOf(folder),
+        ancestors,
         items,
       }
     },
@@ -107,6 +114,18 @@ export function createMockDrive(options = { id: "dev", label: "OneDrive (develop
       let name = fileName
       for (let i = 1; taken.has(name); i++) name = fileName.replace(/(\.pdf)?$/i, ` ${i}$1`)
       return toItem(add(name, folder.id, bytes))
+    },
+    async createFolder(parentId, name) {
+      await seeded
+      const problem = folderNameError(name)
+      if (problem) throw new DriveError("invalid_name", problem)
+      const parent = folderNode(parentId)
+      // Like OneDrive, names differ by more than their case.
+      const taken = [...nodes.values()].some(
+        (n) => n.parentId === parent.id && n.name.toLowerCase() === name.toLowerCase()
+      )
+      if (taken) throw new DriveError("conflict", `There is already an item named "${name}" here`)
+      return toItem(add(name, parent.id))
     },
     async folder(folderId) {
       const n = nodes.get(folderId)

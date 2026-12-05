@@ -866,6 +866,50 @@ describe("e-signing service", () => {
     expect(await names(env.drive)).toEqual([])
   })
 
+  it("lists the folders above the open one, from the root", async () => {
+    expect((await env.service.listDrive(manager, "dev")).ancestors).toEqual([])
+    expect((await env.service.listDrive(manager, "dev", "mock-verbali")).ancestors).toEqual([
+      { id: "mock-root", name: "Documenti PoliNetwork" },
+    ])
+    const year = await env.service.createDriveFolder(manager, "dev", "mock-verbali", "2026")
+    const listing = await env.service.listDrive(manager, "dev", year.id)
+    expect(listing).toMatchObject({ path: "Verbali/2026", folder: { parentId: "mock-verbali", isRoot: false } })
+    expect(listing.ancestors.map((a) => a.id)).toEqual(["mock-root", "mock-verbali"])
+  })
+
+  it("creates folders for those who may browse the drive, refusing names OneDrive would", async () => {
+    const created = await env.service.createDriveFolder(manager, "dev", "mock-firmati", "  Verbali 2026 ")
+    expect(created).toMatchObject({ name: "Verbali 2026", kind: "folder" })
+    expect((await env.drive.list("mock-firmati")).items.map((i) => i.name)).toEqual(["Verbali 2026"])
+    expect((await env.drive.list(created.id)).folder.parentId).toBe("mock-firmati")
+
+    // Names differ by more than their case, as in OneDrive.
+    await expect(env.service.createDriveFolder(manager, "dev", "mock-firmati", "verbali 2026")).rejects.toMatchObject({
+      code: "conflict",
+    })
+    for (const name of ["", "   ", "a/b", 'say "hi"', "what?", "end.", "CON", "desktop.ini", "x".repeat(251)])
+      await expect(env.service.createDriveFolder(manager, "dev", "mock-firmati", name)).rejects.toMatchObject({
+        code: "bad_request",
+      })
+    await expect(env.service.createDriveFolder(manager, "dev", "missing", "New")).rejects.toMatchObject({
+      code: "not_found",
+    })
+    await expect(env.service.createDriveFolder(manager, "missing", "mock-firmati", "New")).rejects.toMatchObject({
+      code: "not_found",
+    })
+    // Only managers the drive's rule allows, like browsing it.
+    await expect(env.service.createDriveFolder(secretary, "dev", "mock-firmati", "New")).rejects.toMatchObject({
+      code: "forbidden",
+    })
+    const admin: Caller = { ...manager, canManageDrives: true }
+    const boardOnly = { roles: ["direttivo"], permissions: [] }
+    await env.service.setDriveAccess(admin, "archive", { request: boardOnly, sign: boardOnly })
+    await expect(env.service.createDriveFolder(manager, "archive", "mock-firmati", "New")).rejects.toMatchObject({
+      code: "forbidden",
+    })
+    expect((await env.archive.list("mock-firmati")).items).toEqual([])
+  })
+
   it("signs one signer's several places with one PDF signature per full signature and marks drawn by the first", async () => {
     await env.service.syncProfile(manager, { name: "Luca Verdi", email: "luca@example.org" })
     await env.service.syncProfile(secretary, { name: "Mario Rossi", email: "mario@example.org" })
