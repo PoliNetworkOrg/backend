@@ -91,13 +91,12 @@ try {
   assert.equal(telegram["telegram-3"].href, "https://t.me/+l10OF3vF6fEzOTRk")
   assert.equal(telegram["telegram-2"].telegramGroup, null)
   assert.equal(telegram["telegram-2"].href, "https://t.me/polimatricole")
-  assert.deepEqual(
-    await connection`SELECT id, href FROM web_freshman_cards WHERE telegram_group_id IS NOT NULL ORDER BY id`,
-    [
-      { id: "telegram-1", href: "" },
-      { id: "telegram-3", href: "" },
-    ]
-  )
+  const linkedRows =
+    await connection`SELECT id, href FROM web_freshman_cards WHERE telegram_group_id IS NOT NULL ORDER BY id`
+  assert.deepEqual(Array.from(linkedRows), [
+    { id: "telegram-1", href: "" },
+    { id: "telegram-3", href: "" },
+  ])
 
   // An empty title shows the group's own, and follows it when the group is renamed.
   await editor.updateTelegramCard({ id: "telegram-2", title: "", icon: "user", telegramGroupId: -1003 })

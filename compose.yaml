@@ -11,7 +11,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: polinetwork_backend
     ports:
-      - "127.0.0.1:55433:5432"
+      - "127.0.0.1:${BACKEND_DB_HOST_PORT:-55433}:5432"
     volumes:
       - db:/var/lib/postgresql/data
     healthcheck:
@@ -23,7 +23,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "127.0.0.1:56379:6379"
+      - "127.0.0.1:${BACKEND_REDIS_HOST_PORT:-56379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
