@@ -99,13 +99,19 @@ export function createGraphDrive(options: {
       }
       items.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "folder" ? -1 : 1))
       const isRoot = path === ""
-      // One folder above per segment of the path: the last one read is the root.
+      // The folders above, up to and including the root; a folder moved meanwhile never reaches above it.
       const ancestors: DriveListing["ancestors"] = []
-      let parentId = folder.parentReference?.id
-      for (let depth = isRoot ? 0 : path.split("/").length; depth > 0 && parentId; depth--) {
-        const parent = await getItem(parentId)
-        ancestors.unshift({ id: parent.id ?? parentId, name: parent.name ?? "" })
-        parentId = parent.parentReference?.id
+      if (!isRoot) {
+        const rootId = (await getItem(options.rootId)).id ?? options.rootId
+        let parentId = folder.parentReference?.id
+        for (let depth = path.split("/").length; depth > 0 && parentId; depth--) {
+          const parent = await getItem(parentId)
+          ancestors.unshift({ id: parent.id ?? parentId, name: parent.name ?? "" })
+          if ((parent.id ?? parentId) === rootId) break
+          parentId = parent.parentReference?.id
+        }
+        if (ancestors[0]?.id !== rootId)
+          throw new DriveError("unavailable", "The folder moved while it was being listed; try again")
       }
       return {
         folder: {

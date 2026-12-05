@@ -62,5 +62,6 @@ export function folderNameError(name: string): string | null {
   if (name !== name.trim()) return "A folder name can't start or end with a space"
   if (name.endsWith(".")) return "A folder name can't end with a dot"
   if (RESERVED_NAMES.test(name) || name.includes("_vti_")) return "OneDrive reserves this name"
+  if (name.startsWith("~$")) return "A folder name can't start with ~$"
   return null
 }

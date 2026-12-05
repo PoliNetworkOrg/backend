@@ -129,8 +129,10 @@ export const esignRouter = createTRPCRouter({
       }),
     /** A new folder inside the drive's root, e.g. to save a signed PDF in; a name already taken there is a conflict. */
     createFolder: user
-      .meta(audit.full())
-      .input(z.object({ driveId: z.string().min(1), parentId: z.string().min(1), name: z.string().min(1).max(250) }))
+      .meta(audit.full({ fields: ["driveId", "parentId", "name"] }))
+      .input(
+        z.object({ driveId: z.string().min(1), parentId: z.string().min(1), name: z.string().trim().min(1).max(250) })
+      )
       .mutation(async ({ ctx, input }) => {
         const caller = callerOf(ctx)
         requireManage(caller)

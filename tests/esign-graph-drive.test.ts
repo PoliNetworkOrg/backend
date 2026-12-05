@@ -17,6 +17,8 @@ const items = new Map<string, GraphDriveItem>([
   ["verbali", folder("verbali", "Verbali", "/Docs", "docs")],
   ["2026", folder("2026", "2026", "/Docs/Verbali", "verbali")],
   ["other", folder("other", "Other", "", "drive-root")],
+  // Its path still reads Docs/Verbali, but its parent was moved out of the root while it was being listed.
+  ["stale", folder("stale", "Stale", "/Docs/Verbali", "other")],
 ])
 
 /** Answers the few Graph calls the drive makes, recording the requests it reads and the folders it creates. */
@@ -66,6 +68,7 @@ describe("Graph drive", () => {
       folder: { id: "2026", parentId: "verbali", isRoot: false },
     })
     await expect(d.list("other")).rejects.toMatchObject({ code: "outside_root" })
+    await expect(d.list("stale")).rejects.toMatchObject({ code: "unavailable" })
   })
 
   it("creates a folder that fails on a taken name, only inside the root", async () => {
@@ -83,6 +86,7 @@ describe("Graph drive", () => {
     await expect(d.createFolder("verbali", "Taken")).rejects.toMatchObject({ code: "conflict" })
     await expect(d.createFolder("other", "New")).rejects.toMatchObject({ code: "outside_root" })
     await expect(d.createFolder("verbali", "a:b")).rejects.toMatchObject({ code: "invalid_name" })
+    await expect(d.createFolder("verbali", "~$Budget")).rejects.toMatchObject({ code: "invalid_name" })
     expect(posts).toHaveLength(2)
   })
 })
