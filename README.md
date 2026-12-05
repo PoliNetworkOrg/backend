@@ -217,16 +217,18 @@ list is updated once a year from Polimi's manifesti: see `scripts/polimi-courses
   refused with `record_was_linked` or `role_was_sent`, whose message says what to do instead: end the roles, or merge
   the record into the right one. `persons.get` says beforehand whether it would be allowed, with `deletion: { allowed,
   reason, message }`. The audit log keeps one event with a snapshot of the record: its ID, name, contact email,
-  assignments and invites, with the HR note, the phone, the profile fields and the history counted, not copied.
+  assignments and invites, with the HR note, the phone, the profile fields, Capo scopes and the history counted, not
+  copied.
 - **`persons.merge({ keepId, removeId, dryRun? })`** (`admin:access` + `people:write`, and `people:link` when a link
   moves) folds `removeId` into `keepId`, two records of the same person, e.g. HR's record and the automatic one made for
   a role given by hand in Auth:
   - **Assignments** move. Where both hold a current one for a concept, one stays: the one Auth holds, or else
-    `keepId`'s, with the earlier `since` and the other's team fields, Capo scope and Capo Admin of reference where it
-    has none. The other is dropped. Ended ones move as history.
+    `keepId`'s, with the earlier `since`, the other's team fields for the keys it lacks, and the other's Capo scope and
+    Capo Admin of reference where it has none. The other is dropped. Ended ones move as history.
   - **The HR note** of `removeId` is appended to `keepId`'s under `--- From P-xxxx (Name) ---`.
   - **Contact and profile fields** (contact email, phone, course, campus, representative seats) fill only gaps in
-    `keepId`; other associations are added, up to the 10 an update accepts, `keepId`'s first. An attention flag on
+    `keepId`; other associations are added, all of them (past the 10 an update accepts, the next update has to trim
+    them), and so is the HR note in full, even past the 2000 characters `setNote` accepts. An attention flag on
     `removeId` moves to `keepId` when it has none, unless it named `keepId`.
   - **The link** of `removeId`, if any, moves to `keepId`, whose open invites then close and whose attention flag
     clears. Refused with `records_both_linked` when both are linked to different accounts: merge the accounts in Auth

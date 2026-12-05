@@ -12,7 +12,8 @@ export type Problem = { reason: C.PeopleReason; message: string }
 /**
  * Why `persons.delete` refuses a record, or null when it may go. Only a record that never became real may: never
  * linked to an account (not now, not by an accepted invite, not in its history, not created for a role held in Auth),
- * and none of its roles ever sent to PoliNetwork Auth (all `pending`, or ended while pending).
+ * and none of its roles ever sent to PoliNetwork Auth (all `pending`, or ended while pending). While an email to it is
+ * being sent, it waits.
  */
 export function deletionProblem(s: PeopleState, p: Person, history: readonly Activity[]): Problem | null {
   if (
@@ -34,6 +35,12 @@ export function deletionProblem(s: PeopleState, p: Person, history: readonly Act
       reason: "role_was_sent",
       message: `A role of ${nameOf(p)} was sent to PoliNetwork Auth, so the record can't be deleted. ${INSTEAD}`,
     }
+  // The outbox would settle it on a record that no longer exists.
+  if (Object.values(s.mail).some((m) => m.personId === p.id && m.status === "sending"))
+    return {
+      reason: "mail_sending",
+      message: `An email to ${nameOf(p)} is being sent right now: try again in a minute.`,
+    }
   return null
 }
 
@@ -54,7 +61,8 @@ export function deletedSnapshot(s: PeopleState, p: Person, history: Activity[], 
       kind: a.kind,
       team: a.team,
       teamRole: a.teamRole,
-      capoScope: a.capoScope,
+      // Free text: only whether it had one.
+      capoScope: a.capoScope !== null,
       capoOfReferenceId: a.capoOfReferenceId,
       since: a.since,
       endedOn: a.endedOn,
@@ -169,7 +177,8 @@ export function mergeRecords(u: UnitOfWork, keep: Person, remove: Person, actor:
     if (mine) {
       const [stays, goes] = held(remove, a) ? [a, mine] : [mine, a]
       if (goes.since < stays.since) stays.since = goes.since
-      if (!Object.keys(stays.fields).length) stays.fields = goes.fields
+      // The other's team fields fill the keys it lacks; where both set one, its own value stays.
+      stays.fields = { ...goes.fields, ...stays.fields }
       stays.capoScope ??= goes.capoScope
       stays.capoOfReferenceId ??= goes.capoOfReferenceId
       dropped.push({ ...assignmentView(s, goes), from: goes.personId, outcome: "dropped" })
@@ -206,10 +215,10 @@ export function mergeRecords(u: UnitOfWork, keep: Person, remove: Person, actor:
       Object.assign(keep, { [key]: remove[key] })
       filled.push(key)
     }
-  // Within what an update accepts, so that the record stays editable: `keep`'s first.
-  const associations = [...keep.otherAssociations, ...remove.otherAssociations]
-    .filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i)
-    .slice(0, Math.max(C.MAX_ASSOCIATIONS, keep.otherAssociations.length))
+  // Every name survives, `keep`'s first, even past what an update accepts: the next edit asks HR to trim them.
+  const associations = [...keep.otherAssociations, ...remove.otherAssociations].filter(
+    (name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i
+  )
   if (associations.length > keep.otherAssociations.length) {
     keep.otherAssociations = associations
     filled.push("otherAssociations")
@@ -259,12 +268,13 @@ export function mergeRecords(u: UnitOfWork, keep: Person, remove: Person, actor:
   return {
     keep: ref(keep),
     remove: ref(remove),
+    // Without retired teams, as every view: they still move, as history.
     assignments: [
-      ...assignmentsOf(s, keep.id, true).map((a) => {
+      ...assignmentsOf(s, keep.id).map((a) => {
         const result = outcome.get(a.id) ?? "kept"
         return { ...assignmentView(s, a), from: result === "moved" ? remove.id : keep.id, outcome: result }
       }),
-      ...dropped,
+      ...dropped.filter((a) => a.kind !== "team" || C.teamIdSchema.safeParse(a.team).success),
     ],
     filled,
     noteAppended,

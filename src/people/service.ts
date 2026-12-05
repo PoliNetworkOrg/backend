@@ -1282,9 +1282,6 @@ export function createPeopleService(options: PeopleOptions) {
           // With what this transaction logged already, e.g. laying Auth's answer over the register.
           const problem = deletionProblem(u.state, p, [...u.activity.filter((a) => a.personId === p.id), ...history])
           if (problem) fail("CONFLICT", problem.reason, problem.message)
-          // The outbox would settle it on a record that no longer exists.
-          if (Object.values(u.state.mail).some((m) => m.personId === p.id && m.status === "sending"))
-            fail("CONFLICT", "mail_sending", `An email to ${nameOf(p)} is being sent right now: try again in a minute.`)
           const snapshot = deletedSnapshot(u.state, p, history, now())
           return { deleted: deleteRecord(u, p, history, v.sub, now()), snapshot }
         },

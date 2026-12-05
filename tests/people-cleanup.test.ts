@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { mergeResultSchema } from "@/people/contract"
 import { newAssignment } from "@/people/model"
 import { DIRECTORY_TTL_MS } from "@/people/service"
 import { harness, master, permissions, profile, viewer } from "./people-fixtures"
@@ -152,7 +153,13 @@ describe("Deleting a record", () => {
     await h.service.assignAdmin(master, { personId: "P-0001", since: "2026-10-01", capoId: null })
     await h.service.appointCapo(master, { personId: "P-0001", since: "2026-10-01", scope: "Ingegneria" })
     await h.service.assignAdmin(master, { personId: "P-0002", since: "2026-10-01", capoId: "P-0001" })
-    await h.service.deletePerson(deleter, { personId: "P-0001", dryRun: false })
+    const { snapshot } = await h.service.deletePerson(deleter, { personId: "P-0001", dryRun: false })
+    // The Capo scope is free text: only whether there was one.
+    expect(snapshot.assignments.map((a) => [a.kind, a.capoScope])).toEqual([
+      ["admin", false],
+      ["capo", true],
+    ])
+    expect(JSON.stringify(snapshot)).not.toContain("Ingegneria")
     const admin = Object.values(h.state().assignments).find((a) => a.personId === "P-0002")
     expect(admin?.capoOfReferenceId).toBeNull()
     expect(h.history().at(-1)).toMatchObject({
@@ -170,6 +177,10 @@ describe("Deleting a record", () => {
     await expect(h.service.deletePerson(deleter, { personId: id, dryRun: false })).rejects.toMatchObject({
       code: "CONFLICT",
       cause: { reason: "mail_sending" },
+    })
+    expect((await h.service.getPerson(deleter, { id })).deletion).toMatchObject({
+      allowed: false,
+      reason: "mail_sending",
     })
   })
 })
@@ -352,14 +363,50 @@ describe("Merging two records", () => {
     expect(h.state().persons[other].needsAttention).toBe(flag("P-0001"))
   })
 
-  it("keeps at most as many other associations as an update accepts, the kept record's first", async () => {
+  it("keeps every other association, the kept record's first, even past what an update accepts", async () => {
     const h = harness()
     await h.seed(false)
     const names = (prefix: string) => Array.from({ length: 6 }, (_, i) => `${prefix} ${i}`)
     await h.service.updatePerson(master, { id: "P-0002", ...profile("Anna", "Bianchi"), otherAssociations: names("A") })
     await h.service.updatePerson(master, { id: "P-0003", ...profile("Luca", "Verdi"), otherAssociations: names("B") })
     await h.service.mergePersons(master, { keepId: "P-0002", removeId: "P-0003", dryRun: false })
-    expect(h.state().persons["P-0002"].otherAssociations).toEqual([...names("A"), "B 0", "B 1", "B 2", "B 3"])
+    expect(h.state().persons["P-0002"].otherAssociations).toEqual([...names("A"), ...names("B")])
+  })
+
+  it("keeps the team fields of both assignments of a team, the staying one's value where both set a key", async () => {
+    const h = harness()
+    await h.seed(false)
+    const join = (personId: string, fields: Record<string, string | string[]>) =>
+      h.service.addTeamMember(master, { teamId: "it", personId, role: "member", since, fields })
+    await join("P-0002", { areas: ["Backend"], github: "anna" })
+    await join("P-0003", { github: "alice", areas: ["Bot"] })
+    await h.store.transaction(async (u) => {
+      for (const a of Object.values(u.state.assignments)) if (a.personId === "P-0003") a.fields = { github: "alice" }
+    })
+    await h.service.updateTeamFields(master, { teamId: "it", personId: "P-0002", fields: { areas: ["Backend"] } })
+    await h.service.mergePersons(master, { keepId: "P-0002", removeId: "P-0003", dryRun: false })
+    const it = Object.values(h.state().assignments).filter((a) => a.team === "it")
+    expect(it.map((a) => [a.personId, a.fields])).toEqual([["P-0002", { areas: ["Backend"], github: "alice" }]])
+  })
+
+  it("moves an assignment of a retired team as history, leaving it out of the answer as every view does", async () => {
+    const h = harness()
+    await h.seed(false)
+    await h.store.transaction(async (u) => {
+      newAssignment(u.state, {
+        personId: "P-0003",
+        kind: "team",
+        team: "intl" as never,
+        teamRole: "member",
+        since: "2026-01-01",
+        assignedBy: "president",
+        status: "pending",
+      })
+    })
+    const result = await h.service.mergePersons(master, { keepId: "P-0002", removeId: "P-0003", dryRun: false })
+    expect(result.assignments).toEqual([])
+    expect(mergeResultSchema.safeParse(result).success).toBe(true)
+    expect(Object.values(h.state().assignments).map((a) => [a.personId, a.team])).toEqual([["P-0002", "intl"]])
   })
 
   it("refuses two records linked to different accounts", async () => {

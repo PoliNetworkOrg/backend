@@ -856,13 +856,17 @@ export const MERGE_FILLED_FIELDS = [
 /**
  * What `persons.merge` did, or would do in a dry run. `assignments` lists every assignment of both records as it is
  * after the merge: `kept` stays on `keep`, `moved` came from `remove`, `dropped` was a current duplicate of the
- * assignment that stays (which keeps the earlier `since`), shown as it was.
+ * assignment that stays (which keeps the earlier `since`), shown as it was. Retired teams are left out, as in every
+ * view, though they move too.
  */
 export const mergeResultSchema = z.object({
   keep: personRefSchema,
   remove: personRefSchema,
   assignments: z.array(assignmentSchema.extend({ from: z.string(), outcome: z.enum(["kept", "moved", "dropped"]) })),
-  /** `remove`'s fields that filled gaps in `keep`; other associations are added to `keep`'s. */
+  /**
+   * `remove`'s fields that filled gaps in `keep`. Other associations are added to `keep`'s, all of them: past the 10 an
+   * update accepts, the next update has to trim them.
+   */
   filled: z.array(z.enum(MERGE_FILLED_FIELDS)),
   /** Whether `remove`'s HR note was appended to `keep`'s. */
   noteAppended: z.boolean(),
