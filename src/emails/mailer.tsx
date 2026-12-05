@@ -16,6 +16,7 @@ import FeeOpeningEmail, { feeOpeningSubject } from "./templates/fee-opening"
 import FeeRejectedEmail, { feeRejectedSubject } from "./templates/fee-rejected"
 import FeeReminderEmail, { feeReminderSubject } from "./templates/fee-reminder"
 import MemberNumberChanged, { memberNumberChangedSubject } from "./templates/member-number-changed"
+import PeopleInviteEmail from "./templates/people-invite"
 import ProblemReportEmail from "./templates/problem-report"
 import RegulationDelegaEmail, { delegaSubject, type RegulationDelegaProps } from "./templates/regulation-delega"
 import RegulationEmanatedEmail, { type RegulationEmanatedProps } from "./templates/regulation-emanated"
@@ -167,7 +168,7 @@ export async function sendSignedDocumentEmail(
 
 /** People retains the provider's error and records a stable Message-ID for delivery reconciliation. */
 export async function sendPeopleEmail(input: { id: string; to: string; subject: string; text: string }) {
-  const component = <div style={{ whiteSpace: "pre-wrap" }}>{input.text}</div>
+  const component = <PeopleInviteEmail text={input.text} />
   if (env.NODE_ENV === "development" && env.USE_DEV_MAILER) {
     await devSendMail(input.to, input.subject, component)
   } else {

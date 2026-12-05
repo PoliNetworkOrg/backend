@@ -55,6 +55,7 @@ export const viewer = (sub: string, permissions: string[], roles: string[] = [])
   telegramId: null,
   can: (key) => permissions.includes(key),
   holdsRole: (key) => roles.includes(key),
+  access: () => null,
 })
 export const permissions = [
   "admin:access",

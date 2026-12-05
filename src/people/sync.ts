@@ -10,8 +10,8 @@ const LABEL = { admin: "admin", capo: "Capo Admin" }
 
 /**
  * Brings a linked record in line with what PoliNetwork Auth holds: an assignment is current exactly while
- * its role is held, so one whose concept no longer has a bound role ends too. A record with a change still
- * waiting for Auth is left alone until Auth answers.
+ * its role is held (one waiting for approval aside, which Auth can't hold yet), so one whose concept no longer has a
+ * bound role ends too. A record with a change still waiting for Auth is left alone until Auth answers.
  */
 export function reconcile(
   u: UnitOfWork,
@@ -34,6 +34,10 @@ export function reconcile(
       refusal: null,
       commandId: null,
     })
+  }
+  // Held in Auth, however it got there: nothing is left to send or approve.
+  const given = (a: NonNullable<ReturnType<typeof current>>) => {
+    if (a.status === "pending" || a.status === "needs_approval") Object.assign(a, { status: "applied", refusal: null })
   }
   for (const concept of CONCEPTS) {
     const a = current(s, p.id, concept)
@@ -58,16 +62,17 @@ export function reconcile(
           status: "applied",
         })
         log(u, p.id, "system", `Became ${LABEL[concept]}: held in PoliNetwork Auth`, at.now)
-      } else if (!view[concept] && a) {
+      } else if (!view[concept] && a && a.status !== "needs_approval") {
         end(a, "Not held in PoliNetwork Auth")
         if (concept === "capo") clearCapoReferences(u, p.id, "system", at.now)
         log(u, p.id, "system", `Ended ${LABEL[concept]}: not held in PoliNetwork Auth`, at.now)
-      } else if (a?.status === "pending") a.status = "applied"
+      } else if (a && view[concept]) given(a)
       continue
     }
     const team = concept.slice("team:".length) as C.TeamId
     const role = view.teams[team]
-    if (a && a.teamRole !== role) {
+    // One waiting for approval isn't held yet: Auth holding another role in the team replaces it, as above.
+    if (a && a.teamRole !== role && (role || a.status !== "needs_approval")) {
       end(a, role ? "Changed in PoliNetwork Auth" : "Not held in PoliNetwork Auth")
       if (!role) log(u, p.id, "system", `Left ${team}: not held in PoliNetwork Auth`, at.now)
     }
@@ -87,7 +92,7 @@ export function reconcile(
         status: "applied",
       })
       log(u, p.id, "system", `Joined ${team} as ${role}: held in PoliNetwork Auth`, at.now)
-    } else if (a?.status === "pending") a.status = "applied"
+    } else if (a && role) given(a)
   }
 }
 

@@ -390,8 +390,22 @@
     {
       "idx": 55,
       "version": "7",
-      "when": 1796403950675,
-      "tag": "0055_association_portal",
+      "when": 1796423560586,
+      "tag": "0055_project_slugs",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1796426702149,
+      "tag": "0056_people_needs_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1796429617589,
+      "tag": "0057_association_portal",
       "breakpoints": true
     }
   ]

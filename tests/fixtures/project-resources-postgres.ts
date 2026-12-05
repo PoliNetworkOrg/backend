@@ -47,6 +47,7 @@ try {
     .values(
       ["App", "Other app"].map((title) => ({
         title,
+        slug: title.toLowerCase().replace(" ", "-"),
         descriptionIt: title,
         descriptionEn: title,
         createdBySub: "usr_editor",

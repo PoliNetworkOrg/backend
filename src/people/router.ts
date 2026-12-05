@@ -1,4 +1,5 @@
 import { z } from "zod"
+import type { AuditRecorder } from "@/audit"
 import { type AuditTargetOf, audit } from "@/audit/option"
 import { SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
@@ -19,6 +20,30 @@ const personTarget: AuditTargetOf = ({ input, data }) => {
     if (id.success) return { type: "people.person", id: id.data }
   }
   return { type: "people.person", id: null }
+}
+
+/** Name the saved people, including approvals Auth refused after People recorded the attempt. */
+function auditAssignments(audit: AuditRecorder, input: C.AssignmentsInput, rows: C.BulkRow[]) {
+  const ids = [
+    ...new Set(
+      rows.flatMap((row) =>
+        row.personId && (row.status === "done" || row.reason === "auth_refused") ? [row.personId] : []
+      )
+    ),
+  ]
+  if (input.dryRun || ids.length === 0) {
+    audit.skip()
+    return
+  }
+  // A bulk call can name 500 people. Split the IDs across the two target fields to stay within audit's string limit.
+  const rest = ids.slice(250)
+  audit.set({
+    target: {
+      type: "people.person",
+      id: ids.slice(0, 250).join(","),
+      ...(rest.length ? { label: `Also: ${rest.join(",")}` } : {}),
+    },
+  })
 }
 
 /**
@@ -43,6 +68,17 @@ export function createPeopleRouter(people: PeopleService) {
         holdsRole: (role) => {
           const index = ctx.access?.current()
           return !!index && index.hasRole(index.bySub(sub), role)
+        },
+        access: (other) => {
+          const index = ctx.access?.current()
+          if (!index) return null
+          // Someone the snapshot doesn't list holds no permission.
+          const subject = index.bySub(other)
+          return {
+            sub: other,
+            can: (permission) => index.has(subject, permission),
+            holdsRole: (role) => index.hasRole(subject, role),
+          }
         },
       }
       return next({ ctx: { viewer } })
@@ -140,6 +176,7 @@ export function createPeopleRouter(people: PeopleService) {
       invites: read.output(C.inviteSchema.array()).query(({ ctx }) => people.listInvites(ctx.viewer)),
       recent: read.output(C.recentLinkSchema.array()).query(({ ctx }) => people.listRecentLinks(ctx.viewer)),
       attention: read.output(C.attentionSchema.array()).query(({ ctx }) => people.listAttention(ctx.viewer)),
+      approvals: read.output(C.assignmentIssueSchema.array()).query(({ ctx }) => people.listApprovals(ctx.viewer)),
       dismissAttention: link.input(C.dismissAttentionInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
         return people.dismissAttention(ctx.viewer, input)
@@ -166,12 +203,36 @@ export function createPeopleRouter(people: PeopleService) {
         return people.unlinkAccount(ctx.viewer, input)
       }),
     }),
+    // Whoever may give each role, by the same rules as giving it: the service decides, row by row.
+    assignments: createTRPCRouter({
+      approve: user
+        .meta(audit.minimal())
+        .input(C.assignmentsInputSchema)
+        .output(C.bulkRowSchema.array())
+        .mutation(async ({ ctx, input }) => {
+          const rows = await people.approveAssignments(ctx.viewer, input)
+          auditAssignments(ctx.audit, input, rows)
+          return rows
+        }),
+      checkPending: read.output(C.assignmentIssueSchema.array()).query(({ ctx }) => people.checkPending(ctx.viewer)),
+      adopt: user
+        .meta(audit.minimal())
+        .input(C.assignmentsInputSchema)
+        .output(C.bulkRowSchema.array())
+        .mutation(async ({ ctx, input }) => {
+          const rows = await people.adoptAssignments(ctx.viewer, input)
+          auditAssignments(ctx.audit, input, rows)
+          return rows
+        }),
+    }),
     capo: createTRPCRouter({
       get: self.output(C.capoAreaSchema).query(({ ctx }) => people.getCapoArea(ctx.viewer)),
     }),
     me: createTRPCRouter({
       roles: self.output(C.myRolesSchema).query(({ ctx }) => people.getMyRoles(ctx.viewer)),
       get: self.output(C.myAreaSchema).query(({ ctx }) => people.getMyArea(ctx.viewer)),
+      // Any signed-in account: it says why someone new has no access yet.
+      status: user.output(C.myStatusSchema).query(({ ctx }) => people.getMyStatus(ctx.viewer)),
       // Any signed-in account with a valid token: someone new holds no People permission yet.
       invite: user
         .input(C.inviteTokenInputSchema)

@@ -2,6 +2,7 @@ import type { Actor } from "@polinetwork/auth-kit"
 import { TRPCError } from "@trpc/server"
 import { getErrorShape } from "@trpc/server/unstable-core-do-not-import"
 import { beforeAll, describe, expect, it, vi } from "vitest"
+import { newAssignment } from "@/people/model"
 import type { Context } from "@/trpc"
 import { harness, master, permissions, profile } from "./people-fixtures"
 
@@ -68,6 +69,78 @@ describe("People tRPC contract", () => {
       } as never)
     expect(events.write).toHaveBeenCalledWith(expect.objectContaining({ targetId: person.id }))
   })
+  it.each(["approve", "adopt"] as const)("audits the saved people in a mixed %s call", async (operation) => {
+    const h = harness()
+    const assignmentIds = Array.from({ length: 5 }, () => crypto.randomUUID())
+    const rows = [
+      { index: 0, assignmentId: assignmentIds[0], personId: "P-0002", status: "done" as const, message: "done" },
+      { index: 1, assignmentId: assignmentIds[1], personId: "P-0002", status: "done" as const, message: "done" },
+      { index: 2, assignmentId: assignmentIds[2], personId: "P-0003", status: "done" as const, message: "done" },
+      { index: 3, assignmentId: assignmentIds[3], personId: "P-0004", status: "skipped" as const, message: "no" },
+      { index: 4, assignmentId: assignmentIds[4], personId: null, status: "failed" as const, message: "no" },
+    ]
+    vi.spyOn(h.service, operation === "approve" ? "approveAssignments" : "adoptAssignments").mockResolvedValue(rows)
+    const caller = makeRouter(h.service).createCaller(context())
+    events.write.mockClear()
+    expect(await caller.assignments[operation]({ assignmentIds, personId: "P-9999" } as never)).toEqual(rows)
+    expect(events.write).toHaveBeenCalledOnce()
+    expect(events.write).toHaveBeenCalledWith(
+      expect.objectContaining({ targetType: "people.person", targetId: "P-0002,P-0003", input: null, after: null })
+    )
+    events.write.mockClear()
+    await caller.assignments[operation]({ assignmentIds, dryRun: true })
+    expect(events.write).not.toHaveBeenCalled()
+    vi.spyOn(h.service, operation === "approve" ? "approveAssignments" : "adoptAssignments").mockResolvedValue(
+      rows.map((row) => ({ ...row, status: "skipped" as const }))
+    )
+    await caller.assignments[operation]({ assignmentIds })
+    expect(events.write).not.toHaveBeenCalled()
+  })
+  it("keeps all affected people in the target for the largest bulk call", async () => {
+    const h = harness()
+    const assignmentIds = Array.from({ length: 500 }, () => crypto.randomUUID())
+    const ids = assignmentIds.map((_, index) => `P-${String(index + 1).padStart(4, "0")}`)
+    vi.spyOn(h.service, "adoptAssignments").mockResolvedValue(
+      assignmentIds.map((assignmentId, index) => ({
+        index,
+        assignmentId,
+        personId: ids[index],
+        status: "done",
+        message: "done",
+      }))
+    )
+    events.write.mockClear()
+    await makeRouter(h.service).createCaller(context()).assignments.adopt({ assignmentIds })
+    expect(events.write).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetId: ids.slice(0, 250).join(","),
+        targetLabel: `Also: ${ids.slice(250).join(",")}`,
+      })
+    )
+  })
+  it("audits an approval that Auth refuses after the record was saved", async () => {
+    const h = harness()
+    await h.seed()
+    const assignment = await h.store.transaction(async ({ state }) =>
+      newAssignment(state, {
+        personId: "P-0003",
+        kind: "admin",
+        since: "2026-10-18",
+        assignedBy: "vice",
+        status: "needs_approval",
+      })
+    )
+    h.auth.state.refusal = { status: 403, message: "refused" }
+    events.write.mockClear()
+    const rows = await makeRouter(h.service)
+      .createCaller(context())
+      .assignments.approve({ assignmentIds: [assignment.id] })
+    expect(rows).toMatchObject([{ status: "failed", reason: "auth_refused" }])
+    expect(h.state().assignments[assignment.id].assignedBy).toBe("president")
+    expect(events.write).toHaveBeenCalledWith(
+      expect.objectContaining({ targetType: "people.person", targetId: "P-0003" })
+    )
+  })
   it("validates profiles before reaching People", async () => {
     const h = harness()
     await h.seed()
@@ -96,6 +169,8 @@ describe("People tRPC contract", () => {
       })
     )
     expect(h.state().persons["P-0003"].accountSub).toBe("newcomer")
+    expect(await caller.me.status()).toEqual({ person: { id: "P-0003", name: "Luca Verdi" }, assignments: [] })
+    await expect(caller.linking.approvals()).rejects.toMatchObject({ code: "FORBIDDEN" })
   })
   it("sends the reason of a People error to the client, as error.data.reason", async () => {
     const h = harness()
@@ -137,6 +212,9 @@ describe("People tRPC contract", () => {
       "admins.end",
       "admins.list",
       "admins.setCapoOfReference",
+      "assignments.adopt",
+      "assignments.approve",
+      "assignments.checkPending",
       "associations.suggest",
       "capo.get",
       "capos.appoint",
@@ -144,6 +222,7 @@ describe("People tRPC contract", () => {
       "capos.list",
       "capos.setScope",
       "courses.list",
+      "linking.approvals",
       "linking.attention",
       "linking.dismissAttention",
       "linking.invites",
@@ -157,6 +236,7 @@ describe("People tRPC contract", () => {
       "me.get",
       "me.invite",
       "me.roles",
+      "me.status",
       "persons.create",
       "persons.get",
       "persons.list",

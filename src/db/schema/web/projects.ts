@@ -11,6 +11,8 @@ export const projects = createTable.web(
   {
     id: integer().primaryKey().generatedAlwaysAsIdentity(),
     title: text("title").notNull(),
+    /** The project's page on the website, `/progetti/<slug>`; see `projectSlugSchema` for its rule. */
+    slug: text("slug").notNull().unique(),
     descriptionIt: text("description_it").notNull(),
     descriptionEn: text("description_en").notNull(),
     logo: text("logo"),
