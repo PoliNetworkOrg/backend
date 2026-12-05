@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, notInArray, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, notInArray, or, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
-import { associationMail, associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
+import {
+  associationCatalogue,
+  associationMail,
+  associationRegistry,
+  associationRoleSync,
+} from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
 import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { httpUrl, linkSchema, type Profile, profileSchema } from "./contract"
-import type { ChangeEffects, Record, RoleIssue, Store } from "./service"
+import { type ChangeEffects, normalizeRecord, type Record, type RoleIssue, type Store } from "./service"
 
 /** Unanswered attempts after which a role change is shown to operators as stuck; it keeps being retried. */
 export const STUCK_ATTEMPTS = 3
@@ -118,11 +123,26 @@ function readRecord(record: Record) {
   }
   record.profile = profile(record.profile)
   if (record.published) record.published = profile(record.published)
-  return record
+  return normalizeRecord(record)
 }
 
 export function createAssociationStore(db: typeof DB): Store {
   return {
+    async catalogue() {
+      return (
+        await db
+          .select()
+          .from(associationCatalogue)
+          .orderBy(asc(associationCatalogue.kind), asc(associationCatalogue.nameIt))
+      ).map(({ kind, slug, nameIt, nameEn, active }) => ({ kind, slug, nameIt, nameEn, active }))
+    },
+    async saveCatalogue(entry, actor) {
+      const values = { ...entry, updatedBySub: actor, updatedAt: new Date() }
+      await db
+        .insert(associationCatalogue)
+        .values(values)
+        .onConflictDoUpdate({ target: [associationCatalogue.kind, associationCatalogue.slug], set: values })
+    },
     async list() {
       return (await db.select().from(associationRegistry).orderBy(associationRegistry.id)).map((row) =>
         readRecord(row.state)
@@ -237,10 +257,12 @@ export function createAssociationStore(db: typeof DB): Store {
           .where(inArray(associationRegistry.id, [from, to]))
           .orderBy(associationRegistry.id)
           .for("update")
-        const source = rows.find((r) => r.id === from)?.state
-        const destination = rows.find((r) => r.id === to)?.state
+        const sourceRow = rows.find((r) => r.id === from)
+        const destinationRow = rows.find((r) => r.id === to)
+        const source = sourceRow && readRecord(sourceRow.state)
+        const destination = destinationRow && readRecord(destinationRow.state)
         if (!source || !destination) throw new TRPCError({ code: "NOT_FOUND" })
-        const result = operation(readRecord(source), readRecord(destination))
+        const result = operation(source, destination)
         for (const state of [source, destination])
           await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, state.id))
         return result

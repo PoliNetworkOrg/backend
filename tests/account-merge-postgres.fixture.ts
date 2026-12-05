@@ -31,7 +31,13 @@ const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
 const { createPeoplePgStore } = await import("@/people/store-pg")
 const portal = await import("@/db/schema/web/association-portal")
-const AP = { registry: portal.associationRegistry, roleSync: portal.associationRoleSync }
+const AP = {
+  registry: portal.associationRegistry,
+  roleSync: portal.associationRoleSync,
+  mail: portal.associationMail,
+  promotion: portal.associationPromotion,
+  commandKey: portal.associationCommandKey,
+}
 
 const P = { persons: schema.peoplePersons, assignments: schema.peopleAssignments, activity: schema.peopleActivity }
 const R = {
@@ -138,7 +144,8 @@ try {
   })
   await DB.insert(E.signers).values([signer(0, "signed"), signer(1, "pending")])
 
-  // Associations: B represents one and has a role change waiting for Auth.
+  // Associations: B represents one, has a role change waiting for Auth, is the contact on file, has started a
+  // handover and has drafted a promotion request.
   const associationId = "00000000-0000-4000-8000-0000000000a1"
   const association = {
     id: associationId,
@@ -147,7 +154,19 @@ try {
     creator: B.id,
     registered: true,
     status: "active" as const,
-    profile: { name: "Club", acronym: "", descriptionIt: "", descriptionEn: "", logo: null, email: "", links: [] },
+    profile: {
+      name: "Club",
+      acronym: "",
+      descriptionIt: "",
+      descriptionEn: "",
+      logo: null,
+      email: "",
+      links: [],
+      programmes: [],
+      campuses: [],
+      crossProgramme: false,
+      contacts: [],
+    },
     published: null,
     members: [{ sub: B.id, name: B.name, role: "responsible" as const, active: true }],
     requests: [],
@@ -155,11 +174,64 @@ try {
     invitations: [],
     notes: "",
     commands: [`${B.id}:command-1`],
+    contacts: [
+      {
+        id: "00000000-0000-4000-8000-0000000000c1",
+        function: "presidency" as const,
+        label: "Presidenza",
+        email: "luca@gmail.com",
+        name: B.name,
+        phone: "",
+        visibility: "polinetwork" as const,
+        holderSub: B.id,
+      },
+    ],
+    collaboration: { open: false, contactId: null },
+    handover: {
+      id: "00000000-0000-4000-8000-0000000000d1",
+      startedAt: now.toISOString(),
+      startedBy: B.id,
+      startedByName: B.name,
+      confirmedContacts: [],
+    },
   }
   await DB.insert(AP.registry).values({
     id: associationId,
     state: association,
     creationKey: "club",
+  })
+  await DB.insert(AP.promotion).values({
+    id: "00000000-0000-4000-8000-0000000000e1",
+    associationId,
+    status: "draft",
+    content: {
+      title: "Evento",
+      text: "Testo",
+      link: "",
+      poster: null,
+      channels: [{ channel: "poliassociazioni", programme: null, note: "" }],
+      audience: { everyone: true, programmes: [], campuses: [] },
+      desiredDate: null,
+      deadline: null,
+      eventId: null,
+    },
+    createdBy: B.id,
+    createdByName: B.name,
+    notify: [],
+    createdAt: now,
+    updatedAt: now,
+  })
+  await DB.insert(AP.commandKey).values({ key: `${B.id}:promotion-1`, result: "00000000-0000-4000-8000-0000000000e1" })
+  const notificationId = "00000000-0000-4000-8000-0000000000e2"
+  await DB.insert(AP.mail).values({
+    id: notificationId,
+    mail: {
+      id: notificationId,
+      to: "",
+      subject: "Aggiornamento",
+      text: "Notifica",
+      recipient: { associationId, sub: B.id },
+    },
   })
   const refusedId = "00000000-0000-4000-8000-0000000000b4"
   await DB.insert(AP.roleSync).values([
@@ -233,6 +305,17 @@ try {
       ["new", A.id, A.id, "sync", null, null],
     ]
   )
+  assert.deepEqual([club?.state.contacts.map((c) => c.holderSub), club?.state.handover?.startedBy], [[A.id], A.id])
+  assert.deepEqual(
+    (await DB.select().from(AP.promotion)).map((p) => p.createdBy),
+    [A.id]
+  )
+  assert.deepEqual(
+    (await DB.select().from(AP.commandKey)).map((k) => k.key),
+    [`${A.id}:promotion-1`]
+  )
+  const [notification] = await DB.select().from(AP.mail).where(eq(AP.mail.id, notificationId))
+  assert.deepEqual(notification?.mail.recipient, { associationId, sub: A.id })
   const [attempted, replacement] = queued.slice(2)
   assert.equal(replacement?.seq, attempted?.seq)
   assert.equal(replacement?.nextAttempt.getTime(), attempted?.leasedUntil?.getTime())

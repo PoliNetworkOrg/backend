@@ -17,7 +17,7 @@ it.skipIf(!process.env.SEED_TEST_DB_PORT)(
       },
       timeout: 60000,
     })
-    expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}").checked).toHaveLength(13)
+    expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}").checked).toHaveLength(19)
   },
   65000
 )

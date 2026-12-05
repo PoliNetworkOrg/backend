@@ -9,6 +9,8 @@ import type { FeeMailKind, SociMail } from "@/soci/types"
 import type { ProblemReport } from "./problem-report-routes"
 import { renderEmail } from "./render"
 import type { SecretSantaEmailRequest } from "./secret-santa-routes"
+import AssociationEventEmail, { type AssociationEventProps } from "./templates/association-event"
+import AssociationPromotionEmail, { type AssociationPromotionProps } from "./templates/association-promotion"
 import AssociationUpdateEmail from "./templates/association-update"
 import BirthdayEmail, { birthdaySubject } from "./templates/birthday"
 import FeeConfirmedEmail, { feeConfirmedSubject } from "./templates/fee-confirmed"
@@ -245,17 +247,22 @@ export async function sendRegulationDelegaEmail(
   })
 }
 
+/** Templates the association outbox can name; an unknown or missing one falls back to the plain update. */
+function associationComponent(mail: AssociationMail): JSX.Element {
+  // SAFETY: the registry service writes these props for exactly this template kind (`promotions.ts`).
+  if (mail.template?.kind === "association-promotion")
+    return <AssociationPromotionEmail {...(mail.template.props as unknown as AssociationPromotionProps)} />
+  // SAFETY: written by `events.ts` for exactly this template kind.
+  if (mail.template?.kind === "association-event")
+    return <AssociationEventEmail {...(mail.template.props as unknown as AssociationEventProps)} />
+  return <AssociationUpdateEmail subject={mail.subject} text={mail.text} action={mail.action} />
+}
+
 export async function sendAssociationEmail(mail: AssociationMail) {
-  return sendEmail(
-    mail.to,
-    makeSubject(mail.subject),
-    <AssociationUpdateEmail subject={mail.subject} text={mail.text} action={mail.action} />,
-    [],
-    {
-      throwOnError: true,
-      messageId: `<association-${mail.id}@polinetwork.org>`,
-    }
-  )
+  return sendEmail(mail.to, makeSubject(mail.subject), associationComponent(mail), [], {
+    throwOnError: true,
+    messageId: `<association-${mail.id}@polinetwork.org>`,
+  })
 }
 
 export async function sendProblemReportEmail(report: ProblemReport) {

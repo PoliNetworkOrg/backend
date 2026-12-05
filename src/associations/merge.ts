@@ -1,14 +1,22 @@
 import { randomUUID } from "node:crypto"
 import { and, eq, isNull, or, sql } from "drizzle-orm"
-import { associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
+import {
+  associationCommandKey,
+  associationEvent,
+  associationMail,
+  associationPromotion,
+  associationRegistry,
+  associationRoleSync,
+} from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
-import { type Record, represents } from "./service"
+import { normalizeRecord, type Record, represents } from "./service"
 import { queueRoleSync } from "./store-pg"
 
 /**
  * Moves what a record keys on `from` to `into`, in place. A representation held by both becomes one: the stronger role,
  * and active only if no account had been removed, so a merge never undoes a revocation or a departure (they can ask
- * again). Requests, applications and command keys follow; events keep the names they were written with.
+ * again). Requests, applications, command keys, contacts linked to the account and a handover it started follow;
+ * events keep the names they were written with.
  * Returns whether anything changed.
  */
 export function mergeAccountInto(r: Record, merge: { from: string; into: string }) {
@@ -34,6 +42,9 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     q.by = swap(q.by)
     q.targetSub = swap(q.targetSub)
   }
+  const profiles = [r.profile, r.published, ...r.requests.map((q) => q.profile)]
+  for (const c of [...r.contacts, ...profiles.flatMap((p) => p?.contacts ?? [])]) c.holderSub = swap(c.holderSub)
+  if (r.handover) r.handover.startedBy = swap(r.handover.startedBy)
   const prefix = `${merge.from}:`
   r.commands = r.commands.map((key) => {
     if (!key.startsWith(prefix)) return key
@@ -70,7 +81,7 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
     .orderBy(associationRegistry.id)
     .for("update")
   const { changed, drop } = mergeRecords(
-    rows.map((row) => row.state),
+    rows.map((row) => normalizeRecord(row.state)),
     merge
   )
   for (const state of changed) {
@@ -117,6 +128,27 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
       nextAttempt: row.leasedUntil && row.leasedUntil > now ? row.leasedUntil : now,
     })
   }
+  // Promotion requests and events: their author may still edit a draft and hears about them (`notify`); retry keys
+  // (`<sub>:<commandId>`) follow too.
+  await tx
+    .update(associationPromotion)
+    .set({ createdBy: merge.into })
+    .where(eq(associationPromotion.createdBy, merge.from))
+  await tx.update(associationEvent).set({ createdBy: merge.into }).where(eq(associationEvent.createdBy, merge.from))
+  for (const table of [associationPromotion, associationEvent])
+    await tx
+      .update(table)
+      // Once each, should both accounts be on it.
+      .set({ notify: sql`array(SELECT DISTINCT unnest(array_replace(${table.notify}, ${merge.from}, ${merge.into})))` })
+      .where(sql`${merge.from} = ANY(${table.notify})`)
+  await tx
+    .update(associationMail)
+    .set({ mail: sql`jsonb_set(${associationMail.mail}, '{recipient,sub}', to_jsonb(${merge.into}::text))` })
+    .where(and(isNull(associationMail.sentAt), sql`${associationMail.mail}->'recipient'->>'sub' = ${merge.from}`))
+  await tx
+    .update(associationCommandKey)
+    .set({ key: sql`${merge.into} || substr(${associationCommandKey.key}, ${merge.from.length + 1})` })
+    .where(sql`starts_with(${associationCommandKey.key}, ${`${merge.from}:`})`)
   if (drop)
     // Giving up one's own role needs no approver: the merged account is the actor.
     replacements.push({
