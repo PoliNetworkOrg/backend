@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { BULK_MAX, createPeopleInputSchema, personIdsInputSchema } from "@/people/contract"
+import { addTeamMembersInputSchema, BULK_MAX, createPeopleInputSchema, personIdsInputSchema } from "@/people/contract"
 import { DIRECTORY_TTL_MS } from "@/people/service"
 import { harness, master, profile, viewer } from "./people-fixtures"
 
@@ -97,6 +97,23 @@ describe("People bulk calls", () => {
     expect(h.sendMail).toHaveBeenCalledTimes(2)
     expect(Object.values(h.state().mail).filter((m) => m.status === "pending")).toHaveLength(3)
   })
+  it("doesn't send the email of an invite withdrawn or replaced before the outbox sent it", async () => {
+    const h = await unlinked()
+    await h.service.sendInvites(master, { personIds: ["P-0001", "P-0002", "P-0003"], dryRun: false })
+    await h.service.revokeInvites(master, { personIds: ["P-0001", "P-0002"], dryRun: false })
+    await h.service.sendInvite(master, { personId: "P-0003" })
+    expect((await h.service.sendInvites(master, { personIds: ["P-0003"], dryRun: true })).queuedEmails).toBe(1)
+    await h.service.deliverPending()
+    expect(h.sendMail).toHaveBeenCalledOnce()
+    const mail = Object.values(h.state().mail)
+    expect(mail.map((m) => [m.personId, m.status])).toEqual([
+      ["P-0001", "cancelled"],
+      ["P-0002", "cancelled"],
+      ["P-0003", "cancelled"],
+      ["P-0003", "sent"],
+    ])
+    expect(h.sendMail.mock.calls[0][0].id).toBe(mail[3].id)
+  })
   it("withdraws each open invite on its own, skipping records without one", async () => {
     const h = await unlinked()
     await h.service.sendInvite(master, { personId: "P-0001" })
@@ -181,6 +198,30 @@ describe("People bulk calls", () => {
     expect(h.state().counters.person).toBe(6)
     expect((await h.service.getPerson(master, { id: "P-0006" })).activity.map((a) => a.text)).toEqual([
       "Created the record",
+    ])
+  })
+  it("checks a row before flagging it as a duplicate, and names the record only to People readers", async () => {
+    const h = await unlinked()
+    const mario = profile()
+    expect(
+      await h.service.createPeople(master, {
+        people: [{ ...mario, courseCode: 358 }, mario],
+        allowDuplicates: [],
+        dryRun: true,
+      })
+    ).toMatchObject([
+      { status: "failed", reason: "course_retired" },
+      { status: "skipped", reason: "possible_duplicate", personId: "P-0001" },
+    ])
+    const writer = viewer("writer", ["admin:access", "people:write"])
+    expect(await h.service.createPeople(writer, { people: [mario], allowDuplicates: [], dryRun: true })).toEqual([
+      {
+        index: 0,
+        personId: null,
+        status: "skipped",
+        reason: "possible_duplicate",
+        message: "Possibly already in People, with the same contact email. If it's someone else, create it anyway.",
+      },
     ])
   })
   it("refuses the whole call without people:write", async () => {
@@ -404,11 +445,11 @@ describe("People bulk calls", () => {
     }
     expect(counts).toEqual([4, 4])
   })
-  it("reads and writes the register the same number of times for 1 or 40 linked records", async () => {
+  it("reads the register once and saves Auth's answers 25 at a time, for any number of linked records", async () => {
     const h = harness()
     const transaction = vi.spyOn(h.store, "transaction")
     const counts: number[] = []
-    for (const n of [1, 40]) {
+    for (const n of [1, 25, 40]) {
       const people = newPeople(n).map((p, i) => ({
         ...p,
         lastName: `${p.lastName}-${n}`,
@@ -421,7 +462,7 @@ describe("People bulk calls", () => {
       })
       h.advance(DIRECTORY_TTL_MS + 1)
       await h.service.listPeople(master)
-      // One to check and save, one to read the commands, one to apply Auth's answers.
+      // One to check and save, one to read the commands, one per 25 of Auth's answers.
       transaction.mockClear()
       const result = await h.service.assignAdmins(master, { personIds, since, capoId: null, dryRun: false })
       counts.push(transaction.mock.calls.length)
@@ -430,7 +471,7 @@ describe("People bulk calls", () => {
       )
       expect(h.auth.state.calls.slice(-n).map((c) => c.sub)).toEqual(personIds.map((id) => `account-${id}`))
     }
-    expect(counts).toEqual([3, 3])
+    expect(counts).toEqual([3, 3, 4])
     expect(Object.values(h.state().assignments).every((a) => a.status === "applied")).toBe(true)
   })
   it("takes at most 500 rows, each person once", () => {
@@ -440,6 +481,10 @@ describe("People bulk calls", () => {
     expect(personIdsInputSchema.safeParse({ personIds: ["P-0001", "P-0001"] }).success).toBe(false)
     expect(personIdsInputSchema.safeParse({ personIds: [] }).success).toBe(false)
     expect(createPeopleInputSchema.safeParse({ people: newPeople(BULK_MAX + 1) }).success).toBe(false)
+    const members = (n: number) => ids(n).map((personId) => ({ personId, role: "member" }))
+    const team = { teamId: "it", since }
+    expect(addTeamMembersInputSchema.safeParse({ ...team, members: members(BULK_MAX) }).success).toBe(true)
+    expect(addTeamMembersInputSchema.safeParse({ ...team, members: members(BULK_MAX + 1) }).success).toBe(false)
     expect(createPeopleInputSchema.parse({ people: newPeople(1) })).toMatchObject({
       allowDuplicates: [],
       dryRun: false,

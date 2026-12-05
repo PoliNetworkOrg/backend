@@ -77,7 +77,8 @@ function auditRows(audit: AuditRecorder, path: string, single: string, dryRun: b
       audit.add({
         action,
         target: { type: "people.person", id: row.personId },
-        error: row.status === "failed" ? `${row.reason ?? "failed"}: ${row.message}` : null,
+        // The code only: messages name the person, whom the target already identifies.
+        error: row.status === "failed" ? (row.reason ?? "failed") : null,
         denied: row.status === "failed" && !!row.reason && DENIED_REASONS.has(row.reason),
       })
   audit.set({

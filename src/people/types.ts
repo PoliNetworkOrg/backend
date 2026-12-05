@@ -108,7 +108,8 @@ export type Mail = {
   to: string
   subject: string
   text: string
-  status: "pending" | "sending" | "sent" | "failed"
+  /** `cancelled`: never sent, since what it was for closed first (an invite withdrawn or replaced). */
+  status: "pending" | "sending" | "sent" | "failed" | "cancelled"
   attemptedAt: string | null
   error: string | null
 }

@@ -10,6 +10,7 @@ import {
   assignmentView,
   automatic,
   clearCapoReferences,
+  closeInvite,
   confirmed,
   confirmedOf,
   current,
@@ -22,6 +23,7 @@ import {
   nameOf,
   newAssignment,
   newPerson,
+  newProfile,
   openInvite,
   own,
   queueMail,
@@ -96,6 +98,8 @@ export type PeopleOptions = {
 
 /** The outbox's default pace, under Exchange Online's limit of about 30 messages a minute per mailbox. */
 export const MAIL_PER_MINUTE = 20
+/** How many of Auth's answers to role commands are saved together. */
+const DELIVERY_CHUNK = 25
 /** Thrown inside a dry run's transaction with its result, so that nothing it changed is saved. */
 class DryRun<T> {
   constructor(readonly result: T) {}
@@ -243,8 +247,8 @@ export function createPeopleService(options: PeopleOptions) {
   }
 
   /**
-   * Sends queued role commands to Auth, one after the other, and applies its answers. The register is read once before
-   * and written once after, whatever the number of commands. A command without an answer stays queued, and the sweep
+   * Sends queued role commands to Auth, one after the other, and applies its answers. The register is read once before,
+   * and written once per {@link DELIVERY_CHUNK} answers, so that a crash midway loses at most that many. A command without an answer stays queued, and the sweep
    * sends it again with the same ID, which Auth applies at most once. Returns where each command stands, with Auth's
    * refusal, if any.
    */
@@ -262,37 +266,43 @@ export function createPeopleService(options: PeopleOptions) {
       return [queued, u.state.counters.roleRevision ?? 0] as const
     })
     if (!pending.length || !peopleRoles) return delivered
-    const answers: ({ id: string } & ({ result: RoleResult } | { failure: RoleChangeError }))[] = []
-    for (const command of pending) {
-      try {
-        answers.push({ id: command.id, result: await peopleRoles.change(command.request) })
-      } catch (error) {
-        if (!(error instanceof RoleChangeError)) console.error(error)
-        answers.push({
-          id: command.id,
-          failure: error instanceof RoleChangeError ? error : new RoleChangeError(503, "No answer"),
-        })
+    let expected = revision
+    for (let start = 0; start < pending.length; start += DELIVERY_CHUNK) {
+      const answers: ({ id: string } & ({ result: RoleResult } | { failure: RoleChangeError }))[] = []
+      for (const command of pending.slice(start, start + DELIVERY_CHUNK)) {
+        try {
+          answers.push({ id: command.id, result: await peopleRoles.change(command.request) })
+        } catch (error) {
+          if (!(error instanceof RoleChangeError)) console.error(error)
+          answers.push({
+            id: command.id,
+            failure: error instanceof RoleChangeError ? error : new RoleChangeError(503, "No answer"),
+          })
+        }
       }
+      expected = await store.transaction(async (u) => {
+        // Each answer is newer than the ones before it. An answer applied by another instance since may be newer than
+        // these: then what Auth holds is left to the next directory read.
+        const latest = (u.state.counters.roleRevision ?? 0) === expected
+        for (const answer of answers) {
+          const refusal =
+            "failure" in answer ? refused(u, answer.id, answer.failure) : applied(u, answer.id, answer.result, latest)
+          const command = u.state.commands[answer.id]
+          delivered.set(answer.id, { refusal, status: command?.status ?? "queued", error: command?.error ?? null })
+        }
+        // Another instance's answer makes the next chunk's older than it too.
+        return latest ? (u.state.counters.roleRevision ?? 0) : -1
+      })
+      stale = true
     }
-    await store.transaction(async (u) => {
-      // Each answer is newer than the ones before it. An answer applied by another instance since the read may be newer
-      // than all of them: then what Auth holds is left to the next directory read.
-      const latest = (u.state.counters.roleRevision ?? 0) === revision
-      for (const answer of answers) {
-        const refusal =
-          "failure" in answer ? refused(u, answer.id, answer.failure) : applied(u, answer.id, answer.result, latest)
-        const command = u.state.commands[answer.id]
-        delivered.set(answer.id, { refusal, status: command?.status ?? "queued", error: command?.error ?? null })
-      }
-    })
-    stale = true
     return delivered
   }
   /** Applies Auth's refusal of a command, or counts an attempt it didn't answer; returns the refusal. */
   function refused(u: UnitOfWork, id: string, failure: RoleChangeError): RoleChangeError | null {
     const command = u.state.commands[id]
     const answer = failure.unanswered ? null : failure
-    if (command?.status !== "queued") return answer
+    // Answered meanwhile (by the sweep, or another instance): what was saved is the answer.
+    if (command?.status !== "queued") return command?.status === "refused" ? answer : null
     command.attempts += 1
     command.error = failure.message
     if (failure.unanswered) {
@@ -589,7 +599,7 @@ export function createPeopleService(options: PeopleOptions) {
     // Keep why the record's other open invites closed.
     for (const invite of Object.values(u.state.invites))
       if (invite.personId === p.id && !invite.revokedAt && !invite.acceptedAt)
-        Object.assign(invite, { revokedAt: now().toISOString(), revokeReason: "linked" })
+        closeInvite(u.state, invite, "linked", now())
     touch(p, actor, now())
     log(u, p.id, actor, `Linked account ${sub} (${method === "invite" ? "email invite" : "by hand"}): ${how}`, now())
     return p
@@ -801,7 +811,7 @@ export function createPeopleService(options: PeopleOptions) {
     if (!p.contactEmail)
       fail("CONFLICT", "no_contact_email", `${nameOf(p)} has no contact email: add one to send an invite.`)
     const previous = openInvite(u.state, p.id)
-    if (previous) Object.assign(previous, { revokedAt: now().toISOString(), revokeReason: "replaced" })
+    if (previous) closeInvite(u.state, previous, "replaced", now())
     const token = randomBytes(32).toString("base64url")
     const invite = {
       id: randomUUID(),
@@ -831,7 +841,7 @@ export function createPeopleService(options: PeopleOptions) {
     inviteAccess(ctx, u, v, p)
     const invite =
       openInvite(u.state, p.id) ?? fail("CONFLICT", "invite_not_open", `${nameOf(p)} has no open invite to withdraw.`)
-    Object.assign(invite, { revokedAt: now().toISOString(), revokeReason: "revoked" })
+    closeInvite(u.state, invite, "revoked", now())
     log(u, p.id, v.sub, "Revoked the account invite", now())
   }
   /** An existing record the new one looks like: the same contact email, or the same first and last name. */
@@ -903,21 +913,25 @@ export function createPeopleService(options: PeopleOptions) {
           /** The row each record created in this call came from. */
           const rowOf = new Map<string, number>()
           return input.people.map((person, index): C.PersonBulkRow => {
-            const like = allowed.has(index) ? null : lookalike(u, person)
-            if (like) {
-              const earlier = rowOf.get(like.p.id)
-              return {
-                index,
-                personId: earlier === undefined ? like.p.id : null,
-                status: "skipped",
-                reason: "possible_duplicate",
-                message:
-                  earlier === undefined
-                    ? `Possibly already in People as ${like.p.id}, with the same ${like.same}. If it's someone else, create it anyway.`
-                    : `Possibly the same person as row ${earlier + 1}, with the same ${like.same}. If it's someone else, create it anyway.`,
+            const outcome = attempt(null, (): Outcome => {
+              // The row's own checks first, so that a row flagged as a duplicate is one that can be created anyway.
+              applyProfile(u.state, newProfile(), person)
+              const like = allowed.has(index) ? null : lookalike(u, person)
+              if (like) {
+                const earlier = rowOf.get(like.p.id)
+                // Which record, only to those who may read the register.
+                const which = !general(v, "people:read")
+                  ? null
+                  : earlier === undefined
+                    ? `already in People as ${like.p.id}`
+                    : `the same person as row ${earlier + 1}`
+                return {
+                  personId: which && earlier === undefined ? like.p.id : null,
+                  status: "skipped",
+                  reason: "possible_duplicate",
+                  message: `Possibly ${which ?? "already in People"}, with the same ${like.same}. If it's someone else, create it anyway.`,
+                }
               }
-            }
-            const outcome = attempt(null, () => {
               const p = create(u, v, person)
               rowOf.set(p.id, index)
               return input.dryRun

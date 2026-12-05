@@ -181,7 +181,8 @@ describe("People tRPC contract", () => {
         action: "linking.sendInvite",
         targetId: "P-0002",
         outcome: "failure",
-        error: "no_contact_email: Anna Bianchi has no contact email: add one to send an invite.",
+        // The code only: the message names the person.
+        error: "no_contact_email",
       }),
     ])
     // The single-row call records the same entry for its record.
@@ -229,6 +230,21 @@ describe("People tRPC contract", () => {
       caller.teams.addMember({ teamId: "it", personId: "P-0002", role: "lead", since: "2026-10-01", fields: {} })
     ).rejects.toMatchObject({ code: "FORBIDDEN" })
     expect(events.write).toHaveBeenCalledWith(expect.objectContaining({ action: "teams.addMember", outcome: "denied" }))
+  })
+  it.each([
+    ["admins.assignMany", "admins.assign"],
+    ["linking.revokeInvites", "linking.revokeInvite"],
+  ] as const)("records each row of %s as %s", async (bulk, single) => {
+    const h = harness()
+    await h.seed(false)
+    await h.service.sendInvite(master, { personId: "P-0003" })
+    const caller = makeRouter(h.service).createCaller(context())
+    events.write.mockClear()
+    if (bulk === "admins.assignMany") await caller.admins.assignMany({ personIds: ["P-0003"], since: "2026-10-01" })
+    else await caller.linking.revokeInvites({ personIds: ["P-0003"] })
+    const [batch, ...entries] = events.write.mock.calls[0][0]
+    expect(batch).toMatchObject({ action: bulk, targetLabel: "1 done, 0 skipped, 0 failed" })
+    expect(entries).toEqual([expect.objectContaining({ action: single, targetId: "P-0003", outcome: "success" })])
   })
   it("lists as denied exactly the reasons People gives with FORBIDDEN", async () => {
     const { readdir, readFile } = await import("node:fs/promises")

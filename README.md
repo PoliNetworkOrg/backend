@@ -185,8 +185,9 @@ HR and agents (through the admin MCP) work on many records at once with the same
   `allowDuplicates` lists its index.
 - **`sendInvites`** skips records whose invite still works (`sendInvite` sends one again), replaces expired ones, and
   says how many emails the outbox holds and about how long it will take to send them (`estimatedSeconds`). The outbox
-  sends `PEOPLE_MAIL_PER_MINUTE` emails a minute (default 20, at most 30: Exchange Online accepts about 30 a minute per
-  mailbox).
+  sends `PEOPLE_MAIL_PER_MINUTE` emails a minute (default 20, at most 30). Exchange Online accepts about 30 a minute per
+  mailbox, and the Soci outbox sends up to 20 a minute from the same sender, so the two together can go over it when
+  both are busy. Withdrawing or replacing an invite cancels its email if it hasn't gone out yet.
 - **History:** each row writes the record's activity as the single-row procedure does, and an audit event with that
   procedure's action and the record as target (`denied` for a row refused for a missing permission, `failure` for
   another refusal). The call's own event names the counts

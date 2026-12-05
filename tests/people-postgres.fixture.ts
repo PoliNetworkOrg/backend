@@ -250,6 +250,20 @@ try {
   assert.deepEqual([invited.rows[0].status, invited.queuedEmails], ["done", 1])
   assert.equal(await countPersons(), bulkBefore + 2)
   checked.push("a bulk call saves its rows in one transaction, and a dry run saves nothing")
+
+  // A bulk role change on a linked record goes to Auth, and its answer is saved with the others'.
+  const joined = await service().addTeamMembers(hr, {
+    teamId: "hr",
+    since: "2026-10-01",
+    members: [{ personId: hrLuca, role: "member", fields: {} }],
+    dryRun: false,
+  })
+  assert.deepEqual(
+    joined.map((row) => [row.status, row.message]),
+    [["done", "Given in PoliNetwork Auth."]]
+  )
+  assert.deepEqual(auth.held("luca"), ["hr-member", "it-member"])
+  checked.push("a bulk call sends linked records' roles to Auth and saves its answers")
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()
