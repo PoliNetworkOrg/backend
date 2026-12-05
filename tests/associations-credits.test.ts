@@ -151,6 +151,25 @@ describe("Credit ledger", () => {
     expect(await balance()).toBe(-175)
   })
 
+  it("still reverses a debit made while credits were on, after they are turned off", async () => {
+    const { id, p, credits, submitted, balance } = await setup()
+    await credits.operate(staff, {
+      associationId: id,
+      kind: "credit",
+      amount: 300,
+      reason: "S1",
+      commandId: randomUUID(),
+    })
+    const a = await submitted(content([course("level_group", null)]))
+    await p.command(staff, a, { action: "approve", note: "", cost: null })
+    expect(await balance()).toBe(100)
+    p.credits.state.config.enabled = false
+    await p.command(owner, a, { action: "withdraw", note: "Annullato" })
+    p.credits.state.config.enabled = true
+    expect(await balance()).toBe(300)
+    expect((await credits.account(staff, id)).entries.map((e) => e.kind)).toEqual(["credit", "debit", "reversal"])
+  })
+
   it("posts nothing and shows nothing to representatives while the flag is off", async () => {
     const { id, p, credits, submitted, balance } = await setup({ enabled: false })
     const a = await submitted(content([course("level_group", null)]))

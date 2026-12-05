@@ -379,7 +379,9 @@ try {
   const [promotionMail] = (await db.select().from(associationMail)).filter(
     (m) => m.mail.template?.kind === "association-promotion"
   )
-  assert.equal(promotionMail?.mail.to, "new@example.org")
+  // The row names the representative, not an address: delivery looks the address up then.
+  assert.equal(promotionMail?.mail.recipient?.sub, userWithMail.sub)
+  assert.equal(promotionMail?.mail.recipient?.associationId, a.id)
   // Events: approval publishes them in SQL, past ones drop out, transitions are append-only.
   const eventStore = createEventStore(db)
   const events = createEventService(eventStore, store, "https://admin.example.org")

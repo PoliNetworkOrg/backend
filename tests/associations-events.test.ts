@@ -64,6 +64,16 @@ async function setup() {
 }
 
 describe("Calendar events", () => {
+  it("writes about an event only to who still represents the association", async () => {
+    const { h, id, ev, draft } = await setup()
+    const eid = await draft()
+    await ev.command(owner, eid, { action: "submit" })
+    await h.command(staff, id, { action: "revoke", sub: collaborator.sub, reason: "Uscito" })
+    const before = ev.mails.length
+    await ev.command(staff, eid, { action: "changes", note: "Aggiungi l’orario di fine" })
+    expect(ev.mails.slice(before).map((m) => m.recipient?.sub)).toEqual([owner.sub])
+  })
+
   it("become public only after an operator approves them", async () => {
     const { ev, draft, site } = await setup()
     const eid = await draft()

@@ -61,6 +61,11 @@ export type Mail = {
   text: string
   action?: { label: string; url: string }
   template?: { kind: string; props: { [key: string]: string | null } }
+  /**
+   * A representative of `associationId` to write to instead of `to` (then empty): the cron worker resolves their address
+   * when it delivers, and drops the message if they no longer represent the association.
+   */
+  recipient?: { sub: string; associationId: string }
 }
 /**
  * Asks PoliNetwork Auth to give (`give`) the representative role, or to take it back when `sub` no longer represents
@@ -119,14 +124,14 @@ export function fail(
 }
 const MAX_COMMAND_KEYS = 200
 /** A decided request, as the update email words it. */
-const STATUS_IT: { [S in Request["status"]]: string } = {
+const STATUS_IT = {
   draft: "salvata in bozza",
   submitted: "inviata",
   changes: "rimandata indietro: servono altre informazioni",
   approved: "approvata",
   rejected: "respinta",
   withdrawn: "ritirata",
-}
+} satisfies { [S in Request["status"]]: string }
 /** Access and representative requests an account may open per day, across associations. */
 export const MAX_DAILY_REQUESTS = 20
 /** Representatives per association, active ones and those awaiting approval together. */
@@ -223,9 +228,22 @@ function flagContactsOf(r: Record, v: Viewer, sub: string) {
   if (linked.length) event(r, v, "Contacts to update", linked.map((c) => c.label).join(", "))
 }
 /** The account's active representation, whether or not Auth gave it the role yet. */
-const memberOf = (r: Record, sub: string | null) => r.members.find((m) => m.sub === sub && m.active)
+export const memberOf = (r: Record, sub: string | null) => r.members.find((m) => m.sub === sub && m.active)
 /** A representation the viewer can act on: approved here, and the role held in Auth. */
 export const activeMember = (r: Record, v: Viewer) => (v.manage ? memberOf(r, v.sub) : undefined)
+/**
+ * Where a queued message goes when it is delivered: `to`, or the address of its `recipient` while they still represent
+ * the association; null when they no longer do (or have no address), so nothing reaches a former representative.
+ */
+export async function recipientAddress(
+  mail: Mail,
+  lookup: { get(id: string): Promise<Record | null>; email(sub: string): Promise<string | undefined> }
+) {
+  if (!mail.recipient) return mail.to
+  const r = await lookup.get(mail.recipient.associationId)
+  if (!r || !memberOf(r, mail.recipient.sub)) return null
+  return (await lookup.email(mail.recipient.sub)) || null
+}
 /** Whether `sub` represents an association that isn't archived: what the role in Auth should follow. */
 export const represents = (records: Record[], sub: string) =>
   records.some((r) => r.status !== "archived" && !!memberOf(r, sub))

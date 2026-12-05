@@ -43,7 +43,8 @@ const programmesOf = (r: Record) => (r.published ?? r.profile).programmes
 /**
  * What an approval, a rejection or a withdrawal does to the ledger. With credits on, approval debits the estimated cost
  * (or the cost PoliNetwork sets for channels without one), refusing to go below zero unless allowed; rejection or
- * withdrawal after approval reverses that debit. With credits off nothing is posted.
+ * withdrawal after approval reverses that debit. Turning credits off stops new debits only: a debit made while they
+ * were on is still reversed, so turning them on again finds the balance as it should be.
  */
 export function settle(
   ledger: Ledger,
@@ -52,7 +53,6 @@ export function settle(
   promotion: { id: string; content: PromotionContent },
   step: { action: "approve"; cost: number | null } | { action: "release" }
 ) {
-  if (!ledger.config.enabled) return
   const debit = ledger.entries.find((e) => e.kind === "debit" && e.promotionId === promotion.id)
   if (step.action === "release") {
     if (!debit || ledger.entries.some((e) => e.reversesId === debit.id)) return
@@ -68,7 +68,7 @@ export function settle(
     })
     return
   }
-  if (debit) return
+  if (!ledger.config.enabled || debit) return
   const estimate = estimateCost(promotion.content.channels, programmesOf(r), ledger.config)
   if (estimate.unknown && step.cost === null) fail("BAD_REQUEST", "Set the cost: a requested channel has no fixed cost")
   const cost = step.cost ?? estimate.total

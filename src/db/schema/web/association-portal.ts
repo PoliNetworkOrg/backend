@@ -79,7 +79,7 @@ export const associationPromotion = createTable.web(
     content: jsonObject<PromotionContent>().notNull(),
     createdBy: text("created_by").notNull(),
     createdByName: text("created_by_name").notNull(),
-    /** Addresses that hear about every transition (author, submitter). */
+    /** Account subjects that hear about every transition (author, submitter) while they represent the association. */
     notify: text().array().notNull(),
     desiredDate: date("desired_date"),
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),

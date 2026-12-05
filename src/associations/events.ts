@@ -9,7 +9,7 @@ import type {
   EventStatus,
   PromotionTransition,
 } from "./contract"
-import { activeMember, fail, type Mail, type Record, type Viewer } from "./service"
+import { activeMember, fail, type Mail, memberOf, type Record, type Viewer } from "./service"
 
 /** An event for the shared calendar, with its append-only transitions. */
 export type CalendarEvent = {
@@ -20,6 +20,7 @@ export type CalendarEvent = {
   content: CalendarEventContent
   createdBy: string
   createdByName: string
+  /** Like a promotion's: the author and the submitter, as subjects, mailed while they represent the association. */
   notify: string[]
   createdAt: string
   updatedAt: string
@@ -115,10 +116,12 @@ export function createEventService(
   const mailFor = (e: CalendarEvent, r: Record, v: Viewer, mail: Mail[], summary: string, note: string) => {
     const url = `${dashboardUrl}/dashboard/associations/events/${e.id}`
     const status = eventStatusLabel[e.status]
-    for (const to of e.notify)
+    // Only who still represents the association: a revoked author or submitter hears nothing more.
+    for (const sub of e.notify.filter((sub) => memberOf(r, sub)))
       mail.push({
         id: randomUUID(),
-        to,
+        to: "",
+        recipient: { sub, associationId: r.id },
         subject: `Evento: ${status.toLowerCase()} — ${e.content.title || "senza titolo"}`,
         text: `${summary}\n${note ? `\n${note}\n` : ""}\n${url}`,
         template: {
@@ -171,7 +174,7 @@ export function createEventService(
           content: input.content,
           createdBy: v.sub,
           createdByName: v.name,
-          notify: v.email ? [v.email] : [],
+          notify: [v.sub],
           createdAt: now,
           updatedAt: now,
           transitions: [
@@ -227,7 +230,7 @@ export function createEventService(
           case "submit":
             if (!view.canSubmit) fail("FORBIDDEN", "Only the responsible can submit the event")
             checkContent(e.content, catalogue, true)
-            if (v.email && !e.notify.includes(v.email)) e.notify.push(v.email)
+            if (!e.notify.includes(v.sub)) e.notify.push(v.sub)
             move("submitted", "", `${v.name} ha inviato l’evento a PoliNetwork.`)
             break
           case "withdraw":

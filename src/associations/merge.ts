@@ -90,12 +90,19 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
       .update(associationRoleSync)
       .set({ [column]: merge.into })
       .where(sql`${associationRoleSync[column]} = ${merge.from} AND ${associationRoleSync.doneAt} IS NULL`)
-  // Promotion requests and events: their author may still edit a draft; retry keys (`<sub>:<commandId>`) follow too.
+  // Promotion requests and events: their author may still edit a draft and hears about them (`notify`); retry keys
+  // (`<sub>:<commandId>`) follow too.
   await tx
     .update(associationPromotion)
     .set({ createdBy: merge.into })
     .where(eq(associationPromotion.createdBy, merge.from))
   await tx.update(associationEvent).set({ createdBy: merge.into }).where(eq(associationEvent.createdBy, merge.from))
+  for (const table of [associationPromotion, associationEvent])
+    await tx
+      .update(table)
+      // Once each, should both accounts be on it.
+      .set({ notify: sql`array(SELECT DISTINCT unnest(array_replace(${table.notify}, ${merge.from}, ${merge.into})))` })
+      .where(sql`${merge.from} = ANY(${table.notify})`)
   await tx
     .update(associationCommandKey)
     .set({ key: sql`${merge.into} || substr(${associationCommandKey.key}, ${merge.from.length + 1})` })

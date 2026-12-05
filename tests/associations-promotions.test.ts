@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { createElement } from "react"
 import { describe, expect, it } from "vitest"
 import type { PromotionContent } from "@/associations/contract"
-import type { Viewer } from "@/associations/service"
+import { recipientAddress, type Viewer } from "@/associations/service"
 import { renderEmail } from "@/emails/render"
 import AssociationPromotionEmail from "@/emails/templates/association-promotion"
 import { harness, outsider, owner, programme, promotionHarness, staff } from "./associations-fixture"
@@ -66,7 +66,7 @@ describe("Promotion requests", () => {
       ["draft", "submitted", "Owner"],
     ])
     // The author and the submitter both hear about it, through the templated outbox.
-    expect(p.mails.map((m) => m.to).sort()).toEqual(["collab@example.org", "owner@example.org"])
+    expect(p.mails.map((m) => m.recipient?.sub).sort()).toEqual([collaborator.sub, owner.sub])
     expect(p.mails[0].template?.kind).toBe("association-promotion")
   })
 
@@ -143,6 +143,24 @@ describe("Promotion requests", () => {
     expect(done.transitions.every((t) => t.at && t.actorName)).toBe(true)
     // Every transition sends mail: two addresses for each of the six moves after the draft.
     expect(p.mails.length).toBe(12)
+  })
+
+  it("stops writing to a representative once revoked, also for mail queued before", async () => {
+    const { h, p, id, draft } = await setup()
+    const pid = await draft()
+    await p.command(owner, pid, { action: "submit" })
+    const queued = p.mails.find((m) => m.recipient?.sub === collaborator.sub)
+    await h.command(staff, id, { action: "revoke", sub: collaborator.sub, reason: "Uscito" })
+    const before = p.mails.length
+    await p.command(staff, pid, { action: "comment", note: "Testo della promozione", internal: false })
+    expect(p.mails.slice(before).map((m) => m.recipient?.sub)).toEqual([owner.sub])
+    // Mail queued while they still represented the association is dropped when the worker delivers it.
+    const lookup = {
+      get: async (x: string) => structuredClone(h.rows.get(x) ?? null),
+      email: async (sub: string) => `${sub}@example.org`,
+    }
+    expect(queued && (await recipientAddress(queued, lookup))).toBeNull()
+    expect(await recipientAddress(p.mails.slice(before)[0], lookup)).toBe("owner@example.org")
   })
 
   it("keeps operator notes from representatives and mails only public comments", async () => {

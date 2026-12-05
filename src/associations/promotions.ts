@@ -11,7 +11,7 @@ import {
   type promotionQueueSchema,
 } from "./contract"
 import { type Ledger, settle } from "./credits"
-import { activeMember, fail, type Mail, type Record, type Viewer } from "./service"
+import { activeMember, fail, type Mail, memberOf, type Record, type Viewer } from "./service"
 
 /** A promotion request as stored: one row per request plus its append-only transitions. */
 export type Promotion = {
@@ -22,7 +22,10 @@ export type Promotion = {
   content: PromotionContent
   createdBy: string
   createdByName: string
-  /** Who hears about every transition: the author and whoever submitted it. Never shown in responses. */
+  /**
+   * Who hears about every transition, as account subjects: the author and whoever submitted it, while they still
+   * represent the association. Never shown in responses.
+   */
   notify: string[]
   createdAt: string
   updatedAt: string
@@ -173,10 +176,12 @@ export function createPromotionService(
   const mailFor = (p: Promotion, r: Record, v: Viewer, mail: Mail[], what: string, note: string) => {
     const url = `${dashboardUrl}/dashboard/associations/promotions/${p.id}`
     const label = promotionStatusLabel[p.status]
-    for (const to of p.notify)
+    // Only who still represents the association: a revoked author or submitter hears nothing more.
+    for (const sub of p.notify.filter((sub) => memberOf(r, sub)))
       mail.push({
         id: randomUUID(),
-        to,
+        to: "",
+        recipient: { sub, associationId: r.id },
         subject: `Richiesta di promozione: ${label.toLowerCase()} — ${p.content.title || "senza titolo"}`,
         text: `${what}\n${note ? `\n${note}\n` : ""}\n${url}`,
         template: {
@@ -237,7 +242,7 @@ export function createPromotionService(
           content: input.content,
           createdBy: v.sub,
           createdByName: v.name,
-          notify: v.email ? [v.email] : [],
+          notify: [v.sub],
           createdAt: now,
           updatedAt: now,
           scheduledAt: null,
@@ -281,7 +286,7 @@ export function createPromotionService(
           case "submit":
             if (!view.canSubmit) fail("FORBIDDEN", "Only the responsible can submit the request")
             checkContent(p.content, catalogue, true)
-            if (v.email && !p.notify.includes(v.email)) p.notify.push(v.email)
+            if (!p.notify.includes(v.sub)) p.notify.push(v.sub)
             move("submitted", "", `${v.name} ha inviato la richiesta a PoliNetwork.`)
             break
           case "withdraw":

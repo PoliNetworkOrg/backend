@@ -13,7 +13,7 @@ import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
 import { createPromotionService } from "./promotions"
 import { createPromotionStore } from "./promotions-pg"
-import { createAssociationService, type RoleSync, roleDecision } from "./service"
+import { createAssociationService, type RoleSync, recipientAddress, roleDecision } from "./service"
 import { claimRoleSync, createAssociationStore } from "./store-pg"
 
 const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
@@ -65,13 +65,24 @@ export async function deliverAssociationMail() {
     })
     if (!row) break
     try {
-      await sendAssociationEmail(row.mail)
+      const to = await recipientAddress(row.mail, {
+        get: (id) => associationStore.get(id),
+        email: async (sub) => (await associationIdentity(sub)).email,
+      })
+      if (!to) {
+        // The representative it was for left or was removed since: close it unsent, without its text.
+        await DB.update(associationMail)
+          .set({
+            sentAt: new Date(),
+            mail: { id: row.mail.id, to: "", subject: row.mail.subject, text: "Not sent: no longer a representative" },
+          })
+          .where(eq(associationMail.id, row.id))
+        continue
+      }
+      await sendAssociationEmail({ ...row.mail, to })
       // Erase the invitation URL from the outbox after delivery; only the hash remains in the registry.
       await DB.update(associationMail)
-        .set({
-          sentAt: new Date(),
-          mail: { id: row.mail.id, to: row.mail.to, subject: row.mail.subject, text: "Delivered" },
-        })
+        .set({ sentAt: new Date(), mail: { id: row.mail.id, to, subject: row.mail.subject, text: "Delivered" } })
         .where(eq(associationMail.id, row.id))
     } catch (error) {
       logger.error({ error, mailId: row.id }, "Association notification delivery failed")
