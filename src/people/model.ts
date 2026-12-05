@@ -195,6 +195,18 @@ export function newPerson(s: PeopleState, input: C.PersonInput, actor: string, n
   s.persons[p.id] = p
   return p
 }
+/** An empty profile, to check a new record's profile fields with `applyProfile` before creating it. */
+export const newProfile = () =>
+  ({
+    courseCode: null,
+    campus: null,
+    otherAssociations: [],
+    representativeRoles: [],
+    representativeOther: null,
+  }) as Pick<
+    Person,
+    "courseCode" | "campus" | "otherAssociations" | "representativeRoles" | "representativeOther"
+  > as Person
 const ROLE_LABELS = {
   ccs: "CCS",
   school: "School",
@@ -317,6 +329,17 @@ export function validateFields(team: C.TeamId, fields: C.TeamFields) {
     )
       fail("BAD_REQUEST", "team_field_invalid", `One of the values of "${spec.label}" isn't among its options.`)
   }
+}
+
+/** Closes an open invite, and cancels its email if the outbox hasn't sent it yet: its link would no longer work. */
+export function closeInvite(s: PeopleState, invite: Invite, reason: NonNullable<Invite["revokeReason"]>, now: Date) {
+  Object.assign(invite, { revokedAt: now.toISOString(), revokeReason: reason })
+  const mail = s.mail[`invite:${invite.id}`]
+  if (mail?.status === "pending")
+    Object.assign(mail, {
+      status: "cancelled",
+      error: `Not sent: the invite was ${reason === "replaced" ? "replaced" : "closed"}`,
+    })
 }
 
 /** The person's open invite: not revoked, accepted or superseded. */

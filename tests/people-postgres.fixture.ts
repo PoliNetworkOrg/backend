@@ -232,6 +232,40 @@ try {
       .where(eq(persons.id, chiara))
   )
   checked.push("the profile round-trips, and the database refuses what the rules refuse")
+
+  // A bulk call: a dry run saves nothing, and a row that fails a check leaves the others, and the IDs, as they were.
+  const countPersons = async () => (await db.select({ id: persons.id }).from(persons)).length
+  const bulkBefore = await countPersons()
+  const batch = [input("Marta"), { ...input("Pietro"), courseCode: 99999 }, input("Irene")]
+  const preview = await people.createPeople(hr, { people: batch, allowDuplicates: [], dryRun: true })
+  assert.deepEqual(
+    preview.map((row) => row.status),
+    ["done", "failed", "done"]
+  )
+  assert.equal(await countPersons(), bulkBefore)
+  const bulk = await people.createPeople(hr, { people: batch, allowDuplicates: [], dryRun: false })
+  const [first, , third] = bulk.map((row) => Number(row.personId?.slice(2)))
+  assert.equal(third, first + 1)
+  const invited = await people.sendInvites(hr, { personIds: [`P-${String(first).padStart(4, "0")}`], dryRun: false })
+  assert.deepEqual([invited.rows[0].status, invited.queuedEmails], ["done", 1])
+  assert.equal(await countPersons(), bulkBefore + 2)
+  checked.push("a bulk call saves its rows in one transaction, and a dry run saves nothing")
+
+  // A bulk role change on a linked record goes to Auth, and its answer is saved with the others'.
+  const joined = await service()
+    .addTeamMembers(hr, {
+      teamId: "hr",
+      since: "2026-10-01",
+      members: [{ personId: hrLuca, role: "member", fields: {} }],
+      dryRun: false,
+    })
+    .then((r) => r.rows)
+  assert.deepEqual(
+    joined.map((row) => [row.status, row.message]),
+    [["done", "Given in PoliNetwork Auth."]]
+  )
+  assert.deepEqual(auth.held("luca"), ["hr-member", "it-member"])
+  checked.push("a bulk call sends linked records' roles to Auth and saves its answers")
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()

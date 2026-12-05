@@ -47,6 +47,50 @@ function auditAssignments(audit: AuditRecorder, input: C.AssignmentsInput, rows:
 }
 
 /**
+ * The reasons People only gives with `FORBIDDEN`: the caller lacks a permission or a role. A single-row call refused
+ * with one is recorded as denied, and so is a bulk row. A test keeps the list in step with the service.
+ */
+export const DENIED_REASONS: ReadonlySet<C.PeopleReason> = new Set([
+  "missing_permission",
+  "not_linked_to_record",
+  "not_team_lead",
+  "no_readable_teams",
+  "not_current_capo",
+  "role_change_forbidden",
+  "self_link",
+])
+
+/**
+ * Records a bulk call on people as the single-row procedure `single` records each row: one event per row that was
+ * done or failed, with its outcome (denied for a missing permission), then the call's own event with the counts. A dry
+ * run, or a call that skipped every row, changed nothing and records nothing.
+ */
+function auditRows(audit: AuditRecorder, path: string, single: string, dryRun: boolean, rows: C.PersonBulkRow[]) {
+  const count = (status: C.PersonBulkRow["status"]) => rows.filter((row) => row.status === status).length
+  if (dryRun || count("skipped") === rows.length) {
+    audit.skip()
+    return
+  }
+  const action = path.replace(/[^.]+$/, single)
+  for (const row of rows)
+    if (row.status !== "skipped")
+      audit.add({
+        action,
+        target: { type: "people.person", id: row.personId },
+        // The code only: messages name the person, whom the target already identifies.
+        error: row.status === "failed" ? (row.reason ?? "failed") : null,
+        denied: row.status === "failed" && !!row.reason && DENIED_REASONS.has(row.reason),
+      })
+  audit.set({
+    target: {
+      type: "people.person",
+      id: null,
+      label: `${count("done")} done, ${count("skipped")} skipped, ${count("failed")} failed`,
+    },
+  })
+}
+
+/**
  * Factory keeps policy and shape tests independent of databases and external services.
  *
  * The service checks every role change again with the same rules as PoliNetwork Auth (`rules.ts`). Team changes
@@ -108,6 +152,14 @@ export function createPeopleRouter(people: PeopleService) {
         .input(C.createPersonInputSchema)
         .output(C.createdSchema)
         .mutation(({ ctx, input }) => people.createPerson(ctx.viewer, input)),
+      createMany: write
+        .input(C.createPeopleInputSchema)
+        .output(C.personBulkRowSchema.array())
+        .mutation(async ({ ctx, input, path }) => {
+          const rows = await people.createPeople(ctx.viewer, input)
+          auditRows(ctx.audit, path, "create", input.dryRun, rows)
+          return rows
+        }),
       update: write.input(C.updatePersonInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.id } })
         return people.updatePerson(ctx.viewer, input)
@@ -129,6 +181,14 @@ export function createPeopleRouter(people: PeopleService) {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
         return people.assignAdmin(ctx.viewer, input)
       }),
+      assignMany: write
+        .input(C.assignAdminsInputSchema)
+        .output(C.roleBatchSchema)
+        .mutation(async ({ ctx, input, path }) => {
+          const result = await people.assignAdmins(ctx.viewer, input)
+          auditRows(ctx.audit, path, "assign", input.dryRun, result.rows)
+          return result
+        }),
       end: write.input(C.endAssignmentInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
         return people.endAdmin(ctx.viewer, input)
@@ -163,6 +223,15 @@ export function createPeopleRouter(people: PeopleService) {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
         return people.addTeamMember(ctx.viewer, input)
       }),
+      // The team's Lead or a People writer, by the same rules as `addMember`: the service decides, row by row.
+      addMembers: user
+        .input(C.addTeamMembersInputSchema)
+        .output(C.roleBatchSchema)
+        .mutation(async ({ ctx, input, path }) => {
+          const result = await people.addTeamMembers(ctx.viewer, input)
+          auditRows(ctx.audit, path, "addMember", input.dryRun, result.rows)
+          return result
+        }),
       updateFields: user.input(C.teamFieldsInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
         return people.updateTeamFields(ctx.viewer, input)
@@ -190,6 +259,22 @@ export function createPeopleRouter(people: PeopleService) {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
         return people.revokeInvite(ctx.viewer, input)
       }),
+      sendInvites: user
+        .input(C.personIdsInputSchema)
+        .output(C.sentInvitesSchema)
+        .mutation(async ({ ctx, input, path }) => {
+          const result = await people.sendInvites(ctx.viewer, input)
+          auditRows(ctx.audit, path, "sendInvite", input.dryRun, result.rows)
+          return result
+        }),
+      revokeInvites: user
+        .input(C.personIdsInputSchema)
+        .output(C.personBulkRowSchema.array())
+        .mutation(async ({ ctx, input, path }) => {
+          const rows = await people.revokeInvites(ctx.viewer, input)
+          auditRows(ctx.audit, path, "revokeInvite", input.dryRun, rows)
+          return rows
+        }),
       searchAccounts: link
         .input(C.searchAccountsInputSchema)
         .output(C.accountMatchSchema.array())
@@ -224,6 +309,13 @@ export function createPeopleRouter(people: PeopleService) {
           auditAssignments(ctx.audit, input, rows)
           return rows
         }),
+    }),
+    // Whoever made the bulk call, or People readers: the service decides.
+    batches: createTRPCRouter({
+      get: user
+        .input(C.batchInputSchema)
+        .output(C.batchStatusSchema)
+        .query(({ ctx, input }) => people.getBatch(ctx.viewer, input)),
     }),
     capo: createTRPCRouter({
       get: self.output(C.capoAreaSchema).query(({ ctx }) => people.getCapoArea(ctx.viewer)),

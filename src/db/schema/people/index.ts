@@ -93,9 +93,12 @@ export const roleCommands = createTable.people(
     error: text(),
     createdAt: at("created_at").notNull(),
     answeredAt: at("answered_at"),
+    /** The bulk call that queued it, whose rows its answer settles; null for a single-row call or the sweep. */
+    batchId: uuid("batch_id"),
   },
   (t) => [
     index("people_role_commands_queued_idx").on(t.createdAt).where(sql`${t.status} = 'queued'`),
+    index("people_role_commands_batch_idx").on(t.batchId).where(sql`${t.batchId} is not null`),
     check("people_role_commands_status_check", sql`${t.status} in ('queued', 'applied', 'refused')`),
     check("people_role_commands_purpose_check", sql`${t.purpose} in ('roles', 'grant', 'unlink')`),
   ]
@@ -176,7 +179,7 @@ export const mail = createTable.people("mail", {
   to: text().notNull(),
   subject: text().notNull(),
   text: text().notNull(),
-  status: text().$type<"pending" | "sending" | "sent" | "failed">().notNull(),
+  status: text().$type<"pending" | "sending" | "sent" | "failed" | "cancelled">().notNull(),
   attemptedAt: at("attempted_at"),
   error: text(),
 })

@@ -83,6 +83,8 @@ export type StoredCommand = {
   error: string | null
   createdAt: string
   answeredAt: string | null
+  /** The bulk call that queued it; null for a single-row call. */
+  batchId: string | null
 }
 
 export type InviteRevokeReason = "linked" | "replaced" | "revoked"
@@ -108,7 +110,8 @@ export type Mail = {
   to: string
   subject: string
   text: string
-  status: "pending" | "sending" | "sent" | "failed"
+  /** `cancelled`: never sent, since what it was for closed first (an invite withdrawn or replaced). */
+  status: "pending" | "sending" | "sent" | "failed" | "cancelled"
   attemptedAt: string | null
   error: string | null
 }

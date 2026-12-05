@@ -78,7 +78,8 @@ without one, like its policy:
 - `.meta(audit.none(why))`: not recorded, e.g. the bot's ingestion, or Telegram moderation, which `tg_audit_log` keeps
   under its own retention rules.
 
-Handlers call `ctx.audit.skip()` when a call changed nothing. Inputs and states are stored without secrets
+Handlers call `ctx.audit.skip()` when a call changed nothing, and `ctx.audit.add({ action, target, error })` for one more
+event next to the call's own, with only that action, target and outcome: a bulk call records each row this way. Inputs and states are stored without secrets
 (`password`, `token`, `ticket`, `code`, `*Key`, `*Secret` fields) or file contents, and are cut when too large. Denied
 calls keep no input.
 
@@ -129,6 +130,49 @@ The backend checks every role change with the same rules as Auth (`src/people/ru
 `src/auth/people-binding.ts`): no self-grants, the right permission per kind, and bounded delegation against the
 role's permissions. A concept with no role bound in Auth, or with more than one, can't be assigned. Writes are
 serialized by one transaction lock. Grant `idp:people:roles` to the backend's OAuth client to let it change roles.
+
+### Bulk operations
+
+HR and agents (through the admin MCP) work on many records at once with the same checks as the single-row procedures:
+
+| Procedure | Input | Same rules as |
+| --- | --- | --- |
+| `persons.createMany` | `{ people, allowDuplicates?, dryRun? }` | `persons.create` |
+| `admins.assignMany` | `{ personIds, since, capoId?, dryRun? }` | `admins.assign` |
+| `teams.addMembers` | `{ teamId, since, members: { personId, role, fields? }[], dryRun? }` | `teams.addMember` |
+| `linking.sendInvites` | `{ personIds, dryRun? }` | `linking.sendInvite` |
+| `linking.revokeInvites` | `{ personIds, dryRun? }` | `linking.revokeInvite` |
+| `assignments.approve`, `assignments.adopt` | `{ assignmentIds, dryRun? }` | see above |
+
+- **Each row passes or fails on its own.** The answer has one row per input row, in order:
+  `{ index, personId, status, reason?, message }`. `done`; `skipped` for an expected no-op (already an admin or in the
+  team, already linked, an invite that still works, no open invite, a likely duplicate); `failed` when a check refused
+  it, with the reason code and a message that says what to do.
+- **`dryRun: true`** runs every check and returns the same rows, then rolls the transaction back: nothing is saved and
+  nothing is sent to Auth. The dashboard's confirmation dialog and agents use it to say what will happen.
+- **One transaction per batch** (one lock, one read of the register), of at most 500 rows, each person once. Role
+  changes on linked records are then sent to Auth one command per record, with the register read once before and
+  Auth's answers saved 25 at a time, and a row Auth refused fails with `auth_refused`.
+- **Role changes answer within about 20 seconds.** `assignMany` and `addMembers` send commands to Auth only while
+  their delivery budget lasts, then answer `{ batchId, rows }`: the rows not sent yet say Auth hasn't answered, and
+  the outbox sends them (the cron sweep sends queued commands for up to 30 seconds a minute). `batches.get({ batchId })`
+  shows each of the batch's changes as `waiting`, `done` or `failed`, to whoever made the call and to People readers.
+  `batchId` is null when nothing went to Auth (records not linked yet, or a dry run).
+- **`createMany` flags likely duplicates**: a row with the contact email, or the first and last name (ignoring case,
+  accents and spacing), of an existing record or of an earlier row is skipped as `possible_duplicate`, unless
+  `allowDuplicates` lists its index.
+- **`sendInvites`** skips records whose invite still works (`sendInvite` sends one again), replaces expired ones, and
+  says how many emails it queued and at most about how long the outbox will take to send them (`estimatedSeconds`).
+  To a caller without `people:read`, an ID that doesn't exist answers like a record they may not invite to. The outbox
+  sends `PEOPLE_MAIL_PER_MINUTE` emails a minute (default 20, at most 30). Exchange Online accepts about 30 a minute per
+  mailbox, and the Soci outbox sends up to 20 a minute from the same sender, so the two together can go over it when
+  both are busy. The outbox claims one email at a time, and doesn't send an invite's email once the invite has been
+  withdrawn, replaced, accepted or has expired.
+- **History:** each row writes the record's activity as the single-row procedure does, and an audit event with that
+  procedure's action and the record as target (`denied` for a row refused for a missing permission, `failure` for
+  another refusal). The call's own event names the counts
+  (`3 done, 1 skipped, 0 failed`). Dry runs and calls that skipped every row record nothing. `approve` and `adopt`,
+  which have no single-row procedure, record one event naming the records they changed.
 
 A record's profile: their Politecnico course (`course_code`, from `polimi_courses`), campus, other associations, and
 student representative seats (CCS, school, Senate, Board, or Other with the seat's name). Which CCS and which school

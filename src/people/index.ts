@@ -20,4 +20,5 @@ export const people = createPeopleService({
   },
   peopleRoles: idp?.peopleRoles ?? null,
   sendMail: sendPeopleEmail,
+  mailPerMinute: env.PEOPLE_MAIL_PER_MINUTE,
 })
