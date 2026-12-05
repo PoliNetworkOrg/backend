@@ -11,6 +11,7 @@ import { today } from "@/people/model"
 import { createPeoplePgStore } from "@/people/store-pg"
 import type { RegulationsDb } from "@/regulations/db"
 import { applyRegulationsMerge } from "@/regulations/merge"
+import { lockAccountMerge } from "./account-merge-lock"
 import { invalidateMergedSubjects } from "./merged-subjects"
 
 const MERGES = SCHEMA.COMMON.accountMerges
@@ -38,7 +39,7 @@ export async function applyAccountMerge(
     // A retry waits for an attempt still running, but not past the IdP's delivery timeout: it fails and comes again,
     // rather than holding a pooled connection for as long as that attempt hangs.
     await tx.execute(sql`set local lock_timeout = '5s'`)
-    await tx.execute(sql`select pg_advisory_xact_lock(198074, 2)`)
+    await lockAccountMerge(tx)
     const [done] = await tx.select({ jti: MERGES.jti }).from(MERGES).where(eq(MERGES.jti, merge.jti))
     if (done) return null
     const at = options.now?.() ?? new Date()

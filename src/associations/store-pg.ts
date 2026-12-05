@@ -2,8 +2,11 @@ import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, notInArray, or, sql } from "drizzle-orm"
 import type { DB } from "@/db"
+import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { associationMail, associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
+import { lockAccountMerge } from "@/idp/account-merge-lock"
+import { httpUrl, linkSchema, type Profile, profileSchema } from "./contract"
 import type { ChangeEffects, Record, RoleIssue, Store } from "./service"
 
 /** Unanswered attempts after which a role change is shown to operators as stuck; it keeps being retried. */
@@ -101,14 +104,31 @@ export async function updateLeased(
   return written.length > 0
 }
 
+/** SQL only screens the scheme and length of legacy URLs. Use the same parser as the portal to finish validation. */
+function readRecord(record: Record) {
+  function profile(value: Profile) {
+    return {
+      ...value,
+      logo: httpUrl.safeParse(value.logo).success ? value.logo : null,
+      email: profileSchema.shape.email.safeParse(value.email).success ? value.email : "",
+      links: value.links.filter((link) => linkSchema.safeParse(link).success),
+    }
+  }
+  record.profile = profile(record.profile)
+  if (record.published) record.published = profile(record.published)
+  return record
+}
+
 export function createAssociationStore(db: typeof DB): Store {
   return {
     async list() {
-      return (await db.select().from(associationRegistry).orderBy(associationRegistry.id)).map((row) => row.state)
+      return (await db.select().from(associationRegistry).orderBy(associationRegistry.id)).map((row) =>
+        readRecord(row.state)
+      )
     },
     async get(id) {
       const [row] = await db.select().from(associationRegistry).where(eq(associationRegistry.id, id))
-      return row?.state ?? null
+      return row ? readRecord(row.state) : null
     },
     async byInvitation(hash) {
       const [row] = await db
@@ -118,7 +138,7 @@ export function createAssociationStore(db: typeof DB): Store {
         .where(
           sql`${associationRegistry.state}->'invitations' @> jsonb_build_array(jsonb_build_object('hash', ${hash}::text))`
         )
-      return row?.state ?? null
+      return row ? readRecord(row.state) : null
     },
     async published() {
       const rows = await db
@@ -127,7 +147,7 @@ export function createAssociationStore(db: typeof DB): Store {
         .where(
           sql`(${associationRegistry.state}->>'registered')::boolean AND jsonb_typeof(${associationRegistry.state}->'published') = 'object'`
         )
-      return rows.map((row) => row.state)
+      return rows.map((row) => readRecord(row.state))
     },
     async roleIssues() {
       const rows = await db
@@ -140,6 +160,8 @@ export function createAssociationStore(db: typeof DB): Store {
     },
     async resolveRoleIssue(id, operator, action) {
       return db.transaction(async (tx) => {
+        // Read aliases under the merge lock so a retry and an account merge cannot leave a new row on the old subject.
+        if (action === "retry") await lockAccountMerge(tx)
         const [row] = await tx
           .select()
           .from(associationRoleSync)
@@ -164,10 +186,15 @@ export function createAssociationStore(db: typeof DB): Store {
             .where(eq(associationRoleSync.id, id))
           // A refusal comes back as a new change acting as the operator, after the person's others, and decided
           // again at delivery: nothing is sent for someone who no longer needs it.
-          if (action === "retry")
+          if (action === "retry") {
+            const [alias] = await tx
+              .select({ sub: mergedSubjects.intoSub })
+              .from(mergedSubjects)
+              .where(eq(mergedSubjects.sub, row.sub))
             await queueRoleSync(tx, [
-              { id: randomUUID(), sub: row.sub, actor: operator, intent: row.intent, reason: row.reason },
+              { id: randomUUID(), sub: alias?.sub ?? row.sub, actor: operator, intent: row.intent, reason: row.reason },
             ])
+          }
         }
         return issueOf(row)
       })
@@ -211,7 +238,7 @@ export function createAssociationStore(db: typeof DB): Store {
         const source = rows.find((r) => r.id === from)?.state
         const destination = rows.find((r) => r.id === to)?.state
         if (!source || !destination) throw new TRPCError({ code: "NOT_FOUND" })
-        const result = operation(source, destination)
+        const result = operation(readRecord(source), readRecord(destination))
         for (const state of [source, destination])
           await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, state.id))
         return result
@@ -239,7 +266,7 @@ export function createAssociationStore(db: typeof DB): Store {
         }
         const [row] = await tx.select().from(associationRegistry).where(eq(associationRegistry.id, id)).for("update")
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Association not found" })
-        const state = row.state
+        const state = readRecord(row.state)
         const effects: ChangeEffects = { mail: [], roles: [], recentRequests }
         const result = operation(state, effects)
         const { mail, roles } = effects

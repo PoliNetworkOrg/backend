@@ -47,15 +47,15 @@ SELECT rid, jsonb_build_object(
 FROM web_associations a
 CROSS JOIN LATERAL (SELECT gen_random_uuid() AS rid WHERE a.id IS NOT NULL) ids
 CROSS JOIN LATERAL (SELECT jsonb_build_object(
-  -- Legacy values are normalised to what the registry contract (profileSchema) accepts: http(s) links and logos with a
-  -- host URL parsers accept, emails matching Zod's email pattern. Anything else is dropped, never repaired.
+  -- Keep HTTP(S) candidates without guessing which hosts are valid. The portal validates them on read with the
+  -- same URL parser used for edits, including internationalized hostnames and IPv6.
   'name', left(coalesce(nullif(btrim(a.name), ''), 'Association'), 200), 'acronym', '',
   'descriptionIt', left(a.description_it, 20000), 'descriptionEn', left(a.description_en, 20000),
-  'logo', CASE WHEN a.logo ~* '^https?://[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?([/?#][^[:space:]]*)?$' AND length(a.logo) <= 2048 THEN to_jsonb(a.logo) ELSE 'null'::jsonb END,
+  'logo', CASE WHEN a.logo ~* '^https?://.+' AND length(a.logo) <= 2048 THEN to_jsonb(a.logo) ELSE 'null'::jsonb END,
   'email', CASE WHEN a.email ~ '^(?!\.)(?!.*\.\.)[A-Za-z0-9_''+.-]*[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$' AND length(a.email) <= 320 THEN a.email ELSE '' END,
   'links', coalesce((SELECT jsonb_agg(jsonb_build_object('platform', v.k, 'label', v.k, 'url', v.u) ORDER BY v.ord)
     FROM (VALUES (1, 'website', a.website), (2, 'facebook', a.facebook), (3, 'instagram', a.instagram),
       (4, 'tiktok', a.tiktok), (5, 'x', a.x), (6, 'youtube', a.youtube), (7, 'telegram', a.telegram),
       (8, 'linkedin', a.linkedin), (9, 'spotify', a.spotify)) AS v(ord, k, u)
-    WHERE v.u ~* '^https?://[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?([/?#][^[:space:]]*)?$' AND length(v.u) <= 2048), '[]'::jsonb)
+    WHERE v.u ~* '^https?://.+' AND length(v.u) <= 2048), '[]'::jsonb)
 ) AS profile) profiles;
