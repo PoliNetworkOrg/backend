@@ -30,6 +30,21 @@ export interface Drive {
   createFolder(parentId: string, name: string): Promise<DriveItem>
   /** The folder and its path below the root, or null when it is outside the root or missing. */
   folder(folderId: string): Promise<{ id: string; path: string } | null>
+  /**
+   * Where a file is now (it keeps its id when moved or renamed): the file and its folder, with the folder's path below
+   * the root and its web address. Null when it is missing or no longer inside the root.
+   */
+  locate(itemId: string): Promise<DriveLocation | null>
+  /**
+   * Deletes a PDF inside the root: OneDrive and SharePoint move it to the recycle bin, where it can be restored. Never
+   * a folder or the root; throws `not_found` when it is already gone.
+   */
+  delete(itemId: string): Promise<void>
+}
+
+export type DriveLocation = {
+  item: DriveItem
+  folder: { id: string; path: string; webUrl: string | null }
 }
 
 export class DriveError extends Error {

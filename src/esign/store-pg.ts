@@ -409,6 +409,16 @@ export function createPgStore(db: Db): EsignStore {
         .returning({ id: requests.id })
       return rows.length === 1
     },
+    async setFileDeleted(id, fileDeleted) {
+      const rows = await db
+        .update(requests)
+        .set({
+          delivery: sql`jsonb_set(${delivery}, '{fileDeleted}', ${JSON.stringify(fileDeleted ?? null)}::text::jsonb)`,
+        })
+        .where(and(eq(requests.id, id), sql`${delivery} is not null`, sql`${delivery}->>'status' <> 'pending'`))
+        .returning({ id: requests.id })
+      return rows.length === 1
+    },
     async pendingDeliveries(staleBefore) {
       const rows = await db
         .select({ id: requests.id })

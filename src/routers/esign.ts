@@ -267,8 +267,17 @@ export const esignRouter = createTRPCRouter({
         return request
       }),
     list: user
-      .input(z.object({ scope: z.enum(["inbox", "mine", "all"]) }))
-      .query(({ ctx, input }) => run(() => esign.listRequests(callerOf(ctx), input.scope))),
+      .input(
+        z.object({
+          scope: z.enum(["inbox", "mine", "all"]),
+          /** Only requests in these statuses ("mine" and "all"), e.g. the completed ones for the signed files. */
+          status: z
+            .array(z.enum(["in_progress", "completed", "cancelled", "declined"]))
+            .min(1)
+            .optional(),
+        })
+      )
+      .query(({ ctx, input }) => run(() => esign.listRequests(callerOf(ctx), input.scope, input.status))),
     get: user
       .input(z.object({ id: z.uuid() }))
       .query(({ ctx, input }) => run(() => esign.getRequest(callerOf(ctx), input.id))),
@@ -285,6 +294,18 @@ export const esignRouter = createTRPCRouter({
       .mutation(async ({ ctx, input }) => {
         await auditRequest(ctx, input.id)
         return run(() => esign.deleteRequest(callerOf(ctx), input.id))
+      }),
+    /** Where a completed request's saved copy is now in its drive, with the web addresses of the file and its folder. */
+    locateFile: user
+      .input(z.object({ id: z.uuid() }))
+      .query(({ ctx, input }) => run(() => esign.locateFile(callerOf(ctx), input.id))),
+    /** Deletes a completed request's saved copy from its drive, to the recycle bin; the request stays. */
+    deleteFile: user
+      .meta(audit.full())
+      .input(z.object({ id: z.uuid() }))
+      .mutation(async ({ ctx, input }) => {
+        await auditRequest(ctx, input.id)
+        return run(() => esign.deleteFile(callerOf(ctx), input.id))
       }),
     decline: user
       .meta(audit.full({ fields: ["id"] }))

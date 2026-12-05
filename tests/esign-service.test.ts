@@ -8,7 +8,7 @@ import { signedBytes } from "@/esign/pdf/incremental"
 import { inspectPdf } from "@/esign/pdf/inspect"
 import { finalizeSignature, prepareSignature } from "@/esign/pdf/pades"
 import { type Access, type Caller, createEsignService, type Mailer } from "@/esign/service"
-import type { EsignStore } from "@/esign/store"
+import type { DeliveryJson, EsignStore } from "@/esign/store"
 import { createMemoryStore } from "@/esign/store-memory"
 import { appendRevision, cardSign, createTestCa, samplePdf, type TestSigner } from "./esign-fixtures"
 
@@ -1572,6 +1572,122 @@ describe("e-signing service", () => {
       expect(await ids(secretary)).toEqual([])
       expect(await ids(president)).toEqual([ordered.id, unordered.id].sort())
     })
+  })
+})
+
+describe("signed files", () => {
+  /** A request signed by both, its PDF saved to the dev drive's "Firmati". */
+  async function signedRequest(env: ReturnType<typeof setup>) {
+    const request = await prepareRequest(env, false)
+    await sign(env, secretary, secretarySigner, request.id)
+    await sign(env, president, presidentSigner, request.id)
+    await vi.waitFor(async () => {
+      const { request: done } = await env.service.getRequest(manager, request.id)
+      expect(done.delivery?.status).toBe("delivered")
+    })
+    return request
+  }
+
+  it("lists only the requests in the statuses asked for, with the label of the drive they save to", async () => {
+    const env = setup()
+    const done = await signedRequest(env)
+    const open = await prepareRequest(env)
+    const completed = await env.service.listRequests(manager, "all", ["completed"])
+    expect(completed.map((r) => r.id)).toEqual([done.id])
+    expect(completed[0]?.outputDriveLabel).toBe("OneDrive (development copy)")
+    expect((await env.service.listRequests(manager, "mine", ["in_progress"])).map((r) => r.id)).toEqual([open.id])
+    expect(await env.service.listRequests(manager, "mine")).toHaveLength(2)
+  })
+
+  it("finds the saved file where it is now, and its folder", async () => {
+    const env = setup()
+    const request = await signedRequest(env)
+    expect(await env.service.locateFile(manager, request.id)).toEqual({
+      status: "found",
+      driveLabel: "OneDrive (development copy)",
+      file: { name: "Verbale CD firmato.pdf", webUrl: null },
+      folder: { path: "Firmati", webUrl: null },
+    })
+    const { request: done } = await env.service.getRequest(manager, request.id)
+    await env.drive.delete(done.delivery?.driveItem?.id ?? "")
+    expect(await env.service.locateFile(manager, request.id)).toMatchObject({
+      status: "missing",
+      folderPath: "Firmati",
+    })
+  })
+
+  it("deletes the saved file from the drive, keeping the request, and records who did", async () => {
+    const env = setup()
+    const request = await signedRequest(env)
+    await env.service.deleteFile(manager, request.id)
+    expect((await env.drive.list("mock-firmati")).items).toEqual([])
+    const { request: done, events, versions } = await env.service.getRequest(manager, request.id)
+    expect(done.delivery).toMatchObject({
+      status: "delivered",
+      driveItem: { name: "Verbale CD firmato.pdf" },
+      fileDeleted: { by: manager.sub },
+    })
+    expect(versions).toHaveLength(3)
+    expect(events.at(-1)).toMatchObject({
+      type: "file_deleted",
+      actorSub: manager.sub,
+      data: { name: "Verbale CD firmato.pdf", path: "Firmati", alreadyGone: false },
+    })
+    expect(await env.service.locateFile(manager, request.id)).toMatchObject({ status: "deleted" })
+    await expect(env.service.deleteFile(manager, request.id)).rejects.toMatchObject({ code: "conflict" })
+  })
+
+  it("records a file already gone from the drive as deleted", async () => {
+    const env = setup()
+    const request = await signedRequest(env)
+    const { request: done } = await env.service.getRequest(manager, request.id)
+    await env.drive.delete(done.delivery?.driveItem?.id ?? "")
+    expect(await env.service.deleteFile(manager, request.id)).toEqual({ alreadyGone: true })
+    expect((await env.service.getRequest(manager, request.id)).request.delivery?.fileDeleted).toBeTruthy()
+  })
+
+  it("lets only managers allowed on the drive find or delete the file", async () => {
+    const env = setup()
+    const request = await signedRequest(env)
+    // A signer sees the request, but not the drive.
+    await expect(env.service.locateFile(secretary, request.id)).rejects.toMatchObject({ code: "forbidden" })
+    await expect(env.service.deleteFile(secretary, request.id)).rejects.toMatchObject({ code: "forbidden" })
+    const other: Caller = { sub: "sub-other-manager", canManage: true }
+    await env.service.setDriveAccess({ ...manager, canManageDrives: true }, "dev", {
+      request: { roles: ["direttivo"], permissions: [] },
+      sign: { roles: [], permissions: [] },
+    })
+    // The request's creator still sees it, but may no longer use its drive.
+    await expect(env.service.deleteFile(manager, request.id)).rejects.toMatchObject({ code: "forbidden" })
+    await expect(env.service.deleteFile(other, request.id)).rejects.toMatchObject({ code: "not_found" })
+    expect((await env.drive.list("mock-firmati")).items).toHaveLength(1)
+  })
+
+  it("refuses requests with nothing saved, and deliveries in progress", async () => {
+    const env = setup()
+    const open = await prepareRequest(env)
+    await expect(env.service.deleteFile(manager, open.id)).rejects.toMatchObject({ code: "conflict" })
+    const request = await signedRequest(env)
+    const { request: done } = await env.service.getRequest(manager, request.id)
+    await env.store.updateRequest(request.id, { delivery: { ...(done.delivery as DeliveryJson), status: "pending" } })
+    await expect(env.service.deleteFile(manager, request.id)).rejects.toMatchObject({ code: "conflict" })
+    expect((await env.drive.list("mock-firmati")).items).toHaveLength(1)
+  })
+
+  it("keeps the deletion through a delivery retry, which links no deleted file", async () => {
+    const env = setup()
+    const request = await signedRequest(env)
+    await env.service.deleteFile(manager, request.id)
+    const { request: done } = await env.service.getRequest(manager, request.id)
+    await env.store.updateRequest(request.id, {
+      delivery: { ...(done.delivery as DeliveryJson), status: "failed", emailedTo: [] },
+    })
+    await env.service.retryDelivery(manager, request.id)
+    const after = (await env.service.getRequest(manager, request.id)).request.delivery
+    expect(after?.status).toBe("delivered")
+    expect(after?.fileDeleted).toBeTruthy()
+    expect((await env.drive.list("mock-firmati")).items).toEqual([])
+    expect(env.mailer.signedDocument.mock.calls.at(-1)?.[1].link).toBeNull()
   })
 })
 
