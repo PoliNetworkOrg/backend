@@ -15,6 +15,11 @@ export type Viewer = {
    * without a permission, so People asks it only about those the role directory doesn't list.
    */
   linkedTelegram: (sub: string) => string | null
+  /**
+   * The Microsoft 365 object ID of the PoliNetwork APS account linked to an account, as the snapshot lists it; null when
+   * it lists none. Like `linkedTelegram`, the snapshot leaves out accounts without a permission.
+   */
+  entraObjectId: (sub: string) => string | null
 }
 /** Whoever a role change acts as, as Auth checks it. */
 export type Actor = Pick<Viewer, "sub" | "can" | "holdsRole">
@@ -176,4 +181,6 @@ export type Account = {
   sub: string
   name: string
   email: string | null
+  /** True for the association's directory name, false for a self-declared one; absent when Auth doesn't say. */
+  nameVerified?: boolean
 }

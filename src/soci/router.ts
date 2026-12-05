@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { type AuditTargetOf, audit } from "@/audit/option"
 import { dashboard } from "@/idp/policies"
+import { type Volunteer, volunteerSchema } from "@/people/contract"
 import { createTRPCRouter, policy } from "@/trpc"
 import * as C from "./contract"
 import { MAX_RECEIPT_BYTES } from "./fees"
@@ -19,12 +20,25 @@ const socioTarget: AuditTargetOf = ({ input, data }) => {
 }
 
 /**
+ * `members.get`: a register entry and, for viewers with `people:read`, the socio's People record (see
+ * {@link volunteerSchema}), `null` when none is linked to their account. Absent without `people:read`.
+ */
+export const socioDetailSchema = C.socioRecordSchema.extend({ person: volunteerSchema.nullable().optional() })
+export type SocioDetail = z.infer<typeof socioDetailSchema>
+
+/** What Soci reads from People, joined at read time and never stored. */
+export type SociPeopleLink = {
+  /** The record linked to the account whose PoliNetwork APS account is `entraObjectId`, through `entraObjectIdOf`. */
+  volunteerOf: (entraObjectId: string, entraObjectIdOf: (sub: string) => string | null) => Promise<Volunteer | null>
+}
+
+/**
  * The Libro Soci. Every `members.*` and `fees.*` procedure needs `admin:access` and a `soci:*` permission; the policy
  * carries the `soci:*` one, so the router walk shows it. `me.*` needs `people:self` and finds the socio by the signed-in
  * account's Microsoft 365 object ID, from Auth's access snapshot. Factory keeps policy and shape tests independent of
- * databases and Microsoft 365.
+ * databases and Microsoft 365. Without `people`, `members.get` leaves out the socio's People record.
  */
-export function createSociRouter(soci: SociService) {
+export function createSociRouter(soci: SociService, people?: SociPeopleLink) {
   // The Libro Soci keeps each record's history in `soci_activity`, and its inputs carry personal data: the audit log
   // only says who changed which socio, and whether it worked.
   const direttivo = (permission: string) =>
@@ -65,8 +79,17 @@ export function createSociRouter(soci: SociService) {
       list: read.output(C.sociListSchema).query(() => soci.list()),
       get: read
         .input(C.numberInputSchema)
-        .output(C.socioRecordSchema)
-        .query(({ input }) => soci.get(input)),
+        .output(socioDetailSchema)
+        .query(async ({ ctx, input }): Promise<SocioDetail> => {
+          const socio = await soci.get(input)
+          // `admin:access` is already checked: People reads need it too.
+          if (!people || !ctx.can("people:read")) return socio
+          const index = ctx.access?.current() ?? null
+          const person = index
+            ? await people.volunteerOf(socio.entraObjectId, (sub) => index.bySub(sub)?.entraObjectId ?? null)
+            : null
+          return { ...socio, person }
+        }),
       unregistered: read.output(C.unregisteredSchema.array()).query(() => soci.unregistered()),
       admit: write
         .input(C.admitInputSchema)

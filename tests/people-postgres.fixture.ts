@@ -42,6 +42,7 @@ try {
     holdsRole: () => false,
     access: () => null,
     linkedTelegram: () => null,
+    entraObjectId: () => null,
   })
   const hr = viewer("hr")
   const directory = [

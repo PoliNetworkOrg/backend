@@ -49,12 +49,16 @@ export const COURSES: Course[] = [
     active: true,
   },
 ]
-/** `snapshot` is the Telegram ID the access snapshot lists for each account, by sub. */
+/**
+ * `snapshot` is the Telegram ID the access snapshot lists for each account, by sub; `objectIds` the Microsoft 365 object
+ * ID of the PoliNetwork APS account linked to it.
+ */
 export const viewer = (
   sub: string,
   permissions: string[],
   roles: string[] = [],
-  snapshot: Record<string, string> = {}
+  snapshot: Record<string, string> = {},
+  objectIds: Record<string, string> = {}
 ): Viewer => ({
   sub,
   telegramId: snapshot[sub] ?? null,
@@ -62,6 +66,7 @@ export const viewer = (
   holdsRole: (key) => roles.includes(key),
   access: () => null,
   linkedTelegram: (other) => snapshot[other] ?? null,
+  entraObjectId: (other) => objectIds[other] ?? null,
 })
 export const permissions = [
   "admin:access",

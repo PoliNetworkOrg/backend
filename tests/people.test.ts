@@ -920,7 +920,10 @@ describe("People projections", () => {
   it("gives no area to an account without a record", async () => {
     const h = harness()
     const v = viewer("stranger", ["people:self"])
-    expect(await h.service.getMyArea(v)).toEqual({ state: "none" })
+    expect(await h.service.getMyArea(v)).toEqual({
+      state: "none",
+      identity: { telegramLinked: false, microsoft365Linked: false, socio: false },
+    })
     expect(await h.service.getMyRoles(v)).toEqual({ capoScope: null, leads: [] })
     await expect(h.service.getCapoArea(v)).rejects.toMatchObject({ code: "FORBIDDEN" })
   })

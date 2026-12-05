@@ -230,6 +230,34 @@ backend from before the migration selects the column, so it fails People calls a
 rather than run it alongside, and before rolling back past 0059, run
 `ALTER TABLE people_persons ADD COLUMN telegram_username text`.
 
+### Account identity and the Libro Soci
+
+A person can be both in People and a socio. The two registers share no key: People records are linked to an Auth
+account (`account_sub`), Soci records to a PoliNetwork APS account (`entra_object_id`). They are joined at read time
+through the account, and the join is never stored:
+
+```text
+people_persons.account_sub → access snapshot bySub(sub).entraObjectId → soci_members.entra_object_id
+```
+
+- **`persons.get`** adds `identity` for a linked record (`null` otherwise): Auth's `name` and `email`, from
+  `people-roles` or, for an account without a bound role, Auth's account search; `nameVerified` when Auth says whether
+  the name is the association's or self-declared; the `telegram` above; and `microsoft365Linked`, true when the snapshot
+  lists a PoliNetwork APS account for it. A viewer with `soci:read` also gets `socio`: the register entry
+  (`number`, `status` `active` or `ended`, `endReason`, `admittedOn`, `endedOn`, `currentFee`), or `null`. Without
+  `soci:read` the field is absent, so its absence says nothing. When Auth's account search can't be read, `name` and
+  `email` are `null` and the rest of the record is still served.
+- **`persons.list` and `admins.list`** add each row's `socioNumber` (or `null`) for viewers with `soci:read`.
+- **`me.get`** adds `identity: { telegramLinked, microsoft365Linked, socio }` about the signed-in account, also when it
+  has no record (`state: "none"`), for My area's setup checklist.
+- **`soci.members.get`** adds `person: { id, name, roles }` for viewers with `people:read`: the record linked to the
+  account whose PoliNetwork APS account is the socio's, with its current roles, or `null`.
+
+The join finds a socio only when the account linked to the record is the one with PoliNetwork APS linked: a socio who
+accepted their invite with Google shows as not a socio, with `microsoft365Linked: false`, until they link PoliNetwork APS
+to that account or merge the two accounts in Auth. The snapshot lists only accounts holding a backend permission, so an
+account without one (e.g. whose roles wait for approval) shows as not linked too.
+
 ## Soci
 
 The `soci` router is the Libro Soci: one record per admission in `soci_members`, keyed on the Microsoft 365 account

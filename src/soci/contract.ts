@@ -420,3 +420,19 @@ export const completeDetailsInputSchema = z
   })
   .refine((d) => SELF_FIELDS.some((key) => d[key] !== null), "Fill in at least one field.")
 export type CompleteDetailsInput = z.output<typeof completeDetailsInputSchema>
+
+/**
+ * The register entry of a PoliNetwork account, as other areas show it next to their own record of the person (People's
+ * person page): found through the account's Microsoft 365 object ID, never by name. Only for viewers with `soci:read`.
+ */
+export const accountSocioSchema = z.object({
+  number: z.number(),
+  /** `ended` once `endedOn` is set, for `endReason`. */
+  status: z.enum(["active", "ended"]),
+  endReason: z.enum(END_REASONS).nullable(),
+  admittedOn: z.string(),
+  endedOn: z.string().nullable(),
+  /** This fee year's fee; `null` when none has been opened for the socio. */
+  currentFee: z.object({ year: z.number(), label: z.string(), status: z.enum(FEE_STATUSES) }).nullable(),
+})
+export type AccountSocio = z.infer<typeof accountSocioSchema>

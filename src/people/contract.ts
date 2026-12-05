@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { accountSocioSchema } from "@/soci/contract"
 
 /**
  * Wire contract of the admin dashboard's People area (PoliNetworkOrg/admin).
@@ -265,6 +266,12 @@ export const personRowSchema = z.object({
    * Auth; `null` when nothing is needed, and without `people:read`.
    */
   needsAttention: z.string().nullable(),
+  /**
+   * The member number of the socio whose PoliNetwork APS account is the record's linked account (see
+   * {@link personDetailSchema}'s `socio`), active or not; `null` when there is none. Only in `persons.list` and
+   * `admins.list`, and only for viewers with `soci:read`: absent otherwise.
+   */
+  socioNumber: z.number().nullable().optional(),
 })
 
 export const activitySchema = z.object({ actor: z.string(), text: z.string(), at: z.string() })
@@ -285,6 +292,60 @@ export const personRecordSchema = personRowSchema.extend({
   updatedBy: z.string(),
   updatedAt: z.string(),
 })
+
+/**
+ * The PoliNetwork Auth account linked to a record. `microsoft365Linked` is true when the account has PoliNetwork APS (the
+ * association's Microsoft 365) linked, which is how People finds the person's socio record: a socio who signed in with
+ * another account shows as not linked until they link PoliNetwork APS to it. Auth's access snapshot only lists accounts
+ * holding a backend permission, so an account without one, e.g. whose roles wait for approval, shows as not linked too.
+ */
+export const identitySchema = z.object({
+  /** From PoliNetwork Auth; `null` when Auth doesn't list the account, or can't be reached. */
+  name: z.string().nullable(),
+  /** Their PoliNetwork address when they linked it, otherwise their sign-in address; `null` like `name`. */
+  email: z.string().nullable(),
+  /**
+   * True for a name from the association's directory (PoliNetwork APS), false for a self-declared one. Absent when
+   * PoliNetwork Auth doesn't say.
+   */
+  nameVerified: z.boolean().optional(),
+  /** The Telegram account linked to it, as the record's `telegram`. */
+  telegram: telegramSchema,
+  microsoft365Linked: z.boolean(),
+})
+export type Identity = z.infer<typeof identitySchema>
+
+/** `persons.get`: a record, with the account it is linked to and, for viewers with `soci:read`, the socio record. */
+export const personDetailSchema = personRecordSchema.extend({
+  /** `null` for a record not linked to an account. */
+  identity: identitySchema.nullable(),
+  /**
+   * The Libro Soci entry of the linked account's PoliNetwork APS account, found through its Microsoft 365 object ID;
+   * `null` when there is none (see `identity.microsoft365Linked`). Only for viewers with `soci:read`: absent otherwise,
+   * so that its absence says nothing.
+   */
+  socio: accountSocioSchema.nullable().optional(),
+})
+export type PersonDetail = z.infer<typeof personDetailSchema>
+
+/**
+ * The People record of a socio, on their page in Soci (`soci.members.get`): the one linked to the account whose
+ * PoliNetwork APS account is the socio's. Only for viewers with `people:read`.
+ */
+export const volunteerSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** Their current roles in People, including those Auth hasn't confirmed yet. */
+  roles: z.array(
+    z.object({
+      kind: z.enum(ASSIGNMENT_KINDS),
+      team: teamIdSchema.nullable(),
+      teamRole: z.enum(TEAM_ROLES).nullable(),
+      capoScope: z.string().nullable(),
+    })
+  ),
+})
+export type Volunteer = z.infer<typeof volunteerSchema>
 
 export type PersonRow = z.infer<typeof personRowSchema>
 export type PersonRecord = z.infer<typeof personRecordSchema>
@@ -390,9 +451,21 @@ const contactSchema = z.object({
   team: teamIdSchema.nullable(),
 })
 
+/** What the signed-in account has set up, for My area's checklist, whether or not it has a People record. */
+export const myIdentitySchema = z.object({
+  /** A Telegram account is linked to it in PoliNetwork Auth. */
+  telegramLinked: z.boolean(),
+  /** PoliNetwork APS is linked to it (see {@link identitySchema}). */
+  microsoft365Linked: z.boolean(),
+  /** That PoliNetwork APS account has an entry in the Libro Soci, active or not: `soci.me.get` answers. */
+  socio: z.boolean(),
+})
+export type MyIdentity = z.infer<typeof myIdentitySchema>
+
 export const myAreaSchema = z.discriminatedUnion("state", [
   z.object({
     state: z.literal("linked"),
+    identity: myIdentitySchema,
     person: personRecordSchema,
     contacts: z.array(contactSchema),
     roster: z
@@ -409,7 +482,7 @@ export const myAreaSchema = z.discriminatedUnion("state", [
       })
       .nullable(),
   }),
-  z.object({ state: z.literal("none") }),
+  z.object({ state: z.literal("none"), identity: myIdentitySchema }),
 ])
 export type MyArea = z.infer<typeof myAreaSchema>
 

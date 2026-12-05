@@ -5,14 +5,18 @@ export type {
   Assignment as PeopleAssignment,
   CapoArea as PeopleCapoArea,
   CapoSummary as PeopleCapoSummary,
+  Identity as PeopleIdentity,
   Invite as PeopleInvite,
   MyArea as PeopleMyArea,
+  MyIdentity as PeopleMyIdentity,
   MyRoles as PeopleMyRoles,
+  PersonDetail as PeoplePersonDetail,
   PersonRecord as PeoplePersonRecord,
   PersonRow as PeoplePersonRow,
   TeamId as PeopleTeamId,
   TeamSummary as PeopleTeamSummary,
   Telegram as PeopleTelegram,
+  Volunteer as PeopleVolunteer,
 } from "./people/contract"
 export type {
   ArticleChange as RegulationsArticleChange,
@@ -42,6 +46,7 @@ export type {
 } from "./regulations/contract"
 export type { AppRouter } from "./routers"
 export type {
+  AccountSocio as SociAccountSocio,
   AdmitInput as SociAdmitInput,
   AdmitResult as SociAdmitResult,
   RegisterInput as SociRegisterInput,
@@ -55,4 +60,5 @@ export type {
   Unregistered as SociUnregistered,
   UpdateInput as SociUpdateInput,
 } from "./soci/contract"
+export type { SocioDetail } from "./soci/router"
 export type { TelegramSocket } from "./websocket/telegram"

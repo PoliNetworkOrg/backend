@@ -75,6 +75,50 @@ describe("People tRPC contract", () => {
     expect(await caller.admins.list({ telegram: "not_linked" })).toEqual([])
     await expect(caller.persons.list({ telegram: "maybe" } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" })
   })
+  it("reads the PoliNetwork APS account from the access snapshot, and joins People to Soci by it", async () => {
+    const h = harness({
+      socios: async (ids) =>
+        new Map(
+          ids.includes("oid-luca")
+            ? [
+                [
+                  "oid-luca",
+                  {
+                    number: 1002,
+                    status: "active" as const,
+                    endReason: null,
+                    admittedOn: "2025-03-14",
+                    endedOn: null,
+                    currentFee: { year: 2026, label: "2026/27", status: "due" as const },
+                  },
+                ],
+              ]
+            : []
+        ),
+    })
+    await h.seed()
+    const subjects: Record<string, string | null> = { president: null, member: "oid-luca" }
+    const caller = (granted: string[], sub = "president") => {
+      const ctx = context(granted, { kind: "user", sub, client: "admin-dashboard", telegramId: null })
+      ;(ctx.access as { current: () => unknown }).current = () => ({
+        bySub: (s: string) => (s in subjects ? { sub: s, telegramId: null, entraObjectId: subjects[s] } : undefined),
+        hasRole: () => false,
+      })
+      return makeRouter(h.service).createCaller(ctx)
+    }
+    const hr = caller([...permissions, "soci:read"])
+    expect(await hr.persons.get({ id: "P-0003" })).toMatchObject({
+      identity: { name: "Luca Verdi", email: "luca@example.org", telegram: null, microsoft365Linked: true },
+      socio: { number: 1002, status: "active", currentFee: { status: "due" } },
+    })
+    expect((await hr.persons.list()).map((p) => p.socioNumber)).toEqual([null, null, 1002])
+    expect(await caller(permissions).persons.get({ id: "P-0003" })).not.toHaveProperty("socio")
+    expect((await caller(["people:self"], "member").me.get()).identity).toEqual({
+      telegramLinked: false,
+      microsoft365Linked: true,
+      socio: true,
+    })
+  })
   it("uses the validated mutation target when extra ids are stripped", async () => {
     const h = harness()
     await h.seed()

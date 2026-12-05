@@ -19,7 +19,9 @@ import { dbPersistence } from "./persistence"
 
 /** The projection this backend reads from the IdP (RFC v3 §5.2). */
 const PROJECTION = "backend"
-const signerDirectory = z.array(z.object({ sub: z.string(), name: z.string(), email: z.string().nullable() }))
+const signerDirectory = z.array(
+  z.object({ sub: z.string(), name: z.string(), nameVerified: z.boolean().optional(), email: z.string().nullable() })
+)
 const boundRoles = z.array(
   z.object({
     key: z.string(),
@@ -36,6 +38,8 @@ const peopleDirectory = z.object({
     z.object({
       sub: z.string(),
       name: z.string(),
+      /** False for a self-declared name; absent from Auth before it told them apart. */
+      nameVerified: z.boolean().optional(),
       email: z.string().nullable(),
       telegramId: z.string().nullable(),
       telegramUsername: z.string().nullable(),

@@ -63,6 +63,13 @@ try {
   assert.equal((await store.list()).length, 1)
   checked.push("one active record per codice fiscale, number and account")
 
+  assert.deepEqual(
+    (await store.byObjectIds(["oid-mario", "oid-nobody"])).map((s) => s.id),
+    [mario.id]
+  )
+  assert.deepEqual(await store.byObjectIds([]), [])
+  checked.push("records are found by several accounts at once")
+
   await store.changeNumber(mario.id, 350, entry("Number changed"))
   assert.equal((await store.byNumber(350))?.id, mario.id)
   assert.equal(await store.numberOwner(344), mario.id)

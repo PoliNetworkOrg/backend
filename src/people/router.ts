@@ -125,6 +125,7 @@ export function createPeopleRouter(people: PeopleService) {
           }
         },
         linkedTelegram: (other) => ctx.access?.current()?.bySub(other)?.telegramId ?? null,
+        entraObjectId: (other) => ctx.access?.current()?.bySub(other)?.entraObjectId ?? null,
       }
       return next({ ctx: { viewer } })
     })
@@ -150,7 +151,7 @@ export function createPeopleRouter(people: PeopleService) {
         .query(({ ctx, input }) => people.listPeople(ctx.viewer, input)),
       get: read
         .input(z.object({ id: C.personIdSchema }))
-        .output(C.personRecordSchema)
+        .output(C.personDetailSchema)
         .query(({ ctx, input }) => people.getPerson(ctx.viewer, input)),
       create: write
         .input(C.createPersonInputSchema)
