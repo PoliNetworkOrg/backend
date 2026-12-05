@@ -5,20 +5,20 @@ import { logger } from "@/logger"
 import { userCipher } from "@/utils/users"
 
 /**
- * The current username of each of these Telegram users in `tg_users`, which the bot keeps up to date, by Telegram ID.
- * Users the bot never saw, or without a username, are left out, and so is one whose username can't be decrypted.
+ * The current username of each of these Telegram users in `tg_users`, which the bot keeps up to date, by Telegram ID:
+ * `null` for a user without one. Users the bot never saw are left out, and so is one whose username can't be decrypted.
  */
 export function telegramUsernames(db: Pick<typeof DB, "select">) {
   return async (ids: string[]) => {
     const numeric = ids.filter((id) => /^\d{1,15}$/.test(id)).map(Number)
-    if (!numeric.length) return new Map<string, string>()
+    if (!numeric.length) return new Map<string, string | null>()
     const rows = await db
       .select({ id: users.userId, username: users.username })
       .from(users)
       .where(inArray(users.userId, numeric))
     const found = await Promise.all(
       rows.map(async (row) => {
-        if (!row.username) return null
+        if (!row.username) return [String(row.id), null] as const
         try {
           return [String(row.id), await userCipher.decrypt(row.username)] as const
         } catch (error) {

@@ -81,6 +81,8 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
   for (const course of COURSES) state.courses[course.code] = course
   let history: Activity[] = []
   let tail: Promise<unknown> = Promise.resolve()
+  /** Whether a transaction is running, which holds People's lock in PostgreSQL. */
+  let inTransaction = false
   let clock = new Date("2026-10-18T10:00:00Z")
   const accounts: Account[] = [
     { sub: "president", name: "Mario Rossi", email: "mario@example.org" },
@@ -91,7 +93,10 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
     transaction(fn) {
       const run = tail.then(async () => {
         const draft = { state: structuredClone(state), activity: [] as Activity[], merges: [] as Merge[] }
-        const result = await fn(draft)
+        inTransaction = true
+        const result = await fn(draft).finally(() => {
+          inTransaction = false
+        })
         state = draft.state
         history = [...history, ...draft.activity].map((a) => {
           const merge = draft.merges.find((m) => m.from === a.personId)
@@ -107,11 +112,12 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
     },
   }
   const auth = fakeAuth()
-  /** `tg_users`: the username the bot last saw for each Telegram ID. */
-  const telegramUsers = new Map<string, string>()
-  const telegramUsernames = vi.fn<PeopleOptions["telegramUsernames"]>(
-    async (ids) => new Map(ids.flatMap((id) => (telegramUsers.has(id) ? [[id, telegramUsers.get(id) as string]] : [])))
-  )
+  /** `tg_users`: the username the bot last saw for each Telegram ID, `null` for a user without one. */
+  const telegramUsers = new Map<string, string | null>()
+  const telegramUsernames = vi.fn<PeopleOptions["telegramUsernames"]>(async (ids) => {
+    if (inTransaction) throw new Error("tg_users read while People's lock is held")
+    return new Map(ids.flatMap((id) => (telegramUsers.has(id) ? [[id, telegramUsers.get(id) ?? null] as const] : [])))
+  })
   const sendMail = vi.fn<PeopleOptions["sendMail"]>().mockResolvedValue(undefined)
   const service = createPeopleService({
     store,

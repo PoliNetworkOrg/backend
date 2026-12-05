@@ -214,8 +214,10 @@ rows, My area's contacts and roster, and the Capo area carry `telegram: { id, us
 - **`id`** comes from `GET /api/internal/people-roles` for the accounts it lists, and from the access snapshot for
   the others: accounts without a bound role, as long as the snapshot lists them, which it does only for accounts
   with a permission.
-- **`username`** comes from `tg_users`, which the bot keeps current, and otherwise from Auth, which saw it when the
-  account was linked. It is `null` when neither has one; `tg://user?id=<id>` still opens the chat.
+- **`username`** comes from `tg_users`, which the bot keeps current: a user it knows without a username has none. For
+  a user the bot never saw it comes from Auth, which saw it when the account was linked. Without a username,
+  `tg://user?id=<id>` still opens the chat. `tg_users` is read once People's transaction is over, so a read never
+  holds People's lock while it waits for another database connection.
 - **`null`** for a record not linked to an account, and for an account without Telegram linked.
 
 `persons.list` and `admins.list` take an optional `{ telegram: "linked" | "not_linked" }`, to find who still has to

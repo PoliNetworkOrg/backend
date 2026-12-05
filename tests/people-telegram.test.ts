@@ -34,6 +34,31 @@ describe("People Telegram from the linked account", () => {
       telegram: { id: "202", username: "anna_now" },
     })
   })
+  it("has no username when the bot knows the user without one, whatever Auth saw at linking", async () => {
+    const h = await linkedAdmins()
+    h.telegramUsers.set("303", null)
+    const record = await h.service.getPerson(master, { id: "P-0003" })
+    expect(record.telegram).toEqual({ id: "303", username: null })
+  })
+  it("reads tg_users once People's transaction is over, for every read", async () => {
+    const h = await linkedAdmins()
+    await h.service.appointCapo(master, { personId: "P-0002", since, scope: "Ingegneria Informatica" })
+    await h.service.setCapoOfReference(master, { personId: "P-0003", capoId: "P-0002" })
+    await h.service.addTeamMember(master, { teamId: "it", personId: "P-0003", role: "member", since, fields: {} })
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    h.telegramUsernames.mockClear()
+    await h.service.listPeople(master)
+    await h.service.getPerson(master, { id: "P-0002" })
+    await h.service.listAdmins(master)
+    await h.service.listCapos(master)
+    await h.service.listTeams(master)
+    await h.service.getMyArea(viewer("member", ["people:self"]))
+    await h.service.getCapoArea(viewer("vice", ["people:self"]))
+    // The fixture fails a lookup made while the store's transaction runs, which the service would log.
+    expect(error).not.toHaveBeenCalled()
+    expect(h.telegramUsernames).toHaveBeenCalledTimes(7)
+    error.mockRestore()
+  })
   it("has no username when neither the bot nor Auth knows one", async () => {
     const h = await linkedAdmins()
     h.auth.linkTelegram("member", { id: "303", username: null })

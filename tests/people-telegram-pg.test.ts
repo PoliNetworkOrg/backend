@@ -32,8 +32,14 @@ it("decrypts the usernames the bot keeps in tg_users, by Telegram ID", async () 
   ])
   const warn = vi.spyOn((await import("@/logger")).logger, "warn").mockImplementation(() => {})
   const usernames = await telegramUsernames(db)(["202", "303", "404"])
-  // The bot stores usernames lowercased, without the @. One that can't be decrypted is left out.
-  expect(usernames).toEqual(new Map([["202", "anna_now"]]))
+  // The bot stores usernames lowercased, without the @; a user without one has none. One that can't be decrypted is
+  // left out, as if the bot never saw them.
+  expect(usernames).toEqual(
+    new Map([
+      ["202", "anna_now"],
+      ["303", null],
+    ])
+  )
   expect(where).toHaveBeenCalledOnce()
   expect(warn).toHaveBeenCalledOnce()
   warn.mockRestore()
