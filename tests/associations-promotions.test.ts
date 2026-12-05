@@ -157,10 +157,36 @@ describe("Promotion requests", () => {
     // Mail queued while they still represented the association is dropped when the worker delivers it.
     const lookup = {
       get: async (x: string) => structuredClone(h.rows.get(x) ?? null),
-      email: async (sub: string) => `${sub}@example.org`,
+      directory: async () => ({
+        roles: [{ key: "representative", name: "Representative", binding: "association" }],
+        users: [owner, collaborator].map(({ sub, name }) => ({
+          sub,
+          name,
+          email: `${sub}@example.org`,
+          roles: ["representative"],
+          assigned: [],
+          telegramId: null,
+          telegramUsername: null,
+        })),
+      }),
     }
     expect(queued && (await recipientAddress(queued, lookup))).toBeNull()
-    expect(await recipientAddress(p.mails.slice(before)[0], lookup)).toBe("owner@example.org")
+    const notification = p.mails.slice(before)[0]
+    expect(await recipientAddress(notification, lookup)).toBe("owner@example.org")
+    const directory = await lookup.directory()
+    expect(
+      await recipientAddress(notification, { ...lookup, directory: async () => ({ ...directory, roles: [] }) })
+    ).toBeNull()
+    await expect(
+      recipientAddress(notification, {
+        ...lookup,
+        directory: async () => {
+          throw new Error("Auth unavailable")
+        },
+      })
+    ).rejects.toThrow("Auth unavailable")
+    await h.command(staff, id, { action: "status", status: "archived", hide: true, reason: "Chiuso" })
+    expect(await recipientAddress(notification, lookup)).toBeNull()
   })
 
   it("keeps operator notes from representatives and mails only public comments", async () => {

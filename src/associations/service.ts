@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
+import type { RoleDirectory } from "@/people/roles"
 import type {
   CatalogueEntry,
   Collaboration,
@@ -239,17 +240,21 @@ export const memberOf = (r: Record, sub: string | null) => r.members.find((m) =>
 export const activeMember = (r: Record, v: Viewer) =>
   v.manage && r.status !== "archived" ? memberOf(r, v.sub) : undefined
 /**
- * Where a queued message goes when it is delivered: `to`, or the address of its `recipient` while they still represent
- * the association; null when they no longer do (or have no address), so nothing reaches a former representative.
+ * Direct invitations use their supplied address. For representative notifications, verify both membership and the
+ * effective role in Auth. Let directory errors reach the outbox so it can retry.
  */
 export async function recipientAddress(
   mail: Mail,
-  lookup: { get(id: string): Promise<Record | null>; email(sub: string): Promise<string | undefined> }
+  lookup: { get(id: string): Promise<Record | null>; directory(): Promise<RoleDirectory> }
 ) {
-  if (!mail.recipient) return mail.to
-  const r = await lookup.get(mail.recipient.associationId)
-  if (!r || r.status === "archived" || !memberOf(r, mail.recipient.sub)) return null
-  return (await lookup.email(mail.recipient.sub)) || null
+  const { recipient } = mail
+  if (!recipient) return mail.to
+  const r = await lookup.get(recipient.associationId)
+  if (!r || r.status === "archived" || !memberOf(r, recipient.sub)) return null
+  const { roles, users } = await lookup.directory()
+  const user = users.find(({ sub }) => sub === recipient.sub)
+  if (!user || !roles.some((role) => role.binding === "association" && user.roles.includes(role.key))) return null
+  return user.email || null
 }
 /** Whether `sub` represents an association that isn't archived: what the role in Auth should follow. */
 export const represents = (records: Record[], sub: string) =>

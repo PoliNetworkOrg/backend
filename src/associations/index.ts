@@ -5,6 +5,7 @@ import { sendAssociationEmail } from "@/emails/mailer"
 import { env } from "@/env"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
+import type { RoleDirectory } from "@/people/roles"
 import { createCreditService } from "./credits"
 import { createCreditStore } from "./credits-pg"
 import { deliverRoleChanges } from "./delivery"
@@ -48,6 +49,13 @@ export async function deliverAssociationMail() {
   await DB.delete(associationCommandKey).where(
     lte(associationCommandKey.createdAt, new Date(Date.now() - RETENTION_MS))
   )
+  let directory: Promise<RoleDirectory> | undefined
+  const getDirectory = () => {
+    const roles = idp?.peopleRoles
+    if (!roles) throw new Error("PoliNetwork Auth role directory is not configured")
+    directory ??= roles.directory()
+    return directory
+  }
   for (let n = 0; n < 20; n++) {
     const row = await DB.transaction(async (tx) => {
       const [claimed] = await tx
@@ -67,14 +75,14 @@ export async function deliverAssociationMail() {
     try {
       const to = await recipientAddress(row.mail, {
         get: (id) => associationStore.get(id),
-        email: async (sub) => (await associationIdentity(sub)).email,
+        directory: getDirectory,
       })
       if (!to) {
-        // The representative it was for left or was removed since: close it unsent, without its text.
+        // The recipient lost access or has no address. Close the notification without retaining its body.
         await DB.update(associationMail)
           .set({
             sentAt: new Date(),
-            mail: { id: row.mail.id, to: "", subject: row.mail.subject, text: "Not sent: no longer a representative" },
+            mail: { id: row.mail.id, to: "", subject: row.mail.subject, text: "Not sent: no eligible address" },
           })
           .where(eq(associationMail.id, row.id))
         continue
