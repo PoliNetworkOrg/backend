@@ -25,6 +25,7 @@ Object.assign(process.env, {
 const { DB } = await import("@/db")
 const { schema } = await import("@/db/schema")
 const { applyAccountMerge } = await import("@/idp/account-merge")
+const { createAssociationStore } = await import("@/associations/store-pg")
 const { formerSubjects, resolveSubject } = await import("@/idp/merged-subjects")
 const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
@@ -220,6 +221,7 @@ try {
     updatedAt: now,
   })
   await DB.insert(AP.commandKey).values({ key: `${B.id}:promotion-1`, result: "00000000-0000-4000-8000-0000000000e1" })
+  const refusedId = "00000000-0000-4000-8000-0000000000b4"
   await DB.insert(AP.roleSync).values([
     { id: "00000000-0000-4000-8000-0000000000b1", sub: B.id, actor: "staff", intent: "give", reason: "Approved" },
     // B, as an approver, took someone else's role back: the command now acts as A.
@@ -235,6 +237,16 @@ try {
       attempts: 1,
       lease: "00000000-0000-4000-8000-0000000000c1",
       leasedUntil: new Date(Date.now() + 60_000),
+    },
+    {
+      id: refusedId,
+      sub: B.id,
+      actor: "staff",
+      intent: "give",
+      reason: "Approved",
+      active: true,
+      doneAt: now,
+      outcome: "Auth refused",
     },
   ])
 
@@ -260,7 +272,9 @@ try {
     [club?.state.creator, club?.state.members.map((m) => m.sub), club?.state.commands, club?.state.revision],
     [A.id, [A.id], [`${A.id}:command-1`], 4]
   )
-  const queued = await DB.select().from(AP.roleSync).orderBy(AP.roleSync.seq, AP.roleSync.id)
+  const queued = (await DB.select().from(AP.roleSync).orderBy(AP.roleSync.seq, AP.roleSync.id)).filter(
+    (row) => row.id !== refusedId
+  )
   assert.deepEqual(
     queued.map((r) => [
       r.id.startsWith("00000000-0000-4000-8000-0000000000b") ? r.id : "new",
@@ -291,6 +305,10 @@ try {
   const [attempted, replacement] = queued.slice(2)
   assert.equal(replacement?.seq, attempted?.seq)
   assert.equal(replacement?.nextAttempt.getTime(), attempted?.leasedUntil?.getTime())
+  const portalStore = createAssociationStore(DB)
+  await portalStore.resolveRoleIssue(refusedId, "retrying-operator", "retry")
+  const [retried] = await DB.select().from(AP.roleSync).where(eq(AP.roleSync.actor, "retrying-operator"))
+  assert.equal(retried?.sub, A.id)
   checked.push("association representations and pending role changes follow the account")
 
   const [person] = await DB.select().from(P.persons)

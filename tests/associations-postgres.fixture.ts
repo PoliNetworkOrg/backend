@@ -72,6 +72,9 @@ try {
             email: ".name@example.org",
             logo: "https://[",
             facebook: "https://fb.com/x",
+            linkedin: "https://éxample.org./club",
+            spotify: "https://[2001:db8::1]/club",
+            instagram: "https://127.0.0.999/",
           }
         : {}),
     }))
@@ -125,9 +128,9 @@ try {
   assert.equal(messy.profile.email, "")
   assert.deepEqual(
     messy.profile.links.map((l) => l.url),
-    ["https://fb.com/x"]
+    ["https://fb.com/x", "https://éxample.org./club", "https://[2001:db8::1]/club"]
   )
-  assert((await service.get(staff, messy.id)).profile.links.length === 1)
+  assert((await service.get(staff, messy.id)).profile.links.length === 3)
   assert.deepEqual((await store.published()).map((r) => r.legacyId).sort(), [1, 2, 3])
   assert((await store.byInvitation("missing")) === null)
   assert.deepEqual(await store.roleIssues(), [])
