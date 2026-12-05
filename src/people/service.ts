@@ -1279,7 +1279,8 @@ export function createPeopleService(options: PeopleOptions) {
         async (u) => {
           const p = find(u.state, input.personId)
           const history = await u.history(p.id)
-          const problem = deletionProblem(u.state, p, history)
+          // With what this transaction logged already, e.g. laying Auth's answer over the register.
+          const problem = deletionProblem(u.state, p, [...u.activity.filter((a) => a.personId === p.id), ...history])
           if (problem) fail("CONFLICT", problem.reason, problem.message)
           // The outbox would settle it on a record that no longer exists.
           if (Object.values(u.state.mail).some((m) => m.personId === p.id && m.status === "sending"))
@@ -1310,7 +1311,7 @@ export function createPeopleService(options: PeopleOptions) {
             fail(
               "FORBIDDEN",
               "self_link",
-              "You can't merge into the record linked to your own account: ask someone else in HR to do it."
+              "One of these records is linked to your own account, so you can't merge them: ask someone else in HR to do it."
             )
           if (waiting(u.state, keep.id) || waiting(u.state, remove.id)) fail("CONFLICT", "auth_pending", WAITING)
           const result = mergeRecords(u, keep, remove, v.sub, clock())

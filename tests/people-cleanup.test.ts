@@ -311,6 +311,57 @@ describe("Merging two records", () => {
     expect(texts.some((t) => t.includes("account giulia-google moved here"))).toBe(true)
   })
 
+  it("sends the roles that moved onto an already linked record to Auth, acting as whoever merged", async () => {
+    const h = harness()
+    await h.seed()
+    const { id: removeId } = await h.service.createPerson(master, profile("Luca", "Verdi"))
+    await h.service.addTeamMember(master, { teamId: "it", personId: removeId, role: "member", since, fields: {} })
+    const result = await h.service.mergePersons(master, { keepId: "P-0003", removeId, dryRun: false })
+    expect(result.link).toBe("kept")
+    expect(result.assignments.map((a) => [a.kind, a.outcome, a.status])).toEqual([["team", "moved", "sent"]])
+    expect(h.auth.held("member")).toEqual(["it-member"])
+    expect(h.auth.state.calls.at(-1)).toMatchObject({ actor: "president", sub: "member" })
+  })
+
+  it("waits for a role change still on its way to Auth", async () => {
+    const h = harness()
+    await h.seed()
+    const { id: removeId } = await h.service.createPerson(master, profile("Luca", "Verdi"))
+    h.auth.state.mode = "down"
+    await h.service.assignAdmin(master, { personId: "P-0003", since, capoId: null }).catch(() => {})
+    expect(Object.values(h.state().commands).map((c) => c.status)).toEqual(["queued"])
+    await expect(h.service.mergePersons(master, { keepId: "P-0003", removeId, dryRun: false })).rejects.toMatchObject({
+      code: "CONFLICT",
+      cause: { reason: "auth_pending" },
+    })
+  })
+
+  it("keeps the removed record's attention flag, unless it named the kept record", async () => {
+    const h = harness()
+    await h.seed(false)
+    const flag = (id: string) =>
+      `Its account was merged into the account of ${id} (Someone) in PoliNetwork Auth: merge the two records.`
+    await h.store.transaction(async (u) => {
+      u.state.persons["P-0002"].needsAttention = flag("P-0001")
+      u.state.persons["P-0003"].needsAttention = flag("P-0001")
+    })
+    await h.service.mergePersons(master, { keepId: "P-0001", removeId: "P-0002", dryRun: false })
+    expect(h.state().persons["P-0001"].needsAttention).toBeNull()
+    const { id: other } = await h.service.createPerson(master, profile("Paolo", "Neri"))
+    await h.service.mergePersons(master, { keepId: other, removeId: "P-0003", dryRun: false })
+    expect(h.state().persons[other].needsAttention).toBe(flag("P-0001"))
+  })
+
+  it("keeps at most as many other associations as an update accepts, the kept record's first", async () => {
+    const h = harness()
+    await h.seed(false)
+    const names = (prefix: string) => Array.from({ length: 6 }, (_, i) => `${prefix} ${i}`)
+    await h.service.updatePerson(master, { id: "P-0002", ...profile("Anna", "Bianchi"), otherAssociations: names("A") })
+    await h.service.updatePerson(master, { id: "P-0003", ...profile("Luca", "Verdi"), otherAssociations: names("B") })
+    await h.service.mergePersons(master, { keepId: "P-0002", removeId: "P-0003", dryRun: false })
+    expect(h.state().persons["P-0002"].otherAssociations).toEqual([...names("A"), "B 0", "B 1", "B 2", "B 3"])
+  })
+
   it("refuses two records linked to different accounts", async () => {
     const h = harness()
     await h.seed()

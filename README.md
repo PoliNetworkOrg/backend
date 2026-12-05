@@ -226,7 +226,8 @@ list is updated once a year from Polimi's manifesti: see `scripts/polimi-courses
     has none. The other is dropped. Ended ones move as history.
   - **The HR note** of `removeId` is appended to `keepId`'s under `--- From P-xxxx (Name) ---`.
   - **Contact and profile fields** (contact email, phone, course, campus, representative seats) fill only gaps in
-    `keepId`; other associations are added.
+    `keepId`; other associations are added, up to the 10 an update accepts, `keepId`'s first. An attention flag on
+    `removeId` moves to `keepId` when it has none, unless it named `keepId`.
   - **The link** of `removeId`, if any, moves to `keepId`, whose open invites then close and whose attention flag
     clears. Refused with `records_both_linked` when both are linked to different accounts: merge the accounts in Auth
     first. Once merged, a linked record's pending roles (its own when the link moved to it, or those that moved onto

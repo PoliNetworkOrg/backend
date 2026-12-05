@@ -557,6 +557,8 @@ const reasonSchema = z.string().trim().min(1).max(500)
 export const UNLINK_REASON = "Unlinked from People: "
 const capoScopeSchema = z.string().trim().min(1).max(120)
 
+/** The most other associations a record keeps. */
+export const MAX_ASSOCIATIONS = 10
 /** Keeps the first spelling of each name, ignoring case. */
 const uniqueNames = (names: string[]) =>
   names.filter((name, i) => names.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i)
@@ -576,7 +578,7 @@ export const personInputSchema = z.object({
   courseCode: z.number().int().positive().nullable().optional(),
   campus: campusSchema.nullable().optional(),
   /** Trimmed, 1–100 characters each, at most 10; a second spelling of a name, ignoring case, is dropped. */
-  otherAssociations: z.array(z.string().trim().min(1).max(100)).max(10).transform(uniqueNames).optional(),
+  otherAssociations: z.array(z.string().trim().min(1).max(100)).max(MAX_ASSOCIATIONS).transform(uniqueNames).optional(),
   /** `ccs` and `school` need a course. Duplicates are dropped. */
   representativeRoles: z
     .array(representativeRoleSchema)

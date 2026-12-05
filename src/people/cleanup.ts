@@ -1,10 +1,10 @@
-import type * as C from "./contract"
+import * as C from "./contract"
 import { assignmentsOf, assignmentView, type Clock, closeInvite, current, log, nameOf, ref, touch } from "./model"
 import { conceptOf } from "./roles"
 import type { Activity, Assignment, PeopleState, Person, UnitOfWork } from "./types"
 
 /** History that shows a record was linked to an account at some point, whatever it is now. */
-const LINK_HISTORY = /^(Linked account|Unlinked account|Account merged in PoliNetwork Auth)/
+const LINK_HISTORY = /^(Linked account|Unlinked account|Account merged in PoliNetwork Auth|Absorbed P-)|moved here$/
 const INSTEAD = "End their roles instead, or merge the record into the right one."
 
 export type Problem = { reason: C.PeopleReason; message: string }
@@ -14,7 +14,7 @@ export type Problem = { reason: C.PeopleReason; message: string }
  * linked to an account (not now, not by an accepted invite, not in its history, not created for a role held in Auth),
  * and none of its roles ever sent to PoliNetwork Auth (all `pending`, or ended while pending).
  */
-export function deletionProblem(s: PeopleState, p: Person, history: Activity[]): Problem | null {
+export function deletionProblem(s: PeopleState, p: Person, history: readonly Activity[]): Problem | null {
   if (
     p.accountSub ||
     p.linkMethod ||
@@ -206,9 +206,10 @@ export function mergeRecords(u: UnitOfWork, keep: Person, remove: Person, actor:
       Object.assign(keep, { [key]: remove[key] })
       filled.push(key)
     }
-  const associations = [...keep.otherAssociations, ...remove.otherAssociations].filter(
-    (name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i
-  )
+  // Within what an update accepts, so that the record stays editable: `keep`'s first.
+  const associations = [...keep.otherAssociations, ...remove.otherAssociations]
+    .filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i)
+    .slice(0, Math.max(C.MAX_ASSOCIATIONS, keep.otherAssociations.length))
   if (associations.length > keep.otherAssociations.length) {
     keep.otherAssociations = associations
     filled.push("otherAssociations")
@@ -225,6 +226,9 @@ export function mergeRecords(u: UnitOfWork, keep: Person, remove: Person, actor:
       .filter(Boolean)
       .join("\n\n")
 
+  // `remove` was flagged for HR, e.g. to be merged with a third record: the flag stays, unless it named `keep`.
+  if (remove.needsAttention && !keep.needsAttention && !remove.needsAttention.includes(keep.id))
+    keep.needsAttention = remove.needsAttention
   if (moves)
     Object.assign(keep, {
       accountSub: remove.accountSub,

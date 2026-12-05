@@ -182,9 +182,10 @@ export function createPeopleRouter(people: PeopleService) {
         .output(C.deletedPersonSchema)
         .mutation(async ({ ctx, input }) => {
           ctx.audit.set({ target: { type: "people.person", id: input.personId } })
-          const { deleted, snapshot } = await people.deletePerson(ctx.viewer, input)
+          // A dry run changes nothing, even when it is refused.
           if (input.dryRun) ctx.audit.skip()
-          else
+          const { deleted, snapshot } = await people.deletePerson(ctx.viewer, input)
+          if (!input.dryRun)
             ctx.audit.set({
               target: { type: "people.person", id: deleted.person.id, label: deleted.person.name },
               before: snapshot,
@@ -200,9 +201,8 @@ export function createPeopleRouter(people: PeopleService) {
           ctx.audit.set({
             target: { type: "people.person", id: input.keepId, label: `Merged ${input.removeId} into ${input.keepId}` },
           })
-          const result = await people.mergePersons(ctx.viewer, input)
           if (input.dryRun) ctx.audit.skip()
-          return result
+          return people.mergePersons(ctx.viewer, input)
         }),
     }),
     courses: createTRPCRouter({

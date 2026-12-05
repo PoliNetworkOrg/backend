@@ -480,6 +480,25 @@ describe("People tRPC contract", () => {
       code: "BAD_REQUEST",
     })
   })
+  it("records nothing for a dry run, even one People refuses", async () => {
+    const h = harness()
+    await h.seed()
+    const caller = makeRouter(h.service).createCaller(context([...permissions, "people:delete"]))
+    events.write.mockClear()
+    await expect(caller.persons.delete({ personId: "P-0003", dryRun: true })).rejects.toMatchObject({
+      cause: { reason: "record_was_linked" },
+    })
+    await expect(caller.persons.merge({ keepId: "P-0002", removeId: "P-0003", dryRun: true })).rejects.toMatchObject({
+      cause: { reason: "records_both_linked" },
+    })
+    expect(events.write).not.toHaveBeenCalled()
+    await expect(caller.persons.merge({ keepId: "P-0002", removeId: "P-0003" })).rejects.toMatchObject({
+      cause: { reason: "records_both_linked" },
+    })
+    expect(events.write).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "persons.merge", outcome: "failure", targetId: "P-0002" })
+    )
+  })
   it("mounts every People procedure with a dashboard policy", () => {
     const r = makeRouter(harness().service)
     const procedures = (r as unknown as { _def: { procedures: Record<string, { _def: { meta: unknown } }> } })._def
