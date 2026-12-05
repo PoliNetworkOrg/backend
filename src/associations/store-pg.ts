@@ -56,18 +56,17 @@ export async function queueRoleSync(tx: Tx, rows: (typeof associationRoleSync.$i
  */
 export function claimRoleSync(db: typeof DB, leaseMs: number) {
   return db.transaction(async (tx) => {
-    const now = new Date()
     const [claimed] = await tx
       .select()
       .from(associationRoleSync)
       .where(
         and(
           isNull(associationRoleSync.doneAt),
-          lte(associationRoleSync.nextAttempt, now),
-          or(isNull(associationRoleSync.leasedUntil), lte(associationRoleSync.leasedUntil, now)),
+          lte(associationRoleSync.nextAttempt, sql`now()`),
+          or(isNull(associationRoleSync.leasedUntil), lte(associationRoleSync.leasedUntil, sql`now()`)),
           sql`NOT EXISTS (SELECT 1 FROM ${associationRoleSync} AS earlier WHERE earlier.sub = ${associationRoleSync.sub}
             AND (earlier.seq, earlier.id) < (${associationRoleSync.seq}, ${associationRoleSync.id})
-            AND (earlier.done_at IS NULL OR earlier.leased_until > ${now.toISOString()}::timestamptz))`
+            AND (earlier.done_at IS NULL OR earlier.leased_until > now()))`
         )
       )
       .orderBy(associationRoleSync.seq, associationRoleSync.id)
@@ -75,9 +74,12 @@ export function claimRoleSync(db: typeof DB, leaseMs: number) {
       .for("update", { skipLocked: true })
     if (!claimed) return undefined
     const lease = randomUUID()
-    const leasedUntil = new Date(now.getTime() + leaseMs)
-    await tx.update(associationRoleSync).set({ lease, leasedUntil }).where(eq(associationRoleSync.id, claimed.id))
-    return { ...claimed, lease, leasedUntil }
+    const [updated] = await tx
+      .update(associationRoleSync)
+      .set({ lease, leasedUntil: sql`now() + ${leaseMs} * interval '1 millisecond'` })
+      .where(eq(associationRoleSync.id, claimed.id))
+      .returning({ leasedUntil: associationRoleSync.leasedUntil })
+    return { ...claimed, lease, leasedUntil: updated.leasedUntil }
   })
 }
 
