@@ -404,6 +404,35 @@ describe("People bulk calls", () => {
     }
     expect(counts).toEqual([4, 4])
   })
+  it("reads and writes the register the same number of times for 1 or 40 linked records", async () => {
+    const h = harness()
+    const transaction = vi.spyOn(h.store, "transaction")
+    const counts: number[] = []
+    for (const n of [1, 40]) {
+      const people = newPeople(n).map((p, i) => ({
+        ...p,
+        lastName: `${p.lastName}-${n}`,
+        contactEmail: `${n}-${i}@x.org`,
+      }))
+      const rows = await h.service.createPeople(master, { people, allowDuplicates: [], dryRun: false })
+      const personIds = rows.map((row) => row.personId as string)
+      await h.store.transaction(async (u) => {
+        for (const id of personIds) u.state.persons[id].accountSub = `account-${id}`
+      })
+      h.advance(DIRECTORY_TTL_MS + 1)
+      await h.service.listPeople(master)
+      // One to check and save, one to read the commands, one to apply Auth's answers.
+      transaction.mockClear()
+      const result = await h.service.assignAdmins(master, { personIds, since, capoId: null, dryRun: false })
+      counts.push(transaction.mock.calls.length)
+      expect(result.every((row) => row.status === "done" && row.message === "Made admin in PoliNetwork Auth.")).toBe(
+        true
+      )
+      expect(h.auth.state.calls.slice(-n).map((c) => c.sub)).toEqual(personIds.map((id) => `account-${id}`))
+    }
+    expect(counts).toEqual([3, 3])
+    expect(Object.values(h.state().assignments).every((a) => a.status === "applied")).toBe(true)
+  })
   it("takes at most 500 rows, each person once", () => {
     const ids = (n: number) => Array.from({ length: n }, (_, i) => `P-${String(i + 1).padStart(4, "0")}`)
     expect(personIdsInputSchema.safeParse({ personIds: ids(BULK_MAX) }).success).toBe(true)

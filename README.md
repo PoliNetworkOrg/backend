@@ -178,8 +178,8 @@ HR and agents (through the admin MCP) work on many records at once with the same
 - **`dryRun: true`** runs every check and returns the same rows, then rolls the transaction back: nothing is saved and
   nothing is sent to Auth. The dashboard's confirmation dialog and agents use it to say what will happen.
 - **One transaction per batch** (one lock, one read of the register), of at most 500 rows, each person once. Role
-  changes on linked records are then sent to Auth one command per record, and a row Auth refuses fails with
-  `auth_refused`.
+  changes on linked records are then sent to Auth one command per record, with the register read once before and
+  written once after, and a row Auth refused fails with `auth_refused`.
 - **`createMany` flags likely duplicates**: a row with the contact email, or the first and last name (ignoring case,
   accents and spacing), of an existing record or of an earlier row is skipped as `possible_duplicate`, unless
   `allowDuplicates` lists its index.
@@ -188,7 +188,8 @@ HR and agents (through the admin MCP) work on many records at once with the same
   sends `PEOPLE_MAIL_PER_MINUTE` emails a minute (default 20, at most 30: Exchange Online accepts about 30 a minute per
   mailbox).
 - **History:** each row writes the record's activity as the single-row procedure does, and an audit event with that
-  procedure's action and the record as target (a failure for a refused row). The call's own event names the counts
+  procedure's action and the record as target (`denied` for a row refused for a missing permission, `failure` for
+  another refusal). The call's own event names the counts
   (`3 done, 1 skipped, 0 failed`). Dry runs and calls that skipped every row record nothing. `approve` and `adopt`,
   which have no single-row procedure, record one event naming the records they changed.
 

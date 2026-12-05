@@ -28,9 +28,10 @@ export type AuditNote = {
 
 /**
  * One more event a call records next to its own, e.g. for each row of a bulk call: the same actor, request and time,
- * with only the action, the target and the outcome, a failure when `error` is set.
+ * with only the action, the target and the outcome: a failure when `error` is set, or a denial with `denied` (the
+ * caller lacked a permission, as a refused call of its own would be recorded).
  */
-export type AuditEntry = { action: string; target: AuditTarget; error?: string | null }
+export type AuditEntry = { action: string; target: AuditTarget; error?: string | null; denied?: boolean }
 
 export type AuditRecorder = {
   set: (note: AuditNote) => void
@@ -273,7 +274,7 @@ export function auditEntryEvent(event: AuditEvent, entry: AuditEntry): AuditEven
     targetId: cut(targetId),
     targetLabel: cut(entry.target.label ?? null),
     reason: null,
-    outcome: entry.error ? AUDIT_OUTCOME.FAILURE : AUDIT_OUTCOME.SUCCESS,
+    outcome: entry.denied ? AUDIT_OUTCOME.DENIED : entry.error ? AUDIT_OUTCOME.FAILURE : AUDIT_OUTCOME.SUCCESS,
     error: entry.error ? entry.error.slice(0, MAX_ERROR) : null,
     input: null,
     before: null,

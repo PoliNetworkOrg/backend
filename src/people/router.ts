@@ -47,9 +47,23 @@ function auditAssignments(audit: AuditRecorder, input: C.AssignmentsInput, rows:
 }
 
 /**
+ * The reasons People only gives with `FORBIDDEN`: the caller lacks a permission or a role. A single-row call refused
+ * with one is recorded as denied, and so is a bulk row. A test keeps the list in step with the service.
+ */
+export const DENIED_REASONS: ReadonlySet<C.PeopleReason> = new Set([
+  "missing_permission",
+  "not_linked_to_record",
+  "not_team_lead",
+  "no_readable_teams",
+  "not_current_capo",
+  "role_change_forbidden",
+  "self_link",
+])
+
+/**
  * Records a bulk call on people as the single-row procedure `single` records each row: one event per row that was
- * done or failed, with its outcome, then the call's own event with the counts. A dry run, or a call that skipped every
- * row, changed nothing and records nothing.
+ * done or failed, with its outcome (denied for a missing permission), then the call's own event with the counts. A dry
+ * run, or a call that skipped every row, changed nothing and records nothing.
  */
 function auditRows(audit: AuditRecorder, path: string, single: string, dryRun: boolean, rows: C.PersonBulkRow[]) {
   const count = (status: C.PersonBulkRow["status"]) => rows.filter((row) => row.status === status).length
@@ -64,6 +78,7 @@ function auditRows(audit: AuditRecorder, path: string, single: string, dryRun: b
         action,
         target: { type: "people.person", id: row.personId },
         error: row.status === "failed" ? `${row.reason ?? "failed"}: ${row.message}` : null,
+        denied: row.status === "failed" && !!row.reason && DENIED_REASONS.has(row.reason),
       })
   audit.set({
     target: {

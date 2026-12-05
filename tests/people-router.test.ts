@@ -19,8 +19,9 @@ Object.assign(process.env, {
   DB_NAME: "people_test",
 })
 let makeRouter: typeof import("@/people/router").createPeopleRouter
+let DENIED_REASONS: typeof import("@/people/router").DENIED_REASONS
 beforeAll(async () => {
-  makeRouter = (await import("@/people/router")).createPeopleRouter
+  ;({ createPeopleRouter: makeRouter, DENIED_REASONS } = await import("@/people/router"))
 })
 function context(
   granted = permissions,
@@ -193,6 +194,53 @@ describe("People tRPC contract", () => {
     events.write.mockClear()
     await caller.linking.sendInvites({ personIds: ["P-0001", "P-0003"] })
     expect(events.write).not.toHaveBeenCalled()
+  })
+  it("records a bulk row refused for a missing permission as denied, as a single-row call would be", async () => {
+    const h = harness()
+    await h.seed(false)
+    const caller = makeRouter(h.service).createCaller(context(["admin:access", "people:write", "people:self"]))
+    events.write.mockClear()
+    const rows = await caller.teams.addMembers({
+      teamId: "it",
+      since: "2026-10-01",
+      members: [
+        { personId: "P-0001", role: "member" },
+        { personId: "P-0002", role: "lead" },
+        { personId: "P-0003", role: "member", fields: { nope: "x" } },
+      ],
+    })
+    expect(rows.map((row) => [row.status, row.reason])).toEqual([
+      ["done", undefined],
+      ["failed", "role_change_forbidden"],
+      ["failed", "team_field_invalid"],
+    ])
+    const [batch, ...entries] = events.write.mock.calls[0][0]
+    expect(batch).toMatchObject({ action: "teams.addMembers", outcome: "success" })
+    expect(
+      entries.map((e: { action: string; targetId: string; outcome: string }) => [e.action, e.targetId, e.outcome])
+    ).toEqual([
+      ["teams.addMember", "P-0001", "success"],
+      ["teams.addMember", "P-0002", "denied"],
+      ["teams.addMember", "P-0003", "failure"],
+    ])
+    // The same refusal, one record at a time.
+    events.write.mockClear()
+    await expect(
+      caller.teams.addMember({ teamId: "it", personId: "P-0002", role: "lead", since: "2026-10-01", fields: {} })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(events.write).toHaveBeenCalledWith(expect.objectContaining({ action: "teams.addMember", outcome: "denied" }))
+  })
+  it("lists as denied exactly the reasons People gives with FORBIDDEN", async () => {
+    const { readdir, readFile } = await import("node:fs/promises")
+    const codes = new Map<string, Set<string>>()
+    for (const file of await readdir("src/people")) {
+      const source = await readFile(`src/people/${file}`, "utf8")
+      for (const [, code, reason] of source.matchAll(/fail\(\s*"([A-Z_]+)",\s*"([a-z_]+)"/g))
+        codes.set(reason, new Set([...(codes.get(reason) ?? []), code]))
+    }
+    const forbidden = [...codes].filter(([, set]) => set.has("FORBIDDEN"))
+    expect(forbidden.every(([, set]) => set.size === 1)).toBe(true)
+    expect(forbidden.map(([reason]) => reason).sort()).toEqual([...DENIED_REASONS].sort())
   })
   it("names the records a bulk creation made, keeping their data out of the log", async () => {
     const h = harness()
