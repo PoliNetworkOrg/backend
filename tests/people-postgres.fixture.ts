@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { schema } from "@/db/schema"
-import { assignments, mail, persons } from "@/db/schema/people"
+import { activity, assignments, invites, mail, persons } from "@/db/schema/people"
 import { personRecordSchema } from "@/people/contract"
 import { createPeopleService } from "@/people/service"
 import { createPeoplePgStore } from "@/people/store-pg"
@@ -34,6 +34,7 @@ try {
     "people:write",
     "people:appoint",
     "people:link",
+    "people:delete",
   ])
   const viewer = (sub: string): Viewer => ({
     sub,
@@ -308,6 +309,55 @@ try {
   )
   assert.deepEqual(auth.held("luca"), ["hr-member", "it-member"])
   checked.push("a bulk call sends linked records' roles to Auth and saves its answers")
+
+  // Deleting a test record removes every row of its own, and the reference an admin had to it as Capo Admin.
+  const { id: test } = await people.createPerson(hr, input("Prova"))
+  await people.assignAdmin(hr, { personId: test, since: "2026-10-01", capoId: null })
+  await people.appointCapo(hr, { personId: test, since: "2026-10-01", scope: "Prova" })
+  const { id: under } = await people.createPerson(hr, input("Sotto"))
+  await people.assignAdmin(hr, { personId: under, since: "2026-10-01", capoId: test })
+  await people.setNote(hr, { id: test, note: "Made by mistake" })
+  await people.sendInvite(hr, { personId: test })
+  await people.deletePerson(hr, { personId: test, dryRun: false })
+  for (const [table, column] of [
+    [persons, persons.id],
+    [assignments, assignments.personId],
+    [invites, invites.personId],
+    [mail, mail.personId],
+    [activity, activity.personId],
+  ] as const)
+    assert.equal((await db.select().from(table).where(eq(column, test))).length, 0)
+  const [underAdmin] = await db.select().from(assignments).where(eq(assignments.personId, under))
+  assert.equal(underAdmin.capoOfReferenceId, null)
+  checked.push("a deleted record goes with every row of its own")
+
+  // Merging an automatic record into HR's: the admin role Auth holds stays, the link moves, and so does the history.
+  const { id: elena } = await people.createPerson(hr, input("Elena"))
+  await people.assignAdmin(hr, { personId: elena, since: "2026-10-01", capoId: null })
+  await people.sendInvite(hr, { personId: elena })
+  auth.give("elena", "admin", "Elena Neri")
+  const automatic = (await service().listPeople(hr)).find(
+    (p) => p.account.status === "linked" && p.account.sub === "elena"
+  )?.id as string
+  await service().mergePersons(hr, { keepId: elena, removeId: automatic, dryRun: false })
+  assert.equal((await db.select().from(persons).where(eq(persons.id, automatic))).length, 0)
+  assert.equal((await db.select().from(activity).where(eq(activity.personId, automatic))).length, 0)
+  const [kept] = await db.select().from(persons).where(eq(persons.id, elena))
+  assert.equal(kept.accountSub, "elena")
+  const keptAdmins = await db.select().from(assignments).where(eq(assignments.personId, elena))
+  assert.deepEqual(
+    // Bun's driver returns `date` columns as a `Date` at UTC midnight.
+    keptAdmins.map((a) => [a.kind, new Date(a.since).toISOString().slice(0, 10), a.status, a.assignedBy]),
+    [["admin", "2026-10-01", "applied", "auth"]]
+  )
+  assert.deepEqual(
+    (await db.select().from(invites).where(eq(invites.personId, elena))).map((i) => i.revokeReason),
+    ["linked"]
+  )
+  const mergedHistory = (await service().getPerson(hr, { id: elena })).activity.map((a) => a.text)
+  assert.ok(mergedHistory[0].startsWith(`Merged ${automatic} (Elena Neri) into this record`))
+  assert.ok(mergedHistory.includes("Created from a role held in PoliNetwork Auth"))
+  checked.push("a merge folds a duplicate assignment, moves the link and the history")
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()

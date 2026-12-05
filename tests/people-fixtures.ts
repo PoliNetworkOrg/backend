@@ -79,6 +79,13 @@ export const permissions = [
 /** HR with every People permission, and nothing else Auth knows of. */
 export const master = viewer("president", permissions)
 
+/** By date, then by insertion, as the PostgreSQL store reads a record's history. */
+const newestFirst = (entries: Activity[]) =>
+  entries
+    .map((entry, i) => ({ entry, i }))
+    .sort((a, b) => (a.entry.at === b.entry.at ? b.i - a.i : a.entry.at < b.entry.at ? 1 : -1))
+    .map(({ entry }) => entry)
+
 /** A rollback-capable serialized unit of work; production concurrency is tested separately against PostgreSQL. */
 export function harness(overrides: Partial<PeopleOptions> = {}) {
   let state = emptyState()
@@ -96,23 +103,31 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
   const store: PeopleOptions["store"] = {
     transaction(fn) {
       const run = tail.then(async () => {
-        const draft = { state: structuredClone(state), activity: [] as Activity[], merges: [] as Merge[] }
+        const draft: UnitOfWork = {
+          state: structuredClone(state),
+          activity: [] as Activity[],
+          merges: [] as Merge[],
+          deletes: [],
+          history: async (personId) => newestFirst(history.filter((a) => a.personId === personId)),
+        }
         inTransaction = true
         const result = await fn(draft).finally(() => {
           inTransaction = false
         })
         state = draft.state
-        history = [...history, ...draft.activity].map((a) => {
-          const merge = draft.merges.find((m) => m.from === a.personId)
-          return merge ? { ...a, personId: merge.into } : a
-        })
+        history = [...history, ...draft.activity]
+          .map((a) => {
+            const merge = draft.merges.find((m) => m.from === a.personId)
+            return merge ? { ...a, personId: merge.into } : a
+          })
+          .filter((a) => !draft.deletes.includes(a.personId))
         return result
       })
       tail = run.catch(() => {})
       return run
     },
     async activity(personId) {
-      return history.filter((a) => a.personId === personId).reverse()
+      return newestFirst(history.filter((a) => a.personId === personId))
     },
   }
   const auth = fakeAuth()

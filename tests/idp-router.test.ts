@@ -100,7 +100,11 @@ describe("app router", () => {
       ([path, procedure]) => path.startsWith("people.") && procedure._def.type === "mutation"
     )
     expect(people.length).toBeGreaterThan(10)
-    for (const [, procedure] of people) expect(procedure._def.meta?.audit?.capture).toBe("minimal")
+    // A deleted record's own history goes with it: the log keeps what was deleted, from these fields of the input.
+    for (const [path, procedure] of people)
+      expect(procedure._def.meta?.audit).toMatchObject(
+        path === "people.persons.delete" ? { capture: "full", fields: ["personId", "dryRun"] } : { capture: "minimal" }
+      )
     const target = (
       procedures().find(([path]) => path === "people.persons.setNote")?.[1]._def.meta?.audit as unknown as {
         target: (call: { input: unknown; data: unknown }) => unknown
