@@ -175,7 +175,7 @@ export function newPerson(s: PeopleState, input: C.PersonInput, actor: string, n
     lastName: input.lastName,
     contactEmail: blank(input.contactEmail),
     phone: blank(input.phone),
-    telegramUsername: blank(input.telegramUsername),
+    telegramUsername: blank(input.telegramUsername ?? ""),
     notes: null,
     courseCode: null,
     campus: null,
@@ -440,29 +440,59 @@ export function assignmentView(s: PeopleState, a: Assignment): C.Assignment {
   }
 }
 
-/** A record as a list row; `now` tells an open invite from an expired one. */
-export function row(s: PeopleState, p: Person, v: Viewer, now: Date, scopedContacts = false): C.PersonRow {
+/**
+ * The Telegram account linked to each login account, by sub; an account it doesn't list has none. A read fills in the
+ * usernames once its transaction is over, so views keep each account's object itself, never a copy (see `row`).
+ */
+export type TelegramLinks = ReadonlyMap<string, NonNullable<C.Telegram>>
+/** The Telegram account linked to the record's login account, if any. */
+export const telegramOf = (p: Person, links: TelegramLinks): C.Telegram =>
+  (p.accountSub && links.get(p.accountSub)) || null
+
+/**
+ * A record as a list row; `now` tells an open invite from an expired one, and `links` gives the Telegram account linked
+ * to its login account.
+ */
+export function row(
+  s: PeopleState,
+  p: Person,
+  v: Viewer,
+  now: Date,
+  links: TelegramLinks,
+  scopedContacts = false
+): C.PersonRow {
   const self = !!p.accountSub && p.accountSub === v.sub
   const read = general(v, "people:read")
   const contacts = self || read || scopedContacts
-  return C.personRowSchema.parse({
+  const view = C.personRowSchema.parse({
     id: p.id,
     firstName: p.firstName,
     lastName: p.lastName,
     contactEmail: contacts ? p.contactEmail : null,
     phone: contacts ? p.phone : null,
     telegramUsername: p.telegramUsername,
+    telegram: null,
     account: self || read ? account(s, p, now) : { status: "none" },
     assignments: assignmentsOf(s, p.id).map((a) => assignmentView(s, a)),
     course: p.courseCode === null ? null : (s.courses[p.courseCode] ?? null),
     campus: p.campus,
     needsAttention: read ? p.needsAttention : null,
   })
+  // After parsing, which would copy it: the read sets its username later.
+  view.telegram = telegramOf(p, links)
+  return view
 }
-export function record(s: PeopleState, p: Person, v: Viewer, activity: Activity[], now: Date): C.PersonRecord {
+export function record(
+  s: PeopleState,
+  p: Person,
+  v: Viewer,
+  activity: Activity[],
+  now: Date,
+  links: TelegramLinks
+): C.PersonRecord {
   const read = general(v, "people:read")
-  return C.personRecordSchema.parse({
-    ...row(s, p, v, now),
+  const view = C.personRecordSchema.parse({
+    ...row(s, p, v, now, links),
     notes: read ? p.notes : null,
     activity: read ? activity.map(({ actor, text, at }) => ({ actor, text, at })) : [],
     // Associations and representative seats are personal data: People readers only, like notes.
@@ -474,4 +504,6 @@ export function record(s: PeopleState, p: Person, v: Viewer, activity: Activity[
     updatedBy: p.updatedBy,
     updatedAt: p.updatedAt,
   })
+  view.telegram = telegramOf(p, links)
+  return view
 }

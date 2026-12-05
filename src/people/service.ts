@@ -37,6 +37,8 @@ import {
   romeDay,
   row,
   settleMail,
+  type TelegramLinks,
+  telegramOf,
   today,
   touch,
   validateFields,
@@ -91,6 +93,11 @@ export type PeopleOptions = {
   directory: () => Promise<Account[]>
   /** Who holds the roles bound to People, and changes to them; null when Auth isn't configured. */
   peopleRoles: PeopleRoles | null
+  /**
+   * The current username of each Telegram user the bot knows (`tg_users`), by Telegram ID: `null` for a user it knows
+   * without one. A user the bot never saw is left out.
+   */
+  telegramUsernames: (ids: string[]) => Promise<Map<string, string | null>>
   /**
    * Sends an email, or throws Graph's error. It doesn't retry on its own: the outbox does, and aborts `signal` when it
    * stops waiting, so that a request it gave up on isn't sent later.
@@ -258,6 +265,49 @@ export function createPeopleService(options: PeopleOptions) {
   const bumpRevision = (u: UnitOfWork) => {
     u.state.counters.roleRevision = (u.state.counters.roleRevision ?? 0) + 1
   }
+
+  /** Finds the Telegram account linked to the login accounts of some records, in a {@link read}. */
+  type LinkTelegram = (persons: Person[]) => TelegramLinks
+  /**
+   * A People transaction that shows records with their Telegram. Inside it, `telegram` finds the Telegram ID linked to
+   * each record's account: from Auth's role directory, with the username Auth saw at linking, or from the access
+   * snapshot, which has no username, for an account the directory doesn't list (one without a bound role). An account
+   * neither lists (no bound role and no permission, e.g. one whose roles wait for approval) shows none. Once the
+   * transaction is over, and its lock released, the usernames are updated from the bot's `tg_users`, which it keeps
+   * current: a user it knows without a username has none. A user it never saw, or a lookup that fails, keeps Auth's.
+   */
+  async function read<T>(v: Viewer, fn: (u: UnitOfWork, ctx: Ctx, telegram: LinkTelegram) => T): Promise<T> {
+    const found = new Map<string, NonNullable<C.Telegram>>()
+    const result = await tx((u, ctx) => {
+      const users = new Map(ctx.directory?.users.map((user) => [user.sub, user]))
+      return fn(u, ctx, (persons) => {
+        for (const p of persons) {
+          if (!p.accountSub || found.has(p.accountSub)) continue
+          const user = users.get(p.accountSub)
+          const id = user ? user.telegramId : v.linkedTelegram(p.accountSub)
+          if (id) found.set(p.accountSub, { id, username: user?.telegramUsername ?? null })
+        }
+        return found
+      })
+    })
+    if (!found.size) return result
+    const current = await options
+      .telegramUsernames([...new Set([...found.values()].map((link) => link.id))])
+      .catch((error: unknown) => {
+        // Not the error itself: the query's parameters, which it quotes, are People's Telegram IDs.
+        const cause = error instanceof Error && error.cause instanceof Error ? error.cause.message : null
+        console.error("[PEOPLE] cannot read Telegram usernames from tg_users, showing Auth's:", cause)
+        return new Map<string, string | null>()
+      })
+    for (const link of found.values()) {
+      const username = current.get(link.id)
+      if (username !== undefined) link.username = username
+    }
+    return result
+  }
+  /** Whether a row passes the list filter. */
+  const kept = (filter: C.ListFilter, person: C.PersonRow) =>
+    !filter?.telegram || (filter.telegram === "linked") === !!person.telegram
 
   type Ctx = {
     /** Auth's answer; null without Auth. */
@@ -1001,14 +1051,21 @@ export function createPeopleService(options: PeopleOptions) {
   }
 
   return {
-    async listPeople(v: Viewer) {
+    async listPeople(v: Viewer, filter?: C.ListFilter) {
       requireGeneral(v, "people:read")
-      return tx((u) => Object.values(u.state.persons).map((p) => row(u.state, p, v, now())))
+      return read(v, (u, _, telegram) => {
+        const persons = Object.values(u.state.persons)
+        const links = telegram(persons)
+        return persons.map((p) => row(u.state, p, v, now(), links)).filter((person) => kept(filter, person))
+      })
     },
     async getPerson(v: Viewer, input: { id: string }) {
       requireGeneral(v, "people:read")
       const activity = await store.activity(input.id)
-      return tx((u) => record(u.state, find(u.state, input.id), v, activity, now()))
+      return read(v, (u, _, telegram) => {
+        const p = find(u.state, input.id)
+        return record(u.state, p, v, activity, now(), telegram([p]))
+      })
     },
     async createPerson(v: Viewer, input: C.CreatePersonInput) {
       requireGeneral(v, "people:write")
@@ -1066,7 +1123,7 @@ export function createPeopleService(options: PeopleOptions) {
           lastName: input.lastName,
           contactEmail: input.contactEmail || null,
           phone: input.phone || null,
-          telegramUsername: input.telegramUsername || null,
+          ...(input.telegramUsername === undefined ? {} : { telegramUsername: input.telegramUsername || null }),
         })
         const profile = applyProfile(u.state, p, input)
         touch(p, v.sub, now())
@@ -1118,18 +1175,24 @@ export function createPeopleService(options: PeopleOptions) {
       })
     },
 
-    async listAdmins(v: Viewer): Promise<C.AdminSummary[]> {
+    async listAdmins(v: Viewer, filter?: C.ListFilter): Promise<C.AdminSummary[]> {
       requireGeneral(v, "people:read")
-      return tx((u) =>
-        Object.values(u.state.persons).flatMap((p) => {
-          const admin = current(u.state, p.id, "admin")
-          if (!admin) return []
-          const capo = current(u.state, p.id, "capo")
-          const view = row(u.state, p, v, now())
+      return read(v, (u, _, telegram) => {
+        const admins = Object.values(u.state.persons).filter((p) => current(u.state, p.id, "admin"))
+        const links = telegram(admins)
+        return admins.flatMap((p) => {
+          const view = row(u.state, p, v, now(), links)
+          if (!kept(filter, view)) return []
           const pick = (a: Assignment | null) => (a ? (view.assignments.find((x) => x.id === a.id) ?? null) : null)
-          return [{ person: view, admin: pick(admin) as C.Assignment, capo: pick(capo) }]
+          return [
+            {
+              person: view,
+              admin: pick(current(u.state, p.id, "admin")) as C.Assignment,
+              capo: pick(current(u.state, p.id, "capo")),
+            },
+          ]
         })
-      )
+      })
     },
     async assignAdmin(v: Viewer, input: C.AssignAdminInput) {
       return tx((u, ctx) => {
@@ -1197,11 +1260,13 @@ export function createPeopleService(options: PeopleOptions) {
 
     async listCapos(v: Viewer): Promise<C.CapoSummary[]> {
       requireGeneral(v, "people:read")
-      return tx((u) =>
-        Object.values(u.state.persons).flatMap((p) => {
+      return read(v, (u, _, telegram) => {
+        const capos = Object.values(u.state.persons).filter((p) => current(u.state, p.id, "capo"))
+        const links = telegram(capos)
+        return capos.flatMap((p) => {
           const capo = current(u.state, p.id, "capo")
           if (!capo) return []
-          const view = row(u.state, p, v, now())
+          const view = row(u.state, p, v, now(), links)
           const admins = Object.values(u.state.persons).filter(
             (other) => current(u.state, other.id, "admin")?.capoOfReferenceId === p.id
           )
@@ -1213,7 +1278,7 @@ export function createPeopleService(options: PeopleOptions) {
             },
           ]
         })
-      )
+      })
     },
     async appointCapo(v: Viewer, input: C.AppointCapoInput) {
       return tx((u, ctx) => {
@@ -1252,7 +1317,7 @@ export function createPeopleService(options: PeopleOptions) {
     },
 
     async listTeams(v: Viewer): Promise<C.TeamSummary[]> {
-      return tx((u, ctx) => {
+      return read(v, (u, ctx, telegram) => {
         const full = general(v, "people:read")
         const allowed = C.TEAM_IDS.filter((team) => {
           if (full) return true
@@ -1270,10 +1335,13 @@ export function createPeopleService(options: PeopleOptions) {
             "You don't lead a team, and you don't have people:read: no team to show."
           )
         const roles = ctx.directory?.roles ?? []
-        return allowed.map((id) => {
-          const people = Object.values(u.state.persons).filter((p) =>
+        const peopleOf = (id: C.TeamId) =>
+          Object.values(u.state.persons).filter((p) =>
             assignmentsOf(u.state, p.id).some((a) => a.team === id && (full || confirmed(a)))
           )
+        const links = telegram(allowed.flatMap(peopleOf))
+        return allowed.map((id) => {
+          const people = peopleOf(id)
           const lead = people.find((p) => leadsOf(u.state, p.id).includes(id))
           return {
             id,
@@ -1284,7 +1352,7 @@ export function createPeopleService(options: PeopleOptions) {
             },
             lead: lead ? ref(lead) : null,
             members: people.map((p) => {
-              const result = row(u.state, p, v, now(), true)
+              const result = row(u.state, p, v, now(), links, true)
               if (!full) result.assignments = result.assignments.filter((a) => a.team === id && !a.endedOn)
               return result
             }),
@@ -1807,36 +1875,46 @@ export function createPeopleService(options: PeopleOptions) {
       const mine = await tx((u) => own(u.state, v))
       if (!mine) return { state: "none" }
       const activity = await store.activity(mine.id)
-      return tx((u) => {
+      return read(v, (u, _, telegram): C.MyArea => {
         const p = own(u.state, v)
         if (!p) return { state: "none" }
         const teams = assignmentsOf(u.state, p.id).flatMap((a) =>
           a.kind === "team" && confirmed(a) ? [a.team as C.TeamId] : []
         )
-        const contacts: Extract<C.MyArea, { state: "linked" }>["contacts"] = []
+        const found: { role: "capo" | "lead" | "hr"; person: Person; team: C.TeamId | null }[] = []
         const capoId = confirmedOf(u.state, p.id, "admin")?.capoOfReferenceId
         const capo = capoId && confirmedOf(u.state, capoId, "capo") ? u.state.persons[capoId] : null
-        if (capo) contacts.push({ role: "capo", name: nameOf(capo), telegram: capo.telegramUsername, team: null })
+        if (capo) found.push({ role: "capo", person: capo, team: null })
         for (const other of Object.values(u.state.persons)) {
           for (const team of leadsOf(u.state, other.id).filter((team) => teams.includes(team)))
-            contacts.push({ role: "lead", name: nameOf(other), telegram: other.telegramUsername, team })
-          if (confirmedOf(u.state, other.id, "team:hr"))
-            contacts.push({ role: "hr", name: nameOf(other), telegram: other.telegramUsername, team: "hr" })
+            found.push({ role: "lead", person: other, team })
+          if (confirmedOf(u.state, other.id, "team:hr")) found.push({ role: "hr", person: other, team: "hr" })
         }
         const team = teams[0]
+        const members = team
+          ? Object.values(u.state.persons).flatMap((other) => {
+              const a = confirmedOf(u.state, other.id, `team:${team}`)
+              return a ? [{ person: other, role: a.teamRole as "member" | "lead" }] : []
+            })
+          : []
+        const links = telegram([p, ...found.map((c) => c.person), ...members.map((m) => m.person)])
         return {
           state: "linked",
-          person: record(u.state, p, v, activity, now()),
-          contacts,
+          person: record(u.state, p, v, activity, now(), links),
+          contacts: found.map((c) => ({
+            role: c.role,
+            name: nameOf(c.person),
+            telegram: telegramOf(c.person, links),
+            team: c.team,
+          })),
           roster: team
             ? {
                 team,
-                members: Object.values(u.state.persons).flatMap((other) => {
-                  const a = confirmedOf(u.state, other.id, `team:${team}`)
-                  return a
-                    ? [{ ...ref(other), role: a.teamRole as "member" | "lead", telegram: other.telegramUsername }]
-                    : []
-                }),
+                members: members.map((m) => ({
+                  ...ref(m.person),
+                  role: m.role,
+                  telegram: telegramOf(m.person, links),
+                })),
               }
             : null,
         }
@@ -1844,15 +1922,21 @@ export function createPeopleService(options: PeopleOptions) {
     },
     async getCapoArea(v: Viewer): Promise<C.CapoArea> {
       requireSelf(v)
-      return tx((u) => {
+      return read(v, (u, _, telegram) => {
         const p = requireOwn(u.state, v)
         const scope = confirmedOf(u.state, p.id, "capo")?.capoScope
         if (!scope) fail("FORBIDDEN", "not_current_capo", "This area is for current Capo Admins.")
+        const admins = Object.values(u.state.persons).filter(
+          (other) => confirmedOf(u.state, other.id, "admin")?.capoOfReferenceId === p.id
+        )
+        const links = telegram(admins)
         return {
           scope,
-          admins: Object.values(u.state.persons)
-            .filter((other) => confirmedOf(u.state, other.id, "admin")?.capoOfReferenceId === p.id)
-            .map((other) => ({ ...row(u.state, other, v, now(), true), contactEmail: null, phone: null })),
+          admins: admins.map((other) => ({
+            ...row(u.state, other, v, now(), links, true),
+            contactEmail: null,
+            phone: null,
+          })),
         }
       })
     },

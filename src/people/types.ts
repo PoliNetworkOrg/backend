@@ -10,6 +10,11 @@ export type Viewer = {
   holdsRole: (role: string) => boolean
   /** Another account's permissions and roles now, from the same snapshot; null when there is none to read. */
   access: (sub: string) => Actor | null
+  /**
+   * The Telegram ID the snapshot lists for an account; null when it lists none. The snapshot leaves out accounts
+   * without a permission, so People asks it only about those the role directory doesn't list.
+   */
+  linkedTelegram: (sub: string) => string | null
 }
 /** Whoever a role change acts as, as Auth checks it. */
 export type Actor = Pick<Viewer, "sub" | "can" | "holdsRole">
@@ -21,7 +26,7 @@ export type Person = {
   /** Only for sending invites. Never used to match accounts. */
   contactEmail: string | null
   phone: string | null
-  /** Informational only. */
+  /** Typed by HR, for reference only. Deprecated: Telegram comes from the account linked in Auth. */
   telegramUsername: string | null
   notes: string | null
   /** The login account the record is linked to. */

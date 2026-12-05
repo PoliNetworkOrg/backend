@@ -224,6 +224,25 @@ export const courseSchema = z.object({
 })
 export type Course = z.infer<typeof courseSchema>
 
+/**
+ * The Telegram account a person linked to their PoliNetwork Auth account, through Telegram's own sign-in. `null` for a
+ * record not linked to an account, and for an account without Telegram linked. Also `null` for an account that holds no
+ * People role and no permission in Auth yet (e.g. its roles wait for approval), whose Telegram People can't read.
+ */
+export const telegramSchema = z
+  .object({
+    /** Telegram's user ID. Without a username, `tg://user?id=<id>` opens the chat in Telegram's apps. */
+    id: z.string(),
+    /**
+     * The current username, without `@`: the bot's own record of the user, which it keeps current. For a user the bot
+     * never saw, the one Auth saw when the account was linked, which only accounts holding a People role carry. `null`
+     * when there is none.
+     */
+    username: z.string().nullable(),
+  })
+  .nullable()
+export type Telegram = z.infer<typeof telegramSchema>
+
 /** One row of the People lists: everything but notes, activity and audit fields. */
 export const personRowSchema = z.object({
   id: z.string(),
@@ -233,8 +252,13 @@ export const personRowSchema = z.object({
   contactEmail: z.string().nullable(),
   /** `null` without contact rights. */
   phone: z.string().nullable(),
-  /** Informational only. */
-  telegramUsername: z.string().nullable(),
+  /**
+   * The username HR typed, for reference only.
+   * @deprecated Use `telegram`, the account linked in PoliNetwork Auth. This field and its input go away.
+   */
+  telegramUsername: z.string().nullable().meta({ deprecated: true }),
+  /** The Telegram account linked to the record's login account. */
+  telegram: telegramSchema,
   /** `none` without `people:read`, except on one's own record. */
   account: accountSchema,
   assignments: z.array(assignmentSchema),
@@ -367,7 +391,7 @@ export type MyRoles = z.infer<typeof myRolesSchema>
 const contactSchema = z.object({
   role: z.enum(["capo", "lead", "hr"]),
   name: z.string(),
-  telegram: z.string().nullable(),
+  telegram: telegramSchema,
   team: teamIdSchema.nullable(),
 })
 
@@ -384,7 +408,7 @@ export const myAreaSchema = z.discriminatedUnion("state", [
             id: z.string(),
             name: z.string(),
             role: z.enum(TEAM_ROLES),
-            telegram: z.string().nullable(),
+            telegram: telegramSchema,
           })
         ),
       })
@@ -468,8 +492,11 @@ export const personInputSchema = z.object({
   contactEmail: z.union([z.literal(""), z.email().max(254)]),
   /** Empty when unknown. */
   phone: z.string().trim().max(40),
-  /** Empty when unknown. */
-  telegramUsername: telegramUsernameSchema,
+  /**
+   * Empty when unknown. Omitted, it is empty on a new record and unchanged on an update.
+   * @deprecated Telegram comes from the account linked in PoliNetwork Auth (`telegram` on a record). This input goes away.
+   */
+  telegramUsername: telegramUsernameSchema.optional().meta({ deprecated: true }),
   /** A course from `people.courses.list`; setting one needs it to be active. */
   courseCode: z.number().int().positive().nullable().optional(),
   campus: campusSchema.nullable().optional(),
@@ -529,6 +556,12 @@ export const endTeamInputSchema = z.object({
 })
 
 export const personRefInputSchema = z.object({ personId: personIdSchema })
+/**
+ * What `persons.list` and `admins.list` keep, all optional. `telegram` filters on the row's `telegram`: `"not_linked"`
+ * keeps the rows where it is `null`, e.g. to remind them to link Telegram. That includes records not linked to an
+ * account, and accounts that hold no People role and no permission in Auth yet, whose Telegram People can't read.
+ */
+export const listFilterSchema = z.object({ telegram: z.enum(["linked", "not_linked"]).optional() }).optional()
 
 /** At most this many rows in one bulk call. */
 export const BULK_MAX = 500
@@ -583,6 +616,7 @@ export type CreatePeopleInput = z.infer<typeof createPeopleInputSchema>
 export type AssignAdminsInput = z.infer<typeof assignAdminsInputSchema>
 export type AddTeamMembersInput = z.infer<typeof addTeamMembersInputSchema>
 export type PersonIdsInput = z.infer<typeof personIdsInputSchema>
+export type ListFilter = z.infer<typeof listFilterSchema>
 
 const bulkStatusSchema = z.enum(["done", "skipped", "failed"])
 /**
