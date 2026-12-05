@@ -301,7 +301,7 @@ export const esignRouter = createTRPCRouter({
       .query(({ ctx, input }) => run(() => esign.locateFile(callerOf(ctx), input.id))),
     /** Deletes a completed request's saved copy from its drive, to the recycle bin; the request stays. */
     deleteFile: user
-      .meta(audit.full())
+      .meta(audit.full({ fields: ["id"] }))
       .input(z.object({ id: z.uuid() }))
       .mutation(async ({ ctx, input }) => {
         await auditRequest(ctx, input.id)
