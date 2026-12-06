@@ -292,6 +292,11 @@ people_persons.account_sub → access snapshot bySub(sub).entraObjectId → soci
 - **`persons.list` and `admins.list`** add each row's `socioNumber` (or `null`) for viewers with `soci:read`.
 - **`me.get`** adds `identity: { telegramLinked, microsoft365Linked, socio }` about the signed-in account, also when it
   has no record (`state: "none"`), for My area's setup checklist.
+- **`me.get`** also returns that checklist's `checklist: { notSocio, passkeyDismissed, doneSince }`: what the account
+  chose ("Not a socio", the passkey item dismissed) and when the dashboard first found every item done.
+  `me.updateChecklist` (`people:self`) changes the fields it's given; `done: true` keeps the first `doneSince`, `false`
+  clears it. Kept per account in `people_checklists`, with or without a record, and folded into the other account
+  when Auth merges two.
 - **`soci.members.get`** adds `person: { id, name, roles }` for viewers with `people:read`: the record linked to the
   account whose PoliNetwork APS account is the socio's, with its current roles, or `null`.
 

@@ -923,6 +923,7 @@ describe("People projections", () => {
     expect(await h.service.getMyArea(v)).toEqual({
       state: "none",
       identity: { telegramLinked: false, microsoft365Linked: false, socio: false },
+      checklist: { notSocio: false, passkeyDismissed: false, doneSince: null },
     })
     expect(await h.service.getMyRoles(v)).toEqual({ capoScope: null, leads: [] })
     await expect(h.service.getCapoArea(v)).rejects.toMatchObject({ code: "FORBIDDEN" })

@@ -383,6 +383,28 @@ describe("People tRPC contract", () => {
     expect(await caller.me.status()).toEqual({ person: { id: "P-0003", name: "Luca Verdi" }, assignments: [] })
     await expect(caller.linking.approvals()).rejects.toMatchObject({ code: "FORBIDDEN" })
   })
+  it("keeps an account's checklist choices, recording a change on the account and nothing when unchanged", async () => {
+    const h = harness()
+    const actor: Actor = { kind: "user", sub: "socio-only", client: "admin-dashboard", telegramId: null }
+    const caller = makeRouter(h.service).createCaller(context(["people:self"], actor))
+    await expect(caller.me.updateChecklist({})).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    events.write.mockClear()
+    expect(await caller.me.updateChecklist({ notSocio: true })).toEqual({
+      notSocio: true,
+      passkeyDismissed: false,
+      doneSince: null,
+    })
+    expect(events.write).toHaveBeenCalledWith(
+      expect.objectContaining({ targetType: "people.checklist", targetId: "socio-only", input: null })
+    )
+    events.write.mockClear()
+    await caller.me.updateChecklist({ notSocio: true })
+    expect(events.write).not.toHaveBeenCalled()
+    expect(await caller.me.get()).toMatchObject({ state: "none", checklist: { notSocio: true } })
+    await expect(
+      makeRouter(h.service).createCaller(context([], actor)).me.updateChecklist({ passkeyDismissed: true })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
   it("sends the reason of a People error to the client, as error.data.reason", async () => {
     const h = harness()
     await h.seed(false)
@@ -539,6 +561,7 @@ describe("People tRPC contract", () => {
       "me.invite",
       "me.roles",
       "me.status",
+      "me.updateChecklist",
       "persons.create",
       "persons.createMany",
       "persons.delete",

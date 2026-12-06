@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { myAreaSchema, personDetailSchema } from "@/people/contract"
+import { applyAccountMerge } from "@/people/merge"
 import { harness, permissions, profile, viewer } from "./people-fixtures"
 import { registerInput, harness as sociHarness } from "./soci-fixtures"
 
@@ -204,6 +205,70 @@ describe("People me.get: the signed-in account's identity", () => {
     expect(area).toEqual({
       state: "none",
       identity: { telegramLinked: false, microsoft365Linked: true, socio: true },
+      checklist: { notSocio: false, passkeyDismissed: false, doneSince: null },
+    })
+  })
+})
+
+describe("People me.updateChecklist: My area's setup checklist, per account", () => {
+  it("keeps each choice for the account, with or without a record, and the first time it was all done", async () => {
+    const h = harness()
+    await h.seed()
+    const luca = viewer("member", ["people:self"])
+    const alan = viewer("alan", ["people:self"])
+    expect((await h.service.getMyArea(luca)).checklist).toEqual({
+      notSocio: false,
+      passkeyDismissed: false,
+      doneSince: null,
+    })
+    await h.service.updateMyChecklist(luca, { notSocio: true })
+    await h.service.updateMyChecklist(luca, { passkeyDismissed: true, done: true })
+    h.advance(2 * 24 * 3600_000)
+    expect(await h.service.updateMyChecklist(luca, { done: true })).toEqual({
+      checklist: { notSocio: true, passkeyDismissed: true, doneSince: "2026-10-18T10:00:00.000Z" },
+      changed: false,
+    })
+    expect(myAreaSchema.parse(await h.service.getMyArea(luca))).toMatchObject({
+      state: "linked",
+      checklist: { notSocio: true, passkeyDismissed: true, doneSince: "2026-10-18T10:00:00.000Z" },
+    })
+    await h.service.updateMyChecklist(luca, { notSocio: false, done: false })
+    expect((await h.service.getMyArea(luca)).checklist).toEqual({
+      notSocio: false,
+      passkeyDismissed: true,
+      doneSince: null,
+    })
+    // Without a record: kept all the same, and nobody else's.
+    await h.service.updateMyChecklist(alan, { passkeyDismissed: true })
+    expect(await h.service.getMyArea(alan)).toMatchObject({ state: "none", checklist: { passkeyDismissed: true } })
+    expect((await h.service.getMyArea(viewer("vice", ["people:self"]))).checklist.passkeyDismissed).toBe(false)
+  })
+  it("needs people:self", async () => {
+    const h = harness()
+    await expect(h.service.updateMyChecklist(viewer("member", []), { notSocio: true })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    })
+  })
+  it("follows an account merge, keeping what either account dismissed", async () => {
+    const h = harness()
+    await h.seed()
+    await h.service.updateMyChecklist(viewer("member", ["people:self"]), { notSocio: true, done: true })
+    await h.service.updateMyChecklist(viewer("vice", ["people:self"]), { passkeyDismissed: true })
+    await h.store.transaction(async (u) =>
+      applyAccountMerge(
+        u,
+        { from: "member", into: "vice" },
+        { date: "2026-12-02", now: new Date("2026-12-02T10:00:00Z") }
+      )
+    )
+    expect(h.state().checklists).toEqual({
+      vice: {
+        id: "vice",
+        notSocio: true,
+        passkeyDismissed: true,
+        doneSince: null,
+        updatedAt: "2026-12-02T10:00:00.000Z",
+      },
     })
   })
 })

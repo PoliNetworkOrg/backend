@@ -1,7 +1,7 @@
 import { desc, eq, inArray, sql } from "drizzle-orm"
 import type { PgTable } from "drizzle-orm/pg-core"
 import type { DB } from "@/db"
-import { activity, assignments, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
+import { activity, assignments, checklists, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
 import { courses } from "@/db/schema/polimi"
 import { emptyState, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
 
@@ -88,6 +88,21 @@ const TABLES = [
     load: (r: typeof mail.$inferSelect) => ({ ...r, attemptedAt: iso(r.attemptedAt), retryAt: iso(r.retryAt) }),
     save: (m: PeopleState["mail"][string]) => ({ ...m, attemptedAt: time(m.attemptedAt), retryAt: time(m.retryAt) }),
   },
+  {
+    kind: "checklists",
+    table: checklists,
+    id: checklists.id,
+    load: (r: typeof checklists.$inferSelect) => ({
+      ...r,
+      doneSince: iso(r.doneSince),
+      updatedAt: r.updatedAt.toISOString(),
+    }),
+    save: (c: PeopleState["checklists"][string]) => ({
+      ...c,
+      doneSince: time(c.doneSince),
+      updatedAt: new Date(c.updatedAt),
+    }),
+  },
 ] as const
 
 async function loadState(tx: Transaction): Promise<PeopleState> {
@@ -117,8 +132,8 @@ const ends = (value: unknown, previous: unknown) =>
 
 /**
  * Writes what the transaction changed. Rows are never deleted, except records merged into another (`merges`), once
- * everything of theirs has moved, the duplicate assignments those merges dropped, and records deleted (`deletes`) with
- * every row of theirs.
+ * everything of theirs has moved, the duplicate assignments those merges dropped, records deleted (`deletes`) with
+ * every row of theirs, and the checklist of an account merged into another.
  */
 async function saveState(tx: Transaction, uow: UnitOfWork, before: PeopleState) {
   const { state, merges } = uow
@@ -128,7 +143,10 @@ async function saveState(tx: Transaction, uow: UnitOfWork, before: PeopleState) 
   const deletable = (kind: (typeof TABLES)[number]["kind"], row: { id: string; personId?: string }) =>
     kind === "persons"
       ? gone.has(row.id)
-      : deleted.has(row.personId as string) || (kind === "assignments" && merging.has(row.personId as string))
+      : // An account merged in Auth: its checklist was folded into the other account's (`applyAccountMerge`).
+        kind === "checklists" ||
+        deleted.has(row.personId as string) ||
+        (kind === "assignments" && merging.has(row.personId as string))
   // Free the merged records' accounts before another record takes them.
   for (const { from } of merges) await tx.update(persons).set({ accountSub: null }).where(eq(persons.id, from))
   for (const { kind, table, id, save } of TABLES) {
