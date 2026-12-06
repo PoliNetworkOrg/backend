@@ -164,10 +164,18 @@ export type UnitOfWork = {
   /** Activity entries written in this transaction; the store only ever appends them. */
   activity: Activity[]
   /**
-   * Records folded into another in this transaction (see `absorb`): their history moves to `into`, and the
-   * store deletes them, the only records it ever deletes.
+   * Records folded into another in this transaction (see `absorb` and `persons.merge`): their history moves to `into`,
+   * and the store deletes them. Their rows must have moved to `into` first, except duplicate assignments of either
+   * record, which the store deletes.
    */
   merges: { from: string; into: string }[]
+  /**
+   * Records deleted in this transaction (`persons.delete`), with every row of theirs removed from the state: the store
+   * deletes them and their history. Records merged into another and these are the only rows the store ever deletes.
+   */
+  deletes: string[]
+  /** A record's saved history, newest first, read in this transaction. */
+  history: (personId: string) => Promise<Activity[]>
 }
 export interface PeopleStore {
   /** One serialized write transaction over the register. */

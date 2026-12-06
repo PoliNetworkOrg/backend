@@ -74,7 +74,8 @@ without one, like its policy:
   text not worth keeping; a dotted field (`output.driveId`) keeps one field of a nested object.
 - `.meta(audit.minimal({ target }))`: only the actor, the action, the target and the outcome, for areas that keep their
   own history behind their own permissions. People records each change in the person's activity history, and the
-  Libro Soci in `soci_activity`.
+  Libro Soci in `soci_activity`. `people.persons.delete` is the exception: the record's history goes with it, so its
+  event is `full` and keeps a snapshot of what was deleted (see [Deleting and merging records](#deleting-and-merging-records)).
 - `.meta(audit.none(why))`: not recorded, e.g. the bot's ingestion, or Telegram moderation, which `tg_audit_log` keeps
   under its own retention rules.
 
@@ -205,6 +206,46 @@ follow from the course and are never stored. Rows carry the course and campus; a
 returned only with `people:read` (`courses.list` and `associations.suggest` need it too) and kept out of the audit log.
 On update an omitted profile field is left unchanged, so a client that predates them never erases them. The course
 list is updated once a year from Polimi's manifesti: see `scripts/polimi-courses/README.md`.
+
+### Deleting and merging records
+
+- **`persons.delete({ personId, dryRun? })`** (`admin:access` + `people:delete`, separate from `people:write`: it goes
+  to the Direttivo and the HR Lead) deletes a record that never became real: never linked to an account (not now, not
+  by an accepted invite, not in its history, not created for a role held in Auth), and none of its roles ever sent to
+  Auth (all `pending`, or ended while pending). Its open invites are withdrawn, then it goes with its assignments,
+  invites, emails, HR note and history; admins who had it as Capo Admin of reference have none. Anything else is
+  refused with `record_was_linked` or `role_was_sent`, whose message says what to do instead: end the roles, or merge
+  the record into the right one. `persons.get` says beforehand whether it would be allowed, with `deletion: { allowed,
+  reason, message }`. The audit log keeps one event with a snapshot of the record: its ID, name, contact email,
+  assignments and invites, with the HR note, the phone, the profile fields, Capo scopes and the history counted, not
+  copied.
+- **`persons.merge({ keepId, removeId, dryRun? })`** (`admin:access` + `people:write`, and `people:link` when a link
+  moves) folds `removeId` into `keepId`, two records of the same person, e.g. HR's record and the automatic one made for
+  a role given by hand in Auth:
+  - **Assignments** move. Where both hold a current one for a concept, one stays: the one Auth holds, or else
+    `keepId`'s, with the earlier `since`, the other's team fields for the keys it lacks, and the other's Capo scope and
+    Capo Admin of reference where it has none. The other is dropped. Ended ones move as history.
+  - **The HR note** of `removeId` is appended to `keepId`'s under `--- From P-xxxx (Name) ---`.
+  - **Contact and profile fields** (contact email, phone, course, campus, representative seats) fill only gaps in
+    `keepId`; other associations are added, all of them (past the 10 an update accepts, the next update has to trim
+    them), and so is the HR note in full, even past the 2000 characters `setNote` accepts. An attention flag on
+    `removeId` moves to `keepId` when it has none, unless it named `keepId`.
+  - **The link** of `removeId`, if any, moves to `keepId`, whose open invites then close and whose attention flag
+    clears. Refused with `records_both_linked` when both are linked to different accounts: merge the accounts in Auth
+    first. Once merged, a linked record's pending roles (its own when the link moved to it, or those that moved onto
+    it) are sent to Auth acting as whoever merged, as after linking by hand: one they can't give waits for approval.
+    Nobody merges into the record linked to their own account (`self_link`).
+  - **Invites, emails, role commands and history** move to `keepId`, `removeId`'s open invites withdrawn first, and
+    the history interleaves by date with an entry naming what the merge did. `removeId`'s ID is never given again.
+
+  The answer lists every assignment of both records as it is afterwards (`kept`, `moved`, or `dropped` as it was),
+  the fields filled, whether the note was appended, what happened to the link and how many invites closed: the
+  dashboard's preview runs it with `dryRun: true`. The audit event names `keepId`, labelled with the record merged
+  into it.
+
+`merge` refuses while a role change for either record waits for Auth (`auth_pending`), and `delete` while an email to
+the record is being sent (`mail_sending`). For an agent, both are destructive: each needs an explicit instruction per
+record.
 
 ### Telegram
 

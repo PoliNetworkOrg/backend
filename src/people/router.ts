@@ -143,6 +143,8 @@ export function createPeopleRouter(people: PeopleService) {
   const appoint = admin("people:appoint")
   /** Linking hands an account the record's roles, so it has its own permission. */
   const link = admin("people:link")
+  /** Destructive and rare: separate from `people:write`. */
+  const remove = admin("people:delete")
   return createTRPCRouter({
     persons: createTRPCRouter({
       list: read
@@ -173,6 +175,35 @@ export function createPeopleRouter(people: PeopleService) {
         ctx.audit.set({ target: { type: "people.person", id: input.id } })
         return people.setNote(ctx.viewer, input)
       }),
+      // The record's own history goes with it: the audit log keeps what was deleted, without free text or profile.
+      delete: remove
+        .meta(audit.full({ fields: ["personId", "dryRun"], target: personTarget }))
+        .input(C.deletePersonInputSchema)
+        .output(C.deletedPersonSchema)
+        .mutation(async ({ ctx, input }) => {
+          ctx.audit.set({ target: { type: "people.person", id: input.personId } })
+          // A dry run changes nothing, even when it is refused.
+          if (input.dryRun) ctx.audit.skip()
+          const { deleted, snapshot } = await people.deletePerson(ctx.viewer, input)
+          if (!input.dryRun)
+            ctx.audit.set({
+              target: { type: "people.person", id: deleted.person.id, label: deleted.person.name },
+              before: snapshot,
+              after: null,
+            })
+          return deleted
+        }),
+      // `people:link` too when a link moves: the service decides. The kept record's history says what moved.
+      merge: write
+        .input(C.mergePersonsInputSchema)
+        .output(C.mergeResultSchema)
+        .mutation(async ({ ctx, input }) => {
+          ctx.audit.set({
+            target: { type: "people.person", id: input.keepId, label: `Merged ${input.removeId} into ${input.keepId}` },
+          })
+          if (input.dryRun) ctx.audit.skip()
+          return people.mergePersons(ctx.viewer, input)
+        }),
     }),
     courses: createTRPCRouter({
       list: read.output(C.courseSchema.array()).query(({ ctx }) => people.listCourses(ctx.viewer)),

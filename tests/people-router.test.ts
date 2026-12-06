@@ -412,6 +412,93 @@ describe("People tRPC contract", () => {
     })
     expect(plain.data).toMatchObject({ reason: null })
   })
+  it("records a deletion with what was deleted, keeping its free text and profile out of the log", async () => {
+    const h = harness()
+    await h.seed(false)
+    await h.service.setNote(master, { id: "P-0003", note: "Private HR note" })
+    const caller = makeRouter(h.service).createCaller(context([...permissions, "people:delete"]))
+    events.write.mockClear()
+    await caller.persons.delete({ personId: "P-0003", dryRun: true })
+    expect(events.write).not.toHaveBeenCalled()
+    expect(await caller.persons.delete({ personId: "P-0003" })).toMatchObject({
+      person: { id: "P-0003", name: "Luca Verdi" },
+      note: true,
+    })
+    expect(events.write).toHaveBeenCalledOnce()
+    const event = events.write.mock.calls[0][0]
+    expect(event).toMatchObject({
+      action: "persons.delete",
+      outcome: "success",
+      targetType: "people.person",
+      targetId: "P-0003",
+      targetLabel: "Luca Verdi",
+      input: { personId: "P-0003" },
+      before: {
+        id: "P-0003",
+        name: "Luca Verdi",
+        contactEmail: "luca@example.org",
+        assignments: [],
+        counts: { note: 1, phone: 1, profileFields: 0 },
+      },
+      after: null,
+    })
+    expect(JSON.stringify(event)).not.toContain("Private HR note")
+
+    // Refused or denied: no snapshot.
+    await expect(caller.persons.delete({ personId: "P-9999" })).rejects.toMatchObject({ code: "NOT_FOUND" })
+    expect(events.write).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: "failure", targetId: "P-9999", before: null })
+    )
+    await expect(
+      makeRouter(h.service).createCaller(context()).persons.delete({ personId: "P-0004" })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(events.write).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: "denied", before: null, input: null })
+    )
+  })
+  it("records a merge on the kept record, naming the one merged into it", async () => {
+    const h = harness()
+    await h.seed(false)
+    const caller = makeRouter(h.service).createCaller(context())
+    events.write.mockClear()
+    const preview = await caller.persons.merge({ keepId: "P-0002", removeId: "P-0003", dryRun: true })
+    expect(events.write).not.toHaveBeenCalled()
+    expect(await caller.persons.merge({ keepId: "P-0002", removeId: "P-0003" })).toEqual(preview)
+    expect(events.write).toHaveBeenCalledOnce()
+    expect(events.write).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "persons.merge",
+        outcome: "success",
+        targetType: "people.person",
+        targetId: "P-0002",
+        targetLabel: "Merged P-0003 into P-0002",
+        input: null,
+        before: null,
+      })
+    )
+    await expect(caller.persons.merge({ keepId: "P-0002", removeId: "P-0002" })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    })
+  })
+  it("records nothing for a dry run, even one People refuses", async () => {
+    const h = harness()
+    await h.seed()
+    const caller = makeRouter(h.service).createCaller(context([...permissions, "people:delete"]))
+    events.write.mockClear()
+    await expect(caller.persons.delete({ personId: "P-0003", dryRun: true })).rejects.toMatchObject({
+      cause: { reason: "record_was_linked" },
+    })
+    await expect(caller.persons.merge({ keepId: "P-0002", removeId: "P-0003", dryRun: true })).rejects.toMatchObject({
+      cause: { reason: "records_both_linked" },
+    })
+    expect(events.write).not.toHaveBeenCalled()
+    await expect(caller.persons.merge({ keepId: "P-0002", removeId: "P-0003" })).rejects.toMatchObject({
+      cause: { reason: "records_both_linked" },
+    })
+    expect(events.write).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "persons.merge", outcome: "failure", targetId: "P-0002" })
+    )
+  })
   it("mounts every People procedure with a dashboard policy", () => {
     const r = makeRouter(harness().service)
     const procedures = (r as unknown as { _def: { procedures: Record<string, { _def: { meta: unknown } }> } })._def
@@ -454,8 +541,10 @@ describe("People tRPC contract", () => {
       "me.status",
       "persons.create",
       "persons.createMany",
+      "persons.delete",
       "persons.get",
       "persons.list",
+      "persons.merge",
       "persons.setNote",
       "persons.update",
       "teams.addMember",
