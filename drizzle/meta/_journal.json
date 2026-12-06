@@ -421,6 +421,13 @@
       "when": 1796444812772,
       "tag": "0059_people_drop_telegram_username",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796597402647,
+      "tag": "0060_people_checklists",
+      "breakpoints": true
     }
   ]
 }

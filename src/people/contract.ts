@@ -481,10 +481,32 @@ export const myIdentitySchema = z.object({
 })
 export type MyIdentity = z.infer<typeof myIdentitySchema>
 
+/**
+ * What the signed-in account chose on My area's setup checklist, kept per account (`people_checklists`), whether or not
+ * it has a People record. All false and `null` until it chooses anything.
+ */
+export const myChecklistSchema = z.object({
+  /** "Not a socio": hides the PoliNetwork APS item. */
+  notSocio: z.boolean(),
+  /** The passkey item is dismissed: the dashboard can't see passkeys, so it has no other way to end. */
+  passkeyDismissed: z.boolean(),
+  /** When the dashboard first found every item that applies done (ISO timestamp), so it can hide the card later. */
+  doneSince: z.string().nullable(),
+})
+export type MyChecklist = z.infer<typeof myChecklistSchema>
+
+/** Changes only the fields given. `done: true` sets `doneSince` once, keeping the first time; `false` clears it. */
+export const updateMyChecklistInputSchema = z
+  .object({ notSocio: z.boolean(), passkeyDismissed: z.boolean(), done: z.boolean() })
+  .partial()
+  .refine((input) => Object.values(input).some((value) => value !== undefined), "Give at least one field.")
+export type UpdateMyChecklistInput = z.infer<typeof updateMyChecklistInputSchema>
+
 export const myAreaSchema = z.discriminatedUnion("state", [
   z.object({
     state: z.literal("linked"),
     identity: myIdentitySchema,
+    checklist: myChecklistSchema,
     person: personRecordSchema,
     contacts: z.array(contactSchema),
     roster: z
@@ -501,7 +523,7 @@ export const myAreaSchema = z.discriminatedUnion("state", [
       })
       .nullable(),
   }),
-  z.object({ state: z.literal("none"), identity: myIdentitySchema }),
+  z.object({ state: z.literal("none"), identity: myIdentitySchema, checklist: myChecklistSchema }),
 ])
 export type MyArea = z.infer<typeof myAreaSchema>
 

@@ -362,6 +362,23 @@ export function createPeopleRouter(people: PeopleService) {
     me: createTRPCRouter({
       roles: self.output(C.myRolesSchema).query(({ ctx }) => people.getMyRoles(ctx.viewer)),
       get: self.output(C.myAreaSchema).query(({ ctx }) => people.getMyArea(ctx.viewer)),
+      // The account's own display choices, not a record, so `people_activity` doesn't keep them: the event does, with
+      // the three booleans asked for and the states before and after. Nothing when unchanged.
+      updateChecklist: self
+        .meta(audit.full({ fields: ["notSocio", "passkeyDismissed", "done"] }))
+        .input(C.updateMyChecklistInputSchema)
+        .output(C.myChecklistSchema)
+        .mutation(async ({ ctx, input }) => {
+          const { before, checklist, changed } = await people.updateMyChecklist(ctx.viewer, input)
+          if (changed)
+            ctx.audit.set({
+              target: { type: "people.checklist", id: ctx.viewer.sub },
+              before,
+              after: checklist,
+            })
+          else ctx.audit.skip()
+          return checklist
+        }),
       // Any signed-in account: it says why someone new has no access yet.
       status: user.output(C.myStatusSchema).query(({ ctx }) => people.getMyStatus(ctx.viewer)),
       // Any signed-in account with a valid token: someone new holds no People permission yet.

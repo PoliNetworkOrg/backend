@@ -134,6 +134,16 @@ export type Mail = {
 
 export type Activity = { personId: string; actor: string; text: string; at: string }
 
+/** My area's setup checklist choices of one account, whether or not it has a record (see `C.MyChecklist`). */
+export type Checklist = {
+  /** The account's `sub`. */
+  id: string
+  notSocio: boolean
+  passkeyDismissed: boolean
+  doneSince: string | null
+  updatedAt: string
+}
+
 /** Everything but the activity history, which is append-only and read per person. */
 export type PeopleState = {
   persons: Record<string, Person>
@@ -141,6 +151,8 @@ export type PeopleState = {
   commands: Record<string, StoredCommand>
   invites: Record<string, Invite>
   mail: Record<string, Mail>
+  /** By account `sub`. */
+  checklists: Record<string, Checklist>
   /** Politecnico's courses by code: reference data People reads and never writes. */
   courses: Record<string, C.Course>
   /**
@@ -155,6 +167,7 @@ export const emptyState = (): PeopleState => ({
   commands: {},
   invites: {},
   mail: {},
+  checklists: {},
   courses: {},
   counters: {},
 })
@@ -174,6 +187,16 @@ export type UnitOfWork = {
    * deletes them and their history. Records merged into another and these are the only rows the store ever deletes.
    */
   deletes: string[]
+  /**
+   * Accounts merged into another in Auth in this transaction (`applyAccountMerge`): their checklist, folded into the
+   * other account's, is the only checklist row the store deletes.
+   */
+  mergedAccounts: string[]
+  /**
+   * The account a subject belongs to now, read in this transaction: itself, unless Auth merged it into another
+   * (`common_merged_subjects`). A merge committed while this transaction waited for People's lock is seen.
+   */
+  accountOf: (sub: string) => Promise<string>
   /** A record's saved history, newest first, read in this transaction. */
   history: (personId: string) => Promise<Activity[]>
 }

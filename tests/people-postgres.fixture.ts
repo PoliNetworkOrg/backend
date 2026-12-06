@@ -5,8 +5,10 @@ import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { schema } from "@/db/schema"
-import { activity, assignments, invites, mail, persons } from "@/db/schema/people"
+import { mergedSubjects } from "@/db/schema/common/account-merges"
+import { activity, assignments, checklists, invites, mail, persons } from "@/db/schema/people"
 import { personRecordSchema } from "@/people/contract"
+import { applyAccountMerge } from "@/people/merge"
 import { createPeopleService } from "@/people/service"
 import { createPeoplePgStore } from "@/people/store-pg"
 import type { Viewer } from "@/people/types"
@@ -358,6 +360,30 @@ try {
   assert.ok(mergedHistory[0].startsWith(`Merged ${automatic} (Elena Neri) into this record`))
   assert.ok(mergedHistory.includes("Created from a role held in PoliNetwork Auth"))
   checked.push("a merge folds a duplicate assignment, moves the link and the history")
+
+  // My area's checklist: kept per account, with or without a record, and folded into the other on an account merge.
+  await people.updateMyChecklist(viewer("socio-only"), { notSocio: true, done: true })
+  await people.updateMyChecklist(viewer("mario"), { passkeyDismissed: true })
+  assert.deepEqual((await service().getMyArea(viewer("socio-only"))).checklist, {
+    notSocio: true,
+    passkeyDismissed: false,
+    doneSince: (await db.select().from(checklists).where(eq(checklists.id, "socio-only")))[0].doneSince?.toISOString(),
+  })
+  await store.transaction(async (u) =>
+    applyAccountMerge(u, { from: "socio-only", into: "mario" }, { date: "2026-12-02", now: new Date() })
+  )
+  assert.deepEqual(
+    (await db.select().from(checklists)).map((c) => [c.id, c.notSocio, c.passkeyDismissed, c.doneSince]),
+    [["mario", true, true, null]]
+  )
+  // A choice that waited for the lock while the merge committed lands on the account it became.
+  await db.insert(mergedSubjects).values({ sub: "socio-only", intoSub: "mario", mergedAt: new Date() })
+  await people.updateMyChecklist(viewer("socio-only"), { notSocio: false })
+  assert.deepEqual(
+    (await db.select().from(checklists)).map((c) => [c.id, c.notSocio]),
+    [["mario", false]]
+  )
+  checked.push("the checklist round-trips per account, and follows an account merge")
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()

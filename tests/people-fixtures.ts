@@ -92,6 +92,8 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
   for (const course of COURSES) state.courses[course.code] = course
   let history: Activity[] = []
   let tail: Promise<unknown> = Promise.resolve()
+  /** `common_merged_subjects`: accounts Auth merged into another. */
+  const mergedSubjects = new Map<string, string>()
   /** Whether a transaction is running, which holds People's lock in PostgreSQL. */
   let inTransaction = false
   let clock = new Date("2026-10-18T10:00:00Z")
@@ -108,6 +110,8 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
           activity: [] as Activity[],
           merges: [] as Merge[],
           deletes: [],
+          mergedAccounts: [],
+          accountOf: async (sub) => mergedSubjects.get(sub) ?? sub,
           history: async (personId) => newestFirst(history.filter((a) => a.personId === personId)),
         }
         inTransaction = true
@@ -170,6 +174,7 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
     sendMail,
     telegramUsers,
     telegramUsernames,
+    mergedSubjects,
     seed,
     advance: (ms: number) => {
       clock = new Date(clock.getTime() + ms)

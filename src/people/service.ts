@@ -18,6 +18,7 @@ import {
   assignmentsOf,
   assignmentView,
   automatic,
+  checklistOf,
   clearCapoReferences,
   closeInvite,
   confirmed,
@@ -2031,16 +2032,16 @@ export function createPeopleService(options: PeopleOptions) {
       requireSelf(v)
       const objectId = v.entraObjectId(v.sub)
       // About the account, so also without a record: a socio with no People role sees the checklist too.
-      const [mine, socio] = await Promise.all([
-        tx((u) => own(u.state, v)),
+      const [[mine, checklist], socio] = await Promise.all([
+        tx((u) => [own(u.state, v), checklistOf(u.state, v.sub)] as const),
         objectId ? socios([objectId]).then((m) => (m ? m.has(objectId) : null)) : false,
       ])
       const identity: C.MyIdentity = { telegramLinked: !!v.telegramId, microsoft365Linked: !!objectId, socio }
-      if (!mine) return { state: "none", identity }
+      if (!mine) return { state: "none", identity, checklist }
       const activity = await store.activity(mine.id)
       return read(v, (u, _, telegram): C.MyArea => {
         const p = own(u.state, v)
-        if (!p) return { state: "none", identity }
+        if (!p) return { state: "none", identity, checklist }
         const teams = assignmentsOf(u.state, p.id).flatMap((a) =>
           a.kind === "team" && confirmed(a) ? [a.team as C.TeamId] : []
         )
@@ -2064,6 +2065,7 @@ export function createPeopleService(options: PeopleOptions) {
         return {
           state: "linked",
           identity,
+          checklist,
           person: record(u.state, p, v, activity, now(), links),
           contacts: found.map((c) => ({
             role: c.role,
@@ -2082,6 +2084,31 @@ export function createPeopleService(options: PeopleOptions) {
               }
             : null,
         }
+      })
+    },
+    /**
+     * My area's setup checklist choices of the signed-in account. Returns them, and whether anything changed. Kept
+     * whether or not the account has a record: a socio without one sees the checklist too.
+     */
+    async updateMyChecklist(
+      v: Viewer,
+      input: C.UpdateMyChecklistInput
+    ): Promise<{ before: C.MyChecklist; checklist: C.MyChecklist; changed: boolean }> {
+      requireSelf(v)
+      return tx(async (u) => {
+        // A merge in Auth that committed while this waited for the lock: the choice goes to the account `v.sub` became,
+        // rather than a row for an account that no longer exists, which the merge has already folded.
+        const sub = await u.accountOf(v.sub)
+        const before = checklistOf(u.state, sub)
+        const at = now().toISOString()
+        const after: C.MyChecklist = {
+          notSocio: input.notSocio ?? before.notSocio,
+          passkeyDismissed: input.passkeyDismissed ?? before.passkeyDismissed,
+          doneSince: input.done === undefined ? before.doneSince : input.done ? (before.doneSince ?? at) : null,
+        }
+        const changed = JSON.stringify(after) !== JSON.stringify(before)
+        if (changed) u.state.checklists[sub] = { id: sub, ...after, updatedAt: at }
+        return { before, checklist: after, changed }
       })
     },
     /**

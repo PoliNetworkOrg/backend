@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm"
 import {
   type AnyPgColumn,
   bigint,
+  boolean,
   check,
   date,
   index,
@@ -208,6 +209,20 @@ export const activity = createTable.people(
   (t) => [index("people_activity_person_idx").on(t.personId, t.id)]
 )
 
+/**
+ * My area's setup checklist choices, one row per login account that made any (see `MyChecklist` in the contract). Keyed
+ * on the account, not a record: a socio without a People record has a checklist too.
+ */
+export const checklists = createTable.people("checklists", {
+  /** The account's `sub`. */
+  id: text().primaryKey(),
+  notSocio: boolean("not_socio").notNull().default(false),
+  passkeyDismissed: boolean("passkey_dismissed").notNull().default(false),
+  /** When the dashboard first found every item that applies done. */
+  doneSince: at("done_since"),
+  updatedAt: at("updated_at").notNull(),
+})
+
 export const counters = createTable.people("counters", {
   key: text().primaryKey(),
   /** Wide enough for a timestamp in milliseconds, like `directoryReadAt`. */
@@ -221,5 +236,6 @@ export const schema = {
   peopleInvites: invites,
   peopleMail: mail,
   peopleActivity: activity,
+  peopleChecklists: checklists,
   peopleCounters: counters,
 }

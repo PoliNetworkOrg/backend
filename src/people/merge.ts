@@ -26,9 +26,30 @@ export type AccountMerge = { from: string; into: string }
  */
 export function applyAccountMerge(u: UnitOfWork, merge: AccountMerge, at: Clock, bump = true): string[] {
   const s = u.state
+  foldChecklist(u, merge, at)
   const changed = repoint(u, merge, at)
   if (bump || changed.length) s.counters.roleRevision = (s.counters.roleRevision ?? 0) + 1
   return changed
+}
+
+/**
+ * My area's checklist follows the account: what either account dismissed stays dismissed, and `into`'s first time done
+ * wins, since `into` is the account that signs in from now on.
+ */
+function foldChecklist(u: UnitOfWork, merge: AccountMerge, at: Clock) {
+  const checklists = u.state.checklists
+  const from = checklists[merge.from]
+  if (!from) return
+  const into = checklists[merge.into]
+  checklists[merge.into] = {
+    id: merge.into,
+    notSocio: from.notSocio || !!into?.notSocio,
+    passkeyDismissed: from.passkeyDismissed || !!into?.passkeyDismissed,
+    doneSince: into ? into.doneSince : from.doneSince,
+    updatedAt: at.now.toISOString(),
+  }
+  delete checklists[merge.from]
+  u.mergedAccounts.push(merge.from)
 }
 
 function repoint(u: UnitOfWork, merge: AccountMerge, at: Clock): string[] {

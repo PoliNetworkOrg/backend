@@ -33,6 +33,14 @@ export function find(state: PeopleState, id: string) {
     state.persons[id] ?? fail("NOT_FOUND", "person_not_found", "This person is no longer in People: reload the list.")
   )
 }
+/** An account's setup checklist choices: all unset until it makes one. */
+export function checklistOf(state: PeopleState, sub: string): C.MyChecklist {
+  const saved = state.checklists[sub]
+  return saved
+    ? { notSocio: saved.notSocio, passkeyDismissed: saved.passkeyDismissed, doneSince: saved.doneSince }
+    : { notSocio: false, passkeyDismissed: false, doneSince: null }
+}
+
 export function own(state: PeopleState, viewer: Viewer) {
   return Object.values(state.persons).find((p) => p.accountSub === viewer.sub) ?? null
 }
