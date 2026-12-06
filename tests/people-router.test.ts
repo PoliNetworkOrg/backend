@@ -395,7 +395,13 @@ describe("People tRPC contract", () => {
       doneSince: null,
     })
     expect(events.write).toHaveBeenCalledWith(
-      expect.objectContaining({ targetType: "people.checklist", targetId: "socio-only", input: null })
+      expect.objectContaining({
+        targetType: "people.checklist",
+        targetId: "socio-only",
+        input: { notSocio: true },
+        before: { notSocio: false, passkeyDismissed: false, doneSince: null },
+        after: { notSocio: true, passkeyDismissed: false, doneSince: null },
+      })
     )
     events.write.mockClear()
     await caller.me.updateChecklist({ notSocio: true })

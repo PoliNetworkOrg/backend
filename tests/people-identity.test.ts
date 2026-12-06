@@ -224,7 +224,7 @@ describe("People me.updateChecklist: My area's setup checklist, per account", ()
     await h.service.updateMyChecklist(luca, { notSocio: true })
     await h.service.updateMyChecklist(luca, { passkeyDismissed: true, done: true })
     h.advance(2 * 24 * 3600_000)
-    expect(await h.service.updateMyChecklist(luca, { done: true })).toEqual({
+    expect(await h.service.updateMyChecklist(luca, { done: true })).toMatchObject({
       checklist: { notSocio: true, passkeyDismissed: true, doneSince: "2026-10-18T10:00:00.000Z" },
       changed: false,
     })

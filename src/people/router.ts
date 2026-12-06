@@ -362,14 +362,20 @@ export function createPeopleRouter(people: PeopleService) {
     me: createTRPCRouter({
       roles: self.output(C.myRolesSchema).query(({ ctx }) => people.getMyRoles(ctx.viewer)),
       get: self.output(C.myAreaSchema).query(({ ctx }) => people.getMyArea(ctx.viewer)),
-      // The account's own display choices, not a record: the event names the account, and nothing when unchanged.
+      // The account's own display choices, not a record, so `people_activity` doesn't keep them: the event does, with
+      // the three booleans asked for and the states before and after. Nothing when unchanged.
       updateChecklist: self
-        .meta(audit.minimal())
+        .meta(audit.full({ fields: ["notSocio", "passkeyDismissed", "done"] }))
         .input(C.updateMyChecklistInputSchema)
         .output(C.myChecklistSchema)
         .mutation(async ({ ctx, input }) => {
-          const { checklist, changed } = await people.updateMyChecklist(ctx.viewer, input)
-          if (changed) ctx.audit.set({ target: { type: "people.checklist", id: ctx.viewer.sub } })
+          const { before, checklist, changed } = await people.updateMyChecklist(ctx.viewer, input)
+          if (changed)
+            ctx.audit.set({
+              target: { type: "people.checklist", id: ctx.viewer.sub },
+              before,
+              after: checklist,
+            })
           else ctx.audit.skip()
           return checklist
         }),

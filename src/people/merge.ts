@@ -49,6 +49,7 @@ function foldChecklist(u: UnitOfWork, merge: AccountMerge, at: Clock) {
     updatedAt: at.now.toISOString(),
   }
   delete checklists[merge.from]
+  u.mergedAccounts.push(merge.from)
 }
 
 function repoint(u: UnitOfWork, merge: AccountMerge, at: Clock): string[] {

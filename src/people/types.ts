@@ -187,6 +187,11 @@ export type UnitOfWork = {
    * deletes them and their history. Records merged into another and these are the only rows the store ever deletes.
    */
   deletes: string[]
+  /**
+   * Accounts merged into another in Auth in this transaction (`applyAccountMerge`): their checklist, folded into the
+   * other account's, is the only checklist row the store deletes.
+   */
+  mergedAccounts: string[]
   /** A record's saved history, newest first, read in this transaction. */
   history: (personId: string) => Promise<Activity[]>
 }

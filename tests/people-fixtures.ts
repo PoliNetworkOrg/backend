@@ -108,6 +108,7 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
           activity: [] as Activity[],
           merges: [] as Merge[],
           deletes: [],
+          mergedAccounts: [],
           history: async (personId) => newestFirst(history.filter((a) => a.personId === personId)),
         }
         inTransaction = true

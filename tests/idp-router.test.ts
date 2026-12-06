@@ -100,10 +100,15 @@ describe("app router", () => {
       ([path, procedure]) => path.startsWith("people.") && procedure._def.type === "mutation"
     )
     expect(people.length).toBeGreaterThan(10)
-    // A deleted record's own history goes with it: the log keeps what was deleted, from these fields of the input.
+    // A deleted record's own history goes with it: the log keeps what was deleted, from these fields of the input. My
+    // area's checklist is no record's history either: the log keeps its three booleans.
+    const full: Record<string, string[]> = {
+      "people.persons.delete": ["personId", "dryRun"],
+      "people.me.updateChecklist": ["notSocio", "passkeyDismissed", "done"],
+    }
     for (const [path, procedure] of people)
       expect(procedure._def.meta?.audit).toMatchObject(
-        path === "people.persons.delete" ? { capture: "full", fields: ["personId", "dryRun"] } : { capture: "minimal" }
+        full[path] ? { capture: "full", fields: full[path] } : { capture: "minimal" }
       )
     const target = (
       procedures().find(([path]) => path === "people.persons.setNote")?.[1]._def.meta?.audit as unknown as {

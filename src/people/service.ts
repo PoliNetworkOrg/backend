@@ -2093,7 +2093,7 @@ export function createPeopleService(options: PeopleOptions) {
     async updateMyChecklist(
       v: Viewer,
       input: C.UpdateMyChecklistInput
-    ): Promise<{ checklist: C.MyChecklist; changed: boolean }> {
+    ): Promise<{ before: C.MyChecklist; checklist: C.MyChecklist; changed: boolean }> {
       requireSelf(v)
       return tx((u) => {
         const before = checklistOf(u.state, v.sub)
@@ -2105,7 +2105,7 @@ export function createPeopleService(options: PeopleOptions) {
         }
         const changed = JSON.stringify(after) !== JSON.stringify(before)
         if (changed) u.state.checklists[v.sub] = { id: v.sub, ...after, updatedAt: at }
-        return { checklist: after, changed }
+        return { before, checklist: after, changed }
       })
     },
     /**

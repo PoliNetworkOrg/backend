@@ -143,10 +143,10 @@ async function saveState(tx: Transaction, uow: UnitOfWork, before: PeopleState) 
   const deletable = (kind: (typeof TABLES)[number]["kind"], row: { id: string; personId?: string }) =>
     kind === "persons"
       ? gone.has(row.id)
-      : // An account merged in Auth: its checklist was folded into the other account's (`applyAccountMerge`).
-        kind === "checklists" ||
-        deleted.has(row.personId as string) ||
-        (kind === "assignments" && merging.has(row.personId as string))
+      : kind === "checklists"
+        ? // An account merged in Auth: its checklist was folded into the other account's (`applyAccountMerge`).
+          uow.mergedAccounts.includes(row.id)
+        : deleted.has(row.personId as string) || (kind === "assignments" && merging.has(row.personId as string))
   // Free the merged records' accounts before another record takes them.
   for (const { from } of merges) await tx.update(persons).set({ accountSub: null }).where(eq(persons.id, from))
   for (const { kind, table, id, save } of TABLES) {
@@ -211,6 +211,7 @@ export function createPeoplePgStore(db: Database): PeopleStore {
           activity: [],
           merges: [],
           deletes: [],
+          mergedAccounts: [],
           history: (personId) => readActivity(tx, personId),
         }
         const result = await fn(uow)
