@@ -271,6 +271,15 @@ describe("People me.updateChecklist: My area's setup checklist, per account", ()
       },
     })
   })
+  it("saves a choice made by an account merged meanwhile on the account it became", async () => {
+    const h = harness()
+    await h.seed()
+    // The merge committed while the choice waited for People's lock.
+    h.mergedSubjects.set("member", "vice")
+    await h.service.updateMyChecklist(viewer("member", ["people:self"]), { notSocio: true })
+    expect(Object.keys(h.state().checklists)).toEqual(["vice"])
+    expect(h.state().checklists.vice).toMatchObject({ notSocio: true, passkeyDismissed: false })
+  })
 })
 
 describe("People volunteerOf: the record of a socio, for Soci", () => {

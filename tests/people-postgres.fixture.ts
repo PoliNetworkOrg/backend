@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { schema } from "@/db/schema"
+import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { activity, assignments, checklists, invites, mail, persons } from "@/db/schema/people"
 import { personRecordSchema } from "@/people/contract"
 import { applyAccountMerge } from "@/people/merge"
@@ -374,6 +375,13 @@ try {
   assert.deepEqual(
     (await db.select().from(checklists)).map((c) => [c.id, c.notSocio, c.passkeyDismissed, c.doneSince]),
     [["mario", true, true, null]]
+  )
+  // A choice that waited for the lock while the merge committed lands on the account it became.
+  await db.insert(mergedSubjects).values({ sub: "socio-only", intoSub: "mario", mergedAt: new Date() })
+  await people.updateMyChecklist(viewer("socio-only"), { notSocio: false })
+  assert.deepEqual(
+    (await db.select().from(checklists)).map((c) => [c.id, c.notSocio]),
+    [["mario", false]]
   )
   checked.push("the checklist round-trips per account, and follows an account merge")
   console.log(JSON.stringify({ checked }))

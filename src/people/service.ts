@@ -2095,8 +2095,11 @@ export function createPeopleService(options: PeopleOptions) {
       input: C.UpdateMyChecklistInput
     ): Promise<{ before: C.MyChecklist; checklist: C.MyChecklist; changed: boolean }> {
       requireSelf(v)
-      return tx((u) => {
-        const before = checklistOf(u.state, v.sub)
+      return tx(async (u) => {
+        // A merge in Auth that committed while this waited for the lock: the choice goes to the account `v.sub` became,
+        // rather than a row for an account that no longer exists, which the merge has already folded.
+        const sub = await u.accountOf(v.sub)
+        const before = checklistOf(u.state, sub)
         const at = now().toISOString()
         const after: C.MyChecklist = {
           notSocio: input.notSocio ?? before.notSocio,
@@ -2104,7 +2107,7 @@ export function createPeopleService(options: PeopleOptions) {
           doneSince: input.done === undefined ? before.doneSince : input.done ? (before.doneSince ?? at) : null,
         }
         const changed = JSON.stringify(after) !== JSON.stringify(before)
-        if (changed) u.state.checklists[v.sub] = { id: v.sub, ...after, updatedAt: at }
+        if (changed) u.state.checklists[sub] = { id: sub, ...after, updatedAt: at }
         return { before, checklist: after, changed }
       })
     },

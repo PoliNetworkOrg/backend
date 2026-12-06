@@ -1,6 +1,7 @@
 import { desc, eq, inArray, sql } from "drizzle-orm"
 import type { PgTable } from "drizzle-orm/pg-core"
 import type { DB } from "@/db"
+import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { activity, assignments, checklists, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
 import { courses } from "@/db/schema/polimi"
 import { emptyState, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
@@ -212,6 +213,13 @@ export function createPeoplePgStore(db: Database): PeopleStore {
           merges: [],
           deletes: [],
           mergedAccounts: [],
+          accountOf: async (sub) => {
+            const [alias] = await tx
+              .select({ intoSub: mergedSubjects.intoSub })
+              .from(mergedSubjects)
+              .where(eq(mergedSubjects.sub, sub))
+            return alias?.intoSub ?? sub
+          },
           history: (personId) => readActivity(tx, personId),
         }
         const result = await fn(uow)

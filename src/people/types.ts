@@ -192,6 +192,11 @@ export type UnitOfWork = {
    * other account's, is the only checklist row the store deletes.
    */
   mergedAccounts: string[]
+  /**
+   * The account a subject belongs to now, read in this transaction: itself, unless Auth merged it into another
+   * (`common_merged_subjects`). A merge committed while this transaction waited for People's lock is seen.
+   */
+  accountOf: (sub: string) => Promise<string>
   /** A record's saved history, newest first, read in this transaction. */
   history: (personId: string) => Promise<Activity[]>
 }
