@@ -1,0 +1,1 @@
+ALTER TABLE "people_persons" DROP COLUMN "telegram_username";

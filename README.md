@@ -11,36 +11,9 @@ If you are using another language than TS... then you might fulfill a PR and imp
 
 ## Quickstart
 
-Requirements:
-
-- Bun installed
-- A Postgres database
-
-> [!NOTE]
-> Azure credentials are optional. When `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and
-> `AZURE_CLIENT_SECRET` are all omitted, the Azure tRPC routes use a seeded in-memory directory.
-> Its changes last until the backend restarts. Set all three variables to connect to Microsoft Graph.
-
-1. Install packages
-   ```sh
-   bun install
-   ```
-2. Setup environment variables in `.env` (use `.env.example` as template and see `./src/env.ts` as source of truth)
-3. Run the DB migration
-   ```sh
-   bun db:migrate
-   ```
-4. Run the server
-   ```sh
-   bun dev
-   ```
-5. (Optional) Fill the database with sample data: Telegram users, groups and messages, course groups and labels, projects, associations, FAQs, freshman guides, website documents (with placeholder file links), sample credits for the acknowledgements page, group link reports, audit log entries and grants:
-   ```sh
-   bun run seed:db
-   ```
-   Each table is seeded only while it is empty. New Telegram messages reference retained users and groups, and missing sample FAQ categories are added when the FAQ table is empty. Grants are only added for Telegram users created by the current run.
-
-   `--force` replaces the Telegram activity tables, sample web content, audit logs, and grants.
+Follow [CONTRIBUTING.md](CONTRIBUTING.md) to start local PostgreSQL and Redis, copy the matching env template, apply
+migrations, seed sample data and choose how to authenticate. See [PostgreSQL integration tests](CONTRIBUTING.md#postgresql-integration-tests)
+to run the database-backed suites locally.
 
 ## Authentication
 
@@ -101,11 +74,13 @@ without one, like its policy:
   text not worth keeping; a dotted field (`output.driveId`) keeps one field of a nested object.
 - `.meta(audit.minimal({ target }))`: only the actor, the action, the target and the outcome, for areas that keep their
   own history behind their own permissions. People records each change in the person's activity history, and the
-  Libro Soci in `soci_activity`.
+  Libro Soci in `soci_activity`. `people.persons.delete` is the exception: the record's history goes with it, so its
+  event is `full` and keeps a snapshot of what was deleted (see [Deleting and merging records](#deleting-and-merging-records)).
 - `.meta(audit.none(why))`: not recorded, e.g. the bot's ingestion, or Telegram moderation, which `tg_audit_log` keeps
   under its own retention rules.
 
-Handlers call `ctx.audit.skip()` when a call changed nothing. Inputs and states are stored without secrets
+Handlers call `ctx.audit.skip()` when a call changed nothing, and `ctx.audit.add({ action, target, error })` for one more
+event next to the call's own, with only that action, target and outcome: a bulk call records each row this way. Inputs and states are stored without secrets
 (`password`, `token`, `ticket`, `code`, `*Key`, `*Secret` fields) or file contents, and are cut when too large. Denied
 calls keep no input.
 
@@ -145,7 +120,9 @@ A record is linked to a login account in exactly two ways, never by matching ema
 
 - **Email invite** (`people:write`, or the Lead of one of the person's teams): a single-use link to the contact
   email, stored hashed, valid for 14 days; a new invite revokes the previous one. Any signed-in account can open it
-  (`me.invite`) and accept it (`me.acceptInvite`), with no People permission and whatever its email.
+  (`me.invite`) and accept it (`me.acceptInvite`), with no People permission and whatever its email. An expired
+  invite is no longer open: the record's account block shows `none`, and `linking.invites` lists it with
+  `status: "expired"` so it can be sent again.
 - **By hand** (`admin:access` + `people:link`): search the IdP directory and link an account; nobody links their own.
 
 Unlinking (`people:link`) takes the record's roles back in Auth with a role command, then detaches the account; its
@@ -157,12 +134,176 @@ The backend checks every role change with the same rules as Auth (`src/people/ru
 role's permissions. A concept with no role bound in Auth, or with more than one, can't be assigned. Writes are
 serialized by one transaction lock. Grant `idp:people:roles` to the backend's OAuth client to let it change roles.
 
+### Bulk operations
+
+HR and agents (through the admin MCP) work on many records at once with the same checks as the single-row procedures:
+
+| Procedure | Input | Same rules as |
+| --- | --- | --- |
+| `persons.createMany` | `{ people, allowDuplicates?, dryRun? }` | `persons.create` |
+| `admins.assignMany` | `{ personIds, since, capoId?, dryRun? }` | `admins.assign` |
+| `teams.addMembers` | `{ teamId, since, members: { personId, role, fields? }[], dryRun? }` | `teams.addMember` |
+| `linking.sendInvites` | `{ personIds, dryRun? }` | `linking.sendInvite` |
+| `linking.revokeInvites` | `{ personIds, dryRun? }` | `linking.revokeInvite` |
+| `assignments.approve`, `assignments.adopt` | `{ assignmentIds, dryRun? }` | see above |
+
+- **Each row passes or fails on its own.** The answer has one row per input row, in order:
+  `{ index, personId, status, reason?, message }`. `done`; `skipped` for an expected no-op (already an admin or in the
+  team, already linked, an invite that still works, no open invite, a likely duplicate); `failed` when a check refused
+  it, with the reason code and a message that says what to do.
+- **`dryRun: true`** runs every check and returns the same rows, then rolls the transaction back: nothing is saved and
+  nothing is sent to Auth. The dashboard's confirmation dialog and agents use it to say what will happen.
+- **One transaction per batch** (one lock, one read of the register), of at most 500 rows, each person once. Role
+  changes on linked records are then sent to Auth one command per record, with the register read once before and
+  Auth's answers saved 25 at a time, and a row Auth refused fails with `auth_refused`.
+- **Role changes answer within about 20 seconds.** `assignMany` and `addMembers` send commands to Auth only while
+  their delivery budget lasts, then answer `{ batchId, rows }`: the rows not sent yet say Auth hasn't answered, and
+  the outbox sends them (the cron sweep sends queued commands for up to 30 seconds a minute). `batches.get({ batchId })`
+  shows each of the batch's changes as `waiting`, `done` or `failed`, to whoever made the call and to People readers.
+  `batchId` is null when nothing went to Auth (records not linked yet, or a dry run).
+- **`createMany` flags likely duplicates**: a row with the contact email, or the first and last name (ignoring case,
+  accents and spacing), of an existing record or of an earlier row is skipped as `possible_duplicate`, unless
+  `allowDuplicates` lists its index.
+- **`sendInvites`** skips records whose invite still works (`sendInvite` sends one again), replaces expired ones, and
+  says how many emails it queued and at most about how long the outbox will take to send them (`estimatedSeconds`).
+  To a caller without `people:read`, an ID that doesn't exist answers like a record they may not invite to. The outbox
+  sends `PEOPLE_MAIL_PER_MINUTE` emails a minute (default 20, at most 30). Exchange Online accepts about 30 a minute per
+  mailbox, and the Soci outbox sends up to 20 a minute from the same sender, so the two together can go over it when
+  both are busy. The outbox claims one email at a time, and doesn't send an invite's email once the invite has been
+  withdrawn, replaced, accepted or has expired. An open invite whose email failed is replaced too.
+- **History:** each row writes the record's activity as the single-row procedure does, and an audit event with that
+  procedure's action and the record as target (`denied` for a row refused for a missing permission, `failure` for
+  another refusal). The call's own event names the counts
+  (`3 done, 1 skipped, 0 failed`). Dry runs and calls that skipped every row record nothing. `approve` and `adopt`,
+  which have no single-row procedure, record one event naming the records they changed.
+
+### Invite emails
+
+Each invite shows where its email stands, in `linking.invites` and in the record's account block:
+`mail: { status: "pending" | "sending" | "sent" | "failed", error, attemptedAt }`. An expired invite is listed with
+`status: "expired"`; it can be sent again, or withdrawn to take it off the list.
+
+- **Transient failures are tried again.** Graph's throttling (429), its server errors (5xx), no answer and a 30-second
+  timeout leave the email `pending`, with the failure in `error`, and the outbox tries it again after 1, 2, 4 and 8
+  minutes, or after Graph's `Retry-After` up to 12 minutes: at most 5 attempts within an hour, then `failed`. Emails
+  due for a retry go first, and a transient failure stops that minute's sending. The outbox turns off the Graph
+  client's own retries and cancels a request it stops waiting for, so that an email it tries again isn't also sent
+  by the request it gave up on.
+- **Any other failure is permanent** (an address Graph refuses, the sender's mailbox refused): `failed`, with Graph's
+  message, and the record's activity says so. Nobody received the link: correct the contact email if needed and send
+  the invite again, which issues a new link. An email whose outcome is unknown (the backend stopped while sending it)
+  is `failed` too.
+- **`sent` means Graph accepted it.** Graph accepts an email for an address that doesn't exist; the recipient's server
+  rejects it later with a bounce to the sender's mailbox, which People doesn't read. An invite that was `sent` but never
+  opened may have bounced: check the contact email.
+- **The link isn't kept.** `people_invites` stores only the token's hash. The email's text in `people_mail` holds the
+  link only until it is sent, fails for good or is cancelled; then the token is replaced with `[redacted]`. Migration
+  `0058_people_invite_mail_status` redacted the emails already in one of those states.
+
 A record's profile: their Politecnico course (`course_code`, from `polimi_courses`), campus, other associations, and
 student representative seats (CCS, school, Senate, Board, or Other with the seat's name). Which CCS and which school
 follow from the course and are never stored. Rows carry the course and campus; associations and seats are personal data,
 returned only with `people:read` (`courses.list` and `associations.suggest` need it too) and kept out of the audit log.
 On update an omitted profile field is left unchanged, so a client that predates them never erases them. The course
 list is updated once a year from Polimi's manifesti: see `scripts/polimi-courses/README.md`.
+
+### Deleting and merging records
+
+- **`persons.delete({ personId, dryRun? })`** (`admin:access` + `people:delete`, separate from `people:write`: it goes
+  to the Direttivo and the HR Lead) deletes a record that never became real: never linked to an account (not now, not
+  by an accepted invite, not in its history, not created for a role held in Auth), and none of its roles ever sent to
+  Auth (all `pending`, or ended while pending). Its open invites are withdrawn, then it goes with its assignments,
+  invites, emails, HR note and history; admins who had it as Capo Admin of reference have none. Anything else is
+  refused with `record_was_linked` or `role_was_sent`, whose message says what to do instead: end the roles, or merge
+  the record into the right one. `persons.get` says beforehand whether it would be allowed, with `deletion: { allowed,
+  reason, message }`. The audit log keeps one event with a snapshot of the record: its ID, name, contact email,
+  assignments and invites, with the HR note, the phone, the profile fields, Capo scopes and the history counted, not
+  copied.
+- **`persons.merge({ keepId, removeId, dryRun? })`** (`admin:access` + `people:write`, and `people:link` when a link
+  moves) folds `removeId` into `keepId`, two records of the same person, e.g. HR's record and the automatic one made for
+  a role given by hand in Auth:
+  - **Assignments** move. Where both hold a current one for a concept, one stays: the one Auth holds, or else
+    `keepId`'s, with the earlier `since`, the other's team fields for the keys it lacks, and the other's Capo scope and
+    Capo Admin of reference where it has none. The other is dropped. Ended ones move as history.
+  - **The HR note** of `removeId` is appended to `keepId`'s under `--- From P-xxxx (Name) ---`.
+  - **Contact and profile fields** (contact email, phone, course, campus, representative seats) fill only gaps in
+    `keepId`; other associations are added, all of them (past the 10 an update accepts, the next update has to trim
+    them), and so is the HR note in full, even past the 2000 characters `setNote` accepts. An attention flag on
+    `removeId` moves to `keepId` when it has none, unless it named `keepId`.
+  - **The link** of `removeId`, if any, moves to `keepId`, whose open invites then close and whose attention flag
+    clears. Refused with `records_both_linked` when both are linked to different accounts: merge the accounts in Auth
+    first. Once merged, a linked record's pending roles (its own when the link moved to it, or those that moved onto
+    it) are sent to Auth acting as whoever merged, as after linking by hand: one they can't give waits for approval.
+    Nobody merges into the record linked to their own account (`self_link`).
+  - **Invites, emails, role commands and history** move to `keepId`, `removeId`'s open invites withdrawn first, and
+    the history interleaves by date with an entry naming what the merge did. `removeId`'s ID is never given again.
+
+  The answer lists every assignment of both records as it is afterwards (`kept`, `moved`, or `dropped` as it was),
+  the fields filled, whether the note was appended, what happened to the link and how many invites closed: the
+  dashboard's preview runs it with `dryRun: true`. The audit event names `keepId`, labelled with the record merged
+  into it.
+
+`merge` refuses while a role change for either record waits for Auth (`auth_pending`), and `delete` while an email to
+the record is being sent (`mail_sending`). For an agent, both are destructive: each needs an explicit instruction per
+record.
+
+### Telegram
+
+A person's Telegram is the account they linked to their PoliNetwork Auth account with Telegram's own sign-in. Records,
+rows, My area's contacts and roster, and the Capo area carry `telegram: { id, username } | null`:
+
+- **`id`** comes from `GET /api/internal/people-roles` for the accounts it lists, and from the access snapshot for
+  the others: accounts without a bound role, as long as the snapshot lists them, which it does only for accounts
+  with a permission. An account with neither (e.g. one whose roles wait for approval) shows `null`, and the
+  `not_linked` filter below lists it.
+- **`username`** comes from `tg_users`, which the bot keeps current: a user it knows without a username has none. For
+  a user the bot never saw it comes from Auth, which saw it when the account was linked, for the accounts
+  `people-roles` lists: the snapshot carries no username. Without a username,
+  `tg://user?id=<id>` still opens the chat. `tg_users` is read once People's transaction is over, so a read never
+  holds People's lock while it waits for another database connection.
+- **`null`** for a record not linked to an account, and for an account without Telegram linked.
+
+`persons.list` and `admins.list` take an optional `{ telegram: "linked" | "not_linked" }`, to find who still has to
+link Telegram. People keeps no Telegram username of its own: the one HR used to type (`telegramUsername`) was removed,
+with its column, by migration `0059_people_drop_telegram_username`, without keeping its values. An older client that
+still sends it in `persons.create`, `persons.createMany` or `persons.update` has it dropped, like any unknown key. A
+backend from before the migration selects the column, so it fails People calls against a migrated database: replace it
+rather than run it alongside, and before rolling back past 0059, run
+`ALTER TABLE people_persons ADD COLUMN telegram_username text`.
+
+### Account identity and the Libro Soci
+
+A person can be both in People and a socio. The two registers share no key: People records are linked to an Auth
+account (`account_sub`), Soci records to a PoliNetwork APS account (`entra_object_id`). They are joined at read time
+through the account, and the join is never stored:
+
+```text
+people_persons.account_sub → access snapshot bySub(sub).entraObjectId → soci_members.entra_object_id
+```
+
+- **`persons.get`** adds `identity` for a linked record (`null` otherwise): Auth's `name` and `email`, from
+  `people-roles` or, for an account without a bound role, Auth's account search; `nameVerified` when Auth says whether
+  the name is the association's or self-declared; the `telegram` above; and `microsoft365Linked`, true when the snapshot
+  lists a PoliNetwork APS account for it. A viewer with `soci:read` also gets `socio`: the register entry
+  (`number`, `status` `active` or `ended`, `endReason`, `admittedOn`, `endedOn`, `currentFee`), or `null`. Without
+  `soci:read` the field is absent, so its absence says nothing. When Auth's account search can't be read, `name` and
+  `email` are `null`; when the Libro Soci can't be read, `socio` is absent (and `socioNumber` below, and `me.get`'s
+  `identity.socio` is `null`). The rest is still served.
+- **`persons.list` and `admins.list`** add each row's `socioNumber` (or `null`) for viewers with `soci:read`.
+- **`me.get`** adds `identity: { telegramLinked, microsoft365Linked, socio }` about the signed-in account, also when it
+  has no record (`state: "none"`), for My area's setup checklist.
+- **`me.get`** also returns that checklist's `checklist: { notSocio, passkeyDismissed, doneSince }`: what the account
+  chose ("Not a socio", the passkey item dismissed) and when the dashboard first found every item done.
+  `me.updateChecklist` (`people:self`) changes the fields it's given; `done: true` keeps the first `doneSince`, `false`
+  clears it. Kept per account in `people_checklists`, with or without a record, and folded into the other account
+  when Auth merges two.
+- **`soci.members.get`** adds `person: { id, name, roles }` for viewers with `people:read`: the record linked to the
+  account whose PoliNetwork APS account is the socio's, with its current roles, or `null`.
+
+The join finds a socio only when the account linked to the record is the one with PoliNetwork APS linked: a socio who
+accepted their invite with Google shows as not a socio, with `microsoft365Linked: false`, until they link PoliNetwork APS
+to that account or merge the two accounts in Auth. The snapshot lists only accounts holding a backend permission, so an
+account without one (e.g. whose roles wait for approval) shows as not linked too.
 
 ## Soci
 

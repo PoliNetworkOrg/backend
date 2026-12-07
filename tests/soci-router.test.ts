@@ -1,6 +1,6 @@
 import type { Actor } from "@polinetwork/auth-kit"
 import { PDFDocument } from "pdf-lib"
-import { beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 import type { AuditTargetOf } from "@/audit/option"
 import type { Context } from "@/trpc"
 import { admitExistingInput, admitInput, harness, registerInput } from "./soci-fixtures"
@@ -158,5 +158,51 @@ describe("Soci tRPC contract", () => {
       upload: { fileName: "bonifico.pdf", declaredCents: 500 },
     })
     expect((await h.service.get({ number: 1002 })).activity[0].actor).toBe("usr_socio")
+  })
+})
+
+describe("Soci members.get: the socio's People record", () => {
+  it("adds it for viewers with people:read, found through the account linked to the socio's PoliNetwork APS account", async () => {
+    const h = harness()
+    await h.service.register("usr_direttivo", registerInput("mock-member-alan"))
+    const volunteerOf = vi.fn(async (entraObjectId: string, entraObjectIdOf: (sub: string) => string | null) =>
+      entraObjectIdOf("usr_luca") === entraObjectId
+        ? {
+            id: "P-0003",
+            name: "Luca Verdi",
+            roles: [{ kind: "admin" as const, team: null, teamRole: null, capoScope: null }],
+          }
+        : null
+    )
+    const soci = makeRouter(h.service, { volunteerOf })
+    const objectIds: Record<string, string> = { usr_luca: "mock-member-alan" }
+    const caller = (granted: string[]) => {
+      const ctx = context(granted)
+      return soci.createCaller({
+        ...ctx,
+        access: {
+          ...ctx.access,
+          current: () => ({ bySub: (sub: string) => ({ entraObjectId: objectIds[sub] ?? null }) }) as never,
+        },
+      } as Context)
+    }
+
+    const withPeople = await caller([...DIRETTIVO, "people:read"]).members.get({ number: 1002 })
+    expect(withPeople.person).toEqual({
+      id: "P-0003",
+      name: "Luca Verdi",
+      roles: [{ kind: "admin", team: null, teamRole: null, capoScope: null }],
+    })
+    expect(volunteerOf).toHaveBeenCalledWith("mock-member-alan", expect.any(Function))
+
+    // Without people:read the field is absent, so that it says nothing, and People isn't asked.
+    volunteerOf.mockClear()
+    const without = await caller(DIRETTIVO).members.get({ number: 1002 })
+    expect(without).not.toHaveProperty("person")
+    expect(volunteerOf).not.toHaveBeenCalled()
+
+    // A socio whose account isn't linked to a People record.
+    delete objectIds.usr_luca
+    expect((await caller([...DIRETTIVO, "people:read"]).members.get({ number: 1002 })).person).toBeNull()
   })
 })

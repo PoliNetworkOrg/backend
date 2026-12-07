@@ -10,6 +10,16 @@ export type Viewer = {
   holdsRole: (role: string) => boolean
   /** Another account's permissions and roles now, from the same snapshot; null when there is none to read. */
   access: (sub: string) => Actor | null
+  /**
+   * The Telegram ID the snapshot lists for an account; null when it lists none. The snapshot leaves out accounts
+   * without a permission, so People asks it only about those the role directory doesn't list.
+   */
+  linkedTelegram: (sub: string) => string | null
+  /**
+   * The Microsoft 365 object ID of the PoliNetwork APS account linked to an account, as the snapshot lists it; null when
+   * it lists none. Like `linkedTelegram`, the snapshot leaves out accounts without a permission.
+   */
+  entraObjectId: (sub: string) => string | null
 }
 /** Whoever a role change acts as, as Auth checks it. */
 export type Actor = Pick<Viewer, "sub" | "can" | "holdsRole">
@@ -21,8 +31,6 @@ export type Person = {
   /** Only for sending invites. Never used to match accounts. */
   contactEmail: string | null
   phone: string | null
-  /** Informational only. */
-  telegramUsername: string | null
   notes: string | null
   /** The login account the record is linked to. */
   accountSub: string | null
@@ -83,6 +91,8 @@ export type StoredCommand = {
   error: string | null
   createdAt: string
   answeredAt: string | null
+  /** The bulk call that queued it; null for a single-row call. */
+  batchId: string | null
 }
 
 export type InviteRevokeReason = "linked" | "replaced" | "revoked"
@@ -107,13 +117,32 @@ export type Mail = {
   personId: string
   to: string
   subject: string
+  /** The body. An invite's link is redacted once the email is sent, failed or cancelled: see `settleMail`. */
   text: string
-  status: "pending" | "sending" | "sent" | "failed"
+  /**
+   * `pending` also while it waits to be tried again after a transient failure (`error` says which, `retryAt` when);
+   * `cancelled`: never sent, since what it was for closed first (an invite withdrawn or replaced).
+   */
+  status: "pending" | "sending" | "sent" | "failed" | "cancelled"
   attemptedAt: string | null
   error: string | null
+  /** How many times the outbox has tried to send it. */
+  attempts: number
+  /** Not before this, after a transient failure. */
+  retryAt: string | null
 }
 
 export type Activity = { personId: string; actor: string; text: string; at: string }
+
+/** My area's setup checklist choices of one account, whether or not it has a record (see `C.MyChecklist`). */
+export type Checklist = {
+  /** The account's `sub`. */
+  id: string
+  notSocio: boolean
+  passkeyDismissed: boolean
+  doneSince: string | null
+  updatedAt: string
+}
 
 /** Everything but the activity history, which is append-only and read per person. */
 export type PeopleState = {
@@ -122,6 +151,8 @@ export type PeopleState = {
   commands: Record<string, StoredCommand>
   invites: Record<string, Invite>
   mail: Record<string, Mail>
+  /** By account `sub`. */
+  checklists: Record<string, Checklist>
   /** Politecnico's courses by code: reference data People reads and never writes. */
   courses: Record<string, C.Course>
   /**
@@ -136,6 +167,7 @@ export const emptyState = (): PeopleState => ({
   commands: {},
   invites: {},
   mail: {},
+  checklists: {},
   courses: {},
   counters: {},
 })
@@ -145,10 +177,28 @@ export type UnitOfWork = {
   /** Activity entries written in this transaction; the store only ever appends them. */
   activity: Activity[]
   /**
-   * Records folded into another in this transaction (see `absorb`): their history moves to `into`, and the
-   * store deletes them, the only records it ever deletes.
+   * Records folded into another in this transaction (see `absorb` and `persons.merge`): their history moves to `into`,
+   * and the store deletes them. Their rows must have moved to `into` first, except duplicate assignments of either
+   * record, which the store deletes.
    */
   merges: { from: string; into: string }[]
+  /**
+   * Records deleted in this transaction (`persons.delete`), with every row of theirs removed from the state: the store
+   * deletes them and their history. Records merged into another and these are the only rows the store ever deletes.
+   */
+  deletes: string[]
+  /**
+   * Accounts merged into another in Auth in this transaction (`applyAccountMerge`): their checklist, folded into the
+   * other account's, is the only checklist row the store deletes.
+   */
+  mergedAccounts: string[]
+  /**
+   * The account a subject belongs to now, read in this transaction: itself, unless Auth merged it into another
+   * (`common_merged_subjects`). A merge committed while this transaction waited for People's lock is seen.
+   */
+  accountOf: (sub: string) => Promise<string>
+  /** A record's saved history, newest first, read in this transaction. */
+  history: (personId: string) => Promise<Activity[]>
 }
 export interface PeopleStore {
   /** One serialized write transaction over the register. */
@@ -162,4 +212,6 @@ export type Account = {
   sub: string
   name: string
   email: string | null
+  /** True for the association's directory name, false for a self-declared one; absent when Auth doesn't say. */
+  nameVerified?: boolean
 }

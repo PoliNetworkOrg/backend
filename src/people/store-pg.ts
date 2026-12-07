@@ -1,7 +1,8 @@
-import { desc, eq, sql } from "drizzle-orm"
+import { desc, eq, inArray, sql } from "drizzle-orm"
 import type { PgTable } from "drizzle-orm/pg-core"
 import type { DB } from "@/db"
-import { activity, assignments, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
+import { mergedSubjects } from "@/db/schema/common/account-merges"
+import { activity, assignments, checklists, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
 import { courses } from "@/db/schema/polimi"
 import { emptyState, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
 
@@ -85,8 +86,23 @@ const TABLES = [
     kind: "mail",
     table: mail,
     id: mail.id,
-    load: (r: typeof mail.$inferSelect) => ({ ...r, attemptedAt: iso(r.attemptedAt) }),
-    save: (m: PeopleState["mail"][string]) => ({ ...m, attemptedAt: time(m.attemptedAt) }),
+    load: (r: typeof mail.$inferSelect) => ({ ...r, attemptedAt: iso(r.attemptedAt), retryAt: iso(r.retryAt) }),
+    save: (m: PeopleState["mail"][string]) => ({ ...m, attemptedAt: time(m.attemptedAt), retryAt: time(m.retryAt) }),
+  },
+  {
+    kind: "checklists",
+    table: checklists,
+    id: checklists.id,
+    load: (r: typeof checklists.$inferSelect) => ({
+      ...r,
+      doneSince: iso(r.doneSince),
+      updatedAt: r.updatedAt.toISOString(),
+    }),
+    save: (c: PeopleState["checklists"][string]) => ({
+      ...c,
+      doneSince: time(c.doneSince),
+      updatedAt: new Date(c.updatedAt),
+    }),
   },
 ] as const
 
@@ -116,15 +132,31 @@ const ends = (value: unknown, previous: unknown) =>
   !!(value as { endedOn?: string | null }).endedOn && !(previous as { endedOn?: string | null }).endedOn
 
 /**
- * Writes what the transaction changed. Rows are never deleted, except records merged into another (`merges`),
- * once everything of theirs has moved.
+ * Writes what the transaction changed. Rows are never deleted, except records merged into another (`merges`), once
+ * everything of theirs has moved, the duplicate assignments those merges dropped, records deleted (`deletes`) with
+ * every row of theirs, and the checklist of an account merged into another.
  */
 async function saveState(tx: Transaction, uow: UnitOfWork, before: PeopleState) {
   const { state, merges } = uow
-  const merged = new Set(merges.map((m) => m.from))
+  const gone = new Set([...merges.map((m) => m.from), ...uow.deletes])
+  const deleted = new Set(uow.deletes)
+  const merging = new Set(merges.flatMap((m) => [m.from, m.into]))
+  const deletable = (kind: (typeof TABLES)[number]["kind"], row: { id: string; personId?: string }) =>
+    kind === "persons"
+      ? gone.has(row.id)
+      : kind === "checklists"
+        ? // An account merged in Auth: its checklist was folded into the other account's (`applyAccountMerge`).
+          uow.mergedAccounts.includes(row.id)
+        : deleted.has(row.personId as string) || (kind === "assignments" && merging.has(row.personId as string))
   // Free the merged records' accounts before another record takes them.
   for (const { from } of merges) await tx.update(persons).set({ accountSub: null }).where(eq(persons.id, from))
   for (const { kind, table, id, save } of TABLES) {
+    const removed = Object.keys(before[kind]).filter((key) => !(key in state[kind]))
+    const refused = removed.filter((key) => !deletable(kind, before[kind][key] as { id: string; personId?: string }))
+    if (refused.length) throw new Error(`People never deletes ${kind}: ${refused.join(", ")}`)
+    // A deleted row goes first: a duplicate assignment frees its concept before the one that stays moves over. A
+    // record goes last, once nothing refers to it.
+    if (kind !== "persons" && removed.length) await tx.delete(table).where(inArray(id, removed))
     const changed = Object.entries(state[kind]).filter(
       ([key, value]) => JSON.stringify(value) !== JSON.stringify(before[kind][key])
     )
@@ -140,9 +172,6 @@ async function saveState(tx: Transaction, uow: UnitOfWork, before: PeopleState) 
         .where(eq(id, key))
     const added = changed.filter(([key]) => !(key in before[kind])).map(([, v]) => (save as (v: unknown) => object)(v))
     if (added.length) await tx.insert(table).values(added as never)
-    const removed = Object.keys(before[kind]).filter((key) => !(key in state[kind]))
-    if (removed.some((key) => kind !== "persons" || !merged.has(key)))
-      throw new Error(`People never deletes ${kind}: ${removed.join(", ")}`)
   }
   for (const [key, value] of Object.entries(state.counters))
     if (before.counters[key] !== value)
@@ -151,14 +180,24 @@ async function saveState(tx: Transaction, uow: UnitOfWork, before: PeopleState) 
   const mergedInto = new Map(merges.map((m) => [m.from, m.into]))
   const survivor = (personId: string): string =>
     mergedInto.has(personId) ? survivor(mergedInto.get(personId) as string) : personId
-  if (uow.activity.length)
-    await tx
-      .insert(activity)
-      .values(uow.activity.map((entry) => ({ ...entry, personId: survivor(entry.personId), at: new Date(entry.at) })))
-  for (const { from, into } of merges) {
+  const entries = uow.activity
+    .map((entry) => ({ ...entry, personId: survivor(entry.personId), at: new Date(entry.at) }))
+    .filter((entry) => !deleted.has(entry.personId))
+  if (entries.length) await tx.insert(activity).values(entries)
+  for (const { from, into } of merges)
     await tx.update(activity).set({ personId: into }).where(eq(activity.personId, from))
-    await tx.delete(persons).where(eq(persons.id, from))
-  }
+  if (deleted.size) await tx.delete(activity).where(inArray(activity.personId, [...deleted]))
+  if (gone.size) await tx.delete(persons).where(inArray(persons.id, [...gone]))
+}
+
+async function readActivity(db: Pick<Transaction, "select">, personId: string) {
+  // By date, then by insertion: a merged record's history interleaves with the one it was merged into.
+  const rows = await db
+    .select()
+    .from(activity)
+    .where(eq(activity.personId, personId))
+    .orderBy(desc(activity.at), desc(activity.id))
+  return rows.map((r) => ({ personId: r.personId, actor: r.actor, text: r.text, at: r.at.toISOString() }))
 }
 
 export function createPeoplePgStore(db: Database): PeopleStore {
@@ -168,14 +207,25 @@ export function createPeoplePgStore(db: Database): PeopleStore {
         await lockPeople(tx)
         const state = await loadState(tx)
         const before = structuredClone(state)
-        const uow: UnitOfWork = { state, activity: [], merges: [] }
+        const uow: UnitOfWork = {
+          state,
+          activity: [],
+          merges: [],
+          deletes: [],
+          mergedAccounts: [],
+          accountOf: async (sub) => {
+            const [alias] = await tx
+              .select({ intoSub: mergedSubjects.intoSub })
+              .from(mergedSubjects)
+              .where(eq(mergedSubjects.sub, sub))
+            return alias?.intoSub ?? sub
+          },
+          history: (personId) => readActivity(tx, personId),
+        }
         const result = await fn(uow)
         await saveState(tx, uow, before)
         return result
       }),
-    async activity(personId) {
-      const rows = await db.select().from(activity).where(eq(activity.personId, personId)).orderBy(desc(activity.id))
-      return rows.map((r) => ({ personId: r.personId, actor: r.actor, text: r.text, at: r.at.toISOString() }))
-    },
+    activity: (personId) => readActivity(db, personId),
   }
 }

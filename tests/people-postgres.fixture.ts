@@ -1,11 +1,14 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { SQL } from "bun"
 import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { schema } from "@/db/schema"
-import { assignments, persons } from "@/db/schema/people"
+import { mergedSubjects } from "@/db/schema/common/account-merges"
+import { activity, assignments, checklists, invites, mail, persons } from "@/db/schema/people"
 import { personRecordSchema } from "@/people/contract"
+import { applyAccountMerge } from "@/people/merge"
 import { createPeopleService } from "@/people/service"
 import { createPeoplePgStore } from "@/people/store-pg"
 import type { Viewer } from "@/people/types"
@@ -33,6 +36,7 @@ try {
     "people:write",
     "people:appoint",
     "people:link",
+    "people:delete",
   ])
   const viewer = (sub: string): Viewer => ({
     sub,
@@ -40,6 +44,8 @@ try {
     can: (p) => permissionSet.has(p),
     holdsRole: () => false,
     access: () => null,
+    linkedTelegram: () => null,
+    entraObjectId: () => null,
   })
   const hr = viewer("hr")
   const directory = [
@@ -55,6 +61,7 @@ try {
       dashboardUrl: "https://admin.example.org",
       directory: async () => directory,
       peopleRoles: auth.auth,
+      telegramUsernames: async () => new Map(),
       sendMail: async (m) => {
         sent.push(m.id)
       },
@@ -65,7 +72,6 @@ try {
     lastName: "Neri",
     contactEmail: `${firstName.toLowerCase()}@example.org`,
     phone: "",
-    telegramUsername: "",
   })
 
   const created = await Promise.all(["Sara", "Paolo", "Luca"].map((name) => people.createPerson(hr, input(name))))
@@ -180,6 +186,45 @@ try {
   assert.equal((await people.listInvites(hr))[0].personId, "P-0003")
   checked.push("an invitation is delivered once from the durable outbox")
 
+  // The sent email keeps no usable link, and the outbox's attempts round-trip.
+  const [delivered] = await db.select().from(mail)
+  assert.equal(delivered.attempts, 1)
+  assert.equal(delivered.retryAt, null)
+  assert.match(delivered.text, /invite\?token=\[redacted\]/)
+  assert.deepEqual((await people.listInvites(hr))[0].mail, {
+    status: "sent",
+    error: null,
+    attemptedAt: delivered.attemptedAt?.toISOString(),
+  })
+  checked.push("a sent invite email is redacted, with its attempts saved")
+
+  // The migration redacts the links of invite emails that won't be sent again, and only those.
+  const link = (n: number) => `https://admin.example.org/people/invite?token=${String(n).repeat(43)}`
+  await db.insert(mail).values(
+    ["sent", "failed", "cancelled", "pending"].map((status, n) => ({
+      id: `invite:legacy-${status}`,
+      personId: "P-0003",
+      to: "luca@example.org",
+      subject: "Invite",
+      text: `Apri ${link(n)}\n\n${link(n)}&x=1`,
+      status: status as "sent",
+    }))
+  )
+  const migration = readFileSync("./drizzle/0058_people_invite_mail_status.sql", "utf8").split(
+    "--> statement-breakpoint"
+  )
+  await client.unsafe(migration.find((statement) => statement.includes("UPDATE")) as string)
+  const legacy = await db.select().from(mail)
+  const text = (status: string) => legacy.find((m) => m.id === `invite:legacy-${status}`)?.text
+  for (const status of ["sent", "failed", "cancelled"])
+    assert.equal(
+      text(status),
+      "Apri https://admin.example.org/people/invite?token=[redacted]\n\nhttps://admin.example.org/people/invite?token=[redacted]&x=1"
+    )
+  assert.equal(text("pending"), `Apri ${link(3)}\n\n${link(3)}&x=1`)
+  await db.update(mail).set({ status: "cancelled" }).where(eq(mail.id, "invite:legacy-pending"))
+  checked.push("the migration redacts the links of finished invite emails")
+
   // A service that hasn't read Auth yet makes the automatic record and absorbs it in the linking transaction.
   directory.push({ sub: "luca", name: "Luca Neri", email: "luca@example.org" })
   const { id: hrLuca } = await people.createPerson(hr, input("Luca"))
@@ -232,6 +277,113 @@ try {
       .where(eq(persons.id, chiara))
   )
   checked.push("the profile round-trips, and the database refuses what the rules refuse")
+
+  // A bulk call: a dry run saves nothing, and a row that fails a check leaves the others, and the IDs, as they were.
+  const countPersons = async () => (await db.select({ id: persons.id }).from(persons)).length
+  const bulkBefore = await countPersons()
+  const batch = [input("Marta"), { ...input("Pietro"), courseCode: 99999 }, input("Irene")]
+  const preview = await people.createPeople(hr, { people: batch, allowDuplicates: [], dryRun: true })
+  assert.deepEqual(
+    preview.map((row) => row.status),
+    ["done", "failed", "done"]
+  )
+  assert.equal(await countPersons(), bulkBefore)
+  const bulk = await people.createPeople(hr, { people: batch, allowDuplicates: [], dryRun: false })
+  const [first, , third] = bulk.map((row) => Number(row.personId?.slice(2)))
+  assert.equal(third, first + 1)
+  const invited = await people.sendInvites(hr, { personIds: [`P-${String(first).padStart(4, "0")}`], dryRun: false })
+  assert.deepEqual([invited.rows[0].status, invited.queuedEmails], ["done", 1])
+  assert.equal(await countPersons(), bulkBefore + 2)
+  checked.push("a bulk call saves its rows in one transaction, and a dry run saves nothing")
+
+  // A bulk role change on a linked record goes to Auth, and its answer is saved with the others'.
+  const joined = await service()
+    .addTeamMembers(hr, {
+      teamId: "hr",
+      since: "2026-10-01",
+      members: [{ personId: hrLuca, role: "member", fields: {} }],
+      dryRun: false,
+    })
+    .then((r) => r.rows)
+  assert.deepEqual(
+    joined.map((row) => [row.status, row.message]),
+    [["done", "Given in PoliNetwork Auth."]]
+  )
+  assert.deepEqual(auth.held("luca"), ["hr-member", "it-member"])
+  checked.push("a bulk call sends linked records' roles to Auth and saves its answers")
+
+  // Deleting a test record removes every row of its own, and the reference an admin had to it as Capo Admin.
+  const { id: test } = await people.createPerson(hr, input("Prova"))
+  await people.assignAdmin(hr, { personId: test, since: "2026-10-01", capoId: null })
+  await people.appointCapo(hr, { personId: test, since: "2026-10-01", scope: "Prova" })
+  const { id: under } = await people.createPerson(hr, input("Sotto"))
+  await people.assignAdmin(hr, { personId: under, since: "2026-10-01", capoId: test })
+  await people.setNote(hr, { id: test, note: "Made by mistake" })
+  await people.sendInvite(hr, { personId: test })
+  await people.deletePerson(hr, { personId: test, dryRun: false })
+  for (const [table, column] of [
+    [persons, persons.id],
+    [assignments, assignments.personId],
+    [invites, invites.personId],
+    [mail, mail.personId],
+    [activity, activity.personId],
+  ] as const)
+    assert.equal((await db.select().from(table).where(eq(column, test))).length, 0)
+  const [underAdmin] = await db.select().from(assignments).where(eq(assignments.personId, under))
+  assert.equal(underAdmin.capoOfReferenceId, null)
+  checked.push("a deleted record goes with every row of its own")
+
+  // Merging an automatic record into HR's: the admin role Auth holds stays, the link moves, and so does the history.
+  const { id: elena } = await people.createPerson(hr, input("Elena"))
+  await people.assignAdmin(hr, { personId: elena, since: "2026-10-01", capoId: null })
+  await people.sendInvite(hr, { personId: elena })
+  auth.give("elena", "admin", "Elena Neri")
+  const automatic = (await service().listPeople(hr)).find(
+    (p) => p.account.status === "linked" && p.account.sub === "elena"
+  )?.id as string
+  await service().mergePersons(hr, { keepId: elena, removeId: automatic, dryRun: false })
+  assert.equal((await db.select().from(persons).where(eq(persons.id, automatic))).length, 0)
+  assert.equal((await db.select().from(activity).where(eq(activity.personId, automatic))).length, 0)
+  const [kept] = await db.select().from(persons).where(eq(persons.id, elena))
+  assert.equal(kept.accountSub, "elena")
+  const keptAdmins = await db.select().from(assignments).where(eq(assignments.personId, elena))
+  assert.deepEqual(
+    // Bun's driver returns `date` columns as a `Date` at UTC midnight.
+    keptAdmins.map((a) => [a.kind, new Date(a.since).toISOString().slice(0, 10), a.status, a.assignedBy]),
+    [["admin", "2026-10-01", "applied", "auth"]]
+  )
+  assert.deepEqual(
+    (await db.select().from(invites).where(eq(invites.personId, elena))).map((i) => i.revokeReason),
+    ["linked"]
+  )
+  const mergedHistory = (await service().getPerson(hr, { id: elena })).activity.map((a) => a.text)
+  assert.ok(mergedHistory[0].startsWith(`Merged ${automatic} (Elena Neri) into this record`))
+  assert.ok(mergedHistory.includes("Created from a role held in PoliNetwork Auth"))
+  checked.push("a merge folds a duplicate assignment, moves the link and the history")
+
+  // My area's checklist: kept per account, with or without a record, and folded into the other on an account merge.
+  await people.updateMyChecklist(viewer("socio-only"), { notSocio: true, done: true })
+  await people.updateMyChecklist(viewer("mario"), { passkeyDismissed: true })
+  assert.deepEqual((await service().getMyArea(viewer("socio-only"))).checklist, {
+    notSocio: true,
+    passkeyDismissed: false,
+    doneSince: (await db.select().from(checklists).where(eq(checklists.id, "socio-only")))[0].doneSince?.toISOString(),
+  })
+  await store.transaction(async (u) =>
+    applyAccountMerge(u, { from: "socio-only", into: "mario" }, { date: "2026-12-02", now: new Date() })
+  )
+  assert.deepEqual(
+    (await db.select().from(checklists)).map((c) => [c.id, c.notSocio, c.passkeyDismissed, c.doneSince]),
+    [["mario", true, true, null]]
+  )
+  // A choice that waited for the lock while the merge committed lands on the account it became.
+  await db.insert(mergedSubjects).values({ sub: "socio-only", intoSub: "mario", mergedAt: new Date() })
+  await people.updateMyChecklist(viewer("socio-only"), { notSocio: false })
+  assert.deepEqual(
+    (await db.select().from(checklists)).map((c) => [c.id, c.notSocio]),
+    [["mario", false]]
+  )
+  checked.push("the checklist round-trips per account, and follows an account merge")
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()

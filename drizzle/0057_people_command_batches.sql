@@ -1,0 +1,2 @@
+ALTER TABLE "people_role_commands" ADD COLUMN "batch_id" uuid;--> statement-breakpoint
+CREATE INDEX "people_role_commands_batch_idx" ON "people_role_commands" USING btree ("batch_id") WHERE "people_role_commands"."batch_id" is not null;

@@ -224,6 +224,11 @@ export interface EsignStore {
    * claim; returns whether it did.
    */
   finishDelivery(id: string, at: Date, delivery: DeliveryJson): Promise<boolean>
+  /**
+   * Records that the saved copy was deleted from its drive, or clears it (null), unless a delivery attempt holds the
+   * claim; returns whether it did.
+   */
+  setFileDeleted(id: string, fileDeleted: DeliveryJson["fileDeleted"]): Promise<boolean>
   /** Completed requests whose delivery is pending and was not attempted after `staleBefore`. */
   pendingDeliveries(staleBefore: Date): Promise<string[]>
   updateSigner(id: string, patch: Partial<Pick<Signer, "status" | "declineReason" | "places">>): Promise<void>

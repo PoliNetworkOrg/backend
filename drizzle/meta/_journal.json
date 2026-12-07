@@ -404,8 +404,36 @@
     {
       "idx": 57,
       "version": "7",
-      "when": 1796430041029,
-      "tag": "0057_association_portal",
+      "when": 1796431717923,
+      "tag": "0057_people_command_batches",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1796438091335,
+      "tag": "0058_people_invite_mail_status",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1796444812772,
+      "tag": "0059_people_drop_telegram_username",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796597402647,
+      "tag": "0060_people_checklists",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1796597402648,
+      "tag": "0061_association_portal",
       "breakpoints": true
     }
   ]
