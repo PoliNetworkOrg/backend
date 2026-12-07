@@ -60,6 +60,7 @@ export function imageKind(bytes: Buffer): "png" | "jpeg" | null {
 export const REVIEW_PERMISSION = "associations:review"
 /** The role Auth gives an approved representative. */
 export const MANAGE_PERMISSION = "associations:manage"
+const CREDITS_MANAGE_PERMISSION = "associations:credits:manage"
 
 const idOf = (value: unknown) => {
   if (value instanceof FormData) value = { id: value.get("id") }
@@ -118,6 +119,7 @@ export function createAssociationRouter(
           email: subject.email,
           operator: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION),
           manage: ctx.can(MANAGE_PERMISSION),
+          creditsManage: ctx.can("admin:access") && ctx.can(CREDITS_MANAGE_PERMISSION),
         },
       },
     })

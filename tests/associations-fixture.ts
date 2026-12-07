@@ -22,7 +22,7 @@ import {
 
 /** Holds the representative role in Auth, as once approved. */
 export const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false, manage: true }
-export const staff: Viewer = { sub: "staff", name: "Staff", operator: true, manage: true }
+export const staff: Viewer = { sub: "staff", name: "Staff", operator: true, manage: true, creditsManage: true }
 export const outsider: Viewer = { sub: "outsider", name: "Outsider", operator: false, manage: false }
 export const profile: Profile = {
   name: "Association",

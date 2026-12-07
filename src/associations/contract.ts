@@ -478,6 +478,7 @@ export const creditEntrySchema = z.object({
   createdAt: z.string(),
 })
 export const creditAccountSchema = z.object({
+  canManage: z.boolean(),
   enabled: z.boolean(),
   balance: z.number().int(),
   /** Estimated cost of the requests waiting for PoliNetwork's decision. */

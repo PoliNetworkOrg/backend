@@ -93,7 +93,7 @@ try {
       ].map((label) => ({ label, createdBySub: "legacy" }))
     )
   await migrate(db, { migrationsFolder: "./drizzle" })
-  // 0058: one programme per course across cohorts, the six campuses, and backfilled JSON on every record.
+  // 0062: one programme per course across cohorts, the six campuses, and backfilled JSON on every record.
   const catalogueRows = await db.select().from(associationCatalogue)
   assert.deepEqual(
     catalogueRows.filter((e) => e.kind === "programme").map((e) => [e.slug, e.nameIt, e.nameEn]),
@@ -118,7 +118,7 @@ try {
   assert.deepEqual(await objects(), ["object"])
   const store = createAssociationStore(db)
   const service = createAssociationService(store, "https://admin.example.org")
-  const staff = { sub: "staff", name: "Staff", operator: true, manage: true }
+  const staff = { sub: "staff", name: "Staff", operator: true, manage: true, creditsManage: true }
   const user = { sub: "new", name: "New", operator: false, manage: true }
   const migrated = await store.list()
   assert.equal(migrated.length, 3)

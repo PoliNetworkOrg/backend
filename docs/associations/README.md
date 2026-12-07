@@ -59,7 +59,7 @@ Stacked on #186: deploy PoliNetworkOrg/auth#116, then #186, then this backend, t
 4. Deploy the website at any point: it works with the current backend (no filters, no events) and with this one.
 5. After release: check one association's public page, the catalogue names, and the email outbox with a promotion request in staging.
 
-Nothing here deploys or migrates production automatically. No PoliNetwork Auth change beyond auth#116: operators (catalogue, promotion and event queues, credits) need `admin:access` + `associations:review`, like every other approval, and representatives act only with an approved representation and `associations:manage`. A dedicated credits permission (`associations:credits:manage`) is still an open proposal.
+Auth #116 grants `associations:credits:manage` to the Direttivo role. With `admin:access`, this permits credit configuration, semester operations and adjustments. Catalogue, promotion and event reviews still use `associations:review`. Representatives act with an approved representation and `associations:manage`. The bonus in RRI art. 4.7 is assigned manually pending a source for enrolment counts. Each association can receive one credit per semester restricted to eligible associated courses with fewer than 1,000 combined bachelor’s and master’s enrolments or fewer than 1,000 single-cycle enrolments. Single-level courses are assessed manually.
 
 ## Deployment
 

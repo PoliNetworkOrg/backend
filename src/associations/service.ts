@@ -19,7 +19,14 @@ import type {
  * role PoliNetwork Auth gives a representative once approved. Membership alone opens nothing: an approved
  * representative acts on their associations only while Auth also says they hold the role.
  */
-export type Viewer = { sub: string; name: string; operator: boolean; manage: boolean; email?: string }
+export type Viewer = {
+  sub: string
+  name: string
+  operator: boolean
+  manage: boolean
+  creditsManage?: boolean
+  email?: string
+}
 export type Invitation = { requestId: string; hash: string; expiresAt: string }
 export type Record = {
   id: string

@@ -195,8 +195,15 @@ describe("Association API policies", () => {
         telegramId: null,
       })
     )
-    expect(await approver.credits.operate(grant)).toEqual({ id })
+    await expect(approver.credits.operate(grant)).rejects.toMatchObject(refused)
     expect(await approver.saveCatalogue(entry)).toEqual({ ok: true })
+    const actor = { kind: "user" as const, sub: staff.sub, client: "admin", telegramId: null }
+    const withoutAdmin = router.createCaller(context(["associations:credits:manage"], actor))
+    await expect(withoutAdmin.credits.config()).rejects.toMatchObject(refused)
+    const creditManager = router.createCaller(context(["admin:access", "associations:credits:manage"], actor))
+    expect(await creditManager.credits.operate(grant)).toEqual({ id })
+    await expect(creditManager.promotions.queue({})).rejects.toMatchObject(refused)
+    await expect(creditManager.saveCatalogue(entry)).rejects.toMatchObject(refused)
   })
   it("refuses a representative whose associations:manage Auth took back, though still approved here", async () => {
     const h = harness()
