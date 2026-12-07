@@ -37,6 +37,44 @@ function context(
   }
 }
 describe("Association API policies", () => {
+  it("reports role drift only to the Direttivo", async () => {
+    const h = harness()
+    const { compareAssociationRoles } = await import("@/associations/delivery")
+    const { createAssociationService } = await import("@/associations/service")
+    await h.registered()
+    const directory = {
+      roles: [{ key: "representative", name: "Representative", binding: "association" }],
+      users: [
+        {
+          sub: "former",
+          name: "Former representative",
+          roles: ["representative"],
+          assigned: [],
+          email: null,
+          telegramId: null,
+          telegramUsername: null,
+        },
+      ],
+    }
+    const inspect = vi.fn(async () => compareAssociationRoles([...h.rows.values()], directory, []))
+    const service = createAssociationService(h.store, "https://admin.example.org", inspect)
+    const router = makeRouter(service)
+    expect((await router.createCaller(context(["admin:access"])).list()).roleDrift).toBeNull()
+    expect(inspect).not.toHaveBeenCalled()
+    const approver = router.createCaller(context(["admin:access", "associations:review"]))
+    expect((await approver.list()).roleDrift).toMatchObject({
+      status: "checked",
+      items: expect.arrayContaining([
+        { sub: owner.sub, name: owner.name, kind: "missing" },
+        {
+          sub: "former",
+          name: "Former representative",
+          kind: "extra",
+        },
+      ]),
+    })
+    expect(compareAssociationRoles([...h.rows.values()], directory, [owner.sub, "former"]).items).toEqual([])
+  })
   it("rejects missing tokens, service actors and wrong audience scope", async () => {
     const router = makeRouter(harness().service)
     await expect(router.createCaller({}).list()).rejects.toMatchObject({ code: "UNAUTHORIZED" })
@@ -148,8 +186,13 @@ describe("Association API policies", () => {
       length.writeUInt32BE(data.length)
       return Buffer.concat([length, Buffer.from(type, "latin1"), data, Buffer.alloc(4)])
     }
-    const png = Buffer.concat([signature, chunk("IHDR", Buffer.alloc(13)), chunk("IEND", Buffer.alloc(0))])
+    const broken = Buffer.concat([signature, chunk("IHDR", Buffer.alloc(13)), chunk("IEND", Buffer.alloc(0))])
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",
+      "base64"
+    )
     expect(imageKind(png)).toBe("png")
+    expect(imageKind(broken)).toBeNull()
     expect(imageKind(signature)).toBeNull()
     expect(imageKind(png.subarray(0, png.length - 12))).toBeNull()
     expect(imageKind(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0xff, 0xd9]))).toBe("jpeg")

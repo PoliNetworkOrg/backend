@@ -1,16 +1,38 @@
 import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm"
 import { DB } from "@/db"
-import { associationMail } from "@/db/schema/web/association-portal"
+import { associationMail, associationRoleSync } from "@/db/schema/web/association-portal"
 import { sendAssociationEmail } from "@/emails/mailer"
 import { env } from "@/env"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
-import { deliverRoleChanges } from "./delivery"
+import { compareAssociationRoles, deliverRoleChanges } from "./delivery"
 import { createAssociationService } from "./service"
 import { createAssociationStore } from "./store-pg"
 
 export const associationStore = createAssociationStore(DB)
-export const associationPortal = createAssociationService(associationStore, env.ESIGN_DASHBOARD_URL.replace(/\/$/, ""))
+export const associationPortal = createAssociationService(
+  associationStore,
+  env.ESIGN_DASHBOARD_URL.replace(/\/$/, ""),
+  async (records, issues) => {
+    if (!idp?.peopleRoles) return { status: "unavailable", items: [] }
+    try {
+      const [directory, queued] = await Promise.all([
+        idp.peopleRoles.directory(),
+        DB.selectDistinct({ sub: associationRoleSync.sub })
+          .from(associationRoleSync)
+          .where(isNull(associationRoleSync.doneAt)),
+      ])
+      return compareAssociationRoles(
+        records,
+        directory,
+        [...issues, ...queued].map(({ sub }) => sub)
+      )
+    } catch (error) {
+      logger.warn({ error }, "Association role reconciliation unavailable")
+      return { status: "unavailable", items: [] }
+    }
+  }
+)
 
 const LEASE_MS = 5 * 60_000
 const MAX_ATTEMPTS = 20

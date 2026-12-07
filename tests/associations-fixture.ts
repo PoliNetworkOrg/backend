@@ -96,5 +96,5 @@ export function harness() {
     await command(staff, id, { action: "review", requestId, decision: "approve", reason: "Verified official contact" })
     return id
   }
-  return { service, rows, mails, roles, issues, resolved, command, registered }
+  return { service, store, rows, mails, roles, issues, resolved, command, registered }
 }

@@ -24,11 +24,16 @@ const connection = {
 }
 const admin = new SQL({ ...connection, database: "postgres" })
 const name = `association_test_${process.pid}`
-await admin.unsafe(`CREATE DATABASE ${name}`)
-const client = new SQL({ ...connection, database: name })
-const db = drizzle({ client, schema })
-const folder = await mkdtemp(join(tmpdir(), "association-migrations-"))
+let created = false
+let client: SQL | undefined
+let folder: string | undefined
 try {
+  await admin.unsafe("CREATE DATABASE " + name)
+  created = true
+  const fixtureClient = new SQL({ ...connection, database: name })
+  client = fixtureClient
+  const db = drizzle({ client, schema })
+  folder = await mkdtemp(join(tmpdir(), "association-migrations-"))
   await cp("drizzle", folder, { recursive: true })
   const journalPath = join(folder, "meta/_journal.json")
   const journal = JSON.parse(await readFile(journalPath, "utf8"))
@@ -40,8 +45,8 @@ try {
   await migrate(db, { migrationsFolder: folder })
   await db.insert(associations).values(
     ["One", "Two", "Messy"].map((name) => ({
-      name,
-      descriptionIt: "Italiano",
+      name: name === "One" ? "📚".repeat(101) : name === "Two" ? "\t\t" : name,
+      descriptionIt: name === "Messy" ? "A".repeat(20_001) : "Italiano",
       descriptionEn: "English",
       createdBySub: "legacy",
       telegram: "https://t.me/test",
@@ -63,7 +68,7 @@ try {
   )
   await migrate(db, { migrationsFolder: "./drizzle" })
   const objects = async () =>
-    (await client.unsafe(`SELECT DISTINCT jsonb_typeof(state) AS t FROM web_association_registry`)).map(
+    (await fixtureClient.unsafe(`SELECT DISTINCT jsonb_typeof(state) AS t FROM web_association_registry`)).map(
       (r: { t: string }) => r.t
     )
   assert.deepEqual(await objects(), ["object"])
@@ -82,6 +87,18 @@ try {
     ["https://fb.com/x", "https://éxample.org./club", "https://[2001:db8::1]/club"]
   )
   assert((await service.get(staff, messy.id)).profile.links.length === 3)
+  assert(migrated.some((row) => row.profile.name === "📚".repeat(100)))
+  assert(migrated.some((row) => row.profile.name === "Association"))
+  await service.command(staff, {
+    id: messy.id,
+    revision: messy.revision,
+    commandId: randomUUID(),
+    action: "note",
+    note: "Private note",
+  })
+  const [legacy] = await db.select().from(associations).where(eq(associations.name, "Messy"))
+  assert.equal(legacy.descriptionIt.length, 20_001)
+
   assert.deepEqual((await store.published()).map((r) => r.legacyId).sort(), [1, 2, 3])
   assert((await store.byInvitation("missing")) === null)
   assert.deepEqual(await store.roleIssues(), [])
@@ -274,6 +291,29 @@ try {
     "applied"
   )
   assert.equal(sent.length, 4)
+  const operatorRetry = randomUUID()
+  await queue(operatorRetry)
+  await db
+    .update(associationRoleSync)
+    .set({ attempts: STUCK_ATTEMPTS })
+    .where(eq(associationRoleSync.id, operatorRetry))
+  let attempts = 0
+  answer = async () => {
+    attempts++
+    if (attempts === 1) {
+      await service.resolveRoleIssue(staff, { id: operatorRetry, action: "retry" })
+      throw new RoleChangeError(503, "Auth is temporarily unavailable")
+    }
+    return { roles: [bound], held: [bound.key], assigned: [] }
+  }
+  await deliverRoleChanges(db, () => store.list(), auth, 60_000)
+  assert.equal(attempts, 2)
+  const [retriedImmediately] = await db
+    .select()
+    .from(associationRoleSync)
+    .where(eq(associationRoleSync.id, operatorRetry))
+  assert.equal(retriedImmediately.outcome, "applied")
+
   await db.delete(associationRoleSync)
 
   // The daily request limit holds against concurrent requests from one account to different associations.
@@ -403,8 +443,17 @@ try {
     })
   )
 } finally {
-  await client.close()
-  await admin.unsafe(`DROP DATABASE ${name}`)
-  await admin.close()
-  await rm(folder, { recursive: true, force: true })
+  try {
+    try {
+      await client?.close()
+    } finally {
+      if (created) await admin.unsafe("DROP DATABASE " + name)
+    }
+  } finally {
+    try {
+      await admin.close()
+    } finally {
+      if (folder) await rm(folder, { recursive: true, force: true })
+    }
+  }
 }

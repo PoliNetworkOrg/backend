@@ -187,6 +187,73 @@ describe("Association registry and scoped review", () => {
     expect((await h.service.get(outsider, destinationId)).role).toBeNull()
     expect((await h.service.get(outsider, destinationId)).requests[0].kind).toBe("access")
   })
+  it("does not reserve a second place when redirecting an applicant with an open access request", async () => {
+    const h = harness()
+    const destinationId = await h.registered()
+    await h.command(outsider, destinationId, { action: "access", explanation: "I already applied here" })
+    const { id } = await h.service.create(outsider, {
+      profile,
+      explanation: "Duplicate association",
+      submit: true,
+      commandId: randomUUID(),
+    })
+    const registration = (await h.service.get(outsider, id)).requests[0]
+    await expect(
+      h.command(staff, id, {
+        action: "redirect",
+        requestId: registration.id,
+        destinationId,
+        reason: "Already listed",
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" })
+    expect((await h.service.get(outsider, id)).requests[0].status).toBe("submitted")
+    expect((await h.service.get(outsider, destinationId)).requests).toHaveLength(1)
+  })
+  it("releases expired unaccepted invitations without freeing accepted requests", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const invite = (email: string) =>
+      h.command(owner, id, {
+        action: "invite",
+        email,
+        role: "collaborator",
+        explanation: "New collaborator",
+      })
+    for (let n = 0; n < MAX_REPRESENTATIVES - 1; n++) await invite(`member${n}@example.org`)
+    const record = h.rows.get(id)
+    if (!record) throw new Error("Missing registered association")
+    const old = record.invitations[0]
+    old.expiresAt = "2000-01-01T00:00:00.000Z"
+    await expect(invite("member0@example.org")).resolves.toMatchObject({ id })
+    const latestMail = h.mails.at(-1)?.action
+    const token = latestMail && new URL(latestMail.url).searchParams.get("token")
+    if (!token) throw new Error("Missing invitation")
+    await h.service.accept(outsider, token)
+    await expect(invite("overflow@example.org")).rejects.toMatchObject({ code: "CONFLICT" })
+  })
+  it("accepts an uppercase request UUID on the review endpoint", async () => {
+    const h = harness()
+    const { id } = await h.service.create(outsider, {
+      profile,
+      explanation: "Registration",
+      submit: true,
+      commandId: randomUUID(),
+    })
+    const record = await h.service.get(outsider, id)
+    const approved = await h.service.command(
+      staff,
+      commandSchema.parse({
+        action: "review",
+        id,
+        revision: record.revision,
+        requestId: record.requests[0].id.toUpperCase(),
+        decision: "approve",
+        reason: "Verified",
+        commandId: randomUUID(),
+      })
+    )
+    expect(approved.id).toBe(id)
+  })
   it("redirects with mixed-case IDs, but never without an applicant or past the representative cap", async () => {
     const h = harness()
     const destinationId = await h.registered()

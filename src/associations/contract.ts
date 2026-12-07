@@ -104,9 +104,15 @@ export const roleIssueSchema = z.object({
   at: z.string(),
 })
 export const roleIssueActionSchema = z.object({ id: z.uuid(), action: z.enum(["retry", "dismiss"]) })
+export const roleDriftSchema = z.object({
+  status: z.enum(["checked", "unavailable", "unconfigured"]),
+  items: z.array(z.object({ sub: z.string(), name: z.string(), kind: z.enum(["missing", "extra"]) })),
+})
+export type RoleDrift = z.infer<typeof roleDriftSchema>
 export const dashboardSchema = z.object({
   operator: z.boolean(),
   roleIssues: z.array(roleIssueSchema),
+  roleDrift: roleDriftSchema.nullable(),
   associations: z.array(summarySchema),
   requests: z.array(requestSchema.extend({ associationId: z.uuid(), associationName: z.string() })),
 })
@@ -118,18 +124,19 @@ export const createSchema = z.object({
   submit: z.boolean(),
   commandId: z.uuid(),
 })
-const base = { id: z.uuid(), revision: z.number().int().nonnegative(), commandId: z.uuid() }
+const commandUuid = z.uuid().transform((id) => id.toLowerCase())
+const base = { id: commandUuid, revision: z.number().int().nonnegative(), commandId: z.uuid() }
 export const commandSchema = z.discriminatedUnion("action", [
   z.object({
     ...base,
     action: z.literal("save"),
-    requestId: z.uuid().nullable(),
+    requestId: commandUuid.nullable(),
     profile: profileSchema,
     explanation: text,
   }),
-  z.object({ ...base, action: z.literal("submit"), requestId: z.uuid() }),
-  z.object({ ...base, action: z.literal("reply"), requestId: z.uuid(), explanation: reason }),
-  z.object({ ...base, action: z.literal("withdraw"), requestId: z.uuid() }),
+  z.object({ ...base, action: z.literal("submit"), requestId: commandUuid }),
+  z.object({ ...base, action: z.literal("reply"), requestId: commandUuid, explanation: reason }),
+  z.object({ ...base, action: z.literal("withdraw"), requestId: commandUuid }),
   z.object({ ...base, action: z.literal("access"), explanation: reason }),
   z.object({ ...base, action: z.literal("invite"), email: z.email().max(320), role: roleSchema, explanation: reason }),
   z.object({
@@ -140,11 +147,11 @@ export const commandSchema = z.discriminatedUnion("action", [
     remove: z.boolean(),
     explanation: reason,
   }),
-  z.object({ ...base, action: z.literal("redirect"), requestId: z.uuid(), destinationId: z.uuid(), reason }),
+  z.object({ ...base, action: z.literal("redirect"), requestId: commandUuid, destinationId: commandUuid, reason }),
   z.object({
     ...base,
     action: z.literal("review"),
-    requestId: z.uuid(),
+    requestId: commandUuid,
     decision: z.enum(["approve", "changes", "reject"]),
     reason,
   }),

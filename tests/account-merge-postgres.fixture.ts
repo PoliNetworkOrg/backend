@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { SQL } from "bun"
 import { eq } from "drizzle-orm"
 
@@ -25,7 +26,8 @@ Object.assign(process.env, {
 const { DB } = await import("@/db")
 const { schema } = await import("@/db/schema")
 const { applyAccountMerge } = await import("@/idp/account-merge")
-const { createAssociationStore } = await import("@/associations/store-pg")
+const { claimRoleSync, createAssociationStore } = await import("@/associations/store-pg")
+const { createAssociationService, roleDecision } = await import("@/associations/service")
 const { formerSubjects, resolveSubject } = await import("@/idp/merged-subjects")
 const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
@@ -157,6 +159,7 @@ try {
     creationKey: "club",
   })
   const refusedId = "00000000-0000-4000-8000-0000000000b4"
+  const survivorDrop = "00000000-0000-4000-8000-0000000000b5"
   await DB.insert(AP.roleSync).values([
     { id: "00000000-0000-4000-8000-0000000000b1", sub: B.id, actor: "staff", intent: "give", reason: "Approved" },
     // B, as an approver, took someone else's role back: the command now acts as A.
@@ -183,6 +186,16 @@ try {
       doneAt: now,
       outcome: "Auth refused",
     },
+    {
+      id: survivorDrop,
+      sub: A.id,
+      actor: "staff",
+      intent: "drop",
+      reason: "Survivor had no other association",
+      active: false,
+      lease: randomUUID(),
+      leasedUntil: new Date(Date.now() + 60_000),
+    },
   ])
 
   // The event, its retry arriving while it still runs, and a later replay.
@@ -208,7 +221,7 @@ try {
     [A.id, [A.id], [`${A.id}:command-1`], 4]
   )
   const queued = (await DB.select().from(AP.roleSync).orderBy(AP.roleSync.seq, AP.roleSync.id)).filter(
-    (row) => row.id !== refusedId
+    (row) => row.id !== refusedId && row.reason !== "Survivor had no other association"
   )
   assert.deepEqual(
     queued.map((r) => [
@@ -232,6 +245,38 @@ try {
   assert.equal(replacement?.seq, attempted?.seq)
   assert.equal(replacement?.nextAttempt.getTime(), attempted?.leasedUntil?.getTime())
   const portalStore = createAssociationStore(DB)
+  const [closedDrop] = await DB.select().from(AP.roleSync).where(eq(AP.roleSync.id, survivorDrop))
+  assert.equal(closedDrop?.outcome, "merged")
+  const survivorReplacement = (await DB.select().from(AP.roleSync)).find(
+    (row) => row.id !== survivorDrop && row.reason === "Survivor had no other association"
+  )
+  assert(survivorReplacement)
+  assert.equal(survivorReplacement.active, null)
+  assert.equal(roleDecision(await portalStore.list(), A.id, "drop"), null)
+  assert.equal((await claimRoleSync(DB, 60_000))?.sub, "other")
+  assert.equal(await claimRoleSync(DB, 60_000), undefined)
+
+  const oldViewer = { sub: B.id, name: B.name, operator: false, manage: true }
+  const associationService = createAssociationService(portalStore, "https://admin.example.org")
+  await assert.rejects(
+    associationService.create(oldViewer, {
+      profile: association.profile,
+      explanation: "Starting a record",
+      submit: false,
+      commandId: randomUUID(),
+    }),
+    { code: "CONFLICT" }
+  )
+  await assert.rejects(
+    associationService.command(oldViewer, {
+      action: "access",
+      id: associationId,
+      revision: 4,
+      commandId: randomUUID(),
+      explanation: "Applying",
+    }),
+    { code: "CONFLICT" }
+  )
   await portalStore.resolveRoleIssue(refusedId, "retrying-operator", "retry")
   const [retried] = await DB.select().from(AP.roleSync).where(eq(AP.roleSync.actor, "retrying-operator"))
   assert.equal(retried?.sub, A.id)

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { and, eq, isNull, or, sql } from "drizzle-orm"
+import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm"
 import { associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
 import { type Record, represents } from "./service"
@@ -88,7 +88,11 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
     .where(
       and(
         isNull(associationRoleSync.doneAt),
-        or(eq(associationRoleSync.sub, merge.from), eq(associationRoleSync.actor, merge.from))
+        or(
+          eq(associationRoleSync.sub, merge.from),
+          eq(associationRoleSync.actor, merge.from),
+          and(eq(associationRoleSync.sub, merge.into), isNotNull(associationRoleSync.lease))
+        )
       )
     )
     .orderBy(associationRoleSync.seq)
@@ -112,7 +116,7 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
       seq: row.seq,
       sub: swap(row.sub),
       actor: swap(row.actor),
-      intent: "sync",
+      intent: row.sub === merge.into ? row.intent : "sync",
       reason: row.reason,
       nextAttempt: row.leasedUntil && row.leasedUntil > now ? row.leasedUntil : now,
     })

@@ -24,6 +24,7 @@ CREATE TABLE "web_association_role_sync" (
 	"attempts" integer DEFAULT 0 NOT NULL,
 	"next_attempt" timestamp with time zone DEFAULT now() NOT NULL,
 	"lease" uuid,
+	"retry_requested" boolean DEFAULT false NOT NULL,
 	"leased_until" timestamp with time zone,
 	"done_at" timestamp with time zone,
 	"outcome" text,

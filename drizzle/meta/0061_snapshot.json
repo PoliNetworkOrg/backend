@@ -7794,6 +7794,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "retry_requested": {
+          "name": "retry_requested",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {
