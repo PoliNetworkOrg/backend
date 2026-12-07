@@ -232,6 +232,7 @@ try {
     },
   })
   const refusedId = "00000000-0000-4000-8000-0000000000b4"
+  const survivorGrant = randomUUID()
   const survivorDrop = "00000000-0000-4000-8000-0000000000b5"
   await DB.insert(AP.roleSync).values([
     { id: "00000000-0000-4000-8000-0000000000b1", sub: B.id, actor: "staff", intent: "give", reason: "Approved" },
@@ -245,7 +246,8 @@ try {
       intent: "drop",
       reason: "Left",
       active: false,
-      attempts: 1,
+      attempts: 3,
+      lastError: "Auth unavailable",
       lease: "00000000-0000-4000-8000-0000000000c1",
       leasedUntil: new Date(Date.now() + 60_000),
     },
@@ -258,6 +260,15 @@ try {
       active: true,
       doneAt: now,
       outcome: "Auth refused",
+    },
+    {
+      id: survivorGrant,
+      sub: A.id,
+      actor: "staff",
+      intent: "give",
+      reason: "Previously attempted grant",
+      active: true,
+      lease: randomUUID(),
     },
     {
       id: survivorDrop,
@@ -294,7 +305,7 @@ try {
     [A.id, [A.id], [`${A.id}:command-1`], 4]
   )
   const queued = (await DB.select().from(AP.roleSync).orderBy(AP.roleSync.seq, AP.roleSync.id)).filter(
-    (row) => row.id !== refusedId && row.reason !== "Survivor had no other association"
+    (row) => row.id !== refusedId && row.reason !== "Survivor had no other association" && row.id !== survivorGrant
   )
   assert.deepEqual(
     queued.map((r) => [
@@ -329,6 +340,13 @@ try {
   assert.equal(replacement?.seq, attempted?.seq)
   assert.equal(replacement?.nextAttempt.getTime(), attempted?.leasedUntil?.getTime())
   const portalStore = createAssociationStore(DB)
+  assert(
+    (await portalStore.roleIssues()).some(
+      (issue) => issue.id === replacement?.id && issue.message === "Auth unavailable"
+    )
+  )
+  const [unchangedGrant] = await DB.select().from(AP.roleSync).where(eq(AP.roleSync.id, survivorGrant))
+  assert.equal(unchangedGrant?.doneAt, null)
   const [closedDrop] = await DB.select().from(AP.roleSync).where(eq(AP.roleSync.id, survivorDrop))
   assert.equal(closedDrop?.outcome, "merged")
   const survivorReplacement = (await DB.select().from(AP.roleSync)).find(

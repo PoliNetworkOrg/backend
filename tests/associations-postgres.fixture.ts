@@ -77,7 +77,7 @@ try {
             email: ".name@example.org",
             logo: "https://[",
             facebook: "https://fb.com/x",
-            linkedin: "https://éxample.org./club",
+            linkedin: " \thttps://éxample.org./club ",
             spotify: "https://[2001:db8::1]/club",
             instagram: "https://127.0.0.999/",
           }
@@ -149,6 +149,8 @@ try {
   assert.equal(legacy.descriptionIt.length, 20_001)
 
   assert.deepEqual((await store.published()).map((r) => r.legacyId).sort(), [1, 2, 3])
+  assert((await store.published()).some((r) => r.published?.name === "📚".repeat(101)))
+  assert.equal((await store.published()).find((r) => r.id === messy.id)?.published?.descriptionIt.length, 20_001)
   assert((await store.byInvitation("missing")) === null)
   assert.deepEqual(await store.roleIssues(), [])
   assert(migrated.every((r) => r.published && r.members.length === 0 && r.legacyId))
@@ -264,6 +266,22 @@ try {
   assert.deepEqual(await issues(), [])
   await assert.rejects(service.resolveRoleIssue(staff, { id: refused, action: "dismiss" }), { code: "CONFLICT" })
   await db.delete(associationRoleSync).where(ne(associationRoleSync.id, give.id))
+
+  const recovered = randomUUID()
+  await db.insert(associationRoleSync).values({
+    id: recovered,
+    sub: "recovered",
+    actor: staff.sub,
+    intent: "give",
+    reason: "Recovered",
+    attempts: STUCK_ATTEMPTS,
+    lastError: "503 Unavailable",
+    doneAt: new Date(),
+    outcome: "applied",
+  })
+  assert.equal((await store.roleIssues()).find((issue) => issue.id === recovered)?.state, "recovered")
+  await service.resolveRoleIssue(staff, { id: recovered, action: "dismiss" })
+  assert(!(await store.roleIssues()).some((issue) => issue.id === recovered))
 
   // An attempt that lost its lease writes nothing, so it can't record a decision, send it, or close the row over the
   // attempt that holds it now.

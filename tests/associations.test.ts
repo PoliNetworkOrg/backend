@@ -72,6 +72,12 @@ describe("Association registry and scoped review", () => {
     await h.service.accept(outsider, token)
     await expect(h.service.accept(owner, token)).rejects.toMatchObject({ code: "NOT_FOUND" })
     expect((await h.service.get(outsider, id)).role).toBeNull()
+    await h.command(staff, id, { action: "review", requestId: q.id, decision: "changes", reason: "More information" })
+    await h.command(staff, id, { action: "status", status: "suspended", hide: false, reason: "Check" })
+    const reply = { action: "reply", requestId: q.id, explanation: "I manage communications" } as const
+    await expect(h.command(outsider, id, reply)).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await h.command(staff, id, { action: "status", status: "active", hide: false, reason: "Checked" })
+    await h.command(outsider, id, reply)
     await h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "Identity verified" })
     // Approved, but nothing opens until Auth gives the role the approval queued.
     expect((await h.service.get(outsider, id)).role).toBeNull()
@@ -554,6 +560,19 @@ describe("Association registry and scoped review", () => {
 })
 
 describe("account merges", () => {
+  it("withdraws duplicate open access requests without touching decided ones", async () => {
+    const { mergeAccountInto } = await import("@/associations/merge")
+    const h = harness()
+    const id = await h.registered()
+    const other = { ...outsider, sub: "other" }
+    await h.command(outsider, id, { action: "access", explanation: "First request" })
+    await h.command(other, id, { action: "access", explanation: "Second request" })
+    const record = h.rows.get(id)!
+    const [approved, first, second] = record.requests
+    mergeAccountInto(record, { from: other.sub, into: outsider.sub })
+    expect([approved.status, first.status, second.status]).toEqual(["approved", "submitted", "withdrawn"])
+    expect(second.response).toContain("unione degli account")
+  })
   it("moves representations, requests and command keys, without undoing a removal", async () => {
     const { mergeAccountInto } = await import("@/associations/merge")
     const h = harness()

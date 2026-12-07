@@ -1,10 +1,13 @@
 import { z } from "zod"
 
-const text = z.string().trim().max(20000)
-const reason = z.string().trim().min(1).max(4000)
+const storedText = (schema: z.ZodString) =>
+  schema.refine((value) => !value.includes("\u0000"), "Text cannot contain NUL characters")
+const text = storedText(z.string().trim().max(20000))
+const reason = storedText(z.string().trim().min(1).max(4000))
 export const httpUrl = z
   .url()
   .max(2048)
+  .refine((value) => !value.includes("\u0000"), "Text cannot contain NUL characters")
   .refine((s) => /^https?:\/\//i.test(s), "Use an HTTP or HTTPS link")
 export const linkSchema = z.object({
   platform: z.enum([
@@ -20,7 +23,7 @@ export const linkSchema = z.object({
     "twitch",
     "other",
   ]),
-  label: z.string().trim().min(1).max(100),
+  label: storedText(z.string().trim().min(1).max(100)),
   url: httpUrl,
 })
 /** A catalogue key: `didattica.<school>.<level>.<course>` for a programme (as in the group labels), a word for a campus. */
@@ -34,8 +37,8 @@ export const catalogueKind = z.enum(["programme", "campus"])
 export const catalogueEntrySchema = z.object({
   kind: catalogueKind,
   slug: catalogueSlug,
-  nameIt: z.string().trim().min(1).max(200),
-  nameEn: z.string().trim().min(1).max(200),
+  nameIt: storedText(z.string().trim().min(1).max(200)),
+  nameEn: storedText(z.string().trim().min(1).max(200)),
   active: z.boolean(),
 })
 export const contactFunction = z.enum(["presidency", "events", "collaborations", "communications", "other"])
@@ -44,10 +47,10 @@ export const contactVisibility = z.enum(["public", "associations", "polinetwork"
 export const contactSchema = z.object({
   id: z.uuid(),
   function: contactFunction,
-  label: z.string().trim().min(1).max(100),
+  label: storedText(z.string().trim().min(1).max(100)),
   email: z.email().max(320),
   // Personal data: optional, and shown with a privacy notice when entered.
-  name: z.string().trim().max(120).default(""),
+  name: storedText(z.string().trim().max(120)).default(""),
   phone: z
     .string()
     .trim()
@@ -60,8 +63,8 @@ export const contactSchema = z.object({
 })
 export const publicContactSchema = contactSchema.extend({ visibility: z.literal("public") })
 export const profileSchema = z.object({
-  name: z.string().trim().min(1).max(200),
-  acronym: z.string().trim().max(50),
+  name: storedText(z.string().trim().min(1).max(200)),
+  acronym: storedText(z.string().trim().max(50)),
   descriptionIt: text,
   descriptionEn: text,
   logo: httpUrl.nullable(),
@@ -161,7 +164,7 @@ export const roleIssueSchema = z.object({
   name: z.string(),
   /** `sync`: follow the records either way, queued in place of an attempted change after an account merge. */
   intent: z.enum(["give", "drop", "sync"]),
-  state: z.enum(["refused", "stuck"]),
+  state: z.enum(["refused", "stuck", "recovered"]),
   message: z.string(),
   attempts: z.number().int(),
   at: z.string(),
@@ -196,15 +199,15 @@ export const directoryEntrySchema = z.object({
 })
 export const directorySchema = z.array(directoryEntrySchema)
 export const catalogueSchema = z.array(catalogueEntrySchema)
-export const refSchema = z.object({ id: z.uuid() })
+const commandUuid = z.uuid().transform((id) => id.toLowerCase())
+export const refSchema = z.object({ id: commandUuid })
 export const createSchema = z.object({
   profile: profileSchema,
   explanation: reason,
   submit: z.boolean(),
-  commandId: z.uuid(),
+  commandId: commandUuid,
 })
-const commandUuid = z.uuid().transform((id) => id.toLowerCase())
-const base = { id: commandUuid, revision: z.number().int().nonnegative(), commandId: z.uuid() }
+const base = { id: commandUuid, revision: z.number().int().nonnegative(), commandId: commandUuid }
 export const commandSchema = z.discriminatedUnion("action", [
   z.object({
     ...base,
@@ -287,11 +290,11 @@ export const promotionChannelRequestSchema = z.object({
   channel: promotionChannel,
   programme: catalogueSlug.nullable().default(null),
   // Which exam or cohort group, which level, or what the "other" case is.
-  note: z.string().trim().max(300).default(""),
+  note: storedText(z.string().trim().max(300)).default(""),
 })
 export const promotionContentSchema = z.object({
-  title: z.string().trim().max(200),
-  text: z.string().trim().max(5000),
+  title: storedText(z.string().trim().max(200)),
+  text: storedText(z.string().trim().max(5000)),
   link: z.union([z.literal(""), httpUrl]),
   poster: httpUrl.nullable(),
   channels: z.array(promotionChannelRequestSchema).max(12),
@@ -347,9 +350,9 @@ export const promotionQueueSchema = z.object({
 export const promotionCreateSchema = z.object({
   associationId: z.uuid(),
   content: promotionContentSchema,
-  commandId: z.uuid(),
+  commandId: commandUuid,
 })
-const promotionBase = { id: z.uuid(), revision: z.number().int().nonnegative(), commandId: z.uuid() }
+const promotionBase = { id: z.uuid(), revision: z.number().int().nonnegative(), commandId: commandUuid }
 export const promotionCommandSchema = z.discriminatedUnion("action", [
   z.object({ ...promotionBase, action: z.literal("save"), content: promotionContentSchema }),
   z.object({ ...promotionBase, action: z.literal("submit") }),
@@ -369,7 +372,7 @@ export const promotionCommandSchema = z.discriminatedUnion("action", [
     action: z.literal("schedule"),
     scheduledAt: z.iso.datetime({ offset: true }),
     channel: promotionChannel,
-    detail: z.string().trim().max(300),
+    detail: storedText(z.string().trim().max(300)),
     note: text,
   }),
   z.object({ ...promotionBase, action: z.literal("publish"), url: httpUrl, note: text }),
@@ -381,13 +384,13 @@ export type PromotionTransition = z.infer<typeof promotionTransitionSchema>
 // Events for the shared calendar: public only after an operator approves them.
 export const eventStatus = z.enum(["draft", "submitted", "changes_requested", "approved", "rejected", "withdrawn"])
 export const calendarEventContentSchema = z.object({
-  title: z.string().trim().max(200),
-  descriptionIt: z.string().trim().max(5000),
-  descriptionEn: z.string().trim().max(5000),
+  title: storedText(z.string().trim().max(200)),
+  descriptionIt: storedText(z.string().trim().max(5000)),
+  descriptionEn: storedText(z.string().trim().max(5000)),
   startsAt: z.iso.datetime({ offset: true }).nullable(),
   endsAt: z.iso.datetime({ offset: true }).nullable(),
   online: z.boolean(),
-  venue: z.string().trim().max(300),
+  venue: storedText(z.string().trim().max(300)),
   campus: catalogueSlug.nullable(),
   link: z.union([z.literal(""), httpUrl]),
   poster: httpUrl.nullable(),
@@ -417,7 +420,7 @@ export const calendarEventQueueSchema = z.object({
 export const calendarEventCreateSchema = z.object({
   associationId: z.uuid(),
   content: calendarEventContentSchema,
-  commandId: z.uuid(),
+  commandId: commandUuid,
 })
 export const calendarEventCommandSchema = z.discriminatedUnion("action", [
   z.object({ ...promotionBase, action: z.literal("save"), content: calendarEventContentSchema }),
@@ -505,11 +508,11 @@ export const creditOperationSchema = z.object({
     .max(100_000)
     .refine((n) => n !== 0, "Use a non-zero amount"),
   reason: reason,
-  commandId: z.uuid(),
+  commandId: commandUuid,
 })
 export const creditSemesterSchema = z.object({
   /** e.g. "2026-27 S1"; one grant per association and period. */
-  period: z.string().trim().min(1).max(40),
+  period: storedText(z.string().trim().min(1).max(40)),
   amount: z.number().int().min(1).max(100_000),
   /** RRI: credits do not accumulate, so unused ones expire when the new semester's arrive. */
   resetUnused: z.boolean(),

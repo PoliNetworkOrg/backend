@@ -84,7 +84,8 @@ const associationIdOf = (value: unknown) => {
   return typeof id === "string" ? id : null
 }
 /** The association a call acts on: from the input, or the created record. */
-const target: AuditTargetOf = ({ input, data }) => ({ type: "web.association", id: idOf(input) ?? idOf(data) })
+const target: AuditTargetOf = ({ input }) => ({ type: "web.association", id: idOf(input) })
+const savedTarget: AuditTargetOf = ({ data }) => ({ type: "web.association", id: idOf(data) })
 /** A promotion request or an event: from the input, or the created one. */
 const itemTarget =
   (type: string): AuditTargetOf =>
@@ -201,7 +202,7 @@ export function createAssociationRouter(
       .query(({ ctx, input }) => service.get(ctx.viewer, input.id)),
     create: user
       // The explanation may hold contact details or proof of representation: it stays in the association's history.
-      .meta(audit.full({ fields: ["submit"], target }))
+      .meta(audit.full({ fields: ["submit"], target: savedTarget }))
       .input(C.createSchema)
       .output(C.refSchema)
       .mutation(({ ctx, input }) => service.create(ctx.viewer, input)),
@@ -239,7 +240,7 @@ export function createAssociationRouter(
       .query(({ input }) => service.invitation(input.token)),
     // Never the token: it is the invitation itself.
     accept: user
-      .meta(audit.minimal({ target }))
+      .meta(audit.minimal({ target: savedTarget }))
       .input(C.inviteSchema)
       .output(C.refSchema)
       .mutation(({ ctx, input }) => service.accept(ctx.viewer, input.token)),
