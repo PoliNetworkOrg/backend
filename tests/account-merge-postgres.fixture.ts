@@ -144,6 +144,7 @@ try {
   // Associations: B represents one, has a role change waiting for Auth, is the contact on file, has started a
   // handover and has drafted a promotion request.
   const associationId = "00000000-0000-4000-8000-0000000000a1"
+  const originalCreationCommand = randomUUID()
   const association = {
     id: associationId,
     legacyId: null,
@@ -195,7 +196,7 @@ try {
   await DB.insert(AP.registry).values({
     id: associationId,
     state: association,
-    creationKey: "club",
+    creationKey: `${B.id}:${originalCreationCommand}`,
   })
   await DB.insert(AP.promotion).values({
     id: "00000000-0000-4000-8000-0000000000e1",
@@ -369,6 +370,18 @@ try {
     {
       code: "CONFLICT",
     }
+  )
+  assert.deepEqual(
+    await associationService.create(
+      { ...oldViewer, sub: A.id, name: A.name },
+      {
+        profile: association.profile,
+        explanation: "Retrying a draft after signing in again",
+        submit: false,
+        commandId: originalCreationCommand,
+      }
+    ),
+    { id: associationId }
   )
   await portalStore.resolveRoleIssue(refusedId, "retrying-operator", "retry")
   const [retried] = await DB.select().from(AP.roleSync).where(eq(AP.roleSync.actor, "retrying-operator"))
