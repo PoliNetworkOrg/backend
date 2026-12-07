@@ -1,8 +1,40 @@
 import type { DB } from "@/db"
 import { logger } from "@/logger"
-import { type PeopleRoles, RoleChangeError, type RoleResult } from "@/people/roles"
+import { type PeopleRoles, RoleChangeError, type RoleDirectory, type RoleResult } from "@/people/roles"
+import type { RoleDrift } from "./contract"
 import { type Record, type RoleIntent, roleDecision } from "./service"
 import { claimRoleSync, updateLeased } from "./store-pg"
+
+export function compareAssociationRoles(
+  records: Record[],
+  directory: RoleDirectory,
+  pending: readonly string[]
+): RoleDrift {
+  const bound = new Set(directory.roles.filter((role) => role.binding === "association").map((role) => role.key))
+  if (!bound.size) return { status: "unconfigured", items: [] }
+  const waiting = new Set(pending)
+  // Auth can report the merged account before its event updates the registry.
+  for (const merge of directory.merged ?? []) {
+    waiting.add(merge.from)
+    waiting.add(merge.into)
+  }
+  const expected = new Map(
+    records
+      .filter((record) => record.registered && record.status !== "archived")
+      .flatMap((record) =>
+        record.members.filter((member) => member.active).map((member) => [member.sub, member.name] as const)
+      )
+  )
+  const actual = new Map(
+    directory.users.filter((user) => user.roles.some((key) => bound.has(key))).map((user) => [user.sub, user.name])
+  )
+  const items: RoleDrift["items"] = []
+  for (const [sub, name] of expected)
+    if (!waiting.has(sub) && !actual.has(sub)) items.push({ sub, name, kind: "missing" })
+  for (const [sub, name] of actual)
+    if (!waiting.has(sub) && !expected.has(sub)) items.push({ sub, name, kind: "extra" })
+  return { status: "checked", items: items.sort((a, b) => a.name.localeCompare(b.name, "it")) }
+}
 
 /**
  * Why Auth's answer doesn't show the role where the change wanted it, or null when it does. Auth answers success even

@@ -239,6 +239,7 @@ export const associationRoleSync = createTable.web(
     attempts: integer().notNull().default(0),
     nextAttempt: timestamp("next_attempt", { withTimezone: true }).notNull().defaultNow(),
     lease: uuid(),
+    retryRequested: boolean("retry_requested").notNull().default(false),
     leasedUntil: timestamp("leased_until", { withTimezone: true }),
     doneAt: timestamp("done_at", { withTimezone: true }),
     outcome: text(),

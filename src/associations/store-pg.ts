@@ -20,6 +20,14 @@ export const STUCK_ATTEMPTS = 3
 const SETTLED = ["applied", "skipped", "dismissed", "merged"]
 type RoleSyncRow = typeof associationRoleSync.$inferSelect
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
+
+/** A retired account's permissions belong to its old session. Keep the subject live until the write commits. */
+export async function requireLiveAssociationActor(tx: Tx, sub: string) {
+  await lockAccountMerge(tx, "shared")
+  const [alias] = await tx.select({ sub: mergedSubjects.sub }).from(mergedSubjects).where(eq(mergedSubjects.sub, sub))
+  if (alias)
+    throw new TRPCError({ code: "CONFLICT", message: "Your account was merged. Sign in again before continuing." })
+}
 /** Refused and not yet resolved, or still open after `STUCK_ATTEMPTS` unanswered attempts. */
 const openIssue = or(
   and(
@@ -61,6 +69,7 @@ export async function queueRoleSync(tx: Tx, rows: (typeof associationRoleSync.$i
  */
 export function claimRoleSync(db: typeof DB, leaseMs: number) {
   return db.transaction(async (tx) => {
+    await lockAccountMerge(tx, "shared")
     const [claimed] = await tx
       .select()
       .from(associationRoleSync)
@@ -69,9 +78,15 @@ export function claimRoleSync(db: typeof DB, leaseMs: number) {
           isNull(associationRoleSync.doneAt),
           lte(associationRoleSync.nextAttempt, sql`now()`),
           or(isNull(associationRoleSync.leasedUntil), lte(associationRoleSync.leasedUntil, sql`now()`)),
-          sql`NOT EXISTS (SELECT 1 FROM ${associationRoleSync} AS earlier WHERE earlier.sub = ${associationRoleSync.sub}
-            AND (earlier.seq, earlier.id) < (${associationRoleSync.seq}, ${associationRoleSync.id})
-            AND (earlier.done_at IS NULL OR earlier.leased_until > now()))`
+          sql`NOT EXISTS (SELECT 1 FROM ${associationRoleSync} AS other WHERE other.id <> ${associationRoleSync.id}
+            AND (
+              (other.sub = ${associationRoleSync.sub} AND other.done_at IS NULL
+                AND (other.seq, other.id) < (${associationRoleSync.seq}, ${associationRoleSync.id}))
+              OR
+              (other.leased_until > now() AND (other.sub = ${associationRoleSync.sub}
+                OR EXISTS (SELECT 1 FROM ${mergedSubjects} AS alias
+                  WHERE alias.sub = other.sub AND alias.into_sub = ${associationRoleSync.sub})))
+            ))`
         )
       )
       .orderBy(associationRoleSync.seq, associationRoleSync.id)
@@ -81,7 +96,7 @@ export function claimRoleSync(db: typeof DB, leaseMs: number) {
     const lease = randomUUID()
     const [updated] = await tx
       .update(associationRoleSync)
-      .set({ lease, leasedUntil: sql`now() + ${leaseMs} * interval '1 millisecond'` })
+      .set({ lease, retryRequested: false, leasedUntil: sql`now() + ${leaseMs} * interval '1 millisecond'` })
       .where(eq(associationRoleSync.id, claimed.id))
       .returning({ leasedUntil: associationRoleSync.leasedUntil })
     return { ...claimed, lease, leasedUntil: updated.leasedUntil }
@@ -99,7 +114,15 @@ export async function updateLeased(
 ) {
   const written = await db
     .update(associationRoleSync)
-    .set(values)
+    .set({
+      ...values,
+      ...(values.nextAttempt
+        ? {
+            retryRequested: false,
+            nextAttempt: sql`CASE WHEN ${associationRoleSync.retryRequested} THEN now() ELSE ${values.nextAttempt} END`,
+          }
+        : {}),
+    })
     .where(
       and(
         eq(associationRoleSync.id, row.id),
@@ -111,11 +134,21 @@ export async function updateLeased(
   return written.length > 0
 }
 
-/** SQL only screens the scheme and length of legacy URLs. Use the same parser as the portal to finish validation. */
+/** PostgreSQL counts Unicode characters while the portal contract limits UTF-16 code units. */
+const legacyText = (value: string, limit: number) =>
+  value
+    .trim()
+    .slice(0, limit)
+    .replace(/[\uD800-\uDBFF]$/, "")
+
+/** SQL prefilters legacy profiles. Enforce the portal's text limits and URL validity on read. */
 function readRecord(record: Record) {
   function profile(value: Profile) {
     return {
       ...value,
+      name: legacyText(value.name, 200) || "Association",
+      descriptionIt: legacyText(value.descriptionIt, 20_000),
+      descriptionEn: legacyText(value.descriptionEn, 20_000),
       logo: httpUrl.safeParse(value.logo).success ? value.logo : null,
       email: profileSchema.shape.email.safeParse(value.email).success ? value.email : "",
       links: value.links.filter((link) => linkSchema.safeParse(link).success),
@@ -182,8 +215,7 @@ export function createAssociationStore(db: typeof DB): Store {
     },
     async resolveRoleIssue(id, operator, action) {
       return db.transaction(async (tx) => {
-        // Read aliases under the merge lock so a retry and an account merge cannot leave a new row on the old subject.
-        if (action === "retry") await lockAccountMerge(tx)
+        await requireLiveAssociationActor(tx, operator)
         const [row] = await tx
           .select()
           .from(associationRoleSync)
@@ -194,7 +226,10 @@ export function createAssociationStore(db: typeof DB): Store {
         if (!row.doneAt && action === "retry")
           // Same ID and payload: Auth applies a command once, so a late answer to an earlier attempt changes nothing.
           // An attempt still leased finishes first.
-          await tx.update(associationRoleSync).set({ nextAttempt: now }).where(eq(associationRoleSync.id, id))
+          await tx
+            .update(associationRoleSync)
+            .set({ nextAttempt: now, retryRequested: true })
+            .where(eq(associationRoleSync.id, id))
         else {
           await tx
             .update(associationRoleSync)
@@ -224,6 +259,7 @@ export function createAssociationStore(db: typeof DB): Store {
     async create(state, commandId, actor) {
       const creationKey = `${actor}:${commandId}`
       return db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
         // Per-account lock bounds abandoned submissions and concurrent retries without blocking other applicants.
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${actor}, 0))`)
         const existing = await tx
@@ -249,8 +285,9 @@ export function createAssociationStore(db: typeof DB): Store {
         return state.id
       })
     },
-    async transfer<T>(from: string, to: string, operation: (source: Record, destination: Record) => T) {
+    async transfer<T>(from: string, to: string, operation: (source: Record, destination: Record) => T, actor?: string) {
       return db.transaction(async (tx) => {
+        if (actor) await requireLiveAssociationActor(tx, actor)
         const rows = await tx
           .select()
           .from(associationRegistry)
@@ -271,9 +308,10 @@ export function createAssociationStore(db: typeof DB): Store {
     async change<T>(
       id: string,
       operation: (record: Record, effects: ChangeEffects) => T,
-      options: { requester?: string } = {}
+      options: { requester?: string; actor?: string } = {}
     ) {
       return db.transaction(async (tx) => {
+        if (options.actor) await requireLiveAssociationActor(tx, options.actor)
         let recentRequests = 0
         if (options.requester) {
           // The same per-account lock as create, taken before the row lock: one requester's requests are counted and
@@ -291,11 +329,12 @@ export function createAssociationStore(db: typeof DB): Store {
         const [row] = await tx.select().from(associationRegistry).where(eq(associationRegistry.id, id)).for("update")
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Association not found" })
         const state = readRecord(row.state)
+        const previouslyPublished = state.published
         const effects: ChangeEffects = { mail: [], roles: [], recentRequests }
         const result = operation(state, effects)
         const { mail, roles } = effects
         // Preserve the old numeric public IDs and API shape. Only an approved version is copied into the old catalog.
-        if (state.published) {
+        if (state.published && state.published !== previouslyPublished) {
           const p = state.published
           const links = Object.fromEntries(p.links.map((link) => [link.platform, link.url]))
           const values = {

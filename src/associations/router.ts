@@ -40,17 +40,29 @@ function need<T>(part: T | undefined): T {
 }
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
-/**
- * A whole PNG or JPEG, not just its signature: a PNG starts with its IHDR chunk (13 bytes of header data) and ends with
- * an IEND chunk; a JPEG starts with SOI and ends with EOI. Null for anything else, a truncated file included.
- */
+/** Check the image envelope and reject obvious truncation before uploading. */
 export function imageKind(bytes: Buffer): "png" | "jpeg" | null {
-  if (bytes.length >= 8 + 25 + 12 && bytes.subarray(0, 8).equals(PNG_SIGNATURE))
-    return bytes.readUInt32BE(8) === 13 &&
-      bytes.toString("latin1", 12, 16) === "IHDR" &&
-      bytes.toString("latin1", bytes.length - 8, bytes.length - 4) === "IEND"
-      ? "png"
-      : null
+  if (bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    if (
+      bytes.length < 45 ||
+      bytes.readUInt32BE(8) !== 13 ||
+      bytes.toString("latin1", 12, 16) !== "IHDR" ||
+      bytes.readUInt32BE(16) === 0 ||
+      bytes.readUInt32BE(20) === 0
+    )
+      return null
+    let hasImageData = false
+    for (let offset = 33; offset + 12 <= bytes.length; ) {
+      const length = bytes.readUInt32BE(offset)
+      const type = bytes.toString("latin1", offset + 4, offset + 8)
+      const end = offset + 12 + length
+      if (end > bytes.length) return null
+      if (type === "IDAT" && length > 0) hasImageData = true
+      if (type === "IEND") return hasImageData && length === 0 && end === bytes.length ? "png" : null
+      offset = end
+    }
+    return null
+  }
   if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
     return bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9 ? "jpeg" : null
   return null

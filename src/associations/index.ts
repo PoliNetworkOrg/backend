@@ -1,6 +1,6 @@
 import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm"
 import { DB } from "@/db"
-import { associationCommandKey, associationMail } from "@/db/schema/web/association-portal"
+import { associationCommandKey, associationMail, associationRoleSync } from "@/db/schema/web/association-portal"
 import { sendAssociationEmail } from "@/emails/mailer"
 import { env } from "@/env"
 import { idp } from "@/idp"
@@ -8,7 +8,7 @@ import { logger } from "@/logger"
 import type { RoleDirectory } from "@/people/roles"
 import { createCreditService } from "./credits"
 import { createCreditStore } from "./credits-pg"
-import { deliverRoleChanges } from "./delivery"
+import { compareAssociationRoles, deliverRoleChanges } from "./delivery"
 import { createEventService } from "./events"
 import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
@@ -19,7 +19,25 @@ import { createAssociationStore } from "./store-pg"
 
 const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
 export const associationStore = createAssociationStore(DB)
-export const associationPortal = createAssociationService(associationStore, dashboardUrl)
+export const associationPortal = createAssociationService(associationStore, dashboardUrl, async (records, issues) => {
+  if (!idp?.peopleRoles) return { status: "unavailable", items: [] }
+  try {
+    const [directory, queued] = await Promise.all([
+      idp.peopleRoles.directory(),
+      DB.selectDistinct({ sub: associationRoleSync.sub })
+        .from(associationRoleSync)
+        .where(isNull(associationRoleSync.doneAt)),
+    ])
+    return compareAssociationRoles(
+      records,
+      directory,
+      [...issues, ...queued].map(({ sub }) => sub)
+    )
+  } catch (error) {
+    logger.warn({ error }, "Association role reconciliation unavailable")
+    return { status: "unavailable", items: [] }
+  }
+})
 const promotionStore = createPromotionStore(DB)
 export const associationEventStore = createEventStore(DB)
 export const associationEvents = createEventService(associationEventStore, associationStore, dashboardUrl)

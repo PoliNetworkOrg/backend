@@ -7752,6 +7752,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "retry_requested": {
+          "name": "retry_requested",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "leased_until": {
           "name": "leased_until",
           "type": "timestamp with time zone",

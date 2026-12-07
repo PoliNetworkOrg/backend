@@ -69,6 +69,13 @@ Keep `ESIGN_DASHBOARD_URL` at `https://admin.polinetwork.org` (shared existing d
 
 The admin's `docs/associations/README.md` describes the operator and representative workflow.
 
+## Release checks
+
+1. Apply the Auth migration and bind one role with `associations:manage` to `association`. Verify Google sign-in with two clean external accounts and a Direttivo account in staging.
+2. Run the upgrade from the current backend schema against a disposable copy. Verify existing associations and their numeric IDs, then restore the pre-upgrade backup to rehearse rollback.
+3. Exercise an application or invite, approval, role delivery and revocation. Check mail and logo upload in staging before exposing the website link. Confirm that a role taken back directly in Auth is reported to the Direttivo without being granted again.
+4. Release the extras after the base. Credit rules, grants and adjustments require the separate `associations:credits:manage` permission. Course-size bonus automation waits for a verified enrollment source.
+
 ## Verification
 
 Run `bun run check`, `bun run typecheck`, `bun run test`, `bun run build`. Unit/router tests cover scopes, account isolation, registration versus publication, invitation acceptance, revocation, last-responsible handling, duplicate redirection, revisions and idempotency.
