@@ -5,6 +5,7 @@ import { associationEvent, associationEventTransition } from "@/db/schema/web/as
 import type { CalendarEvent, EventStore } from "./events"
 import { claimKey, lockAssociation, queueMail, usedKey } from "./promotions-pg"
 import type { Mail } from "./service"
+import { requireLiveAssociationActor } from "./store-pg"
 
 type Row = typeof associationEvent.$inferSelect
 type TransitionRow = typeof associationEventTransition.$inferSelect
@@ -106,10 +107,11 @@ export function createEventStore(db: typeof DB): EventStore {
       const rows = await db.select().from(associationEvent).where(eq(associationEvent.id, id))
       return (await withTransitions(rows))[0] ?? null
     },
-    async createEvent(associationId, key, operation) {
-      const replay = await usedKey(db, key)
-      if (replay) return replay
+    async createEvent(associationId, key, actor, operation) {
       return db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
+        const replay = await usedKey(tx, key)
+        if (replay) return replay
         const record = await lockAssociation(tx, associationId)
         const replayed = await usedKey(tx, key)
         if (replayed) return replayed
@@ -123,15 +125,16 @@ export function createEventStore(db: typeof DB): EventStore {
         return e.id
       })
     },
-    async changeEvent(id, key, operation) {
-      const replay = await usedKey(db, key)
-      if (replay) return replay
-      const [head] = await db
-        .select({ associationId: associationEvent.associationId })
-        .from(associationEvent)
-        .where(eq(associationEvent.id, id))
-      if (!head) throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" })
+    async changeEvent(id, key, actor, operation) {
       return db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
+        const replay = await usedKey(tx, key)
+        if (replay) return replay
+        const [head] = await tx
+          .select({ associationId: associationEvent.associationId })
+          .from(associationEvent)
+          .where(eq(associationEvent.id, id))
+        if (!head) throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" })
         const record = await lockAssociation(tx, head.associationId)
         const [row] = await tx.select().from(associationEvent).where(eq(associationEvent.id, id)).for("update")
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" })

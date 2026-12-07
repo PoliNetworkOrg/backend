@@ -47,6 +47,7 @@ export type PromotionStore = {
   createPromotion(
     associationId: string,
     key: string,
+    actor: string,
     operation: (record: Record, mail: Mail[]) => Promotion
   ): Promise<string>
   /**
@@ -57,6 +58,7 @@ export type PromotionStore = {
   changePromotion(
     id: string,
     key: string,
+    actor: string,
     operation: (promotion: Promotion, record: Record, mail: Mail[], ledger: Ledger) => void
   ): Promise<string>
 }
@@ -229,7 +231,7 @@ export function createPromotionService(
     async create(v: Viewer, input: z.infer<typeof promotionCreateSchema>) {
       const catalogue = await registry.catalogue()
       const owner = await eventOwner(input.content)
-      const id = await store.createPromotion(input.associationId, `${v.sub}:${input.commandId}`, (r) => {
+      const id = await store.createPromotion(input.associationId, `${v.sub}:${input.commandId}`, v.sub, (r) => {
         if (!member(r, v)) fail("FORBIDDEN", "Only the association's representatives can prepare a request")
         checkContent(input.content, catalogue, false)
         checkEvent(input.content, owner, r)
@@ -260,7 +262,7 @@ export function createPromotionService(
     async command(v: Viewer, c: PromotionCommand) {
       const catalogue = c.action === "save" || c.action === "submit" ? await registry.catalogue() : []
       const owner = c.action === "save" ? await eventOwner(c.content) : null
-      const id = await store.changePromotion(c.id, `${v.sub}:${c.commandId}`, (p, r, mail, ledger) => {
+      const id = await store.changePromotion(c.id, `${v.sub}:${c.commandId}`, v.sub, (p, r, mail, ledger) => {
         // Authorization is checked under the locks, before anything else: a revoked representative cannot act.
         if (!readable(r, v)) fail("NOT_FOUND", "Promotion request not found")
         if (p.revision !== c.revision) fail("CONFLICT", "The request changed. Reload before continuing.")

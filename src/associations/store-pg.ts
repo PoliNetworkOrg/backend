@@ -171,10 +171,13 @@ export function createAssociationStore(db: typeof DB): Store {
     },
     async saveCatalogue(entry, actor) {
       const values = { ...entry, updatedBySub: actor, updatedAt: new Date() }
-      await db
-        .insert(associationCatalogue)
-        .values(values)
-        .onConflictDoUpdate({ target: [associationCatalogue.kind, associationCatalogue.slug], set: values })
+      await db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
+        await tx
+          .insert(associationCatalogue)
+          .values(values)
+          .onConflictDoUpdate({ target: [associationCatalogue.kind, associationCatalogue.slug], set: values })
+      })
     },
     async list() {
       return (await db.select().from(associationRegistry).orderBy(associationRegistry.id)).map((row) =>

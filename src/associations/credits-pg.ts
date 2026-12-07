@@ -5,6 +5,7 @@ import { associationCreditConfig, associationCreditEntry } from "@/db/schema/web
 import { type CreditConfig, RRI_CREDIT_RULES } from "./contract"
 import type { CreditStore, Ledger, NewCreditEntry, StoredCreditEntry } from "./credits"
 import { claimKey, lockAssociation, type Tx, usedKey } from "./promotions-pg"
+import { requireLiveAssociationActor } from "./store-pg"
 
 type Row = typeof associationCreditEntry.$inferSelect
 const toEntry = (row: Row): StoredCreditEntry => ({
@@ -69,9 +70,12 @@ export function createCreditStore(db: typeof DB): CreditStore {
     config: () => readConfig(db),
     async saveConfig(config, actor) {
       const values = { id: 1, config, updatedBySub: actor, updatedAt: new Date() }
-      await db.insert(associationCreditConfig).values(values).onConflictDoUpdate({
-        target: associationCreditConfig.id,
-        set: values,
+      await db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
+        await tx.insert(associationCreditConfig).values(values).onConflictDoUpdate({
+          target: associationCreditConfig.id,
+          set: values,
+        })
       })
     },
     async entries(associationId) {
@@ -83,10 +87,11 @@ export function createCreditStore(db: typeof DB): CreditStore {
           .orderBy(asc(associationCreditEntry.createdAt))
       ).map(toEntry)
     },
-    async post(associationId, key, operation) {
-      const replay = await usedKey(db, key)
-      if (replay) return replay
+    async post(associationId, key, actor, operation) {
       return db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
+        const replay = await usedKey(tx, key)
+        if (replay) return replay
         const record = await lockAssociation(tx, associationId)
         const { ledger, flush } = await openLedger(tx, associationId)
         if (await usedKey(tx, key)) return associationId
@@ -101,6 +106,7 @@ export function createCreditStore(db: typeof DB): CreditStore {
       for (const associationId of associationIds) {
         // One transaction per association, so a busy one does not hold the others.
         const done = await db.transaction(async (tx) => {
+          await requireLiveAssociationActor(tx, author.sub)
           await lockAssociation(tx, associationId)
           const { ledger, flush } = await openLedger(tx, associationId)
           if (ledger.entries.some((e) => e.kind === "credit" && e.period === input.period)) return false

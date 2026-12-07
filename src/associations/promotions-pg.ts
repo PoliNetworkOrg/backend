@@ -11,6 +11,7 @@ import {
 import { openLedger } from "./credits-pg"
 import type { Promotion, PromotionStore } from "./promotions"
 import { type Mail, normalizeRecord } from "./service"
+import { requireLiveAssociationActor } from "./store-pg"
 
 export type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 type Row = typeof associationPromotion.$inferSelect
@@ -150,10 +151,11 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
         .orderBy(asc(associationPromotionTransition.at))
       return toPromotion(row, transitions)
     },
-    async createPromotion(associationId, key, operation) {
-      const replay = await usedKey(db, key)
-      if (replay) return replay
+    async createPromotion(associationId, key, actor, operation) {
       return db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
+        const replay = await usedKey(tx, key)
+        if (replay) return replay
         const record = await lockAssociation(tx, associationId)
         const replayed = await usedKey(tx, key)
         if (replayed) return replayed
@@ -167,15 +169,16 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
         return p.id
       })
     },
-    async changePromotion(id, key, operation) {
-      const replay = await usedKey(db, key)
-      if (replay) return replay
-      const [head] = await db
-        .select({ associationId: associationPromotion.associationId })
-        .from(associationPromotion)
-        .where(eq(associationPromotion.id, id))
-      if (!head) throw new TRPCError({ code: "NOT_FOUND", message: "Promotion request not found" })
+    async changePromotion(id, key, actor, operation) {
       return db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
+        const replay = await usedKey(tx, key)
+        if (replay) return replay
+        const [head] = await tx
+          .select({ associationId: associationPromotion.associationId })
+          .from(associationPromotion)
+          .where(eq(associationPromotion.id, id))
+        if (!head) throw new TRPCError({ code: "NOT_FOUND", message: "Promotion request not found" })
         // Always association first, then the request: the same order as every other writer.
         const record = await lockAssociation(tx, head.associationId)
         const [row] = await tx.select().from(associationPromotion).where(eq(associationPromotion.id, id)).for("update")

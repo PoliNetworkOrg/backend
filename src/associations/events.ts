@@ -38,11 +38,13 @@ export type EventStore = {
   createEvent(
     associationId: string,
     key: string,
+    actor: string,
     operation: (record: Record, mail: Mail[]) => CalendarEvent
   ): Promise<string>
   changeEvent(
     id: string,
     key: string,
+    actor: string,
     operation: (event: CalendarEvent, record: Record, mail: Mail[]) => void
   ): Promise<string>
 }
@@ -162,7 +164,7 @@ export function createEventService(
     },
     async create(v: Viewer, input: z.infer<typeof calendarEventCreateSchema>) {
       const catalogue = await registry.catalogue()
-      const id = await store.createEvent(input.associationId, `${v.sub}:${input.commandId}`, (r) => {
+      const id = await store.createEvent(input.associationId, `${v.sub}:${input.commandId}`, v.sub, (r) => {
         if (!member(r, v)) fail("FORBIDDEN", "Only the association's representatives can propose an event")
         checkContent(input.content, catalogue, false)
         const now = new Date().toISOString()
@@ -196,7 +198,7 @@ export function createEventService(
     },
     async command(v: Viewer, c: CalendarEventCommand) {
       const catalogue = c.action === "save" || c.action === "submit" ? await registry.catalogue() : []
-      const id = await store.changeEvent(c.id, `${v.sub}:${c.commandId}`, (e, r, mail) => {
+      const id = await store.changeEvent(c.id, `${v.sub}:${c.commandId}`, v.sub, (e, r, mail) => {
         if (!readable(r, v)) fail("NOT_FOUND", "Event not found")
         if (e.revision !== c.revision) fail("CONFLICT", "The event changed. Reload before continuing.")
         const view = presentEvent(e, r, v)

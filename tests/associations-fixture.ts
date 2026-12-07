@@ -174,7 +174,7 @@ export function creditHarness(h: ReturnType<typeof harness>) {
       state.config = structuredClone(config)
     },
     entries: async (associationId) => structuredClone(state.entries.filter((e) => e.associationId === associationId)),
-    async post(associationId, key, operation) {
+    async post(associationId, key, _actor, operation) {
       if (keys.has(key)) return associationId
       const { ledger, flush } = ledgerFor(associationId)
       operation(ledger, structuredClone(h.rows.get(associationId) as Record))
@@ -240,7 +240,7 @@ export function promotionHarness(
       )
     },
     promotion: async (id) => structuredClone(rows.get(id) ?? null),
-    async createPromotion(associationId, key, operation) {
+    async createPromotion(associationId, key, _actor, operation) {
       if (keys.has(key)) return keys.get(key) as string
       const record = h.rows.get(associationId)
       if (!record) throw new Error("missing association")
@@ -251,7 +251,7 @@ export function promotionHarness(
       mails.push(...mail)
       return p.id
     },
-    async changePromotion(id, key, operation) {
+    async changePromotion(id, key, _actor, operation) {
       if (keys.has(key)) return keys.get(key) as string
       const stored = rows.get(id)
       if (!stored) throw new Error("missing promotion")
@@ -309,7 +309,7 @@ export function eventHarness(h: ReturnType<typeof harness>) {
       )
     },
     event: async (id) => structuredClone(rows.get(id) ?? null),
-    async createEvent(associationId, key, operation) {
+    async createEvent(associationId, key, _actor, operation) {
       if (keys.has(key)) return keys.get(key) as string
       const mail: Mail[] = []
       const e = operation(structuredClone(h.rows.get(associationId) as Record), mail)
@@ -318,7 +318,7 @@ export function eventHarness(h: ReturnType<typeof harness>) {
       mails.push(...mail)
       return e.id
     },
-    async changeEvent(id, key, operation) {
+    async changeEvent(id, key, _actor, operation) {
       if (keys.has(key)) return keys.get(key) as string
       const e = structuredClone(rows.get(id) as CalendarEvent)
       const mail: Mail[] = []

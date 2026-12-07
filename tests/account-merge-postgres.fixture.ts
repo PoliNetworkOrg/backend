@@ -360,6 +360,16 @@ try {
     }),
     { code: "CONFLICT" }
   )
+  const { createCreditStore } = await import("@/associations/credits-pg")
+  const { createCreditService } = await import("@/associations/credits")
+  const { createPromotionStore } = await import("@/associations/promotions-pg")
+  const credits = createCreditService(createCreditStore(DB), portalStore, createPromotionStore(DB))
+  await assert.rejects(
+    credits.saveConfig({ ...oldViewer, creditsManage: true }, await createCreditStore(DB).config()),
+    {
+      code: "CONFLICT",
+    }
+  )
   await portalStore.resolveRoleIssue(refusedId, "retrying-operator", "retry")
   const [retried] = await DB.select().from(AP.roleSync).where(eq(AP.roleSync.actor, "retrying-operator"))
   assert.equal(retried?.sub, A.id)

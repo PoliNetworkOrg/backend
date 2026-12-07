@@ -28,7 +28,12 @@ export type CreditStore = {
    * Locks the association's ledger, hands `operation` its entries and records what it posts, unless `key` was used
    * before. Unique constraints also stop a second debit or reversal for the same request.
    */
-  post(associationId: string, key: string, operation: (ledger: Ledger, record: Record) => void): Promise<string>
+  post(
+    associationId: string,
+    key: string,
+    actor: string,
+    operation: (ledger: Ledger, record: Record) => void
+  ): Promise<string>
   /** One grant per association and period; returns how many associations received it. */
   semester(
     input: z.infer<typeof creditSemesterSchema>,
@@ -133,7 +138,7 @@ export function createCreditService(
     async operate(v: Viewer, input: z.infer<typeof creditOperationSchema>) {
       if (!v.creditsManage) fail("FORBIDDEN", "Managing credits requires associations:credits:manage and admin:access")
       if (input.kind === "credit" && input.amount < 0) fail("BAD_REQUEST", "A grant must be positive")
-      await store.post(input.associationId, `${v.sub}:${input.commandId}`, (ledger, r) => {
+      await store.post(input.associationId, `${v.sub}:${input.commandId}`, v.sub, (ledger, r) => {
         if (!r.registered) fail("BAD_REQUEST", "Register the association first")
         if (input.amount < 0 && !ledger.config.allowNegative && balanceOf(ledger.entries) + input.amount < 0)
           fail("CONFLICT", "The association does not have enough credits")
