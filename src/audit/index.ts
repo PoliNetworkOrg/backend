@@ -26,29 +26,45 @@ export type AuditNote = {
   reason?: string | null
 }
 
+/**
+ * One more event a call records next to its own, e.g. for each row of a bulk call: the same actor, request and time,
+ * with only the action, the target and the outcome: a failure when `error` is set, or a denial with `denied` (the
+ * caller lacked a permission, as a refused call of its own would be recorded).
+ */
+export type AuditEntry = { action: string; target: AuditTarget; error?: string | null; denied?: boolean }
+
 export type AuditRecorder = {
   set: (note: AuditNote) => void
   /** Records nothing for this call, e.g. a retry that changed nothing. */
   skip: () => void
+  /** Records one more event once the call succeeds, unless it is skipped; see {@link AuditEntry}. */
+  add: (entry: AuditEntry) => void
 }
 
 /** For a mutation without an option, which the router test keeps from shipping: the option that stores the least. */
 export const UNDECLARED: AuditOption = { capture: "minimal" }
 
 /** Handed to queries, which change nothing. */
-export const noAudit: AuditRecorder = { set: () => {}, skip: () => {} }
+export const noAudit: AuditRecorder = { set: () => {}, skip: () => {}, add: () => {} }
 
-/** A fresh recorder for one mutation, with the note it collects and whether the handler skipped the event. */
+/**
+ * A fresh recorder for one mutation, with the note it collects, the entries it adds and whether the handler skipped
+ * the event.
+ */
 export function auditRecorder() {
   const note: AuditNote = {}
+  const entries: AuditEntry[] = []
   let skipped = false
   const recorder: AuditRecorder = {
     set: (next) => Object.assign(note, next),
     skip: () => {
       skipped = true
     },
+    add: (entry) => {
+      entries.push(entry)
+    },
   }
-  return { recorder, note, skipped: () => skipped }
+  return { recorder, note, entries, skipped: () => skipped }
 }
 
 /** Field names that hold secrets: whole names, or the last word of a camelCase name (`idempotencyKey`). */
@@ -245,5 +261,23 @@ export function auditEvent(options: {
     input: outcome === AUDIT_OUTCOME.DENIED ? null : auditJson(onlyFields(options.rawInput, option.fields)),
     before: note.before === undefined ? null : auditJson(note.before),
     after: note.after === undefined ? null : auditJson(note.after),
+  }
+}
+
+/** The event of an entry a call added, next to the call's own `event`: only its action, target and outcome differ. */
+export function auditEntryEvent(event: AuditEvent, entry: AuditEntry): AuditEvent {
+  const targetId = entry.target.id == null ? null : String(entry.target.id)
+  return {
+    ...event,
+    action: entry.action,
+    targetType: entry.target.type,
+    targetId: cut(targetId),
+    targetLabel: cut(entry.target.label ?? null),
+    reason: null,
+    outcome: entry.denied ? AUDIT_OUTCOME.DENIED : entry.error ? AUDIT_OUTCOME.FAILURE : AUDIT_OUTCOME.SUCCESS,
+    error: entry.error ? entry.error.slice(0, MAX_ERROR) : null,
+    input: null,
+    before: null,
+    after: null,
   }
 }

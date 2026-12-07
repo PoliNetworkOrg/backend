@@ -286,6 +286,13 @@ export function createMemoryStore(): EsignStore {
       requests.set(id, { ...request, delivery, updatedAt: new Date() })
       return true
     },
+    async setFileDeleted(id, fileDeleted) {
+      const request = requests.get(id)
+      const delivery = request?.delivery
+      if (!request || !delivery || delivery.status === "pending") return false
+      requests.set(id, { ...request, delivery: { ...delivery, fileDeleted }, updatedAt: new Date() })
+      return true
+    },
     async pendingDeliveries(staleBefore) {
       return [...requests.values()]
         .filter(

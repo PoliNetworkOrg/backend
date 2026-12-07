@@ -127,6 +127,19 @@ export const esignRouter = createTRPCRouter({
         requireManage(callerOf(ctx))
         return run(() => esign.listDrive(callerOf(ctx), input.driveId, input.folderId))
       }),
+    /** A new folder inside the drive's root, e.g. to save a signed PDF in; a name already taken there is a conflict. */
+    createFolder: user
+      .meta(audit.full({ fields: ["driveId", "parentId", "name"] }))
+      .input(
+        z.object({ driveId: z.string().min(1), parentId: z.string().min(1), name: z.string().trim().min(1).max(250) })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const caller = callerOf(ctx)
+        requireManage(caller)
+        const folder = await run(() => esign.createDriveFolder(caller, input.driveId, input.parentId, input.name))
+        ctx.audit.set({ target: { type: "esign.drive.folder", id: folder.id, label: folder.name }, after: folder })
+        return folder
+      }),
     /** Every drive's access rules and the roles and permissions they can name. */
     access: user.query(({ ctx }) => run(() => esign.driveAccess(callerOf(ctx)))),
     /** The in-progress requests and signers a new "be asked to sign" rule would strand, before saving it. */
@@ -254,8 +267,17 @@ export const esignRouter = createTRPCRouter({
         return request
       }),
     list: user
-      .input(z.object({ scope: z.enum(["inbox", "mine", "all"]) }))
-      .query(({ ctx, input }) => run(() => esign.listRequests(callerOf(ctx), input.scope))),
+      .input(
+        z.object({
+          scope: z.enum(["inbox", "mine", "all"]),
+          /** Only requests in these statuses ("mine" and "all"), e.g. the completed ones for the signed files. */
+          status: z
+            .array(z.enum(["in_progress", "completed", "cancelled", "declined"]))
+            .min(1)
+            .optional(),
+        })
+      )
+      .query(({ ctx, input }) => run(() => esign.listRequests(callerOf(ctx), input.scope, input.status))),
     get: user
       .input(z.object({ id: z.uuid() }))
       .query(({ ctx, input }) => run(() => esign.getRequest(callerOf(ctx), input.id))),
@@ -272,6 +294,18 @@ export const esignRouter = createTRPCRouter({
       .mutation(async ({ ctx, input }) => {
         await auditRequest(ctx, input.id)
         return run(() => esign.deleteRequest(callerOf(ctx), input.id))
+      }),
+    /** Where a completed request's saved copy is now in its drive, with the web addresses of the file and its folder. */
+    locateFile: user
+      .input(z.object({ id: z.uuid() }))
+      .query(({ ctx, input }) => run(() => esign.locateFile(callerOf(ctx), input.id))),
+    /** Deletes a completed request's saved copy from its drive, to the recycle bin; the request stays. */
+    deleteFile: user
+      .meta(audit.full({ fields: ["id"] }))
+      .input(z.object({ id: z.uuid() }))
+      .mutation(async ({ ctx, input }) => {
+        await auditRequest(ctx, input.id)
+        return run(() => esign.deleteFile(callerOf(ctx), input.id))
       }),
     decline: user
       .meta(audit.full({ fields: ["id"] }))

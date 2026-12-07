@@ -396,6 +396,36 @@ export function createSociService(options: SociOptions) {
       }
     },
 
+    /**
+     * The register entries of some PoliNetwork accounts, by Microsoft 365 object ID, with this fee year's fee: how
+     * People shows whether a person is a socio. An account without an entry is left out.
+     */
+    async byAccounts(entraObjectIds: string[]): Promise<Map<string, C.AccountSocio>> {
+      const ids = [...new Set(entraObjectIds)]
+      if (!ids.length) return new Map()
+      const records = await store.byObjectIds(ids)
+      if (!records.length) return new Map()
+      const year = currentYear()
+      const fees = await store.fees(records.length === 1 ? { memberId: records[0].id, year } : { year })
+      const feeOf = new Map(fees.map((f) => [f.memberId, f]))
+      return new Map(
+        records.map((s) => {
+          const fee = feeOf.get(s.id)
+          return [
+            s.entraObjectId,
+            {
+              number: s.number,
+              status: s.endedOn ? "ended" : "active",
+              endReason: s.endReason,
+              admittedOn: s.admittedOn,
+              endedOn: s.endedOn,
+              currentFee: fee ? { year: fee.year, label: feeYearLabel(fee.year), status: fee.status } : null,
+            },
+          ]
+        })
+      )
+    },
+
     async unregistered(): Promise<C.Unregistered[]> {
       const group = (await sociGroup()) ?? fail("PRECONDITION_FAILED", "Microsoft 365 can't be read right now.")
       const registered = new Set((await store.list()).map((s) => s.entraObjectId))

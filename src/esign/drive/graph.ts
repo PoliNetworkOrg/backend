@@ -1,6 +1,15 @@
 import { type Client, ResponseType } from "@microsoft/microsoft-graph-client"
 import type { DriveItem as GraphDriveItem } from "@microsoft/microsoft-graph-types"
-import { type Drive, DriveError, type DriveItem, isPdfName, MAX_PDF_BYTES } from "./types"
+import {
+  type Drive,
+  DriveError,
+  type DriveItem,
+  type DriveListing,
+  type DriveLocation,
+  folderNameError,
+  isPdfName,
+  MAX_PDF_BYTES,
+} from "./types"
 
 const SELECT = "id,name,size,file,folder,lastModifiedDateTime,webUrl,parentReference"
 
@@ -25,8 +34,12 @@ function toItem(item: GraphDriveItem): DriveItem {
   }
 }
 
+function isStatus(error: unknown, status: number) {
+  return typeof error === "object" && error !== null && "statusCode" in error && error.statusCode === status
+}
+
 function isNotFound(error: unknown) {
-  return typeof error === "object" && error !== null && "statusCode" in error && error.statusCode === 404
+  return isStatus(error, 404)
 }
 
 /**
@@ -87,6 +100,20 @@ export function createGraphDrive(options: {
       }
       items.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "folder" ? -1 : 1))
       const isRoot = path === ""
+      // The folders above, up to and including the root; a folder moved meanwhile never reaches above it.
+      const ancestors: DriveListing["ancestors"] = []
+      if (!isRoot) {
+        const rootId = (await getItem(options.rootId)).id ?? options.rootId
+        let parentId = folder.parentReference?.id
+        for (let depth = path.split("/").length; depth > 0 && parentId; depth--) {
+          const parent = await getItem(parentId)
+          ancestors.unshift({ id: parent.id ?? parentId, name: parent.name ?? "" })
+          if ((parent.id ?? parentId) === rootId) break
+          parentId = parent.parentReference?.id
+        }
+        if (ancestors[0]?.id !== rootId)
+          throw new DriveError("unavailable", "The folder moved while it was being listed; try again")
+      }
       return {
         folder: {
           id: folder.id ?? folderId,
@@ -95,6 +122,7 @@ export function createGraphDrive(options: {
           isRoot,
         },
         path,
+        ancestors,
         items,
       }
     },
@@ -121,12 +149,62 @@ export function createGraphDrive(options: {
         .put(Buffer.from(bytes))
       return toItem(created)
     },
+    async createFolder(parentId, name) {
+      const problem = folderNameError(name)
+      if (problem) throw new DriveError("invalid_name", problem)
+      const { item: parent } = await inside(parentId)
+      if (!parent.folder) throw new DriveError("not_found", "Not a folder")
+      try {
+        const created: GraphDriveItem = await options
+          .client()
+          .api(`${base}/items/${encodeURIComponent(parent.id ?? parentId)}/children`)
+          .post({ name, folder: {}, "@microsoft.graph.conflictBehavior": "fail" })
+        return toItem(created)
+      } catch (error) {
+        if (isStatus(error, 409)) throw new DriveError("conflict", `There is already an item named "${name}" here`)
+        throw error
+      }
+    },
     async folder(folderId) {
       try {
         const { item, path } = await inside(folderId)
         return item.folder ? { id: item.id ?? folderId, path } : null
       } catch (error) {
         if (error instanceof DriveError) return null
+        throw error
+      }
+    },
+    async locate(itemId): Promise<DriveLocation | null> {
+      try {
+        const { item, path } = await inside(itemId)
+        const parentId = item.parentReference?.id
+        if (path === "" || !item.file || !parentId) return null
+        const parent = await getItem(parentId)
+        return {
+          item: toItem(item),
+          folder: {
+            id: parent.id ?? parentId,
+            path: path.split("/").slice(0, -1).join("/"),
+            webUrl: parent.webUrl ?? null,
+          },
+        }
+      } catch (error) {
+        if (error instanceof DriveError) return null
+        throw error
+      }
+    },
+    async delete(itemId) {
+      const { item, path } = await inside(itemId)
+      if (path === "" || !item.file || !isPdfName(item.name ?? ""))
+        throw new DriveError("not_pdf", "Only PDF files can be deleted")
+      try {
+        // Without `permanentDelete`, OneDrive and SharePoint keep the file in the recycle bin.
+        await options
+          .client()
+          .api(`${base}/items/${encodeURIComponent(item.id ?? itemId)}`)
+          .delete()
+      } catch (error) {
+        if (isNotFound(error)) throw new DriveError("not_found", "Item not found")
         throw error
       }
     },

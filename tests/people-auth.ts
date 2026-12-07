@@ -36,6 +36,8 @@ export function fakeAuth(roles: BoundRole[] = structuredClone(BOUND)) {
   const held = new Map<string, Set<string>>()
   const names = new Map<string, string>()
   const since = new Map<string, Record<string, string>>()
+  /** The Telegram account each user linked, with the username Auth saw then. */
+  const telegram = new Map<string, { id: string; username: string | null }>()
   const applied = new Set<string>()
   const merges: { from: string; into: string }[] = []
   const state = {
@@ -71,8 +73,8 @@ export function fakeAuth(roles: BoundRole[] = structuredClone(BOUND)) {
             sub,
             name: names.get(sub) ?? sub,
             email: `${sub}@polinetwork.org`,
-            telegramId: null,
-            telegramUsername: null,
+            telegramId: telegram.get(sub)?.id ?? null,
+            telegramUsername: telegram.get(sub)?.username ?? null,
             roles: [...keys].sort(),
             assigned: [...keys].sort(),
             since: since.get(sub),
@@ -124,6 +126,11 @@ export function fakeAuth(roles: BoundRole[] = structuredClone(BOUND)) {
       rolesOf(sub).add(key)
       if (name) names.set(sub, name)
       if (on) since.set(sub, { ...since.get(sub), [key]: on })
+    },
+    /** Links a Telegram account to the user, as Telegram's sign-in does; `null` unlinks it. */
+    linkTelegram(sub: string, link: { id: string; username: string | null } | null) {
+      if (link) telegram.set(sub, link)
+      else telegram.delete(sub)
     },
     take(sub: string, key: string) {
       rolesOf(sub).delete(key)

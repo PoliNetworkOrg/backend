@@ -3,7 +3,7 @@ import { TRPCError } from "@trpc/server"
 import { ReasonError } from "@/utils/reason"
 import * as C from "./contract"
 import { type Concept, conceptOf } from "./roles"
-import type { Activity, Assignment, Invite, PeopleState, Person, UnitOfWork, Viewer } from "./types"
+import type { Activity, Assignment, Invite, Mail, PeopleState, Person, UnitOfWork, Viewer } from "./types"
 
 /**
  * Fails a People call with a reason code (`error.data.reason`, see `C.PEOPLE_REASONS`) and a message that says what
@@ -33,6 +33,14 @@ export function find(state: PeopleState, id: string) {
     state.persons[id] ?? fail("NOT_FOUND", "person_not_found", "This person is no longer in People: reload the list.")
   )
 }
+/** An account's setup checklist choices: all unset until it makes one. */
+export function checklistOf(state: PeopleState, sub: string): C.MyChecklist {
+  const saved = state.checklists[sub]
+  return saved
+    ? { notSocio: saved.notSocio, passkeyDismissed: saved.passkeyDismissed, doneSince: saved.doneSince }
+    : { notSocio: false, passkeyDismissed: false, doneSince: null }
+}
+
 export function own(state: PeopleState, viewer: Viewer) {
   return Object.values(state.persons).find((p) => p.accountSub === viewer.sub) ?? null
 }
@@ -136,7 +144,6 @@ export function absorb(u: UnitOfWork, p: Person, other: Person, actor: string, a
   for (const a of Object.values(s.assignments)) if (a.capoOfReferenceId === other.id) a.capoOfReferenceId = p.id
   for (const c of Object.values(s.commands)) if (c.personId === other.id) c.personId = p.id
   p.contactEmail ??= other.contactEmail
-  p.telegramUsername ??= other.telegramUsername
   delete s.persons[other.id]
   u.merges.push({ from: other.id, into: p.id })
   log(u, p.id, actor, `Absorbed ${other.id}, created for the account's roles in PoliNetwork Auth`, at.now)
@@ -175,7 +182,6 @@ export function newPerson(s: PeopleState, input: C.PersonInput, actor: string, n
     lastName: input.lastName,
     contactEmail: blank(input.contactEmail),
     phone: blank(input.phone),
-    telegramUsername: blank(input.telegramUsername),
     notes: null,
     courseCode: null,
     campus: null,
@@ -195,6 +201,18 @@ export function newPerson(s: PeopleState, input: C.PersonInput, actor: string, n
   s.persons[p.id] = p
   return p
 }
+/** An empty profile, to check a new record's profile fields with `applyProfile` before creating it. */
+export const newProfile = () =>
+  ({
+    courseCode: null,
+    campus: null,
+    otherAssociations: [],
+    representativeRoles: [],
+    representativeOther: null,
+  }) as Pick<
+    Person,
+    "courseCode" | "campus" | "otherAssociations" | "representativeRoles" | "representativeOther"
+  > as Person
 const ROLE_LABELS = {
   ccs: "CCS",
   school: "School",
@@ -296,8 +314,42 @@ export function newAssignment(
 }
 
 export function queueMail(s: PeopleState, personId: string, id: string, to: string, subject: string, text: string) {
-  if (s.mail[id]?.status === "failed") Object.assign(s.mail[id], { status: "pending", attemptedAt: null, error: null })
-  s.mail[id] ??= { id, personId, to, subject, text, status: "pending", attemptedAt: null, error: null }
+  // Its text was redacted when it failed: it takes the new one.
+  if (s.mail[id]?.status === "failed")
+    Object.assign(s.mail[id], {
+      to,
+      subject,
+      text,
+      status: "pending",
+      attemptedAt: null,
+      error: null,
+      attempts: 0,
+      retryAt: null,
+    })
+  s.mail[id] ??= {
+    id,
+    personId,
+    to,
+    subject,
+    text,
+    status: "pending",
+    attemptedAt: null,
+    error: null,
+    attempts: 0,
+    retryAt: null,
+  }
+}
+
+/** An invite link's token, wherever it appears in an email. */
+const INVITE_TOKEN = /([?&]token=)[A-Za-z0-9_-]{43}/g
+/** The email without the tokens of its invite links, which nobody needs once it is sent, failed or cancelled. */
+export const redact = (text: string) => text.replace(INVITE_TOKEN, "$1[redacted]")
+/**
+ * Ends a mail: it won't be sent (again). Its invite link, if any, is redacted: the table keeps no usable link, and the
+ * fix for one that failed is a new invite, with a new link.
+ */
+export function settleMail(mail: Mail, status: "sent" | "failed" | "cancelled", error: string | null) {
+  Object.assign(mail, { status, error, retryAt: null, text: redact(mail.text) })
 }
 
 export function validateFields(team: C.TeamId, fields: C.TeamFields) {
@@ -319,16 +371,40 @@ export function validateFields(team: C.TeamId, fields: C.TeamFields) {
   }
 }
 
-/** The person's open invite: not revoked, accepted or superseded. */
-export function openInvite(s: PeopleState, personId: string): Invite | null {
+/** Closes an open invite, and cancels its email if the outbox hasn't sent it yet: its link would no longer work. */
+export function closeInvite(s: PeopleState, invite: Invite, reason: NonNullable<Invite["revokeReason"]>, now: Date) {
+  Object.assign(invite, { revokedAt: now.toISOString(), revokeReason: reason })
+  const mail = s.mail[`invite:${invite.id}`]
+  if (mail?.status === "pending")
+    settleMail(mail, "cancelled", `Not sent: the invite was ${reason === "replaced" ? "replaced" : "closed"}`)
+}
+
+/** The person's last invite that wasn't revoked, superseded or accepted, whether or not it has expired. */
+export function lastInvite(s: PeopleState, personId: string): Invite | null {
   return (
     Object.values(s.invites)
       .filter((i) => i.personId === personId && !i.revokedAt && !i.acceptedAt)
       .sort((a, b) => (a.sentAt < b.sentAt ? 1 : -1))[0] ?? null
   )
 }
+/** The person's open invite: not revoked, accepted, superseded or expired. */
+export function openInvite(s: PeopleState, personId: string, now: Date): Invite | null {
+  const invite = lastInvite(s, personId)
+  return invite && invite.expiresAt > now.toISOString() ? invite : null
+}
+/** Where an invite's email stands. A cancelled one was never sent, since its invite closed first. */
+export function inviteMail(s: PeopleState, invite: Invite): C.InviteMail {
+  const mail = s.mail[`invite:${invite.id}`]
+  if (!mail)
+    return { status: "failed", error: "No email was queued for this invite: send it again.", attemptedAt: null }
+  return {
+    status: mail.status === "cancelled" ? "failed" : mail.status,
+    error: mail.error,
+    attemptedAt: mail.attemptedAt,
+  }
+}
 
-function account(s: PeopleState, p: Person): C.Account {
+function account(s: PeopleState, p: Person, now: Date): C.Account {
   if (p.accountSub)
     return {
       status: "linked",
@@ -337,7 +413,7 @@ function account(s: PeopleState, p: Person): C.Account {
       linkedOn: p.linkedAt ? romeDay(p.linkedAt) : null,
       linkedBy: p.linkedBy,
     }
-  const invite = openInvite(s, p.id)
+  const invite = openInvite(s, p.id, now)
   return invite
     ? {
         status: "invite",
@@ -345,6 +421,7 @@ function account(s: PeopleState, p: Person): C.Account {
         sentOn: romeDay(invite.sentAt),
         expiresOn: romeDay(invite.expiresAt),
         sentBy: invite.sentBy,
+        mail: inviteMail(s, invite),
       }
     : { status: "none" }
 }
@@ -369,28 +446,58 @@ export function assignmentView(s: PeopleState, a: Assignment): C.Assignment {
   }
 }
 
-export function row(s: PeopleState, p: Person, v: Viewer, scopedContacts = false): C.PersonRow {
+/**
+ * The Telegram account linked to each login account, by sub; an account it doesn't list has none. A read fills in the
+ * usernames once its transaction is over, so views keep each account's object itself, never a copy (see `row`).
+ */
+export type TelegramLinks = ReadonlyMap<string, NonNullable<C.Telegram>>
+/** The Telegram account linked to the record's login account, if any. */
+export const telegramOf = (p: Person, links: TelegramLinks): C.Telegram =>
+  (p.accountSub && links.get(p.accountSub)) || null
+
+/**
+ * A record as a list row; `now` tells an open invite from an expired one, and `links` gives the Telegram account linked
+ * to its login account.
+ */
+export function row(
+  s: PeopleState,
+  p: Person,
+  v: Viewer,
+  now: Date,
+  links: TelegramLinks,
+  scopedContacts = false
+): C.PersonRow {
   const self = !!p.accountSub && p.accountSub === v.sub
   const read = general(v, "people:read")
   const contacts = self || read || scopedContacts
-  return C.personRowSchema.parse({
+  const view = C.personRowSchema.parse({
     id: p.id,
     firstName: p.firstName,
     lastName: p.lastName,
     contactEmail: contacts ? p.contactEmail : null,
     phone: contacts ? p.phone : null,
-    telegramUsername: p.telegramUsername,
-    account: self || read ? account(s, p) : { status: "none" },
+    telegram: null,
+    account: self || read ? account(s, p, now) : { status: "none" },
     assignments: assignmentsOf(s, p.id).map((a) => assignmentView(s, a)),
     course: p.courseCode === null ? null : (s.courses[p.courseCode] ?? null),
     campus: p.campus,
     needsAttention: read ? p.needsAttention : null,
   })
+  // After parsing, which would copy it: the read sets its username later.
+  view.telegram = telegramOf(p, links)
+  return view
 }
-export function record(s: PeopleState, p: Person, v: Viewer, activity: Activity[]): C.PersonRecord {
+export function record(
+  s: PeopleState,
+  p: Person,
+  v: Viewer,
+  activity: Activity[],
+  now: Date,
+  links: TelegramLinks
+): C.PersonRecord {
   const read = general(v, "people:read")
-  return C.personRecordSchema.parse({
-    ...row(s, p, v),
+  const view = C.personRecordSchema.parse({
+    ...row(s, p, v, now, links),
     notes: read ? p.notes : null,
     activity: read ? activity.map(({ actor, text, at }) => ({ actor, text, at })) : [],
     // Associations and representative seats are personal data: People readers only, like notes.
@@ -402,4 +509,6 @@ export function record(s: PeopleState, p: Person, v: Viewer, activity: Activity[
     updatedBy: p.updatedBy,
     updatedAt: p.updatedAt,
   })
+  view.telegram = telegramOf(p, links)
+  return view
 }

@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm"
 import {
   type AnyPgColumn,
   bigint,
+  boolean,
   check,
   date,
   index,
@@ -30,8 +31,6 @@ export const persons = createTable.people(
     /** Only for sending invites. */
     contactEmail: text("contact_email"),
     phone: text(),
-    /** Informational only. */
-    telegramUsername: text("telegram_username"),
     notes: text(),
     accountSub: text("account_sub").unique(),
     linkedAt: at("linked_at"),
@@ -93,9 +92,12 @@ export const roleCommands = createTable.people(
     error: text(),
     createdAt: at("created_at").notNull(),
     answeredAt: at("answered_at"),
+    /** The bulk call that queued it, whose rows its answer settles; null for a single-row call or the sweep. */
+    batchId: uuid("batch_id"),
   },
   (t) => [
     index("people_role_commands_queued_idx").on(t.createdAt).where(sql`${t.status} = 'queued'`),
+    index("people_role_commands_batch_idx").on(t.batchId).where(sql`${t.batchId} is not null`),
     check("people_role_commands_status_check", sql`${t.status} in ('queued', 'applied', 'refused')`),
     check("people_role_commands_purpose_check", sql`${t.purpose} in ('roles', 'grant', 'unlink')`),
   ]
@@ -146,7 +148,10 @@ export const assignments = createTable.people(
   ]
 )
 
-/** Email invites to link a record to an account. Only the token's hash is stored. */
+/**
+ * Email invites to link a record to an account. Only the token's hash is stored here. The link itself is in the
+ * invite's email (`mail`) only until that is sent, fails for good or is cancelled.
+ */
 export const invites = createTable.people(
   "invites",
   {
@@ -167,7 +172,10 @@ export const invites = createTable.people(
   (t) => [index("people_invites_person_idx").on(t.personId)]
 )
 
-/** The durable mail outbox. */
+/**
+ * The durable mail outbox. An invite's email holds its link, token included, only while it may still be sent: once it
+ * is sent, fails for good or is cancelled, the token in `text` is replaced with `[redacted]`.
+ */
 export const mail = createTable.people("mail", {
   id: text().primaryKey(),
   personId: text("person_id")
@@ -176,9 +184,13 @@ export const mail = createTable.people("mail", {
   to: text().notNull(),
   subject: text().notNull(),
   text: text().notNull(),
-  status: text().$type<"pending" | "sending" | "sent" | "failed">().notNull(),
+  status: text().$type<"pending" | "sending" | "sent" | "failed" | "cancelled">().notNull(),
   attemptedAt: at("attempted_at"),
   error: text(),
+  /** How many times the outbox has tried to send it. */
+  attempts: integer().notNull().default(0),
+  /** After a transient failure (Graph's throttling, a server error, a timeout): not tried again before this. */
+  retryAt: at("retry_at"),
 })
 
 /** Append-only history of changes to a record. */
@@ -197,6 +209,20 @@ export const activity = createTable.people(
   (t) => [index("people_activity_person_idx").on(t.personId, t.id)]
 )
 
+/**
+ * My area's setup checklist choices, one row per login account that made any (see `MyChecklist` in the contract). Keyed
+ * on the account, not a record: a socio without a People record has a checklist too.
+ */
+export const checklists = createTable.people("checklists", {
+  /** The account's `sub`. */
+  id: text().primaryKey(),
+  notSocio: boolean("not_socio").notNull().default(false),
+  passkeyDismissed: boolean("passkey_dismissed").notNull().default(false),
+  /** When the dashboard first found every item that applies done. */
+  doneSince: at("done_since"),
+  updatedAt: at("updated_at").notNull(),
+})
+
 export const counters = createTable.people("counters", {
   key: text().primaryKey(),
   /** Wide enough for a timestamp in milliseconds, like `directoryReadAt`. */
@@ -210,5 +236,6 @@ export const schema = {
   peopleInvites: invites,
   peopleMail: mail,
   peopleActivity: activity,
+  peopleChecklists: checklists,
   peopleCounters: counters,
 }

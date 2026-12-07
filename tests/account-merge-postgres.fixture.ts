@@ -59,12 +59,7 @@ try {
   // People: only B's account is linked, to a record with an admin role.
   const store = createPeoplePgStore(DB)
   await store.transaction(async (u) => {
-    const p = newPerson(
-      u.state,
-      { firstName: "Luca", lastName: "Verdi", contactEmail: "", phone: "", telegramUsername: "" },
-      "hr",
-      now
-    )
+    const p = newPerson(u.state, { firstName: "Luca", lastName: "Verdi", contactEmail: "", phone: "" }, "hr", now)
     p.accountSub = B.id
     newAssignment(u.state, { personId: p.id, kind: "admin", since: "2026-10-01", assignedBy: "hr", status: "applied" })
     log(u, p.id, "hr", "Seeded", now)

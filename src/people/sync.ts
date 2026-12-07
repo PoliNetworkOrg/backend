@@ -127,7 +127,6 @@ export function syncDirectory(u: UnitOfWork, directory: RoleDirectory, at: Clock
         ...splitName(user.name),
         contactEmail: user.email,
         phone: null,
-        telegramUsername: user.telegramUsername,
         notes: null,
         courseCode: null,
         campus: null,

@@ -61,7 +61,8 @@ export function cron() {
     }
   })
   logger.info("[CRON] scheduled")
-  new Cron("0 * * * * *", async () => {
+  // A run that takes longer than a minute (many role commands for Auth) is never overlapped by the next one.
+  new Cron("0 * * * * *", { protect: true }, async () => {
     try {
       const { people } = await import("./people")
       await people.deliverPending()

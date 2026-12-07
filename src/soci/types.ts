@@ -112,6 +112,8 @@ export interface SociStore {
   list(): Promise<Socio[]>
   byNumber(number: number): Promise<Socio | null>
   byObjectId(entraObjectId: string): Promise<Socio | null>
+  /** The records of these Microsoft 365 accounts, at most one each. */
+  byObjectIds(entraObjectIds: string[]): Promise<Socio[]>
   /** The active record with this codice fiscale, if any. */
   activeByCodiceFiscale(codiceFiscale: string): Promise<Socio | null>
   /** The record that holds or once held this number, if any. */

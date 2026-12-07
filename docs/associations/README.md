@@ -14,7 +14,7 @@ Permissions live in PoliNetwork Auth (PoliNetworkOrg/auth#116). Approving a repr
 
 The registry separates association identity, active membership, review requests and the approved public profile. Registration and access approval do not publish content. Content approval atomically changes the published profile. Invitations are single-use, expire after 14 days and store only token hashes in registry state; accepting binds the actual account but requires operator approval. Notes and other applicants' evidence are filtered from scoped responses. Explicit withdrawal revokes invitation tokens.
 
-Migration `0057_association_portal.sql` (after main's 0056) backfills existing public associations with distinct UUIDs and preserves numeric catalog IDs, profiles and publication; the portal validates legacy URLs on read with the same parser as profile edits and omits invalid values. All imported entries start without representatives. JSON state (stored as jsonb objects, see `jsonObject`), its mail outbox and its role outbox are updated within PostgreSQL transactions; row locks serialize decisions, revisions detect stale edits, and per-account command keys support retries. Duplicate registrations can be redirected atomically to access requests on an existing association. No destructive record deletion is exposed.
+Migration `0061_association_portal.sql` (after main's 0060) backfills existing public associations with distinct UUIDs and preserves numeric catalog IDs, profiles and publication; the portal validates legacy URLs on read with the same parser as profile edits and omits invalid values. All imported entries start without representatives. JSON state (stored as jsonb objects, see `jsonObject`), its mail outbox and its role outbox are updated within PostgreSQL transactions; row locks serialize decisions, revisions detect stale edits, and per-account command keys support retries. Duplicate registrations can be redirected atomically to access requests on an existing association. No destructive record deletion is exposed.
 
 `web.associations.getAllAssociations` retains the existing public response and adds `extraLinks` for repeated platform links (including Twitch). It reads only published registry snapshots, never private working profiles, notes, membership or evidence. Legacy mutation procedures now return `PRECONDITION_FAILED`; callers must use the reviewed registry.
 
@@ -28,13 +28,13 @@ What changes together with membership and review stays in the registry's JSON ag
 | --- | --- | --- |
 | Programmes, campuses, cross-programme flag, public contacts | `profile` in the aggregate | Part of the public profile: reviewed and published with it |
 | Non-public contacts, collaboration flag, handover | Aggregate (`contacts`, `collaboration`, `handover`) | Saved at once but must change atomically with membership (revocation flags contacts, closes a handover) |
-| Programme and campus catalogue | `web_association_catalogue` (0058) | Shared by all associations, managed by operators; programme keys are the group-label paths |
-| Promotion requests | `web_association_promotion` + append-only `web_association_promotion_transition` (0059) | Many per association, an operator queue across associations by status and date |
-| Calendar events | `web_association_event` + append-only `web_association_event_transition` (0060) | Same, plus the public calendar query |
-| Credits | Append-only `web_association_credit_entry` + `web_association_credit_config` (0061) | A ledger, never a JSON field: unique indexes forbid a second debit per request, a second reversal per debit and a second grant per period |
-| Retry keys for the tables above | `web_association_command_key` (0059) | Per-account command keys outside the aggregate, purged after 30 days by the cron worker |
+| Programme and campus catalogue | `web_association_catalogue` (0062) | Shared by all associations, managed by operators; programme keys are the group-label paths |
+| Promotion requests | `web_association_promotion` + append-only `web_association_promotion_transition` (0063) | Many per association, an operator queue across associations by status and date |
+| Calendar events | `web_association_event` + append-only `web_association_event_transition` (0064) | Same, plus the public calendar query |
+| Credits | Append-only `web_association_credit_entry` + `web_association_credit_config` (0065) | A ledger, never a JSON field: unique indexes forbid a second debit per request, a second reversal per debit and a second grant per period |
+| Retry keys for the tables above | `web_association_command_key` (0063) | Per-account command keys outside the aggregate, purged after 30 days by the cron worker |
 
-Older records gain the new aggregate fields through the 0058/0060 backfills and `normalizeRecord` on every read. The registry is stored as jsonb objects since #186 (`jsonObject`), so no repair migration is needed.
+Older records gain the new aggregate fields through the 0062/0064 backfills and `normalizeRecord` on every read. The registry is stored as jsonb objects since #186 (`jsonObject`), so no repair migration is needed.
 
 ### Concurrency
 
@@ -54,7 +54,7 @@ Writes to promotion requests, events and the ledger take a shared lock on the as
 Stacked on #186: deploy PoliNetworkOrg/auth#116, then #186, then this backend, then admin#210 and admin#183.
 
 1. Back up the database. Stop old backend instances, as for #186.
-2. Deploy this backend: it runs migrations 0058–0061 on start, after #186's 0057. 0058 seeds programmes from the group labels (review their humanised names in Associazioni › Corsi e sedi) and the six campuses; 0061 seeds the credit rules **turned off**.
+2. Deploy this backend: it runs migrations 0062–0065 on start, after #186's 0061. 0062 seeds programmes from the group labels (review their humanised names in Associazioni › Corsi e sedi) and the six campuses; 0065 seeds the credit rules **turned off**.
 3. Deploy the admin. It parses older responses with defaults, but its new screens need this backend.
 4. Deploy the website at any point: it works with the current backend (no filters, no events) and with this one.
 5. After release: check one association's public page, the catalogue names, and the email outbox with a promotion request in staging.
