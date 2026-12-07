@@ -165,21 +165,35 @@ describe("Association API policies", () => {
       before: { state: "refused", intent: "give", attempts: 0 },
     })
   })
+  it("validates stored text and treats UUID spellings as the same identifiers", async () => {
+    const h = harness()
+    const caller = makeRouter(h.service).createCaller(context())
+    const id = await h.registered()
+    expect((await caller.lookup({ id: id.toUpperCase() })).id).toBe(id)
+    const input = { profile, explanation: "Evidence", submit: false, commandId: randomUUID() }
+    await expect(caller.create({ ...input, explanation: "before\u0000after" })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    })
+    const created = await caller.create(input)
+    expect(await caller.create({ ...input, commandId: input.commandId.toUpperCase() })).toEqual(created)
+  })
   it("keeps a registration's explanation out of the audit event", async () => {
     const h = harness()
     const router = makeRouter(h.service)
     audited.length = 0
-    await router.createCaller(context()).create({
+    const misleading = { id: randomUUID() }
+    const created = await router.createCaller(context()).create({
+      ...misleading,
       profile,
       explanation: "Call me on +39 333 000 0000",
       submit: true,
       commandId: randomUUID(),
     })
     await vi.waitFor(() => expect(audited).toHaveLength(1))
-    expect(audited[0]).toMatchObject({ action: "create", input: { submit: true } })
+    expect(audited[0]).toMatchObject({ action: "create", input: { submit: true }, targetId: created.id })
     expect(JSON.stringify(audited[0])).not.toContain("+39")
   })
-  it("accepts only whole PNG and JPEG logos, not a bare signature", () => {
+  it("recognizes PNG and JPEG fixtures and rejects incomplete envelopes", () => {
     const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
     const chunk = (type: string, data: Buffer) => {
       const length = Buffer.alloc(4)
@@ -195,7 +209,11 @@ describe("Association API policies", () => {
     expect(imageKind(broken)).toBeNull()
     expect(imageKind(signature)).toBeNull()
     expect(imageKind(png.subarray(0, png.length - 12))).toBeNull()
-    expect(imageKind(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0xff, 0xd9]))).toBe("jpeg")
+    const jpeg = Buffer.from(
+      "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP7//2Q==",
+      "base64"
+    )
+    expect(imageKind(jpeg)).toBe("jpeg")
     expect(imageKind(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBeNull()
   })
 })

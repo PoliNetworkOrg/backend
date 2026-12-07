@@ -25,7 +25,7 @@ export const associationPortal = createAssociationService(
       return compareAssociationRoles(
         records,
         directory,
-        [...issues, ...queued].map(({ sub }) => sub)
+        [...issues.filter(({ state }) => state !== "recovered"), ...queued].map(({ sub }) => sub)
       )
     } catch (error) {
       logger.warn({ error }, "Association role reconciliation unavailable")

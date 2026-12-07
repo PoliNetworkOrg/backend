@@ -34,6 +34,16 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     q.by = swap(q.by)
     q.targetSub = swap(q.targetSub)
   }
+  // Requests are appended in creation order. Keep the oldest open access request after merging the applicants.
+  const openAccess = r.requests.filter(
+    (q) => q.kind === "access" && q.targetSub === merge.into && (q.status === "submitted" || q.status === "changes")
+  )
+  for (const duplicate of openAccess.slice(1)) {
+    duplicate.status = "withdrawn"
+    duplicate.response = "Richiesta duplicata dopo l’unione degli account"
+    duplicate.updatedAt = new Date().toISOString()
+    changed = true
+  }
   const prefix = `${merge.from}:`
   r.commands = r.commands.map((key) => {
     if (!key.startsWith(prefix)) return key
@@ -62,17 +72,22 @@ export function mergeRecords(records: Record[], merge: { from: string; into: str
  */
 export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: string; into: string }) {
   // Without the closing quote, so that command keys (`"<sub>:<commandId>"`) match too.
-  const needle = JSON.stringify(merge.from).slice(0, -1)
+  const source = JSON.stringify(merge.from).slice(0, -1)
+  const survivor = JSON.stringify(merge.into).slice(0, -1)
   const rows = await tx
     .select()
     .from(associationRegistry)
-    .where(sql`strpos(${associationRegistry.state}::text, ${needle}) > 0`)
+    .where(
+      or(
+        sql`strpos(${associationRegistry.state}::text, ${source}) > 0`,
+        sql`strpos(${associationRegistry.state}::text, ${survivor}) > 0`
+      )
+    )
     .orderBy(associationRegistry.id)
     .for("update")
-  const { changed, drop } = mergeRecords(
-    rows.map((row) => row.state),
-    merge
-  )
+  const records = rows.map((row) => row.state)
+  const { changed, drop } = mergeRecords(records, merge)
+  const survivorRepresents = represents(records, merge.into)
   for (const state of changed) {
     state.revision++
     await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, state.id))
@@ -100,6 +115,8 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
   const now = new Date()
   const replacements: (typeof associationRoleSync.$inferInsert)[] = []
   for (const row of pending) {
+    // An unchanged grant must replay its ID, so a recorded grant later taken back in Auth cannot apply again.
+    if (row.sub === merge.into && row.actor !== merge.from && row.active === true && survivorRepresents) continue
     if (!row.lease) {
       await tx
         .update(associationRoleSync)
@@ -118,6 +135,9 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
       actor: swap(row.actor),
       intent: row.sub === merge.into ? row.intent : "sync",
       reason: row.reason,
+      attempts: row.attempts,
+      lastError: row.lastError,
+      retryRequested: row.retryRequested,
       nextAttempt: row.leasedUntil && row.leasedUntil > now ? row.leasedUntil : now,
     })
   }

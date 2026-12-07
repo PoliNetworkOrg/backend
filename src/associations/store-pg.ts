@@ -12,7 +12,8 @@ import type { ChangeEffects, Record, RoleIssue, Store } from "./service"
 /** Unanswered attempts after which a role change is shown to operators as stuck; it keeps being retried. */
 export const STUCK_ATTEMPTS = 3
 /** Outcomes that need nothing more; any other is why Auth didn't change the role. */
-const SETTLED = ["applied", "skipped", "dismissed", "merged"]
+const RECOVERED = ["applied", "skipped"]
+const SETTLED = [...RECOVERED, "dismissed", "merged"]
 type RoleSyncRow = typeof associationRoleSync.$inferSelect
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 
@@ -23,21 +24,23 @@ export async function requireLiveAssociationActor(tx: Tx, sub: string) {
   if (alias)
     throw new TRPCError({ code: "CONFLICT", message: "Your account was merged. Sign in again before continuing." })
 }
-/** Refused and not yet resolved, or still open after `STUCK_ATTEMPTS` unanswered attempts. */
-const openIssue = or(
-  and(
-    isNotNull(associationRoleSync.doneAt),
-    isNull(associationRoleSync.resolvedAt),
-    notInArray(associationRoleSync.outcome, SETTLED)
-  ),
-  and(isNull(associationRoleSync.doneAt), gte(associationRoleSync.attempts, STUCK_ATTEMPTS))
+/** Refusals and previously stuck changes remain visible until an operator acknowledges them. */
+const openIssue = and(
+  isNull(associationRoleSync.resolvedAt),
+  or(
+    and(isNotNull(associationRoleSync.doneAt), notInArray(associationRoleSync.outcome, SETTLED)),
+    and(
+      gte(associationRoleSync.attempts, STUCK_ATTEMPTS),
+      or(isNull(associationRoleSync.doneAt), inArray(associationRoleSync.outcome, RECOVERED))
+    )
+  )
 )
 const issueOf = (r: RoleSyncRow): RoleIssue => ({
   id: r.id,
   sub: r.sub,
   // The table's check constraint admits only `give`, `drop` and `sync`.
   intent: r.intent as RoleIssue["intent"],
-  state: r.doneAt ? "refused" : "stuck",
+  state: !r.doneAt ? "stuck" : RECOVERED.includes(r.outcome ?? "") ? "recovered" : "refused",
   message: (r.doneAt ? r.outcome : r.lastError) ?? "",
   attempts: r.attempts,
   at: (r.doneAt ?? r.createdAt).toISOString(),
@@ -177,12 +180,25 @@ export function createAssociationStore(db: typeof DB): Store {
     },
     async published() {
       const rows = await db
-        .select()
+        .select({
+          state: associationRegistry.state,
+          legacy: {
+            name: associations.name,
+            descriptionIt: associations.descriptionIt,
+            descriptionEn: associations.descriptionEn,
+          },
+        })
         .from(associationRegistry)
+        .leftJoin(associations, sql`(${associationRegistry.state}->>'legacyId')::integer = ${associations.id}`)
         .where(
           sql`(${associationRegistry.state}->>'registered')::boolean AND jsonb_typeof(${associationRegistry.state}->'published') = 'object'`
         )
-      return rows.map((row) => readRecord(row.state))
+      return rows.map(({ state, legacy }) => {
+        const record = readRecord(state)
+        // The legacy row is written only on publication and preserves text imported before the editor's limits.
+        if (record.published && legacy) record.published = { ...record.published, ...legacy }
+        return record
+      })
     },
     async roleIssues() {
       const rows = await db
@@ -223,7 +239,7 @@ export function createAssociationStore(db: typeof DB): Store {
             .where(eq(associationRoleSync.id, id))
           // A refusal comes back as a new change acting as the operator, after the person's others, and decided
           // again at delivery: nothing is sent for someone who no longer needs it.
-          if (action === "retry") {
+          if (action === "retry" && !RECOVERED.includes(row.outcome ?? "")) {
             const [alias] = await tx
               .select({ sub: mergedSubjects.intoSub })
               .from(mergedSubjects)

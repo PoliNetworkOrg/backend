@@ -1,10 +1,13 @@
 import { z } from "zod"
 
-const text = z.string().trim().max(20000)
-const reason = z.string().trim().min(1).max(4000)
+const storedText = (schema: z.ZodString) =>
+  schema.refine((value) => !value.includes("\u0000"), "Text cannot contain NUL characters")
+const text = storedText(z.string().trim().max(20000))
+const reason = storedText(z.string().trim().min(1).max(4000))
 export const httpUrl = z
   .url()
   .max(2048)
+  .refine((value) => !value.includes("\u0000"), "Text cannot contain NUL characters")
   .refine((s) => /^https?:\/\//i.test(s), "Use an HTTP or HTTPS link")
 export const linkSchema = z.object({
   platform: z.enum([
@@ -20,12 +23,12 @@ export const linkSchema = z.object({
     "twitch",
     "other",
   ]),
-  label: z.string().trim().min(1).max(100),
+  label: storedText(z.string().trim().min(1).max(100)),
   url: httpUrl,
 })
 export const profileSchema = z.object({
-  name: z.string().trim().min(1).max(200),
-  acronym: z.string().trim().max(50),
+  name: storedText(z.string().trim().min(1).max(200)),
+  acronym: storedText(z.string().trim().max(50)),
   descriptionIt: text,
   descriptionEn: text,
   logo: httpUrl.nullable(),
@@ -98,7 +101,7 @@ export const roleIssueSchema = z.object({
   name: z.string(),
   /** `sync`: follow the records either way, queued in place of an attempted change after an account merge. */
   intent: z.enum(["give", "drop", "sync"]),
-  state: z.enum(["refused", "stuck"]),
+  state: z.enum(["refused", "stuck", "recovered"]),
   message: z.string(),
   attempts: z.number().int(),
   at: z.string(),
@@ -117,15 +120,15 @@ export const dashboardSchema = z.object({
   requests: z.array(requestSchema.extend({ associationId: z.uuid(), associationName: z.string() })),
 })
 export const directorySchema = z.array(z.object({ id: z.uuid(), name: z.string(), revision: z.number() }))
-export const refSchema = z.object({ id: z.uuid() })
+const commandUuid = z.uuid().transform((id) => id.toLowerCase())
+export const refSchema = z.object({ id: commandUuid })
 export const createSchema = z.object({
   profile: profileSchema,
   explanation: reason,
   submit: z.boolean(),
-  commandId: z.uuid(),
+  commandId: commandUuid,
 })
-const commandUuid = z.uuid().transform((id) => id.toLowerCase())
-const base = { id: commandUuid, revision: z.number().int().nonnegative(), commandId: z.uuid() }
+const base = { id: commandUuid, revision: z.number().int().nonnegative(), commandId: commandUuid }
 export const commandSchema = z.discriminatedUnion("action", [
   z.object({
     ...base,
