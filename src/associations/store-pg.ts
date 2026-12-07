@@ -242,11 +242,20 @@ export function createAssociationStore(db: typeof DB): Store {
         await requireLiveAssociationActor(tx, actor)
         // Per-account lock bounds abandoned submissions and concurrent retries without blocking other applicants.
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${actor}, 0))`)
-        const existing = await tx
-          .select()
+        // A retry can carry the same command after signing back in as the surviving account.
+        const previousKeys = tx
+          .select({ key: sql<string>`${mergedSubjects.sub} || ':' || ${commandId}` })
+          .from(mergedSubjects)
+          .where(eq(mergedSubjects.intoSub, actor))
+        const [existing] = await tx
+          .select({ id: associationRegistry.id })
           .from(associationRegistry)
-          .where(eq(associationRegistry.creationKey, creationKey))
-        if (existing[0]) return existing[0].id
+          .where(
+            or(eq(associationRegistry.creationKey, creationKey), inArray(associationRegistry.creationKey, previousKeys))
+          )
+          .orderBy(desc(eq(associationRegistry.creationKey, creationKey)), associationRegistry.creationKey)
+          .limit(1)
+        if (existing) return existing.id
         // Only open applications count: rejected, withdrawn and redirected ones must not lock a user out for good.
         const [{ count }] = await tx
           .select({ count: sql<number>`count(*)::int` })
