@@ -11,9 +11,8 @@ const collaborator: Viewer = {
   name: "Collab",
   email: "collab@example.org",
   operator: false,
-  manage: true,
 }
-const other: Viewer = { sub: "other", name: "Other", email: "other@example.org", operator: false, manage: true }
+const other: Viewer = { sub: "other", name: "Other", email: "other@example.org", operator: false }
 const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString()
 const content = (extra: Partial<CalendarEventContent> = {}): CalendarEventContent => ({
   title: "Serata giochi",

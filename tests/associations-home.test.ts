@@ -11,7 +11,6 @@ const collaborator: Viewer = {
   name: "Collab",
   email: "collab@example.org",
   operator: false,
-  manage: true,
 }
 const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
 const content: PromotionContent = {
@@ -118,7 +117,7 @@ describe("Portal home", () => {
 
   it("tells an applicant when PoliNetwork asks for more information", async () => {
     const { h, home } = await setup()
-    const applicant: Viewer = { sub: "applicant", name: "Applicant", operator: false, manage: false }
+    const applicant: Viewer = { sub: "applicant", name: "Applicant", operator: false }
     const { id } = await h.service.create(applicant, {
       profile: { ...profile, name: "New" },
       explanation: "Founder",

@@ -1,16 +1,13 @@
-import { randomUUID } from "node:crypto"
-import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm"
+import { and, eq, isNull, sql } from "drizzle-orm"
 import {
   associationCommandKey,
   associationEvent,
   associationMail,
   associationPromotion,
   associationRegistry,
-  associationRoleSync,
 } from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
-import { normalizeRecord, type Record, represents } from "./service"
-import { queueRoleSync } from "./store-pg"
+import { normalizeRecord, type Record } from "./service"
 
 /**
  * Moves what a record keys on `from` to `into`, in place. A representation held by both becomes one: the stronger role,
@@ -65,92 +62,23 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
 }
 
 /**
- * Merges `from` into `into` across `records`, in place. Returns the records that changed, and whether the merge ended the
- * merged account's representation among them (one of the accounts had been removed), so that taking the role back is
- * queued: Auth moves the role with the account. Whether to send it is decided at delivery, against every record.
- */
-export function mergeRecords(records: Record[], merge: { from: string; into: string }) {
-  const represented = represents(records, merge.from) || represents(records, merge.into)
-  const changed = records.filter((r) => mergeAccountInto(r, merge))
-  return { changed, drop: represented && !represents(records, merge.into) }
-}
-
-/**
- * Follows an account merge in PoliNetwork Auth (see `applyAccountMerge`): every association record naming `from`, and
- * the representative role changes still waiting for it or made by it, move to `into` (see `mergeRecords`; a change
- * already attempted is replaced instead, see below). Returns how
- * many records changed; applying it again changes nothing.
+ * Follows an account merge in PoliNetwork Auth (see `applyAccountMerge`): every association record naming `from` moves
+ * to `into` (see `mergeAccountInto`), and so do its promotion requests, events, queued notifications and command keys.
+ * Returns how many records changed; applying it again changes nothing.
  */
 export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: string; into: string }) {
   // Without the closing quote, so that command keys (`"<sub>:<commandId>"`) match too.
-  const source = JSON.stringify(merge.from).slice(0, -1)
-  const survivor = JSON.stringify(merge.into).slice(0, -1)
+  const needle = JSON.stringify(merge.from).slice(0, -1)
   const rows = await tx
     .select()
     .from(associationRegistry)
-    .where(
-      or(
-        sql`strpos(${associationRegistry.state}::text, ${source}) > 0`,
-        sql`strpos(${associationRegistry.state}::text, ${survivor}) > 0`
-      )
-    )
+    .where(sql`strpos(${associationRegistry.state}::text, ${needle}) > 0`)
     .orderBy(associationRegistry.id)
     .for("update")
-  const records = rows.map((row) => normalizeRecord(row.state))
-  const { changed, drop } = mergeRecords(records, merge)
-  const survivorRepresents = represents(records, merge.into)
+  const changed = rows.map((row) => normalizeRecord(row.state)).filter((state) => mergeAccountInto(state, merge))
   for (const state of changed) {
     state.revision++
     await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, state.id))
-  }
-  // A change never claimed was never sent: it follows the merge in place and keeps its place in the queue. One ever
-  // claimed keeps its payload, since Auth may have recorded that command and refuses its ID with another one: it is
-  // closed as `merged`, and a `sync` for the merged account takes its place, decided at delivery against the records
-  // then, once the attempt that may still be in flight has lost its lease.
-  const swap = (sub: string) => (sub === merge.from ? merge.into : sub)
-  const pending = await tx
-    .select()
-    .from(associationRoleSync)
-    .where(
-      and(
-        isNull(associationRoleSync.doneAt),
-        or(
-          eq(associationRoleSync.sub, merge.from),
-          eq(associationRoleSync.actor, merge.from),
-          and(eq(associationRoleSync.sub, merge.into), isNotNull(associationRoleSync.lease))
-        )
-      )
-    )
-    .orderBy(associationRoleSync.seq)
-    .for("update")
-  const now = new Date()
-  const replacements: (typeof associationRoleSync.$inferInsert)[] = []
-  for (const row of pending) {
-    // An unchanged grant must replay its ID, so a recorded grant later taken back in Auth cannot apply again.
-    if (row.sub === merge.into && row.actor !== merge.from && row.active === true && survivorRepresents) continue
-    if (!row.lease) {
-      await tx
-        .update(associationRoleSync)
-        .set({ sub: swap(row.sub), actor: swap(row.actor) })
-        .where(eq(associationRoleSync.id, row.id))
-      continue
-    }
-    await tx
-      .update(associationRoleSync)
-      .set({ doneAt: now, outcome: "merged" })
-      .where(eq(associationRoleSync.id, row.id))
-    replacements.push({
-      id: randomUUID(),
-      seq: row.seq,
-      sub: swap(row.sub),
-      actor: swap(row.actor),
-      intent: row.sub === merge.into ? row.intent : "sync",
-      reason: row.reason,
-      attempts: row.attempts,
-      lastError: row.lastError,
-      retryRequested: row.retryRequested,
-      nextAttempt: row.leasedUntil && row.leasedUntil > now ? row.leasedUntil : now,
-    })
   }
   // Promotion requests and events: their author may still edit a draft and hears about them (`notify`); retry keys
   // (`<sub>:<commandId>`) follow too.
@@ -173,15 +101,5 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
     .update(associationCommandKey)
     .set({ key: sql`${merge.into} || substr(${associationCommandKey.key}, ${merge.from.length + 1})` })
     .where(sql`starts_with(${associationCommandKey.key}, ${`${merge.from}:`})`)
-  if (drop)
-    // Giving up one's own role needs no approver: the merged account is the actor.
-    replacements.push({
-      id: randomUUID(),
-      sub: merge.into,
-      actor: merge.into,
-      intent: "drop",
-      reason: "Account merge ended a representation",
-    })
-  await queueRoleSync(tx, replacements)
   return changed.length
 }

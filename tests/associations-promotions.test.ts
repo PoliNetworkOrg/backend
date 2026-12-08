@@ -12,7 +12,6 @@ const collaborator: Viewer = {
   name: "Collab",
   email: "collab@example.org",
   operator: false,
-  manage: true,
 }
 const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
 const content = (extra: Partial<PromotionContent> = {}): PromotionContent => ({
@@ -145,6 +144,25 @@ describe("Promotion requests", () => {
     expect(p.mails.length).toBe(12)
   })
 
+  it("addresses a representative notification by the approved representation alone", async () => {
+    const { h, p, id, draft } = await setup()
+    const pid = await draft()
+    await p.command(owner, pid, { action: "submit" })
+    const notification = p.mails.find((m) => m.recipient?.sub === collaborator.sub)
+    expect(notification).toMatchObject({ to: "", recipient: { sub: collaborator.sub, associationId: id } })
+    // The directory knows names and emails only: no role or permission is looked up for the recipient.
+    const lookup = {
+      get: async (x: string) => structuredClone(h.rows.get(x) ?? null),
+      directory: async () => [{ sub: collaborator.sub, email: "collab@example.org" }],
+    }
+    expect(notification && (await recipientAddress(notification, lookup))).toBe("collab@example.org")
+    // Suspending blocks writes but keeps the representation, and the notifications with it.
+    await h.command(staff, id, { action: "status", status: "suspended", hide: false, reason: "Verifica" })
+    expect(notification && (await recipientAddress(notification, lookup))).toBe("collab@example.org")
+    await h.command(collaborator, id, { action: "leave", reason: "Uscito" })
+    expect(notification && (await recipientAddress(notification, lookup))).toBeNull()
+  })
+
   it("stops writing to a representative once revoked, also for mail queued before", async () => {
     const { h, p, id, draft } = await setup()
     const pid = await draft()
@@ -154,28 +172,18 @@ describe("Promotion requests", () => {
     const before = p.mails.length
     await p.command(staff, pid, { action: "comment", note: "Testo della promozione", internal: false })
     expect(p.mails.slice(before).map((m) => m.recipient?.sub)).toEqual([owner.sub])
-    // Mail queued while they still represented the association is dropped when the worker delivers it.
+    // Mail queued while they still represented the association is dropped when the worker delivers it. The directory
+    // lists every account with its email, and no role: the representation alone decides who is written to.
     const lookup = {
       get: async (x: string) => structuredClone(h.rows.get(x) ?? null),
-      directory: async () => ({
-        roles: [{ key: "representative", name: "Representative", binding: "association" }],
-        users: [owner, collaborator].map(({ sub, name }) => ({
-          sub,
-          name,
-          email: `${sub}@example.org`,
-          roles: ["representative"],
-          assigned: [],
-          telegramId: null,
-          telegramUsername: null,
-        })),
-      }),
+      directory: async () => [owner, collaborator].map(({ sub }) => ({ sub, email: `${sub}@example.org` })),
     }
     expect(queued && (await recipientAddress(queued, lookup))).toBeNull()
     const notification = p.mails.slice(before)[0]
     expect(await recipientAddress(notification, lookup)).toBe("owner@example.org")
-    const directory = await lookup.directory()
+    // An account the directory lists without an address gets nothing.
     expect(
-      await recipientAddress(notification, { ...lookup, directory: async () => ({ ...directory, roles: [] }) })
+      await recipientAddress(notification, { ...lookup, directory: async () => [{ sub: owner.sub, email: null }] })
     ).toBeNull()
     await expect(
       recipientAddress(notification, {

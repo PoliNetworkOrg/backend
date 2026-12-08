@@ -1,7 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
-import type { RoleDirectory } from "@/people/roles"
 import type {
   CatalogueEntry,
   Collaboration,
@@ -12,19 +11,17 @@ import type {
   Member,
   Profile,
   Request,
-  RoleDrift,
 } from "./contract"
 
 /**
- * Who is calling. `operator` approves (`admin:access` + `associations:review`); `manage` is `associations:manage`, the
- * role PoliNetwork Auth gives a representative once approved. Membership alone opens nothing: an approved
- * representative acts on their associations only while Auth also says they hold the role.
+ * Who is calling. `operator` approves (`admin:access` + `associations:review`). A representative needs no permission:
+ * the approved representation in the association's record is what lets them act on it, and only on it.
  */
 export type Viewer = {
   sub: string
   name: string
   operator: boolean
-  manage: boolean
+  /** `admin:access` + `associations:credits:manage`: grants and adjusts credits. */
   creditsManage?: boolean
   email?: string
 }
@@ -76,43 +73,13 @@ export type Mail = {
    */
   recipient?: { sub: string; associationId: string }
 }
-/**
- * Asks PoliNetwork Auth to give (`give`) the representative role, or to take it back when `sub` no longer represents
- * any association (`drop`), acting as `actor`. Whether to send anything is decided at delivery, against every record.
- */
-export type RoleSync = { id: string; sub: string; actor: string; intent: "give" | "drop"; reason: string }
-/** What a queued change asks: `give`, `drop`, or `sync` (whichever the records call for, after an account merge). */
-export type RoleIntent = RoleSync["intent"] | "sync"
 /** What a change may emit besides the record, and the requester's requests in the last day, counted under a lock. */
-export type ChangeEffects = { mail: Mail[]; roles: RoleSync[]; recentRequests: number }
-/**
- * A role change that needs an operator: `refused` by PoliNetwork Auth (its message, when it was refused), or `stuck`,
- * still unanswered after several attempts and holding back that person's later changes (the last error, when it was
- * queued). It stays listed until an operator retries or dismisses it.
- */
-export type RoleIssue = {
-  id: string
-  sub: string
-  intent: RoleIntent
-  state: "refused" | "stuck" | "recovered"
-  message: string
-  attempts: number
-  at: string
-}
-/**
- * `retry`: a refusal is queued again as a new change acting as the operator, decided afresh against every record; a
- * stuck change is sent again now, with its ID. `dismiss`: the operator fixed it by hand; a stuck change is closed, so
- * the person's later changes go ahead.
- */
-export type RoleIssueAction = "retry" | "dismiss"
+export type ChangeEffects = { mail: Mail[]; recentRequests: number }
 export type Store = {
   list(): Promise<Record[]>
   get(id: string): Promise<Record | null>
   byInvitation(hash: string): Promise<Record | null>
   published(): Promise<Record[]>
-  roleIssues(): Promise<RoleIssue[]>
-  /** Resolves an open issue as `operator`; null when `id` is not one (already resolved, or delivered since). */
-  resolveRoleIssue(id: string, operator: string, action: RoleIssueAction): Promise<RoleIssue | null>
   create(record: Record, commandId: string, actor: string): Promise<string>
   transfer<T>(
     from: string,
@@ -243,43 +210,31 @@ function flagContactsOf(r: Record, v: Viewer, sub: string) {
   const linked = [...working.contacts, ...r.contacts].filter((c) => c.holderSub === sub)
   if (linked.length) event(r, v, "Contacts to update", linked.map((c) => c.label).join(", "))
 }
-/** The account's active representation, whether or not Auth gave it the role yet. */
+/** The account's active representation. */
 export const memberOf = (r: Record, sub: string | null) => r.members.find((m) => m.sub === sub && m.active)
 /**
- * A representation the viewer can act on: approved here, on an association that isn't archived, and the role held in
- * Auth. Archiving ends representation even though the member rows stay: a role kept for another association opens
- * nothing here, as `represents` says.
+ * A representation the viewer can act on: approved here, on an association that isn't archived. Archiving ends
+ * representation even though the member rows stay.
  */
-export const activeMember = (r: Record, v: Viewer) =>
-  v.manage && r.status !== "archived" ? memberOf(r, v.sub) : undefined
+export const activeMember = (r: Record, v: Viewer) => (r.status !== "archived" ? memberOf(r, v.sub) : undefined)
 /**
- * Direct invitations use their supplied address. For representative notifications, verify both membership and the
- * effective role in Auth. Let directory errors reach the outbox so it can retry.
+ * Direct invitations use their supplied address. A representative notification goes out only while the association
+ * isn't archived and the recipient still represents it, to the email PoliNetwork Auth lists for them. Let directory
+ * errors reach the outbox so it can retry.
  */
 export async function recipientAddress(
   mail: Mail,
-  lookup: { get(id: string): Promise<Record | null>; directory(): Promise<RoleDirectory> }
+  lookup: {
+    get(id: string): Promise<Record | null>
+    directory(): Promise<{ sub: string; email?: string | null }[]>
+  }
 ) {
   const { recipient } = mail
   if (!recipient) return mail.to
   const r = await lookup.get(recipient.associationId)
   if (!r || r.status === "archived" || !memberOf(r, recipient.sub)) return null
-  const { roles, users } = await lookup.directory()
-  const user = users.find(({ sub }) => sub === recipient.sub)
-  if (!user || !roles.some((role) => role.binding === "association" && user.roles.includes(role.key))) return null
-  return user.email || null
-}
-/** Whether `sub` represents an association that isn't archived: what the role in Auth should follow. */
-export const represents = (records: Record[], sub: string) =>
-  records.some((r) => r.status !== "archived" && !!memberOf(r, sub))
-/**
- * What a queued role change sends Auth: `true` to give the role, `false` to take it back, or `null` when there is
- * nothing to send (a `give` for someone revoked since, a `drop` for someone still representing another association).
- */
-export const roleDecision = (records: Record[], sub: string, intent: RoleIntent) => {
-  const represented = represents(records, sub)
-  if (intent === "sync") return represented
-  return represented === (intent === "give") ? represented : null
+  const account = (await lookup.directory()).find(({ sub }) => sub === recipient.sub)
+  return account?.email || null
 }
 const awaitingDecision = (q: Request) => q.status === "submitted" || q.status === "changes"
 
@@ -304,9 +259,6 @@ const representatives = (r: Record, now = new Date().toISOString()) =>
       !q.remove &&
       !memberOf(r, q.targetSub)
   ).length
-function roleSync(roles: RoleSync[], v: Viewer, sub: string, intent: RoleSync["intent"], reason: string) {
-  roles.push({ id: randomUUID(), sub, actor: v.sub, intent, reason })
-}
 /** After `sub` stops representing: flag the contacts linked to them, and close a handover they started. */
 function leftBehind(r: Record, v: Viewer, sub: string) {
   flagContactsOf(r, v, sub)
@@ -316,20 +268,11 @@ function leftBehind(r: Record, v: Viewer, sub: string) {
   }
 }
 /**
- * Ends a representation (leave, revocation, or leaving at the end of a handover): queues taking the role back, acting
- * as `v`, and withdraws that account's pending requests.
+ * Ends a representation (leave, revocation, or leaving at the end of a handover): deactivates it and withdraws that
+ * account's pending requests.
  */
-function endRepresentation(
-  r: Record,
-  v: Viewer,
-  roles: RoleSync[],
-  member: Member,
-  verb: "Left" | "Revoked from",
-  action: string,
-  detail: string
-) {
+function endRepresentation(r: Record, v: Viewer, member: Member, action: string, detail: string) {
   member.active = false
-  roleSync(roles, v, member.sub, "drop", `${verb} ${r.profile.name}`)
   withdrawPending(r, member.sub, "Referente rimosso")
   event(r, v, action, detail)
   leftBehind(r, v, member.sub)
@@ -436,34 +379,17 @@ export function present(r: Record, v: Viewer) {
     operator: v.operator,
   }
 }
-export function createAssociationService(
-  store: Store,
-  dashboardUrl: string,
-  inspectRoles: (records: Record[], issues: RoleIssue[]) => Promise<RoleDrift> = async () => ({
-    status: "unavailable",
-    items: [],
-  })
-) {
+export function createAssociationService(store: Store, dashboardUrl: string) {
   return {
     async list(v: Viewer) {
       const records = (await store.list()).filter((r) => accessible(r, v))
-      const roleIssues = v.operator ? await store.roleIssues() : []
       return {
         operator: v.operator,
-        roleIssues,
-        roleDrift: v.operator ? await inspectRoles(records, roleIssues) : null,
         associations: records.map((r) => summary(r, v)),
         requests: records.flatMap((r) =>
           present(r, v).requests.map((q) => ({ ...q, associationId: r.id, associationName: r.profile.name }))
         ),
       }
-    },
-    async resolveRoleIssue(v: Viewer, input: { id: string; action: RoleIssueAction }) {
-      operator(v)
-      return (
-        (await store.resolveRoleIssue(input.id, v.sub, input.action)) ??
-        fail("CONFLICT", "This role change no longer needs an operator")
-      )
     },
     async directory(v: Viewer) {
       const records = (await store.list()).filter((r) => r.registered && r.status === "active")
@@ -599,7 +525,7 @@ export function createAssociationService(
       const catalogue = c.action === "save" || c.action === "submit" ? await store.catalogue() : []
       return store.change(
         c.id,
-        (r, { mail, roles, recentRequests }) => {
+        (r, { mail, recentRequests }) => {
           // Recheck authorization before idempotency: a former representative cannot reuse commands to read the record.
           if (c.action !== "access" && !accessible(r, v)) fail("NOT_FOUND", "Association not found")
           const commandKey = `${v.sub}:${c.commandId}`
@@ -760,9 +686,6 @@ export function createAssociationService(
                   r.members.filter((m) => m.active).length >= MAX_REPRESENTATIVES
                 )
                   fail("CONFLICT", `An association can have at most ${MAX_REPRESENTATIVES} representatives.`)
-                // Only starting a representation gives the role: editing an active one must not bring back a role
-                // Auth took away.
-                const starting = !q.remove && !target?.active
                 if (q.targetSub && target) {
                   target.role = q.role
                   target.active = !q.remove
@@ -770,14 +693,6 @@ export function createAssociationService(
                 } else if (q.targetSub)
                   r.members.push({ sub: q.targetSub, name: q.targetName ?? q.targetSub, role: q.role, active: true })
                 if (q.targetSub && q.remove) withdrawPending(r, q.targetSub, "Referente rimosso", q.id)
-                if (q.targetSub && (q.remove || starting))
-                  roleSync(
-                    roles,
-                    v,
-                    q.targetSub,
-                    q.remove ? "drop" : "give",
-                    `${q.remove ? "Removed from" : "Approved as representative of"} ${r.profile.name}`
-                  )
               }
             }
             q.status = c.decision === "approve" ? "approved" : c.decision === "changes" ? "changes" : "rejected"
@@ -800,19 +715,8 @@ export function createAssociationService(
           } else if (c.action === "status") {
             operator(v)
             if (!r.registered) fail("BAD_REQUEST", "Review registration first")
-            // Only archiving ends a representation: suspending keeps the role, and so does moving between the two.
-            const archiving = c.status === "archived"
-            if (archiving !== (r.status === "archived"))
-              for (const m of r.members.filter((m) => m.active))
-                roleSync(
-                  roles,
-                  v,
-                  m.sub,
-                  archiving ? "drop" : "give",
-                  `${r.profile.name} ${archiving ? "archived" : "reactivated"}`
-                )
             r.status = c.status
-            if (c.hide || archiving) r.published = null
+            if (c.hide || c.status === "archived") r.published = null
             event(r, v, `Association ${c.status}`, c.reason)
           } else if (c.action === "unpublish") {
             operator(v)
@@ -877,8 +781,8 @@ export function createAssociationService(
           ) {
             const h = r.handover
             if (!h) fail("CONFLICT", "No handover is in progress")
-            // The outgoing responsible runs it while they can still act on the association (approved, and the role
-            // held in Auth); PoliNetwork can close a stalled one.
+            // The outgoing responsible runs it while they still represent the association; PoliNetwork can close a
+            // stalled one.
             if (!(v.operator && c.action === "handoverCancel") && (h.startedBy !== v.sub || !activeMember(r, v)))
               fail("FORBIDDEN", "Only the outgoing responsible can continue the handover")
             if (c.action === "handoverConfirm") {
@@ -897,18 +801,10 @@ export function createAssociationService(
                 fail("CONFLICT", "Review the personal contacts before completing the handover")
               r.handover = null
               event(r, v, "Handover completed")
-              // Leaving is the same as `leave`: Auth takes the role back once no other association remains.
+              // Leaving is the same as `leave`.
               const outgoing = memberOf(r, v.sub)
               if (c.leave && outgoing)
-                endRepresentation(
-                  r,
-                  v,
-                  roles,
-                  outgoing,
-                  "Left",
-                  "Representative left",
-                  "Passaggio di consegne completato"
-                )
+                endRepresentation(r, v, outgoing, "Representative left", "Passaggio di consegne completato")
             }
           } else if (c.action === "leave" || c.action === "revoke") {
             if (c.action === "revoke") operator(v)
@@ -917,9 +813,7 @@ export function createAssociationService(
             endRepresentation(
               r,
               v,
-              roles,
               member,
-              c.action === "leave" ? "Left" : "Revoked from",
               c.action === "leave" ? "Representative left" : "Representative revoked",
               c.reason
             )

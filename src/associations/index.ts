@@ -1,14 +1,12 @@
 import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm"
 import { DB } from "@/db"
-import { associationCommandKey, associationMail, associationRoleSync } from "@/db/schema/web/association-portal"
+import { associationCommandKey, associationMail } from "@/db/schema/web/association-portal"
 import { sendAssociationEmail } from "@/emails/mailer"
 import { env } from "@/env"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
-import type { RoleDirectory } from "@/people/roles"
 import { createCreditService } from "./credits"
 import { createCreditStore } from "./credits-pg"
-import { compareAssociationRoles, deliverRoleChanges } from "./delivery"
 import { createEventService } from "./events"
 import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
@@ -19,25 +17,7 @@ import { createAssociationStore } from "./store-pg"
 
 const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
 export const associationStore = createAssociationStore(DB)
-export const associationPortal = createAssociationService(associationStore, dashboardUrl, async (records, issues) => {
-  if (!idp?.peopleRoles) return { status: "unavailable", items: [] }
-  try {
-    const [directory, queued] = await Promise.all([
-      idp.peopleRoles.directory(),
-      DB.selectDistinct({ sub: associationRoleSync.sub })
-        .from(associationRoleSync)
-        .where(isNull(associationRoleSync.doneAt)),
-    ])
-    return compareAssociationRoles(
-      records,
-      directory,
-      [...issues.filter(({ state }) => state !== "recovered"), ...queued].map(({ sub }) => sub)
-    )
-  } catch (error) {
-    logger.warn({ error }, "Association role reconciliation unavailable")
-    return { status: "unavailable", items: [] }
-  }
-})
+export const associationPortal = createAssociationService(associationStore, dashboardUrl)
 const promotionStore = createPromotionStore(DB)
 export const associationEventStore = createEventStore(DB)
 export const associationEvents = createEventService(associationEventStore, associationStore, dashboardUrl)
@@ -67,11 +47,13 @@ export async function deliverAssociationMail() {
   await DB.delete(associationCommandKey).where(
     lte(associationCommandKey.createdAt, new Date(Date.now() - RETENTION_MS))
   )
-  let directory: Promise<RoleDirectory> | undefined
+  // Representative addresses come from the accounts directory `associationIdentity` reads, fetched once per run. Unlike
+  // `associationIdentity`, an outage throws, so the message is retried instead of closed for want of an address.
+  let directory: Promise<{ sub: string; email?: string | null }[]> | undefined
   const getDirectory = () => {
-    const roles = idp?.peopleRoles
-    if (!roles) throw new Error("PoliNetwork Auth role directory is not configured")
-    directory ??= roles.directory()
+    const accounts = idp?.directory
+    if (!accounts) throw new Error("PoliNetwork Auth directory is not configured")
+    directory ??= accounts()
     return directory
   }
   for (let n = 0; n < 20; n++) {
@@ -129,12 +111,6 @@ export async function deliverAssociationMail() {
           .where(eq(associationMail.id, row.id))
     }
   }
-}
-
-/** Delivers the queued representative role changes to PoliNetwork Auth (see `deliverRoleChanges`). */
-export async function deliverAssociationRoles() {
-  const roles = idp?.peopleRoles
-  if (roles) await deliverRoleChanges(DB, () => associationStore.list(), roles, LEASE_MS)
 }
 
 const IDENTITY_TTL_MS = 60_000

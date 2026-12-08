@@ -39,44 +39,6 @@ function context(
   }
 }
 describe("Association API policies", () => {
-  it("reports role drift only to the Direttivo", async () => {
-    const h = harness()
-    const { compareAssociationRoles } = await import("@/associations/delivery")
-    const { createAssociationService } = await import("@/associations/service")
-    await h.registered()
-    const directory = {
-      roles: [{ key: "representative", name: "Representative", binding: "association" }],
-      users: [
-        {
-          sub: "former",
-          name: "Former representative",
-          roles: ["representative"],
-          assigned: [],
-          email: null,
-          telegramId: null,
-          telegramUsername: null,
-        },
-      ],
-    }
-    const inspect = vi.fn(async () => compareAssociationRoles([...h.rows.values()], directory, []))
-    const service = createAssociationService(h.store, "https://admin.example.org", inspect)
-    const router = makeRouter(service)
-    expect((await router.createCaller(context(["admin:access"])).list()).roleDrift).toBeNull()
-    expect(inspect).not.toHaveBeenCalled()
-    const approver = router.createCaller(context(["admin:access", "associations:review"]))
-    expect((await approver.list()).roleDrift).toMatchObject({
-      status: "checked",
-      items: expect.arrayContaining([
-        { sub: owner.sub, name: owner.name, kind: "missing" },
-        {
-          sub: "former",
-          name: "Former representative",
-          kind: "extra",
-        },
-      ]),
-    })
-    expect(compareAssociationRoles([...h.rows.values()], directory, [owner.sub, "former"]).items).toEqual([])
-  })
   it("rejects missing tokens, service actors and wrong audience scope", async () => {
     const router = makeRouter(harness().service)
     await expect(router.createCaller({}).list()).rejects.toMatchObject({ code: "UNAUTHORIZED" })
@@ -91,9 +53,8 @@ describe("Association API policies", () => {
     const h = harness()
     const id = await h.registered()
     const router = makeRouter(h.service)
-    // Approved, but the portal opens on the record only with the role Auth gives: associations:manage.
-    expect((await router.createCaller(context()).get({ id })).role).toBeNull()
-    expect((await router.createCaller(context(["associations:manage"])).get({ id })).role).toBe("responsible")
+    // The approved representation alone opens the record: no permission in Auth is needed.
+    expect((await router.createCaller(context()).get({ id })).role).toBe("responsible")
     const stranger = router.createCaller(
       context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
     )
@@ -113,6 +74,7 @@ describe("Association API policies", () => {
     ])
     // Approving needs associations:review with admin:access; editing website content is not enough any more.
     expect((await router.createCaller(context(["associations:review"])).list()).operator).toBe(false)
+    expect((await router.createCaller(context(["admin:access"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access", "web:content:write"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access", "associations:review"])).list()).operator).toBe(true)
   })
@@ -136,53 +98,10 @@ describe("Association API policies", () => {
     expect(audited[0]).toMatchObject({ action: "command", targetType: "web.association", targetId: id })
     expect(JSON.stringify(audited[0])).not.toContain("Secret")
   })
-  it("lists role issues by name to operators only, and lets them retry or dismiss one once, recorded", async () => {
-    const h = harness()
-    const id = randomUUID()
-    h.issues.push({
-      id,
-      sub: owner.sub,
-      intent: "give",
-      state: "refused",
-      message: "Missing associations:review",
-      attempts: 0,
-      at: new Date().toISOString(),
-    })
-    const delivered = vi.fn(async () => undefined)
-    const router = makeRouter(h.service, async (sub) => ({ name: sub === owner.sub ? "Owner Name" : sub }), delivered)
-    const approver = router.createCaller(
-      context(["admin:access", "associations:review"], {
-        kind: "user",
-        sub: staff.sub,
-        client: "admin",
-        telegramId: null,
-      })
-    )
-    expect((await router.createCaller(context()).list()).roleIssues).toEqual([])
-    await expect(router.createCaller(context()).roleIssue({ id, action: "retry" })).rejects.toMatchObject({
-      code: "FORBIDDEN",
-    })
-    expect((await approver.list()).roleIssues).toMatchObject([{ id, sub: owner.sub, name: "Owner Name" }])
-    audited.length = 0
-    expect(await approver.roleIssue({ id, action: "retry" })).toEqual({ id })
-    expect(h.resolved).toEqual([{ id, operator: staff.sub, action: "retry" }])
-    // The retry is delivered right away.
-    expect(delivered).toHaveBeenCalled()
-    await expect(approver.roleIssue({ id, action: "dismiss" })).rejects.toMatchObject({ code: "CONFLICT" })
-    await vi.waitFor(() => expect(audited).toHaveLength(2))
-    expect(audited[0]).toMatchObject({
-      action: "roleIssue",
-      targetType: "web.association.role",
-      targetId: id,
-      targetLabel: "Owner Name",
-      input: { id, action: "retry" },
-      before: { state: "refused", intent: "give", attempts: 0 },
-    })
-  })
   it("opens the promotion queue only to operators holding both permissions", async () => {
     const h = harness()
     await h.registered()
-    const router = makeRouter(h.service, undefined, undefined, { promotions: promotionHarness(h).service })
+    const router = makeRouter(h.service, undefined, { promotions: promotionHarness(h).service })
     for (const permissions of [["associations:review"], ["admin:access", "web:content:write"]])
       await expect(router.createCaller(context(permissions)).promotions.queue({})).rejects.toMatchObject({
         code: "FORBIDDEN",
@@ -193,7 +112,7 @@ describe("Association API policies", () => {
     const h = harness()
     const id = await h.registered()
     const credits = creditHarness(h)
-    const router = makeRouter(h.service, undefined, undefined, {
+    const router = makeRouter(h.service, undefined, {
       promotions: promotionHarness(h, undefined, credits).service,
       events: eventHarness(h).service,
       credits: createCreditService(
@@ -243,12 +162,15 @@ describe("Association API policies", () => {
     await expect(creditManager.promotions.queue({})).rejects.toMatchObject(refused)
     await expect(creditManager.saveCatalogue(entry)).rejects.toMatchObject(refused)
   })
-  it("refuses a representative whose associations:manage Auth took back, though still approved here", async () => {
+  it("lets an approved representative use the extras with no permission in Auth, only on their own association", async () => {
     const h = harness()
     const id = await h.registered()
-    const router = makeRouter(h.service, undefined, undefined, { promotions: promotionHarness(h).service })
-    const promotion = {
-      associationId: id,
+    const other = await h.registered()
+    // Only the owner of the first association represents it.
+    h.rows.get(other)!.members = []
+    const router = makeRouter(h.service, undefined, { promotions: promotionHarness(h).service })
+    const promotion = (associationId: string) => ({
+      associationId,
       content: {
         title: "Evento",
         text: "Testo",
@@ -261,20 +183,23 @@ describe("Association API policies", () => {
         eventId: null,
       },
       commandId: randomUUID(),
-    }
-    const withoutRole = router.createCaller(context([]))
-    await expect(withoutRole.promotions.create(promotion)).rejects.toMatchObject({ code: "FORBIDDEN" })
+    })
+    const representative = router.createCaller(context([]))
+    expect(await representative.promotions.create(promotion(id))).toHaveProperty("id")
+    expect((await representative.get({ id })).canEdit).toBe(true)
+    await expect(representative.promotions.create(promotion(other))).rejects.toMatchObject({ code: "FORBIDDEN" })
+    const stranger = router.createCaller(
+      context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
+    )
+    await expect(stranger.promotions.create(promotion(id))).rejects.toMatchObject({ code: "FORBIDDEN" })
     const revision = h.rows.get(id)?.revision ?? 0
     for (const action of [
       { action: "handoverStart" as const },
       { action: "collaboration" as const, open: true, contactId: null },
     ])
-      await expect(withoutRole.command({ id, revision, commandId: randomUUID(), ...action })).rejects.toMatchObject({
-        code: "FORBIDDEN",
+      await expect(stranger.command({ id, revision, commandId: randomUUID(), ...action })).rejects.toMatchObject({
+        code: "NOT_FOUND",
       })
-    expect((await withoutRole.get({ id })).canEdit).toBe(false)
-    const withRole = router.createCaller(context(["associations:manage"]))
-    expect(await withRole.promotions.create({ ...promotion, commandId: randomUUID() })).toHaveProperty("id")
   })
   it("validates stored text and treats UUID spellings as the same identifiers", async () => {
     const h = harness()
