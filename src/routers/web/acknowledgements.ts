@@ -50,8 +50,7 @@ const urlSchema = z
       const path = value.replace(/[\t\r\n]/g, "")
       return /^\/(?![/\\])/.test(path) && URL.parse(value, siteUrl)?.origin === siteUrl.origin
     }
-    const url = URL.parse(value)
-    return url?.protocol === "http:" || url?.protocol === "https:"
+    return /^https?:\/\//i.test(value) && URL.canParse(value)
   }, "A page of the site (/...) or an http(s) address")
   .nullish()
 const personNameSchema = z.string().trim().min(1).max(120)
@@ -240,6 +239,7 @@ export default createTRPCRouter({
       .meta(audit.full({ fields: [] }))
       .input(z.object({ ids: orderSchema }))
       .mutation(async ({ input, ctx, path }) => {
+        const author = modifiedByColumns(authorOf(ctx.actor))
         const result = await writeAcknowledgements(async (tx) => {
           const order = () =>
             tx
@@ -248,7 +248,10 @@ export default createTRPCRouter({
               .orderBy(asc(PROJECTS.position), asc(PROJECTS.id))
           const before = await order()
           const saved = await saveOrder(input.ids, before, (id, position) =>
-            tx.update(PROJECTS).set({ position }).where(eq(PROJECTS.id, id))
+            tx
+              .update(PROJECTS)
+              .set({ position, ...author })
+              .where(eq(PROJECTS.id, id))
           )
           if (!saved) return { error: "INVALID_ORDER" as const }
           return { before, after: await order() }
@@ -344,6 +347,7 @@ export default createTRPCRouter({
       .meta(audit.full({ fields: ["projectId"] }))
       .input(z.object({ projectId: idSchema, ids: orderSchema }))
       .mutation(async ({ input, ctx, path }) => {
+        const author = modifiedByColumns(authorOf(ctx.actor))
         const result = await writeAcknowledgements(async (tx) => {
           const [project] = await tx
             .select({ id: PROJECTS.id, name: PROJECTS.name })
@@ -359,7 +363,10 @@ export default createTRPCRouter({
               .orderBy(asc(SECTIONS.position), asc(SECTIONS.id))
           const before = await order()
           const saved = await saveOrder(input.ids, before, (id, position) =>
-            tx.update(SECTIONS).set({ position }).where(eq(SECTIONS.id, id))
+            tx
+              .update(SECTIONS)
+              .set({ position, ...author })
+              .where(eq(SECTIONS.id, id))
           )
           if (!saved) return { error: "INVALID_ORDER" as const }
           return { project, before, after: await order() }
@@ -468,6 +475,7 @@ export default createTRPCRouter({
       .input(z.object({ projectId: idSchema, sectionId: idSchema.nullable(), ids: orderSchema }))
       .mutation(async ({ input, ctx, path }) => {
         const { projectId, sectionId, ids } = input
+        const author = modifiedByColumns(authorOf(ctx.actor))
         const result = await writeAcknowledgements(async (tx) => {
           if (!(await projectExists(tx, projectId))) return { error: "INVALID_ORDER" as const }
           const order = () =>
@@ -478,7 +486,10 @@ export default createTRPCRouter({
               .orderBy(asc(CREDITS.position), asc(CREDITS.id))
           const before = await order()
           const saved = await saveOrder(ids, before, (id, position) =>
-            tx.update(CREDITS).set({ position }).where(eq(CREDITS.id, id))
+            tx
+              .update(CREDITS)
+              .set({ position, ...author })
+              .where(eq(CREDITS.id, id))
           )
           if (!saved) return { error: "INVALID_ORDER" as const }
           return { before, after: await order() }

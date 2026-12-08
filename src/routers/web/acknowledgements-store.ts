@@ -76,21 +76,23 @@ export async function nextCreditPosition(tx: Reader, list: List) {
   return last === null ? 0 : last + 1
 }
 
+type OrderedRow = { id: number; position: number }
+
 /** Saves `ids` as the order of `rows`, which must list the same ids. Returns false when they differ. */
-export async function saveOrder<T extends { id: number }>(
+export async function saveOrder(
   ids: number[],
-  rows: T[],
-  update: (id: number, position: number, row: T) => Promise<unknown>
+  rows: OrderedRow[],
+  update: (id: number, position: number) => Promise<unknown>
 ) {
   if (ids.length !== rows.length || new Set(ids).size !== rows.length) return false
   const byId = new Map(rows.map((row) => [row.id, row]))
-  const ordered = ids.map((id) => byId.get(id)).filter((row): row is T => row !== undefined)
+  const ordered = ids.map((id) => byId.get(id)).filter((row) => row !== undefined)
   if (ordered.length !== rows.length) return false
-  for (const [position, row] of ordered.entries()) await update(row.id, position, row)
+  for (const [position, row] of ordered.entries()) {
+    if (row.position !== position) await update(row.id, position)
+  }
   return true
 }
-
-type OrderedRow = { id: number; position: number }
 
 /** Record changed rows after commit, using the same action and target as their single-row update. */
 export function auditOrder<T extends OrderedRow>(

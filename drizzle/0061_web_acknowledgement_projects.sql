@@ -68,6 +68,7 @@ SELECT a."id", s."project_id", s."id", a."name", a."detail", a."detail_en", a."p
 FROM "web_acknowledgements" a JOIN "web_acknowledgement_sections" s ON s."id" = a."group_id";--> statement-breakpoint
 -- Group by the Italian note when present, or by the English note on its own. Use "Altri progetti" as the display
 -- name for credits without either note. Order projects by their first credit and match them by the assigned position.
+-- Keep any differing English labels on the credits where they appeared.
 WITH old_credits AS (
   SELECT a.*, nullif("detail", '') AS italian_note,
     CASE WHEN nullif("detail", '') IS NULL THEN nullif("detail_en", '') END AS english_only_note
@@ -92,9 +93,10 @@ WITH old_credits AS (
   ORDER BY project_position
   RETURNING "id", "position"
 )
-INSERT INTO "web_acknowledgement_credits" ("id", "project_id", "section_id", "name", "position", "legacy_created_by_tg_id", "legacy_modified_by_tg_id", "created_by_sub", "modified_by_sub", "updated_at", "created_at")
+INSERT INTO "web_acknowledgement_credits" ("id", "project_id", "section_id", "name", "tag_en", "position", "legacy_created_by_tg_id", "legacy_modified_by_tg_id", "created_by_sub", "modified_by_sub", "updated_at", "created_at")
 OVERRIDING SYSTEM VALUE
-SELECT a."id", p."id", NULL, a."name", a."position", a."legacy_created_by_tg_id", a."legacy_modified_by_tg_id", a."created_by_sub", a."modified_by_sub", a."updated_at", a."created_at"
+SELECT a."id", p."id", NULL, a."name", nullif(nullif(a."detail_en", ''), pr.translation), a."position",
+  a."legacy_created_by_tg_id", a."legacy_modified_by_tg_id", a."created_by_sub", a."modified_by_sub", a."updated_at", a."created_at"
 FROM old_credits a
 JOIN project_rows pr ON pr.italian_note IS NOT DISTINCT FROM a.italian_note
   AND pr.english_only_note IS NOT DISTINCT FROM a.english_only_note

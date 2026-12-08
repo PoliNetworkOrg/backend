@@ -46,7 +46,7 @@ try {
     OVERRIDING SYSTEM VALUE VALUES (20, 'website', 7, 'Lorenzo', ${legacyTag}, ${legacyTagEn}, 1, 'old'),
            (21, 'website', 7, 'Bianca', 'Main dev', NULL, 0, 'old'),
            (22, 'website', 5, 'Caterina', NULL, NULL, 0, 'old'),
-           (30, 'projects', NULL, 'Tommaso', 'Webeepsync', NULL, 2, 'old'),
+           (30, 'projects', NULL, 'Tommaso', 'Webeepsync', 'Course sync', 2, 'old'),
            (31, 'projects', NULL, 'Dario', 'Webeepsync', 'WeBeep Sync', 3, 'old'),
            (32, 'projects', NULL, 'Gabriele', 'PoliNetwork Auth', NULL, 1, 'old'),
            (33, 'projects', NULL, 'Federica', NULL, NULL, 0, 'old'),
@@ -140,6 +140,13 @@ try {
       ["Study Rooms", null],
     ]
   )
+  assert.deepEqual(
+    migrated.projects[3].credits.map(({ name, tagEn }) => [name, tagEn]),
+    [
+      ["Tommaso", "Course sync"],
+      ["Dario", null],
+    ]
+  )
   const legacyCredit = migrated.projects[0].sections[1].credits[1]
   assert.deepEqual(legacyCredit, {
     id: 20,
@@ -182,6 +189,8 @@ try {
   await assert.rejects(editor.projects.create({ name: "X", url: "javascript:alert(1)" }), { code: "BAD_REQUEST" })
   await assert.rejects(editor.projects.create({ name: "X", url: "//evil.example" }), { code: "BAD_REQUEST" })
   await assert.rejects(editor.projects.create({ name: "X", url: "/\\evil.example" }), { code: "BAD_REQUEST" })
+  await assert.rejects(editor.projects.create({ name: "X", url: "https:example.org" }), { code: "BAD_REQUEST" })
+  await assert.rejects(editor.projects.create({ name: "X", url: "https:/example.org" }), { code: "BAD_REQUEST" })
   assert.deepEqual(await editor.projects.update({ id: 999_999, name: "X" }), { error: "NOT_FOUND" })
   assert.deepEqual(
     await editor.projects.update({ id: infra.id, nameEn: "Infrastructure", url: "https://github.com/PoliNetworkOrg" }),
@@ -264,9 +273,20 @@ try {
     }),
     { error: null }
   )
+  const creditVersions = (): Promise<{ id: number; version: string; modified_by_sub: string | null }[]> =>
+    connection`
+      SELECT id, xmin::text AS version, modified_by_sub
+      FROM web_acknowledgement_credits WHERE id IN (30, 31) ORDER BY id
+    `
+  const changedCredits = await creditVersions()
+  assert.deepEqual(
+    changedCredits.map((row) => row.modified_by_sub),
+    ["acknowledgements-editor", "acknowledgements-editor"]
+  )
   assert.deepEqual(await editor.credits.reorder({ projectId: webeep.id, sectionId: null, ids: [31, 30] }), {
     error: null,
   })
+  assert.deepEqual(await creditVersions(), changedCredits)
   const reordered = await website.list()
   assert.deepEqual(
     reordered.projects.find((project) => project.id === webeep.id)?.credits.map((credit) => credit.name),
