@@ -435,6 +435,34 @@
       "when": 1796597402648,
       "tag": "0061_association_portal",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1796597402649,
+      "tag": "0062_association_catalogue",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1796597402650,
+      "tag": "0063_association_promotions",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1796597402651,
+      "tag": "0064_association_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796597402652,
+      "tag": "0065_association_credits",
+      "breakpoints": true
     }
   ]
 }

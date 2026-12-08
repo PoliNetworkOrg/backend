@@ -32,7 +32,7 @@ const { formerSubjects, resolveSubject } = await import("@/idp/merged-subjects")
 const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
 const { createPeoplePgStore } = await import("@/people/store-pg")
-const { associationRegistry } = await import("@/db/schema/web/association-portal")
+const AP = await import("@/db/schema/web/association-portal")
 
 const P = { persons: schema.peoplePersons, assignments: schema.peopleAssignments, activity: schema.peopleActivity }
 const R = {
@@ -134,7 +134,8 @@ try {
   })
   await DB.insert(E.signers).values([signer(0, "signed"), signer(1, "pending")])
 
-  // Associations: B represents one.
+  // Associations: B represents one, is the contact on file, has started a handover, has drafted a promotion request
+  // and has a notification waiting.
   const associationId = "00000000-0000-4000-8000-0000000000a1"
   const originalCreationCommand = randomUUID()
   const association = {
@@ -144,7 +145,19 @@ try {
     creator: B.id,
     registered: true,
     status: "active" as const,
-    profile: { name: "Club", acronym: "", descriptionIt: "", descriptionEn: "", logo: null, email: "", links: [] },
+    profile: {
+      name: "Club",
+      acronym: "",
+      descriptionIt: "",
+      descriptionEn: "",
+      logo: null,
+      email: "",
+      links: [],
+      programmes: [],
+      campuses: [],
+      crossProgramme: false,
+      contacts: [],
+    },
     published: null,
     members: [{ sub: B.id, name: B.name, role: "responsible" as const, active: true }],
     requests: [],
@@ -152,11 +165,67 @@ try {
     invitations: [],
     notes: "",
     commands: [`${B.id}:command-1`],
+    contacts: [
+      {
+        id: "00000000-0000-4000-8000-0000000000c1",
+        function: "presidency" as const,
+        label: "Presidenza",
+        email: "luca@gmail.com",
+        name: B.name,
+        phone: "",
+        visibility: "polinetwork" as const,
+        holderSub: B.id,
+      },
+    ],
+    collaboration: { open: false, contactId: null },
+    handover: {
+      id: "00000000-0000-4000-8000-0000000000d1",
+      startedAt: now.toISOString(),
+      startedBy: B.id,
+      startedByName: B.name,
+      confirmedContacts: [],
+    },
   }
-  await DB.insert(associationRegistry).values({
+  await DB.insert(AP.associationRegistry).values({
     id: associationId,
     state: association,
     creationKey: `${B.id}:${originalCreationCommand}`,
+  })
+  await DB.insert(AP.associationPromotion).values({
+    id: "00000000-0000-4000-8000-0000000000e1",
+    associationId,
+    status: "draft",
+    content: {
+      title: "Evento",
+      text: "Testo",
+      link: "",
+      poster: null,
+      channels: [{ channel: "poliassociazioni", programme: null, note: "" }],
+      audience: { everyone: true, programmes: [], campuses: [] },
+      desiredDate: null,
+      deadline: null,
+      eventId: null,
+    },
+    createdBy: B.id,
+    createdByName: B.name,
+    notify: [],
+    createdAt: now,
+    updatedAt: now,
+  })
+  await DB.insert(AP.associationCommandKey).values({
+    key: `${B.id}:promotion-1`,
+    result: "00000000-0000-4000-8000-0000000000e1",
+  })
+  const notificationId = "00000000-0000-4000-8000-0000000000e2"
+  await DB.insert(AP.associationMail).values({
+    id: notificationId,
+    mail: {
+      id: notificationId,
+      to: "",
+      subject: "Aggiornamento",
+      text: "Notifica",
+      recipient: { associationId, sub: B.id },
+    },
   })
 
   // The event, its retry arriving while it still runs, and a later replay.
@@ -176,13 +245,26 @@ try {
   assert.equal((await DB.select().from(C.merges)).length, 1)
   checked.push("an event and its concurrent retry are applied once, and a replay changes nothing")
 
-  const [club] = await DB.select().from(associationRegistry)
+  const [club] = await DB.select().from(AP.associationRegistry)
   assert.deepEqual(
     [club?.state.creator, club?.state.members.map((m) => m.sub), club?.state.commands, club?.state.revision],
     [A.id, [A.id], [`${A.id}:command-1`], 4]
   )
+  assert.deepEqual([club?.state.contacts.map((c) => c.holderSub), club?.state.handover?.startedBy], [[A.id], A.id])
+  assert.deepEqual(
+    (await DB.select().from(AP.associationPromotion)).map((p) => p.createdBy),
+    [A.id]
+  )
+  assert.deepEqual(
+    (await DB.select().from(AP.associationCommandKey)).map((k) => k.key),
+    [`${A.id}:promotion-1`]
+  )
+  const [notification] = await DB.select().from(AP.associationMail).where(eq(AP.associationMail.id, notificationId))
+  assert.deepEqual(notification?.mail.recipient, { associationId, sub: A.id })
+
   const oldViewer = { sub: B.id, name: B.name, operator: false }
-  const associationService = createAssociationService(createAssociationStore(DB), "https://admin.example.org")
+  const portalStore = createAssociationStore(DB)
+  const associationService = createAssociationService(portalStore, "https://admin.example.org")
   await assert.rejects(
     associationService.create(oldViewer, {
       profile: association.profile,
@@ -201,6 +283,16 @@ try {
       explanation: "Applying",
     }),
     { code: "CONFLICT" }
+  )
+  const { createCreditStore } = await import("@/associations/credits-pg")
+  const { createCreditService } = await import("@/associations/credits")
+  const { createPromotionStore } = await import("@/associations/promotions-pg")
+  const credits = createCreditService(createCreditStore(DB), portalStore, createPromotionStore(DB))
+  await assert.rejects(
+    credits.saveConfig({ ...oldViewer, creditsManage: true }, await createCreditStore(DB).config()),
+    {
+      code: "CONFLICT",
+    }
   )
   assert.deepEqual(
     await associationService.create(

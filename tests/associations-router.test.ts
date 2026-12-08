@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import { beforeAll, describe, expect, it, vi } from "vitest"
+import { RRI_CREDIT_RULES } from "@/associations/contract"
+import { createCreditService } from "@/associations/credits"
 import type { Context } from "@/trpc"
-import { harness, owner, profile, staff } from "./associations-fixture"
+import { creditHarness, eventHarness, harness, owner, profile, promotionHarness, staff } from "./associations-fixture"
 
 const audited: Record<string, unknown>[] = []
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
@@ -57,7 +59,19 @@ describe("Association API policies", () => {
       context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
     )
     await expect(stranger.get({ id })).rejects.toMatchObject({ code: "NOT_FOUND" })
-    expect(await stranger.directory()).toEqual([{ id, name: "Association", revision: 1 }])
+    expect(await stranger.directory()).toEqual([
+      {
+        id,
+        name: "Association",
+        revision: 1,
+        acronym: "A",
+        programmes: [],
+        campuses: [],
+        crossProgramme: false,
+        contacts: [],
+        collaboration: { open: false, contactId: null },
+      },
+    ])
     // Approving needs associations:review with admin:access; editing website content is not enough any more.
     expect((await router.createCaller(context(["associations:review"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access"])).list()).operator).toBe(false)
@@ -83,6 +97,109 @@ describe("Association API policies", () => {
     await vi.waitFor(() => expect(audited).toHaveLength(1))
     expect(audited[0]).toMatchObject({ action: "command", targetType: "web.association", targetId: id })
     expect(JSON.stringify(audited[0])).not.toContain("Secret")
+  })
+  it("opens the promotion queue only to operators holding both permissions", async () => {
+    const h = harness()
+    await h.registered()
+    const router = makeRouter(h.service, undefined, { promotions: promotionHarness(h).service })
+    for (const permissions of [["associations:review"], ["admin:access", "web:content:write"]])
+      await expect(router.createCaller(context(permissions)).promotions.queue({})).rejects.toMatchObject({
+        code: "FORBIDDEN",
+      })
+    expect(await router.createCaller(context(["admin:access", "associations:review"])).promotions.queue({})).toEqual([])
+  })
+  it("refuses a web editor without associations:review every approver action of the extras", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const credits = creditHarness(h)
+    const router = makeRouter(h.service, undefined, {
+      promotions: promotionHarness(h, undefined, credits).service,
+      events: eventHarness(h).service,
+      credits: createCreditService(
+        credits.store,
+        {
+          get: async (x) => structuredClone(h.rows.get(x) ?? null),
+          list: async () => structuredClone([...h.rows.values()]),
+        },
+        { promotions: async () => [] }
+      ),
+    })
+    const editor = router.createCaller(
+      context(["admin:access", "web:content:write"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    const refused = { code: "FORBIDDEN" }
+    await expect(editor.promotions.queue({})).rejects.toMatchObject(refused)
+    await expect(editor.events.queue({})).rejects.toMatchObject(refused)
+    await expect(editor.credits.config()).rejects.toMatchObject(refused)
+    await expect(editor.credits.saveConfig(RRI_CREDIT_RULES)).rejects.toMatchObject(refused)
+    const grant = { associationId: id, kind: "credit" as const, amount: 100, reason: "Prova", commandId: randomUUID() }
+    await expect(editor.credits.operate(grant)).rejects.toMatchObject(refused)
+    await expect(
+      editor.credits.semester({ period: "S1", amount: 300, resetUnused: false, reason: "S" })
+    ).rejects.toMatchObject(refused)
+    const entry = { kind: "campus" as const, slug: "como", nameIt: "Como", nameEn: "Como", active: true }
+    await expect(editor.saveCatalogue(entry)).rejects.toMatchObject(refused)
+    const approver = router.createCaller(
+      context(["admin:access", "associations:review"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    await expect(approver.credits.operate(grant)).rejects.toMatchObject(refused)
+    expect(await approver.saveCatalogue(entry)).toEqual({ ok: true })
+    const actor = { kind: "user" as const, sub: staff.sub, client: "admin", telegramId: null }
+    const withoutAdmin = router.createCaller(context(["associations:credits:manage"], actor))
+    await expect(withoutAdmin.credits.config()).rejects.toMatchObject(refused)
+    const creditManager = router.createCaller(context(["admin:access", "associations:credits:manage"], actor))
+    expect(await creditManager.credits.operate(grant)).toEqual({ id })
+    await expect(creditManager.promotions.queue({})).rejects.toMatchObject(refused)
+    await expect(creditManager.saveCatalogue(entry)).rejects.toMatchObject(refused)
+  })
+  it("lets an approved representative use the extras with no permission in Auth, only on their own association", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const other = await h.registered()
+    // Only the owner of the first association represents it.
+    h.rows.get(other)!.members = []
+    const router = makeRouter(h.service, undefined, { promotions: promotionHarness(h).service })
+    const promotion = (associationId: string) => ({
+      associationId,
+      content: {
+        title: "Evento",
+        text: "Testo",
+        link: "",
+        poster: null,
+        channels: [{ channel: "poliassociazioni" as const, programme: null, note: "" }],
+        audience: { everyone: true, programmes: [], campuses: [] },
+        desiredDate: null,
+        deadline: null,
+        eventId: null,
+      },
+      commandId: randomUUID(),
+    })
+    const representative = router.createCaller(context([]))
+    expect(await representative.promotions.create(promotion(id))).toHaveProperty("id")
+    expect((await representative.get({ id })).canEdit).toBe(true)
+    await expect(representative.promotions.create(promotion(other))).rejects.toMatchObject({ code: "FORBIDDEN" })
+    const stranger = router.createCaller(
+      context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
+    )
+    await expect(stranger.promotions.create(promotion(id))).rejects.toMatchObject({ code: "FORBIDDEN" })
+    const revision = h.rows.get(id)?.revision ?? 0
+    for (const action of [
+      { action: "handoverStart" as const },
+      { action: "collaboration" as const, open: true, contactId: null },
+    ])
+      await expect(stranger.command({ id, revision, commandId: randomUUID(), ...action })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      })
   })
   it("validates stored text and treats UUID spellings as the same identifiers", async () => {
     const h = harness()
