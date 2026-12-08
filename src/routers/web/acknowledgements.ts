@@ -16,6 +16,7 @@ import {
   legacyProjectDetailEn,
 } from "./acknowledgements-legacy"
 import {
+  auditOrder,
   CREDITS,
   creditColumns,
   fullName,
@@ -60,7 +61,8 @@ const urlSchema = z
   .nullish()
 const personNameSchema = z.string().trim().min(1).max(120)
 /** The small label under the name ("Main designer"). Empty means none. */
-const tagSchema = z.string().trim().max(80).nullish()
+const tagSchema = z.string().trim().nullish()
+const newTagSchema = z.string().trim().max(80).nullish()
 const personIdSchema = z.string().trim().min(1).max(64)
 
 /** A credited person as the website shows them: the People record's name when linked, else the name typed in. */
@@ -70,7 +72,10 @@ const creditSchema = z.object({
   tag: z.string().nullable(),
   tagEn: z.string().nullable(),
 })
-const publicCreditSchema = creditSchema.extend({ contributorKey: z.string().nullable() })
+const publicCreditSchema = creditSchema.extend({
+  // Every People link has an opaque key; only manually named credits have null.
+  contributorKey: z.string().min(1).nullable(),
+})
 const sectionSchema = z.object({
   id: z.number(),
   name: z.string(),
@@ -136,7 +141,6 @@ async function readAll() {
       const credits = await tx
         .select({
           ...legacyCreditColumns,
-          legacyPosition: CREDITS.legacyPosition,
           firstName: persons.firstName,
           lastName: persons.lastName,
         })
@@ -258,8 +262,8 @@ const creditInput = z.object({
   sectionId: idSchema.nullable().default(null),
   personId: personIdSchema.nullish(),
   name: personNameSchema.optional(),
-  tag: tagSchema,
-  tagEn: tagSchema,
+  tag: newTagSchema,
+  tagEn: newTagSchema,
 })
 
 // Audit states are set once a transaction has committed, and only for calls that changed something.
@@ -353,7 +357,7 @@ export default createTRPCRouter({
             .orderBy(asc(SECTIONS.position), asc(SECTIONS.id))
           const credits = await tx.delete(CREDITS).where(eq(CREDITS.projectId, input.id)).returning(creditColumns)
           credits.sort((a, b) => a.position - b.position || a.id - b.id)
-          // Its sections and people go with it (on delete cascade).
+          // Its sections go with it (on delete cascade).
           const [project] = await tx.delete(PROJECTS).where(eq(PROJECTS.id, input.id)).returning(projectColumns)
           return { project, sections, credits }
         })
@@ -369,7 +373,7 @@ export default createTRPCRouter({
     reorder: policy(dashboard("web:content:write"))
       .meta(audit.full({ fields: [] }))
       .input(z.object({ ids: orderSchema }))
-      .mutation(async ({ input, ctx }) => {
+      .mutation(async ({ input, ctx, path }) => {
         const result = await writeAcknowledgements(async (tx) => {
           const order = () =>
             tx
@@ -384,11 +388,13 @@ export default createTRPCRouter({
           return { before, after: await order() }
         })
         if (result.error) return { error: result.error }
-        ctx.audit.set({
-          target: { type: "web.acknowledgementProjects", id: "order", label: "Acknowledgement projects order" },
-          before: result.before,
-          after: result.after,
-        })
+        auditOrder(
+          ctx.audit,
+          path.replace(/reorder$/, "update"),
+          { type: "web.acknowledgementProjects", id: "order", label: "Acknowledgement projects order" },
+          projectTarget,
+          result
+        )
         return { error: null }
       }),
   }),
@@ -471,7 +477,7 @@ export default createTRPCRouter({
     reorder: policy(dashboard("web:content:write"))
       .meta(audit.full({ fields: ["projectId"] }))
       .input(z.object({ projectId: idSchema, ids: orderSchema }))
-      .mutation(async ({ input, ctx }) => {
+      .mutation(async ({ input, ctx, path }) => {
         const result = await writeAcknowledgements(async (tx) => {
           const [project] = await tx
             .select({ id: PROJECTS.id, name: PROJECTS.name })
@@ -493,11 +499,7 @@ export default createTRPCRouter({
           return { project, before, after: await order() }
         })
         if (result.error) return { error: result.error }
-        ctx.audit.set({
-          target: { type: "web.acknowledgementProject", id: result.project.id, label: result.project.name },
-          before: result.before,
-          after: result.after,
-        })
+        auditOrder(ctx.audit, path.replace(/reorder$/, "update"), projectTarget(result.project), sectionTarget, result)
         return { error: null }
       }),
   }),
@@ -550,6 +552,7 @@ export default createTRPCRouter({
           sectionId: idSchema.nullable().optional(),
           personId: personIdSchema.nullish(),
           name: personNameSchema.optional(),
+          // Migrated website notes are text and can exceed the current create limit.
           tag: tagSchema,
           tagEn: tagSchema,
         })
@@ -609,7 +612,7 @@ export default createTRPCRouter({
     reorder: policy(dashboard("web:content:write"))
       .meta(audit.full({ fields: ["projectId", "sectionId"] }))
       .input(z.object({ projectId: idSchema, sectionId: idSchema.nullable(), ids: orderSchema }))
-      .mutation(async ({ input, ctx }) => {
+      .mutation(async ({ input, ctx, path }) => {
         const { projectId, sectionId, ids } = input
         const result = await writeAcknowledgements(async (tx) => {
           if (!(await projectExists(tx, projectId))) return { error: "INVALID_ORDER" as const }
@@ -627,14 +630,15 @@ export default createTRPCRouter({
           return { before, after: await order() }
         })
         if (result.error) return { error: result.error }
-        ctx.audit.set({
-          target:
-            sectionId === null
-              ? { type: "web.acknowledgementProject", id: projectId, label: "Credits order" }
-              : { type: "web.acknowledgementSection", id: sectionId, label: "Credits order" },
-          before: result.before,
-          after: result.after,
-        })
+        auditOrder(
+          ctx.audit,
+          path.replace(/reorder$/, "update"),
+          sectionId === null
+            ? { type: "web.acknowledgementProject", id: projectId, label: "Credits order" }
+            : { type: "web.acknowledgementSection", id: sectionId, label: "Credits order" },
+          creditTarget,
+          result
+        )
         return { error: null }
       }),
   }),

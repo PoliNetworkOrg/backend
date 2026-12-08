@@ -199,6 +199,10 @@ describe.skipIf(!testPort)("database seed", () => {
       query(`SELECT tablename, data AS fingerprint FROM (
         SELECT 'tg_messages' AS tablename, md5(string_agg(row_to_json(m)::text, ',' ORDER BY chat_id, message_id)) AS data
           FROM tg_messages m
+        UNION ALL SELECT 'web_acknowledgement_projects', md5(string_agg(row_to_json(p)::text, ',' ORDER BY id))
+          FROM web_acknowledgement_projects p
+        UNION ALL SELECT 'web_acknowledgement_sections', md5(string_agg(row_to_json(s)::text, ',' ORDER BY id))
+          FROM web_acknowledgement_sections s
         UNION ALL SELECT 'web_acknowledgement_credits', md5(string_agg(row_to_json(a)::text, ',' ORDER BY id))
           FROM web_acknowledgement_credits a
         UNION ALL SELECT 'web_faqs', md5(string_agg(row_to_json(f)::text, ',' ORDER BY id)) FROM web_faqs f

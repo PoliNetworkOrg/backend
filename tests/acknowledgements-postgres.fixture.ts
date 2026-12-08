@@ -52,6 +52,11 @@ try {
            (33, 'projects', NULL, 'Federica', NULL, NULL, 0, 'old'),
            (34, 'projects', NULL, 'Giulia', 'Altri progetti', 'More projects', 4, 'old')`
 
+  // The cutover must reserve IDs even when the last rows written by the old API were deleted.
+  await connection`SELECT setval('web_acknowledgement_groups_id_seq', 99),
+    setval('web_acknowledgements_id_seq', 199)`
+  await connection`UPDATE web_acknowledgements SET detail_en = repeat('x', 100) WHERE id = 21`
+
   await connection`INSERT INTO web_projects (title, slug, description_it, description_en, created_by_sub)
     VALUES ('Wè Beep Sync', 'webeep-sync', '', '', 'old'), ('Web', 'web', '', '', 'old')`
 
@@ -146,7 +151,10 @@ try {
   assert.equal((await connection`SELECT count(*)::int AS count FROM web_acknowledgements`)[0].count, 8)
   // The copies kept their ids, and new rows continue after them.
   const added = ok(await editor.sections.create({ projectId: migrated.projects[0].id, name: "PM", icon: "users" }))
-  assert.equal(added.id, 8)
+  assert.equal(added.id, 100)
+  const longTag = migrated.projects[0].sections[1].credits[0]
+  assert.equal(longTag.tagEn?.length, 100)
+  assert.equal(ok(await editor.credits.update({ id: longTag.id, tagEn: longTag.tagEn })).tagEn, longTag.tagEn)
   assert.equal(added.position, 2)
   checked.push("the migration copies the website's groups into a project and the projects list into one per note")
 
@@ -230,6 +238,7 @@ try {
   assert.equal(ok(await editor.sections.update({ id: ops.id, icon: "shield", nameEn: "Ops" })).icon, "shield")
 
   const anna = ok(await editor.credits.create({ projectId: infra.id, personId: "p-anna", tag: " Lead " }))
+  assert.equal(anna.id, 200)
   assert.deepEqual(
     { name: anna.name, personId: anna.personId, tag: anna.tag, sectionId: anna.sectionId },
     { name: "Anna Bianchi", personId: "p-anna", tag: "Lead", sectionId: null }
@@ -320,6 +329,9 @@ try {
     }),
     { error: null }
   )
+  assert.deepEqual(await editor.credits.reorder({ projectId: webeep.id, sectionId: null, ids: [31, 30] }), {
+    error: null,
+  })
   const reordered = await website.list()
   assert.deepEqual(
     reordered.projects.find((project) => project.id === webeep.id)?.credits.map((credit) => credit.name),
@@ -351,23 +363,21 @@ try {
   checked.push("deleting a person, a section with its people, and a project with everything in it")
 
   // The router is called on its own here, so actions are its procedure names without the `web.acknowledgements.` prefix.
-  const events = async (action: string) =>
-    (
-      await connection`SELECT outcome, target_type, target_id, before #>> '{}' AS before, after #>> '{}' AS after
+  const events = async (action: string) => {
+    const rows: {
+      outcome: string
+      target_type: string
+      target_id: string
+      before: string | null
+      after: string | null
+    }[] = await connection`SELECT outcome, target_type, target_id, before #>> '{}' AS before, after #>> '{}' AS after
         FROM common_audit_events WHERE action = ${action} ORDER BY id`
-    ).map(
-      (event: {
-        outcome: string
-        target_type: string
-        target_id: string
-        before: string | null
-        after: string | null
-      }) => ({
-        ...event,
-        before: event.before === null ? null : JSON.parse(event.before),
-        after: event.after === null ? null : JSON.parse(event.after),
-      })
-    )
+    return rows.map((event) => ({
+      ...event,
+      before: event.before === null ? null : JSON.parse(event.before),
+      after: event.after === null ? null : JSON.parse(event.after),
+    }))
+  }
   const [missing, renamed] = await events("projects.update")
   assert.deepEqual([missing.outcome, missing.before, missing.after], ["failure", null, null])
   assert.deepEqual(
@@ -387,9 +397,22 @@ try {
   )
   const [creditOrder] = await events("credits.reorder")
   assert.deepEqual(
-    [creditOrder.target_type, creditOrder.target_id, creditOrder.after.map((row: { name: string }) => row.name)],
-    ["web.acknowledgementProject", String(webeep.id), ["Dario", "Tommaso"]]
+    [
+      creditOrder.target_type,
+      creditOrder.target_id,
+      creditOrder.after.changed,
+      creditOrder.after.rows.map((row: { name: string }) => row.name),
+    ],
+    ["web.acknowledgementProject", String(webeep.id), 2, ["Dario", "Tommaso"]]
   )
+  const reorderedRowIds = async (action: string) =>
+    (await events(action))
+      .filter((event) => event.outcome === "success" && event.after === null)
+      .map((event) => event.target_id)
+  assert.deepEqual((await reorderedRowIds("projects.update")).sort(), allIds.map(String).sort())
+  assert.deepEqual((await reorderedRowIds("sections.update")).sort(), [added.id, ...websiteSections].map(String).sort())
+  assert.deepEqual((await reorderedRowIds("credits.update")).sort(), ["30", "31"])
+  assert.equal((await events("credits.reorder")).length, 1)
   const created = (await events("credits.create")).find((event: { outcome: string }) => event.outcome === "success")
   assert.deepEqual([created?.target_type, created?.after.name], ["web.acknowledgementCredit", "Anna Bianchi"])
   checked.push("audit events name the target and keep the states before and after")
@@ -451,26 +474,39 @@ try {
     [groupEntry2.id, compatEntry.id]
   )
   assert.equal(compatSection?.credits[1].tag?.length, 75)
+  const legacyGroupOrder = (await events("reorderGroups"))[0]
+  assert.equal((await reorderedRowIds("updateGroup")).length, legacyGroupOrder.after.changed)
+  assert.deepEqual((await reorderedRowIds("updateEntry")).sort(), [compatEntry.id, groupEntry2.id].map(String).sort())
   assert.deepEqual(await editor.deleteGroup({ id: compatGroup.id }), { error: null })
   assert.equal(
     (await website.getAll()).website.some(({ id }) => id === compatGroup.id),
     false
   )
   const flat = { section: "projects" } as const
-  const oldCredit = ok(
-    await editor.createEntry({ list: flat, name: "Persona dal vecchio admin", detail: "Progetto ponte" })
-  )
-  const updatedOld = ok(await editor.updateEntry({ id: oldCredit.id, detail: "Progetto di destinazione" }))
-  assert.equal(updatedOld.detail, "Progetto di destinazione")
-  assert.equal(
-    (await website.list()).projects.find(({ name }) => name === updatedOld.detail)?.credits[0].id,
-    oldCredit.id
-  )
+  const flatIds = async () => (await website.getAll()).projects.map(({ id }) => id)
   const directWebsite = ok(
     await editor.credits.create({ projectId: compatWebsite.id, name: "Credito diretto del sito" })
   )
-  const legacyOrder = (await website.getAll()).projects.map(({ id }) => id).reverse()
-  assert.ok(legacyOrder.includes(directWebsite.id))
+  const unrankedOrder = await flatIds()
+  // The legacy API keeps a credit in the same list position even when its project changes.
+  ok(await editor.updateEntry({ id: directWebsite.id, detail: "Progetto di destinazione" }))
+  assert.deepEqual(await flatIds(), unrankedOrder)
+  const oldCredit = ok(
+    await editor.createEntry({ list: flat, name: "Persona dal vecchio admin", detail: "Progetto ponte" })
+  )
+  const oldCredit2 = ok(await editor.createEntry({ list: flat, name: "Seconda persona", detail: auth.name }))
+  assert.deepEqual(await flatIds(), [...unrankedOrder, oldCredit.id, oldCredit2.id])
+  const updatedOld = ok(await editor.updateEntry({ id: oldCredit.id, detail: "Progetto di destinazione" }))
+  assert.equal(updatedOld.detail, "Progetto di destinazione")
+  assert.ok(
+    (await website.list()).projects
+      .find(({ name }) => name === updatedOld.detail)
+      ?.credits.some(({ id }) => id === oldCredit.id)
+  )
+  assert.deepEqual(await flatIds(), [...unrankedOrder, oldCredit.id, oldCredit2.id])
+  const anotherDirect = ok(await editor.credits.create({ projectId: compatWebsite.id, name: "Altro credito diretto" }))
+  const legacyOrder = (await flatIds()).reverse()
+  assert.ok(legacyOrder.includes(anotherDirect.id))
   assert.deepEqual(await editor.reorderEntries({ list: flat, ids: legacyOrder }), { error: null })
   assert.deepEqual(
     (await website.getAll()).projects.map(({ id }) => id),
@@ -527,6 +563,66 @@ try {
   const afterMove = ok(await edit)
   assert.deepEqual([afterMove.projectId, afterMove.tag], [auth.id, "Concurrent tag edit"])
   checked.push("a concurrent tag edit keeps the new location of a moved credit")
+
+  assert.equal(
+    ok(await editor.updateEntry({ id: aSecondCredit.id, name: aCredit.name, detailEn: "Linked" })).name,
+    aCredit.name
+  )
+  const alias = async () =>
+    (await editor.manage()).projects
+      .find(({ id }) => id === infra.id)
+      ?.credits.find(({ id }) => id === aSecondCredit.id)
+  assert.equal((await alias())?.personId, "p-alias-1")
+  await assert.rejects(editor.updateEntry({ id: aSecondCredit.id, name: "x".repeat(121) }), { code: "BAD_REQUEST" })
+  ok(await editor.updateEntry({ id: aSecondCredit.id, name: "Manual" }))
+  assert.equal((await alias())?.personId, null)
+  const unlink = (await events("updateEntry")).find(
+    (event) => event.target_id === String(aSecondCredit.id) && event.after?.name === "Manual"
+  )
+  assert.deepEqual([unlink?.before.personId, unlink?.after.personId], ["p-alias-1", null])
+
+  const { people } = await import("@/people")
+  const peopleEditor = {
+    sub: "acknowledgements-editor",
+    telegramId: null,
+    can: (permission: string) => permission === "people:write" || permission === "admin:access",
+    holdsRole: () => false,
+    access: () => null,
+    linkedTelegram: () => null,
+    entraObjectId: () => null,
+  }
+  let creating: ReturnType<typeof editor.credits.create> | undefined
+  let merging: ReturnType<typeof people.mergePersons> | undefined
+  await connection.begin(async (tx) => {
+    // Hold the foreign-key lock so creation reaches the insert but cannot commit yet.
+    await tx`SELECT id FROM web_acknowledgement_projects WHERE id = ${infra.id} FOR UPDATE`
+    const waitFor = async (query: string, event: string) => {
+      for (let attempt = 0; attempt < 150; attempt++) {
+        await tx`SELECT pg_stat_clear_snapshot()`
+        const [{ waiting }] = await tx`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = ${database}
+          AND wait_event_type = 'Lock' AND wait_event = ${event} AND query LIKE ${query}) AS waiting`
+        if (waiting) return
+        await Bun.sleep(20)
+      }
+      assert.fail(`no session waited on ${event} for ${query}`)
+    }
+    creating = editor.credits.create({ projectId: infra.id, personId: "p-alias-1" })
+    await waitFor('insert into "web_acknowledgement_credits"%', "transactionid")
+    merging = people.mergePersons(peopleEditor, { keepId: "p-anna", removeId: "p-alias-1", dryRun: false })
+    await waitFor("%pg_advisory_xact_lock%web_acknowledgement_projects%", "advisory")
+  })
+  assert.ok(creating && merging)
+  const [createdDuringMerge] = await Promise.all([creating.then(ok), merging])
+  for (const [projectId, creditId] of [
+    [infra.id, createdDuringMerge.id],
+    [auth.id, aCredit.id],
+  ]) {
+    const credit = (await editor.manage()).projects
+      .find(({ id }) => id === projectId)
+      ?.credits.find(({ id }) => id === creditId)
+    assert.deepEqual([credit?.personId, credit?.name], ["p-anna", "Annalisa Bianchi"])
+  }
+  checked.push("a People merge preserves existing and concurrent credits under the surviving record")
 
   console.log(JSON.stringify({ checked }))
 } finally {

@@ -1,5 +1,7 @@
-import { and, eq, isNull, max, type SQL, sql } from "drizzle-orm"
+import { and, eq, isNull, max, type SQL } from "drizzle-orm"
+import type { AuditRecorder, AuditTarget } from "@/audit"
 import { DB, SCHEMA } from "@/db"
+import { lockAcknowledgements } from "@/db/acknowledgements-lock"
 
 export const PROJECTS = SCHEMA.WEB.acknowledgementProjects
 export const SECTIONS = SCHEMA.WEB.acknowledgementSections
@@ -32,7 +34,11 @@ export const creditColumns = {
 }
 
 /** Kept separately from the canonical shape so only the legacy API sees it. */
-export const legacyCreditColumns = { ...creditColumns, legacyDetailEn: CREDITS.legacyDetailEn }
+export const legacyCreditColumns = {
+  ...creditColumns,
+  legacyDetailEn: CREDITS.legacyDetailEn,
+  legacyPosition: CREDITS.legacyPosition,
+}
 
 export type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 export type Reader = Pick<Tx, "select">
@@ -54,7 +60,7 @@ export const inList = ({ projectId, sectionId }: List): SQL | undefined =>
  */
 export function writeAcknowledgements<T>(write: (tx: Tx) => Promise<T>) {
   return DB.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('web_acknowledgement_projects'))`)
+    await lockAcknowledgements(tx)
     return write(tx)
   })
 }
@@ -94,4 +100,31 @@ export async function saveOrder<T extends { id: number }>(
   if (ordered.length !== rows.length) return false
   for (const [position, row] of ordered.entries()) await update(row.id, position, row)
   return true
+}
+
+type OrderedRow = { id: number; position: number; legacyPosition?: number | null }
+
+/** Record changed rows after commit, using the same action and target as their single-row update. */
+export function auditOrder<T extends OrderedRow>(
+  audit: AuditRecorder,
+  action: string,
+  listTarget: AuditTarget,
+  rowTarget: (row: T) => AuditTarget,
+  { before, after }: { before: T[]; after: T[] }
+) {
+  const priorById = new Map(before.map((row) => [row.id, row]))
+  const changed = after.filter((row) => {
+    const prior = priorById.get(row.id)
+    return prior?.position !== row.position || prior?.legacyPosition !== row.legacyPosition
+  })
+  if (!changed.length) {
+    audit.skip()
+    return
+  }
+  for (const row of changed) audit.add({ action, target: rowTarget(row) })
+  audit.set({
+    target: listTarget,
+    before: { rows: before, total: before.length },
+    after: { rows: after, total: after.length, changed: changed.length },
+  })
 }

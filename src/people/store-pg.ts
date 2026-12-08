@@ -1,6 +1,7 @@
 import { desc, eq, inArray, sql } from "drizzle-orm"
 import type { PgTable } from "drizzle-orm/pg-core"
 import type { DB } from "@/db"
+import { lockAcknowledgements } from "@/db/acknowledgements-lock"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { activity, assignments, checklists, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
 import { courses } from "@/db/schema/polimi"
@@ -139,6 +140,8 @@ const ends = (value: unknown, previous: unknown) =>
  */
 async function saveState(tx: Transaction, uow: UnitOfWork, before: PeopleState) {
   const { state, merges } = uow
+  // Serialize with the dashboard before touching People or credit rows that a merge or deletion can change.
+  if (merges.length || uow.deletes.length) await lockAcknowledgements(tx)
   const gone = new Set([...merges.map((m) => m.from), ...uow.deletes])
   const deleted = new Set(uow.deletes)
   const merging = new Set(merges.flatMap((m) => [m.from, m.into]))

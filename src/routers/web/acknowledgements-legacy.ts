@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server"
 import { and, asc, eq, isNull, max, sql } from "drizzle-orm"
 import z from "zod"
 import { audit } from "@/audit/option"
@@ -7,6 +8,7 @@ import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard } from "@/idp/policies"
 import { policy } from "@/trpc"
 import {
+  auditOrder,
   CREDITS,
   creditColumns,
   fullName,
@@ -44,7 +46,8 @@ export function legacyIcon(icon: AcknowledgementIcon): z.infer<typeof legacyIcon
   } as const satisfies Record<AcknowledgementIcon, z.infer<typeof legacyIconSchema>>
   return fallbacks[icon]
 }
-const nameSchema = z.string().trim().min(1).max(120)
+const displayNameSchema = z.string().trim().min(1)
+const manualNameSchema = displayNameSchema.max(120)
 const detailSchema = z.string().trim().max(80).nullish()
 const listSchema = z.discriminatedUnion("section", [
   z.object({ section: z.literal("website"), groupId: idSchema }),
@@ -133,7 +136,7 @@ function legacyCredit(credit: CreditRow, project: Project) {
     name: credit.name,
     detail: groupId !== null ? credit.tag : project.legacyKind === "unnamed" ? null : project.name,
     detailEn: groupId !== null ? credit.tagEn : legacyProjectDetailEn(credit.legacyDetailEn, project),
-    position: credit.position,
+    position: groupId === null ? (credit.legacyPosition ?? credit.position) : credit.position,
   }
 }
 
@@ -160,18 +163,46 @@ async function readCredit(tx: Tx, id: number) {
 
 const readList = (tx: Tx, list: List) =>
   tx
-    .select({ id: CREDITS.id, name: CREDITS.name, projectId: CREDITS.projectId, sectionId: CREDITS.sectionId })
+    .select({
+      id: CREDITS.id,
+      name: CREDITS.name,
+      projectId: CREDITS.projectId,
+      sectionId: CREDITS.sectionId,
+      position: CREDITS.position,
+      legacyPosition: CREDITS.legacyPosition,
+    })
     .from(CREDITS)
     .innerJoin(PROJECTS, eq(CREDITS.projectId, PROJECTS.id))
     .leftJoin(SECTIONS, eq(CREDITS.sectionId, SECTIONS.id))
     .where(list.section === "website" ? and(websiteFilter, eq(CREDITS.sectionId, list.groupId)) : flatList)
     .orderBy(
       ...(list.section === "projects"
-        ? [asc(CREDITS.legacyPosition), asc(PROJECTS.position), sql`coalesce(${SECTIONS.position}, -1)`]
+        ? [
+            asc(CREDITS.legacyPosition),
+            asc(PROJECTS.position),
+            asc(PROJECTS.id),
+            sql`${SECTIONS.position} asc nulls first`,
+            asc(SECTIONS.id),
+          ]
         : []),
       asc(CREDITS.position),
       asc(CREDITS.id)
     )
+
+/** Freeze the visible flat order before a legacy append or move. Called under the acknowledgements write lock. */
+async function rankFlatCredits(tx: Tx) {
+  const rows = await readList(tx, { section: "projects" })
+  let next = 0
+  for (const row of rows) {
+    if (row.legacyPosition === null) {
+      await tx.update(CREDITS).set({ legacyPosition: next }).where(eq(CREDITS.id, row.id))
+      next++
+    } else {
+      next = row.legacyPosition + 1
+    }
+  }
+  return next
+}
 
 /** Temporary compatibility for already-deployed dashboard clients. All writes use the canonical project tables. */
 export const legacyAcknowledgementMutations = {
@@ -251,7 +282,7 @@ export const legacyAcknowledgementMutations = {
   reorderGroups: policy(dashboard("web:content:write"))
     .meta(audit.full({ fields: [] }))
     .input(z.object({ ids: idsSchema }))
-    .mutation(async ({ input, ctx }) => {
+    .mutation(async ({ input, ctx, path }) => {
       const result = await writeAcknowledgements(async (tx) => {
         const before = await readGroups(tx)
         if (
@@ -263,15 +294,18 @@ export const legacyAcknowledgementMutations = {
         return { before, after: await readGroups(tx) }
       })
       if (!result) return { error: "INVALID_ORDER" as const }
-      ctx.audit.set({
-        target: { type: "web.acknowledgementGroups", id: "order", label: "Acknowledgement groups order" },
-        ...result,
-      })
+      auditOrder(
+        ctx.audit,
+        path.replace(/reorderGroups$/, "updateGroup"),
+        { type: "web.acknowledgementGroups", id: "order", label: "Acknowledgement groups order" },
+        groupTarget,
+        result
+      )
       return { error: null }
     }),
   createEntry: policy(dashboard("web:content:write"))
     .meta(audit.full({ fields: ["list.section", "list.groupId"] }))
-    .input(z.object({ list: listSchema, name: nameSchema, detail: detailSchema, detailEn: detailSchema }))
+    .input(z.object({ list: listSchema, name: manualNameSchema, detail: detailSchema, detailEn: detailSchema }))
     .mutation(async ({ input, ctx }) => {
       const { list, name, detail, detailEn } = input
       const row = await writeAcknowledgements(async (tx) => {
@@ -296,6 +330,7 @@ export const legacyAcknowledgementMutations = {
             tag: group ? detail || null : null,
             tagEn: group ? detailEn || null : null,
             legacyDetailEn: group ? null : (detailEn ?? ""),
+            legacyPosition: group ? null : await rankFlatCredits(tx),
             position: await nextCreditPosition(tx, scope),
             ...createdByColumns(author),
           })
@@ -308,7 +343,7 @@ export const legacyAcknowledgementMutations = {
     }),
   updateEntry: policy(dashboard("web:content:write"))
     .meta(audit.full({ fields: ["id"] }))
-    .input(z.object({ id: idSchema, name: nameSchema.optional(), detail: detailSchema, detailEn: detailSchema }))
+    .input(z.object({ id: idSchema, name: displayNameSchema.optional(), detail: detailSchema, detailEn: detailSchema }))
     .mutation(async ({ input, ctx }) => {
       const { id, name, detail, detailEn } = input
       const result = await writeAcknowledgements(async (tx) => {
@@ -316,12 +351,16 @@ export const legacyAcknowledgementMutations = {
         if (!current) return null
         const { credit: previous, project: originalProject } = current
         const before = legacyCredit({ ...previous, name: current.name }, originalProject)
+        const renamed = name !== undefined && name !== current.name
+        if (renamed && !manualNameSchema.safeParse(name).success)
+          throw new TRPCError({ code: "BAD_REQUEST", message: "A typed name must have at most 120 characters." })
         const author = authorOf(ctx.actor)
         let project = originalProject
         const label = detail || null
         const moved = before.section === "projects" && detail !== undefined && label !== before.detail
         const legacyDetailEn = detailEn === undefined ? before.detailEn : detailEn
         if (moved) {
+          if (previous.legacyPosition === null) await rankFlatCredits(tx)
           project = await findOrCreateProject(
             tx,
             label ? null : "unnamed",
@@ -335,7 +374,7 @@ export const legacyAcknowledgementMutations = {
           .update(CREDITS)
           .set({
             ...(previous.projectId !== project.id ? { ...scope, position: await nextCreditPosition(tx, scope) } : {}),
-            ...(name !== undefined && name !== current.name ? { name, personId: null } : {}),
+            ...(renamed ? { name, personId: null } : {}),
             ...(before.section === "website" && detail !== undefined ? { tag: detail || null } : {}),
             ...(before.section === "website" && detailEn !== undefined ? { tagEn: detailEn || null } : {}),
             ...(before.section === "projects" && (detailEn !== undefined || moved)
@@ -345,10 +384,14 @@ export const legacyAcknowledgementMutations = {
           })
           .where(eq(CREDITS.id, id))
           .returning(legacyCreditColumns)
-        return { before, row: legacyCredit({ ...credit, name: name ?? current.name }, project) }
+        return {
+          before: previous,
+          after: credit,
+          row: legacyCredit({ ...credit, name: name ?? current.name }, project),
+        }
       })
       if (!result) return { error: "NOT_FOUND" as const }
-      ctx.audit.set({ target: creditTarget(result.row), before: result.before, after: result.row })
+      ctx.audit.set({ target: creditTarget(result.row), before: result.before, after: result.after })
       return result.row
     }),
   deleteEntry: policy(dashboard("web:content:write"))
@@ -368,7 +411,7 @@ export const legacyAcknowledgementMutations = {
   reorderEntries: policy(dashboard("web:content:write"))
     .meta(audit.full({ fields: ["list.section", "list.groupId"] }))
     .input(z.object({ list: listSchema, ids: idsSchema }))
-    .mutation(async ({ input, ctx }) => {
+    .mutation(async ({ input, ctx, path }) => {
       const { list, ids } = input
       const result = await writeAcknowledgements(async (tx) => {
         const group = list.section === "website" ? await findGroup(tx, list.groupId) : undefined
@@ -390,11 +433,13 @@ export const legacyAcknowledgementMutations = {
         return saved ? { before, after: await readList(tx, list), group } : null
       })
       if (!result) return { error: "INVALID_ORDER" as const }
-      ctx.audit.set({
-        target: result.group ? groupTarget(result.group) : flatOrderTarget,
-        before: result.before,
-        after: result.after,
-      })
+      auditOrder(
+        ctx.audit,
+        path.replace(/reorderEntries$/, "updateEntry"),
+        result.group ? groupTarget(result.group) : flatOrderTarget,
+        creditTarget,
+        result
+      )
       return { error: null }
     }),
 }

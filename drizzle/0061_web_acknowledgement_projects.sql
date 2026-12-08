@@ -116,6 +116,24 @@ SELECT a."id", p."id", NULL, a."name",
 FROM old_credits a
 JOIN project_rows pr ON pr.project IS NOT DISTINCT FROM a.project
 JOIN inserted_projects p ON p."position" = pr.project_position;--> statement-breakpoint
--- The copies kept their ids: new rows continue after them.
-SELECT setval(pg_get_serial_sequence('web_acknowledgement_sections', 'id'), coalesce((SELECT max("id") FROM "web_acknowledgement_sections"), 0) + 1, false);--> statement-breakpoint
-SELECT setval(pg_get_serial_sequence('web_acknowledgement_credits', 'id'), coalesce((SELECT max("id") FROM "web_acknowledgement_credits"), 0) + 1, false);
+-- Keep IDs already issued by the old API reserved, including IDs of deleted rows.
+SELECT setval(
+  pg_get_serial_sequence('web_acknowledgement_sections', 'id'),
+  greatest(mark.id, 1),
+  mark.id > 0
+)
+FROM (
+  SELECT greatest((SELECT max("id") FROM "web_acknowledgement_sections"),
+    CASE WHEN is_called THEN last_value END, 0) AS id
+  FROM "web_acknowledgement_groups_id_seq"
+) mark;--> statement-breakpoint
+SELECT setval(
+  pg_get_serial_sequence('web_acknowledgement_credits', 'id'),
+  greatest(mark.id, 1),
+  mark.id > 0
+)
+FROM (
+  SELECT greatest((SELECT max("id") FROM "web_acknowledgement_credits"),
+    CASE WHEN is_called THEN last_value END, 0) AS id
+  FROM "web_acknowledgements_id_seq"
+) mark;
