@@ -461,6 +461,21 @@ Emails (`src/emails/templates`, preview with `bun run email`):
 Signatures are checked against the CIE certification authorities of the Ministero dell'Interno bundled in
 `src/esign/trust`. Tests: `bunx vitest run tests/esign-*.test.ts` (validated with poppler `pdfsig` when installed).
 
+## Acknowledgements
+
+`web.acknowledgements` is the website's `/ringraziamenti` page: projects (a name, an optional link to a page of the
+site or an http(s) address), their sections (a name and an icon from `acknowledgementIcons`) and the people credited in
+them, each with an optional tag shown under the name. A project's people sit in its sections, or directly under it
+when it has none; every list keeps its own order. A person is a People record, whose current name is shown, or a name
+typed in. `list` serves the website without the People links; `manage` adds them for the dashboard (`admin:access`);
+writes need `web:content:write` and are audited. Merging People records moves their credits to the record that stays;
+deleting one keeps its credits under the name saved with them.
+Migration `0061_web_acknowledgement_projects` copied the page's two old lists: the website's role groups became the
+sections of "Redesign Sito Web" (each person's note became their tag), and the projects list one project per note, with
+people without a note in "Altri progetti". The old tables (`web_acknowledgement_groups`, `web_acknowledgements`) are
+read by nothing and left in place until that copy is verified; `getAll` still serves the page in its old shape for
+website deploys that predate `list`.
+
 ## Freshman content
 
 `web.freshman` exposes fixed-slot content for the website and authorized admin editors. Migration
@@ -472,7 +487,7 @@ editor picks another. Migration `0046_freshman_telegram_groups` linked the slots
 link or public tag; the others keep their old link until an editor picks a group.
 Cards keep their Italian texts in `title` and `description` and the English ones in `titleEn` and `descriptionEn` (a
 Telegram slot only has `titleEn`); an empty English text means the website shows the Italian one. Migration
-`0053_website_english_texts` translated the cards still showing 0026's text. The acknowledgements' role groups and
-people have `titleEn` and `detailEn` in the same way.
+`0053_website_english_texts` translated the cards still showing 0026's text. The acknowledgements' projects, sections
+and tags have `nameEn` and `tagEn` in the same way.
 The development seed also initializes the card slots and selections; `--force` clears those selections before
 replacing the sample FAQ catalog.

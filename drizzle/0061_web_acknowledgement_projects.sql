@@ -1,0 +1,104 @@
+CREATE TABLE "web_acknowledgement_credits" (
+	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "web_acknowledgement_credits_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"project_id" integer NOT NULL,
+	"section_id" integer,
+	"person_id" text,
+	"name" text NOT NULL,
+	"tag" text,
+	"tag_en" text,
+	"position" integer DEFAULT 0 NOT NULL,
+	"legacy_created_by_tg_id" bigint,
+	"legacy_modified_by_tg_id" bigint,
+	"created_by_sub" text,
+	"modified_by_sub" text,
+	"updated_at" timestamp (0) with time zone,
+	"created_at" timestamp (0) with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "web_acknowledgement_credits_creator_check" CHECK ("web_acknowledgement_credits"."legacy_created_by_tg_id" IS NOT NULL OR "web_acknowledgement_credits"."created_by_sub" IS NOT NULL)
+);
+--> statement-breakpoint
+CREATE TABLE "web_acknowledgement_projects" (
+	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "web_acknowledgement_projects_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"name" text NOT NULL,
+	"name_en" text DEFAULT '' NOT NULL,
+	"url" text,
+	"position" integer DEFAULT 0 NOT NULL,
+	"legacy_created_by_tg_id" bigint,
+	"legacy_modified_by_tg_id" bigint,
+	"created_by_sub" text,
+	"modified_by_sub" text,
+	"updated_at" timestamp (0) with time zone,
+	"created_at" timestamp (0) with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "web_acknowledgement_projects_creator_check" CHECK ("web_acknowledgement_projects"."legacy_created_by_tg_id" IS NOT NULL OR "web_acknowledgement_projects"."created_by_sub" IS NOT NULL)
+);
+--> statement-breakpoint
+CREATE TABLE "web_acknowledgement_sections" (
+	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "web_acknowledgement_sections_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"project_id" integer NOT NULL,
+	"name" text NOT NULL,
+	"name_en" text DEFAULT '' NOT NULL,
+	"icon" text NOT NULL,
+	"position" integer DEFAULT 0 NOT NULL,
+	"legacy_created_by_tg_id" bigint,
+	"legacy_modified_by_tg_id" bigint,
+	"created_by_sub" text,
+	"modified_by_sub" text,
+	"updated_at" timestamp (0) with time zone,
+	"created_at" timestamp (0) with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "web_acknowledgement_sections_project_unique" UNIQUE("id","project_id"),
+	CONSTRAINT "web_acknowledgement_sections_creator_check" CHECK ("web_acknowledgement_sections"."legacy_created_by_tg_id" IS NOT NULL OR "web_acknowledgement_sections"."created_by_sub" IS NOT NULL)
+);
+--> statement-breakpoint
+ALTER TABLE "web_acknowledgement_credits" ADD CONSTRAINT "web_acknowledgement_credits_project_id_web_acknowledgement_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."web_acknowledgement_projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "web_acknowledgement_credits" ADD CONSTRAINT "web_acknowledgement_credits_person_id_people_persons_id_fk" FOREIGN KEY ("person_id") REFERENCES "public"."people_persons"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "web_acknowledgement_credits" ADD CONSTRAINT "web_acknowledgement_credits_section_fk" FOREIGN KEY ("section_id","project_id") REFERENCES "public"."web_acknowledgement_sections"("id","project_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "web_acknowledgement_sections" ADD CONSTRAINT "web_acknowledgement_sections_project_id_web_acknowledgement_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."web_acknowledgement_projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "web_acknowledgement_credits_project_id_idx" ON "web_acknowledgement_credits" USING btree ("project_id");--> statement-breakpoint
+CREATE INDEX "web_acknowledgement_credits_section_id_idx" ON "web_acknowledgement_credits" USING btree ("section_id");--> statement-breakpoint
+CREATE INDEX "web_acknowledgement_credits_person_id_idx" ON "web_acknowledgement_credits" USING btree ("person_id");--> statement-breakpoint
+CREATE INDEX "web_acknowledgement_sections_project_id_idx" ON "web_acknowledgement_sections" USING btree ("project_id");--> statement-breakpoint
+-- Copies the page's two lists into projects; the legacy tables stay as they are, read by nothing.
+-- The website's role groups become the sections of "Redesign Sito Web", their people keep their note as their tag.
+INSERT INTO "web_acknowledgement_projects" ("name", "name_en", "position", "legacy_created_by_tg_id", "created_by_sub", "created_at")
+SELECT 'Redesign Sito Web', 'Website redesign', 0, g."legacy_created_by_tg_id", g."created_by_sub", g."created_at"
+FROM (SELECT * FROM "web_acknowledgement_groups" ORDER BY "position", "id" LIMIT 1) g;--> statement-breakpoint
+INSERT INTO "web_acknowledgement_sections" ("id", "project_id", "name", "name_en", "icon", "position", "legacy_created_by_tg_id", "legacy_modified_by_tg_id", "created_by_sub", "modified_by_sub", "updated_at", "created_at")
+OVERRIDING SYSTEM VALUE
+SELECT g."id", (SELECT min("id") FROM "web_acknowledgement_projects"), g."title", g."title_en",
+  CASE WHEN g."icon" IN ('settings', 'palette', 'code', 'smile', 'users', 'megaphone') THEN g."icon" ELSE 'smile' END,
+  (row_number() OVER (ORDER BY g."position", g."id"))::int - 1,
+  g."legacy_created_by_tg_id", g."legacy_modified_by_tg_id", g."created_by_sub", g."modified_by_sub", g."updated_at", g."created_at"
+FROM "web_acknowledgement_groups" g;--> statement-breakpoint
+INSERT INTO "web_acknowledgement_credits" ("id", "project_id", "section_id", "name", "tag", "tag_en", "position", "legacy_created_by_tg_id", "legacy_modified_by_tg_id", "created_by_sub", "modified_by_sub", "updated_at", "created_at")
+OVERRIDING SYSTEM VALUE
+SELECT a."id", s."project_id", s."id", a."name", nullif(btrim(a."detail"), ''), nullif(btrim(a."detail_en"), ''),
+  (row_number() OVER (PARTITION BY a."group_id" ORDER BY a."position", a."id"))::int - 1,
+  a."legacy_created_by_tg_id", a."legacy_modified_by_tg_id", a."created_by_sub", a."modified_by_sub", a."updated_at", a."created_at"
+FROM "web_acknowledgements" a
+JOIN "web_acknowledgement_sections" s ON s."id" = a."group_id"
+WHERE a."section" = 'website';--> statement-breakpoint
+-- The projects list named each person's project in their note: one project per note, in the order of its first person,
+-- without sections. People without a note go to "Altri progetti", last.
+INSERT INTO "web_acknowledgement_projects" ("name", "name_en", "position", "legacy_created_by_tg_id", "created_by_sub", "created_at")
+SELECT f."project", CASE WHEN f."unnamed" THEN 'Other projects' ELSE coalesce(nullif(btrim(f."detail_en"), ''), '') END,
+  (SELECT count(*) FROM "web_acknowledgement_projects")::int + (row_number() OVER (ORDER BY f."unnamed", f."position", f."id"))::int - 1,
+  f."legacy_created_by_tg_id", f."created_by_sub", f."created_at"
+FROM (
+  SELECT DISTINCT ON (coalesce(nullif(btrim(a."detail"), ''), 'Altri progetti'))
+    coalesce(nullif(btrim(a."detail"), ''), 'Altri progetti') AS "project", nullif(btrim(a."detail"), '') IS NULL AS "unnamed",
+    a."detail_en", a."position", a."id", a."legacy_created_by_tg_id", a."created_by_sub", a."created_at"
+  FROM "web_acknowledgements" a
+  WHERE a."section" = 'projects'
+  ORDER BY coalesce(nullif(btrim(a."detail"), ''), 'Altri progetti'), a."position", a."id"
+) f;--> statement-breakpoint
+INSERT INTO "web_acknowledgement_credits" ("id", "project_id", "section_id", "name", "position", "legacy_created_by_tg_id", "legacy_modified_by_tg_id", "created_by_sub", "modified_by_sub", "updated_at", "created_at")
+OVERRIDING SYSTEM VALUE
+SELECT a."id", p."id", NULL, a."name",
+  (row_number() OVER (PARTITION BY p."id" ORDER BY a."position", a."id"))::int - 1,
+  a."legacy_created_by_tg_id", a."legacy_modified_by_tg_id", a."created_by_sub", a."modified_by_sub", a."updated_at", a."created_at"
+FROM "web_acknowledgements" a
+JOIN "web_acknowledgement_projects" p ON p."name" = coalesce(nullif(btrim(a."detail"), ''), 'Altri progetti')
+  AND NOT EXISTS (SELECT 1 FROM "web_acknowledgement_sections" s WHERE s."project_id" = p."id")
+WHERE a."section" = 'projects';--> statement-breakpoint
+-- The copies kept their ids: new rows continue after them.
+SELECT setval(pg_get_serial_sequence('web_acknowledgement_sections', 'id'), coalesce((SELECT max("id") FROM "web_acknowledgement_sections"), 0) + 1, false);--> statement-breakpoint
+SELECT setval(pg_get_serial_sequence('web_acknowledgement_credits', 'id'), coalesce((SELECT max("id") FROM "web_acknowledgement_credits"), 0) + 1, false);

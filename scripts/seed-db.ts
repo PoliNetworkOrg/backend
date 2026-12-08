@@ -880,69 +880,105 @@ await DB.transaction(async (tx) => {
   console.log("SEED: web_documents → an unlisted sample privacy notice")
 })
 
-// The acknowledgements page's sample credits, in the layout of its design: role groups for the website, then the
-// people behind the projects. Groups and people are seeded (or replaced) together.
-const ACKNOWLEDGEMENT_GROUPS: {
-  title: string
-  icon: (typeof SCHEMA.WEB.acknowledgementGroups.$inferInsert)["icon"]
-  people: [name: string, detail?: string][]
+// The acknowledgements page's sample credits, in the layout of its design: the website redesign with its sections,
+// then smaller projects with their people directly under them. Projects, sections and people are seeded (or replaced)
+// together.
+type SampleCredit = [name: string, tag?: string, tagEn?: string]
+const ACKNOWLEDGEMENT_PROJECTS: {
+  name: string
+  nameEn: string
+  url?: string
+  sections: {
+    name: string
+    icon: (typeof SCHEMA.WEB.acknowledgementSections.$inferInsert)["icon"]
+    credits: SampleCredit[]
+  }[]
+  credits: SampleCredit[]
 }[] = [
-  { title: "Project manager", icon: "settings", people: [["Mario Rossi"]] },
   {
-    title: "Designer",
-    icon: "palette",
-    people: [["Giulia Bianchi", "Design system"], ["Luca Verdi"], ["Sara Neri"], ["Marco Gallo"]],
+    name: "Redesign Sito Web",
+    nameEn: "Website redesign",
+    sections: [
+      {
+        name: "Design",
+        icon: "palette",
+        credits: [
+          ["Giulia Bianchi", "Design system", "Design system"],
+          ["Luca Verdi", "Main designer", "Main designer"],
+          ["Sara Neri", "Main designer", "Main designer"],
+          ["Marco Gallo", "Main designer", "Main designer"],
+          ["Davide Costa"],
+          ["Francesca Moretti"],
+        ],
+      },
+      {
+        name: "IT",
+        icon: "code",
+        credits: [
+          ["Paolo Conti", "Main dev", "Main dev"],
+          ["Elena Ricci", "Dev & reviewer", "Dev & reviewer"],
+          ["Andrea Greco", "Glass & reviewer", "Glass & reviewer"],
+          ["Chiara Bruno"],
+          ["Matteo Romano"],
+        ],
+      },
+      { name: "Project Manager", icon: "users", credits: [["Mario Rossi", "UI/UX lead", "UI/UX lead"]] },
+    ],
+    credits: [],
   },
   {
-    title: "Developer",
-    icon: "code",
-    people: [["Paolo Conti", "Responsabile"], ["Elena Ricci", "Backend"], ["Andrea Greco"], ["Chiara Bruno"]],
+    name: "Webeepsync",
+    nameEn: "",
+    sections: [],
+    credits: [["Andrea Greco"], ["Laura Colombo"], ["Simone Marino"], ["Alessia Ferrari"], ["Federico Esposito"]],
   },
-  { title: "Altri contributi", icon: "smile", people: [["Davide Costa"], ["Francesca Moretti"]] },
+  {
+    name: "PoliNetwork Auth",
+    nameEn: "",
+    sections: [],
+    credits: [["Andrea Greco"], ["Paolo Conti"], ["Mario Rossi"], ["Martina Rizzo"]],
+  },
+  {
+    name: "Infrastruttura",
+    nameEn: "Infrastructure",
+    sections: [],
+    credits: [["Andrea Greco"], ["Elena Ricci"], ["Federico Esposito"], ["Giorgio Ferri"]],
+  },
 ]
-const ACKNOWLEDGED_PROJECTS: [name: string, project: string][] = [
-  ["Matteo Romano", "PoliAule"],
-  ["Laura Colombo", "Orario"],
-  ["Simone Marino", "MyPoliFile"],
-  ["Alessia Ferrari", "PoliMi Schedule"],
-  ["Federico Esposito", "Graduatorie"],
-  ["Martina Rizzo", "The TOL Project"],
-]
-const [firstAcknowledgementGroup] = await DB.select().from(SCHEMA.WEB.acknowledgementGroups).limit(1)
-const [firstAcknowledgement] = await DB.select().from(SCHEMA.WEB.acknowledgements).limit(1)
-if ((firstAcknowledgementGroup || firstAcknowledgement) && !force)
-  console.log("SEED: web_acknowledgements already contains data, skipping")
+const [firstAcknowledgementProject] = await DB.select().from(SCHEMA.WEB.acknowledgementProjects).limit(1)
+if (firstAcknowledgementProject && !force)
+  console.log("SEED: web_acknowledgement_projects already contains data, skipping")
 else {
   await DB.transaction(async (tx) => {
-    await tx.delete(SCHEMA.WEB.acknowledgementGroups) // Their people are deleted with them.
-    await tx.delete(SCHEMA.WEB.acknowledgements)
-    for (const [position, { people, ...group }] of ACKNOWLEDGEMENT_GROUPS.entries()) {
-      const [{ id: groupId }] = await tx
-        .insert(SCHEMA.WEB.acknowledgementGroups)
-        .values({ ...group, position, ...seedAuthor })
-        .returning({ id: SCHEMA.WEB.acknowledgementGroups.id })
-      await tx.insert(SCHEMA.WEB.acknowledgements).values(
-        people.map(([name, detail], index) => ({
-          section: "website" as const,
-          groupId,
-          name,
-          detail: detail ?? null,
-          position: index,
-          ...seedAuthor,
-        }))
-      )
-    }
-    await tx.insert(SCHEMA.WEB.acknowledgements).values(
-      ACKNOWLEDGED_PROJECTS.map(([name, detail], position) => ({
-        section: "projects" as const,
+    await tx.delete(SCHEMA.WEB.acknowledgementProjects) // Their sections and people are deleted with them.
+    const credit =
+      (projectId: number, sectionId: number | null) =>
+      ([name, tag, tagEn]: SampleCredit, position: number) => ({
+        projectId,
+        sectionId,
         name,
-        detail,
+        tag: tag ?? null,
+        tagEn: tagEn ?? null,
         position,
         ...seedAuthor,
-      }))
-    )
+      })
+    for (const [position, { sections, credits, ...project }] of ACKNOWLEDGEMENT_PROJECTS.entries()) {
+      const [{ id: projectId }] = await tx
+        .insert(SCHEMA.WEB.acknowledgementProjects)
+        .values({ ...project, position, ...seedAuthor })
+        .returning({ id: SCHEMA.WEB.acknowledgementProjects.id })
+      if (credits.length)
+        await tx.insert(SCHEMA.WEB.acknowledgementCredits).values(credits.map(credit(projectId, null)))
+      for (const [sectionPosition, { credits: people, ...section }] of sections.entries()) {
+        const [{ id: sectionId }] = await tx
+          .insert(SCHEMA.WEB.acknowledgementSections)
+          .values({ ...section, projectId, position: sectionPosition, ...seedAuthor })
+          .returning({ id: SCHEMA.WEB.acknowledgementSections.id })
+        await tx.insert(SCHEMA.WEB.acknowledgementCredits).values(people.map(credit(projectId, sectionId)))
+      }
+    }
   })
-  console.log(`SEED: web_acknowledgement_groups → ${ACKNOWLEDGEMENT_GROUPS.length} rows, with sample people`)
+  console.log(`SEED: web_acknowledgement_projects → ${ACKNOWLEDGEMENT_PROJECTS.length} rows, with sections and people`)
 }
 
 const waGroupIds = (await DB.select({ id: SCHEMA.WA.waGroups.id }).from(SCHEMA.WA.waGroups)).map((g) => g.id)
