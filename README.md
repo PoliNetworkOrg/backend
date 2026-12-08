@@ -474,9 +474,12 @@ deleting one keeps its credits under the name saved with them.
 Migration `0061_web_acknowledgement_projects` copied the page's two old lists: the website's role groups became the
 sections of "Redesign Sito Web" (each person's note became their tag), and the projects list one project per note, with
 people without a note in "Altri progetti". The old tables (`web_acknowledgement_groups`, `web_acknowledgements`) are
-left in place until that copy is verified. Deploy the backend before the new web or dashboard. `getAll` and the old
-dashboard mutation names read and edit the canonical project tables during rollout and dashboard rollback. Stop
-routing mutations to the pre-migration backend at cutover. It still writes to the retired tables.
+left in place until that copy is verified. Migration `0062_web_acknowledgement_compatibility` copies the catalog links
+the old site generated into the stored project URLs. It preserves the old English labels per credit for legacy
+dashboard edits. The new site uses the project's own name, translation and URL.
+Deploy the backend with both migrations before the new web or dashboard. Stop routing writes to the old backend
+and let in-flight writes finish before starting the copy in `0061`. During rollout and dashboard rollback, `getAll`
+and the old dashboard mutations use the new project tables.
 
 ## Freshman content
 

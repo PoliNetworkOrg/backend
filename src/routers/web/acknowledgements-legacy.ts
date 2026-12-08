@@ -10,6 +10,7 @@ import {
   CREDITS,
   creditColumns,
   fullName,
+  legacyCreditColumns,
   nextCreditPosition,
   PROJECTS,
   SECTIONS,
@@ -50,7 +51,7 @@ const listSchema = z.discriminatedUnion("section", [
   z.object({ section: z.literal("projects") }),
 ])
 type List = z.infer<typeof listSchema>
-type CreditRow = Pick<typeof CREDITS.$inferSelect, keyof typeof creditColumns>
+type CreditRow = Pick<typeof CREDITS.$inferSelect, keyof typeof legacyCreditColumns>
 type Project = Pick<typeof PROJECTS.$inferSelect, "id" | "name" | "nameEn" | "legacyKind">
 
 const groupColumns = {
@@ -115,15 +116,12 @@ async function findOrCreateProject(
     .where(kind ? eq(PROJECTS.legacyKind, kind) : and(isNull(PROJECTS.legacyKind), eq(PROJECTS.name, name)))
     .orderBy(asc(PROJECTS.position), asc(PROJECTS.id))
     .limit(1)
-  if (!existing) return insertProject(tx, { name, nameEn: nameEn ?? "", legacyKind: kind, ...createdByColumns(author) })
-  if (kind === null && nameEn && !existing.nameEn) {
-    await tx
-      .update(PROJECTS)
-      .set({ nameEn: nameEn ?? "", ...modifiedByColumns(author) })
-      .where(eq(PROJECTS.id, existing.id))
-    return { ...existing, nameEn: nameEn ?? "" }
-  }
-  return existing
+  return existing ?? insertProject(tx, { name, nameEn: nameEn ?? "", legacyKind: kind, ...createdByColumns(author) })
+}
+
+/** Only credits created through the new API use the shared English name. */
+export function legacyProjectDetailEn(override: string | null, project: Pick<Project, "legacyKind" | "nameEn">) {
+  return (override ?? (project.legacyKind === "unnamed" ? "" : project.nameEn)) || null
 }
 
 function legacyCredit(credit: CreditRow, project: Project) {
@@ -134,7 +132,7 @@ function legacyCredit(credit: CreditRow, project: Project) {
     groupId,
     name: credit.name,
     detail: groupId !== null ? credit.tag : project.legacyKind === "unnamed" ? null : project.name,
-    detailEn: groupId !== null ? credit.tagEn : project.legacyKind === "unnamed" ? null : project.nameEn || null,
+    detailEn: groupId !== null ? credit.tagEn : legacyProjectDetailEn(credit.legacyDetailEn, project),
     position: credit.position,
   }
 }
@@ -142,7 +140,7 @@ function legacyCredit(credit: CreditRow, project: Project) {
 async function readCredit(tx: Tx, id: number) {
   const [row] = await tx
     .select({
-      credit: creditColumns,
+      credit: legacyCreditColumns,
       project: projectColumns,
       firstName: persons.firstName,
       lastName: persons.lastName,
@@ -297,10 +295,11 @@ export const legacyAcknowledgementMutations = {
             name,
             tag: group ? detail || null : null,
             tagEn: group ? detailEn || null : null,
+            legacyDetailEn: group ? null : (detailEn ?? ""),
             position: await nextCreditPosition(tx, scope),
             ...createdByColumns(author),
           })
-          .returning(creditColumns)
+          .returning(legacyCreditColumns)
         return legacyCredit(credit, project)
       })
       if (!row) return { error: "GROUP_NOT_FOUND" as const }
@@ -319,24 +318,17 @@ export const legacyAcknowledgementMutations = {
         const before = legacyCredit({ ...previous, name: current.name }, originalProject)
         const author = authorOf(ctx.actor)
         let project = originalProject
-        if (before.section === "projects" && (detail !== undefined || detailEn !== undefined)) {
-          const label = detail === undefined ? before.detail : detail || null
-          if (label !== before.detail) {
-            project = await findOrCreateProject(
-              tx,
-              label ? null : "unnamed",
-              label || "Altri progetti",
-              detailEn ?? (label ? undefined : "Other projects"),
-              author
-            )
-          } else if (label && detailEn !== undefined && (detailEn || null) !== before.detailEn) {
-            const nameEn = detailEn || ""
-            await tx
-              .update(PROJECTS)
-              .set({ nameEn, ...modifiedByColumns(author) })
-              .where(eq(PROJECTS.id, project.id))
-            project = { ...project, nameEn }
-          }
+        const label = detail || null
+        const moved = before.section === "projects" && detail !== undefined && label !== before.detail
+        const legacyDetailEn = detailEn === undefined ? before.detailEn : detailEn
+        if (moved) {
+          project = await findOrCreateProject(
+            tx,
+            label ? null : "unnamed",
+            label || "Altri progetti",
+            legacyDetailEn,
+            author
+          )
         }
         const scope = { projectId: project.id, sectionId: null }
         const [credit] = await tx
@@ -346,10 +338,13 @@ export const legacyAcknowledgementMutations = {
             ...(name !== undefined && name !== current.name ? { name, personId: null } : {}),
             ...(before.section === "website" && detail !== undefined ? { tag: detail || null } : {}),
             ...(before.section === "website" && detailEn !== undefined ? { tagEn: detailEn || null } : {}),
+            ...(before.section === "projects" && (detailEn !== undefined || moved)
+              ? { legacyDetailEn: legacyDetailEn ?? "" }
+              : {}),
             ...modifiedByColumns(author),
           })
           .where(eq(CREDITS.id, id))
-          .returning(creditColumns)
+          .returning(legacyCreditColumns)
         return { before, row: legacyCredit({ ...credit, name: name ?? current.name }, project) }
       })
       if (!result) return { error: "NOT_FOUND" as const }
@@ -363,7 +358,7 @@ export const legacyAcknowledgementMutations = {
       const row = await writeAcknowledgements(async (tx) => {
         const current = await readCredit(tx, input.id)
         if (!current) return null
-        const [credit] = await tx.delete(CREDITS).where(eq(CREDITS.id, input.id)).returning(creditColumns)
+        const [credit] = await tx.delete(CREDITS).where(eq(CREDITS.id, input.id)).returning(legacyCreditColumns)
         return legacyCredit({ ...credit, name: current.name }, current.project)
       })
       if (!row) return { error: "NOT_FOUND" as const }

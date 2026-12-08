@@ -52,6 +52,9 @@ try {
            (33, 'projects', NULL, 'Federica', NULL, NULL, 0, 'old'),
            (34, 'projects', NULL, 'Giulia', 'Altri progetti', 'More projects', 4, 'old')`
 
+  await connection`INSERT INTO web_projects (title, slug, description_it, description_en, created_by_sub)
+    VALUES ('Wè Beep Sync', 'webeep-sync', '', '', 'old'), ('Web', 'web', '', '', 'old')`
+
   Object.assign(process.env, {
     NODE_ENV: "test",
     DB_HOST: config.hostname,
@@ -97,6 +100,10 @@ try {
     ])
 
   const migrated = await website.list()
+  assert.deepEqual(
+    migrated.projects.map(({ url }) => url),
+    ["/progetti/web", null, "/progetti/webeep-sync", null, null]
+  )
   assert.deepEqual(outline(migrated), [
     [
       "Redesign Sito Web",
@@ -164,11 +171,18 @@ try {
     [
       ["Federica", null, null],
       ["Gabriele", "PoliNetwork Auth", null],
-      ["Tommaso", "Webeepsync", "WeBeep Sync"],
+      ["Tommaso", "Webeepsync", null],
       ["Dario", "Webeepsync", "WeBeep Sync"],
       ["Giulia", "Altri progetti", "More projects"],
     ]
   )
+  const flatCredit = (id: number) => website.getAll().then(({ projects }) => projects.find((entry) => entry.id === id))
+  assert.equal(ok(await editor.updateEntry({ id: 30, detailEn: "One revised credit" })).detailEn, "One revised credit")
+  assert.equal((await flatCredit(31))?.detailEn, "WeBeep Sync")
+  assert.equal((await website.list()).projects.find(({ name }) => name === "Webeepsync")?.nameEn, "WeBeep Sync")
+  assert.equal(ok(await editor.updateEntry({ id: 30, detailEn: "" })).detailEn, null)
+  assert.equal((await flatCredit(30))?.detailEn, null)
+  assert.equal((await flatCredit(31))?.detailEn, "WeBeep Sync")
   checked.push("getAll keeps the page's old shape")
 
   await assert.rejects(website.manage(), { code: "FORBIDDEN" })

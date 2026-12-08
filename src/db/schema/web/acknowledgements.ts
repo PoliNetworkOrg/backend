@@ -95,6 +95,8 @@ export const acknowledgementCredits = createTable.web(
     tagEn: text("tag_en"),
     // The old dashboard had one reorderable list across all projects.
     legacyPosition: integer("legacy_position"),
+    // An empty string preserves an untranslated legacy credit; null uses the project's current English name.
+    legacyDetailEn: text("legacy_detail_en"),
     position: integer("position").notNull().default(0),
     legacyCreatedByTgId: bigint("legacy_created_by_tg_id", { mode: "number" }),
     legacyModifiedByTgId: bigint("legacy_modified_by_tg_id", { mode: "number" }),

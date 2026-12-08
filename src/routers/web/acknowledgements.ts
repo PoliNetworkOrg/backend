@@ -9,12 +9,18 @@ import { env } from "@/env"
 import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
-import { legacyAcknowledgementMutations, legacyIcon, legacyIconSchema } from "./acknowledgements-legacy"
+import {
+  legacyAcknowledgementMutations,
+  legacyIcon,
+  legacyIconSchema,
+  legacyProjectDetailEn,
+} from "./acknowledgements-legacy"
 import {
   CREDITS,
   creditColumns,
   fullName,
   inList,
+  legacyCreditColumns,
   nextCreditPosition,
   PROJECTS,
   projectColumns,
@@ -129,7 +135,7 @@ async function readAll() {
       const sections = await tx.select(sectionColumns).from(SECTIONS).orderBy(asc(SECTIONS.position), asc(SECTIONS.id))
       const credits = await tx
         .select({
-          ...creditColumns,
+          ...legacyCreditColumns,
           legacyPosition: CREDITS.legacyPosition,
           firstName: persons.firstName,
           lastName: persons.lastName,
@@ -148,6 +154,7 @@ async function readAll() {
         personId: row.personId,
         typedName: row.name,
         legacyPosition: row.legacyPosition,
+        legacyDetailEn: row.legacyDetailEn,
       })
       return projects.map(({ id, name, nameEn, url, legacyKind }) => ({
         id,
@@ -205,7 +212,7 @@ function legacyPage(projects: Managed) {
       value: entry(
         credit,
         project.legacyKind === "unnamed" ? null : project.name,
-        project.legacyKind === "unnamed" ? null : project.nameEn || null
+        legacyProjectDetailEn(credit.legacyDetailEn, project)
       ),
       position: credit.legacyPosition ?? Number.MAX_SAFE_INTEGER,
     }))
@@ -568,6 +575,7 @@ export default createTRPCRouter({
               ...(moved
                 ? { projectId, sectionId, position: await nextCreditPosition(tx, { projectId, sectionId }) }
                 : {}),
+              ...(projectId !== before.projectId ? { legacyDetailEn: null } : {}),
               ...(personId !== undefined ? { personId: personId || null } : {}),
               // The name typed in, or the record's name when linked: shown if the record goes away.
               ...(linkedName !== null ? { name: linkedName } : input.name !== undefined ? { name: input.name } : {}),

@@ -31,6 +31,9 @@ export const creditColumns = {
   position: CREDITS.position,
 }
 
+/** Kept separately from the canonical shape so only the legacy API sees it. */
+export const legacyCreditColumns = { ...creditColumns, legacyDetailEn: CREDITS.legacyDetailEn }
+
 export type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 export type Reader = Pick<Tx, "select">
 
