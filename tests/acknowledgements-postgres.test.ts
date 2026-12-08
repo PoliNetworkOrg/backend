@@ -3,7 +3,7 @@ import { promisify } from "node:util"
 import { expect, it } from "vitest"
 
 it.skipIf(!process.env.SEED_TEST_DB_PORT)(
-  "serves the website acknowledgements and their admin from real PostgreSQL",
+  "migrates the website acknowledgements into projects and serves them and their admin from real PostgreSQL",
   async () => {
     const { stdout } = await promisify(execFile)(
       "bun",
@@ -14,7 +14,7 @@ it.skipIf(!process.env.SEED_TEST_DB_PORT)(
       }
     )
     const result = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}")
-    expect(result.checked).toHaveLength(8)
+    expect(result.checked).toHaveLength(9)
   },
   65000
 )
