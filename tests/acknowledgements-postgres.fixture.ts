@@ -12,13 +12,16 @@ const config = { hostname: "127.0.0.1", port: Number(process.env.SEED_TEST_DB_PO
 const password = "seed_test"
 const database = `acknowledgements_test_${process.pid}`
 const admin = new SQL({ ...config, password, database: "postgres" })
-await admin.unsafe(`CREATE DATABASE ${database}`)
 const connection = new SQL({ ...config, password, database })
 const checked: string[] = []
 const PROJECTS_MIGRATION = "0061_web_acknowledgement_projects"
 let closeBackend: (() => Promise<void>) | undefined
-const folder = await mkdtemp(join(tmpdir(), "acknowledgements-migrations-"))
+let folder: string | undefined
+let createdDatabase = false
 try {
+  await admin.unsafe(`CREATE DATABASE ${database}`)
+  createdDatabase = true
+  folder = await mkdtemp(join(tmpdir(), "acknowledgements-migrations-"))
   // The migrations before projects, then the page as it was: role groups for the website and the projects list.
   await cp("drizzle", folder, { recursive: true })
   const journalPath = join(folder, "meta", "_journal.json")
@@ -27,8 +30,11 @@ try {
   assert.ok(at > 0, "the projects migration is in the journal")
   await writeFile(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, at) }))
   const before = drizzle({ connection: { ...config, password, database, user: config.username } })
-  await migrate(before, { migrationsFolder: folder })
-  await before.$client.close()
+  try {
+    await migrate(before, { migrationsFolder: folder })
+  } finally {
+    await before.$client.close()
+  }
   await connection`INSERT INTO people_persons (id, first_name, last_name, created_by, created_at, updated_by, updated_at)
     VALUES ('p-anna', 'Anna', 'Bianchi', 'seed', now(), 'seed', now()), ('p-bruno', 'Bruno', 'Neri', 'seed', now(), 'seed', now())`
   await connection`INSERT INTO web_acknowledgement_groups (id, title, title_en, icon, position, created_by_sub)
@@ -40,10 +46,11 @@ try {
     OVERRIDING SYSTEM VALUE VALUES (20, 'website', 7, 'Lorenzo', 'Dev & reviewer', 'Dev & reviewer', 1, 'old'),
            (21, 'website', 7, 'Bianca', 'Main dev', NULL, 0, 'old'),
            (22, 'website', 5, 'Caterina', ' ', NULL, 0, 'old'),
-           (30, 'projects', NULL, 'Tommaso', 'Webeepsync', 'WeBeep Sync', 2, 'old'),
-           (31, 'projects', NULL, 'Dario', 'Webeepsync', NULL, 3, 'old'),
+           (30, 'projects', NULL, 'Tommaso', 'Webeepsync', NULL, 2, 'old'),
+           (31, 'projects', NULL, 'Dario', 'Webeepsync', 'WeBeep Sync', 3, 'old'),
            (32, 'projects', NULL, 'Gabriele', 'PoliNetwork Auth', NULL, 1, 'old'),
-           (33, 'projects', NULL, 'Federica', NULL, NULL, 0, 'old')`
+           (33, 'projects', NULL, 'Federica', NULL, NULL, 0, 'old'),
+           (34, 'projects', NULL, 'Giulia', 'Altri progetti', 'More projects', 4, 'old')`
 
   Object.assign(process.env, {
     NODE_ENV: "test",
@@ -114,20 +121,22 @@ try {
       ],
       [],
     ],
+    ["Altri progetti", [["Giulia", null]], []],
     ["Altri progetti", [["Federica", null]], []],
   ])
   assert.deepEqual(
     migrated.projects.map(({ nameEn }) => nameEn),
-    ["Website redesign", "", "WeBeep Sync", "Other projects"]
+    ["Website redesign", "", "WeBeep Sync", "More projects", "Other projects"]
   )
   assert.deepEqual(migrated.projects[0].sections[1].credits[1], {
     id: 20,
     name: "Lorenzo",
     tag: "Dev & reviewer",
     tagEn: "Dev & reviewer",
+    contributorKey: null,
   })
   // The legacy tables are left as they were.
-  assert.equal((await connection`SELECT count(*)::int AS count FROM web_acknowledgements`)[0].count, 7)
+  assert.equal((await connection`SELECT count(*)::int AS count FROM web_acknowledgements`)[0].count, 8)
   // The copies kept their ids, and new rows continue after them.
   const added = ok(await editor.sections.create({ projectId: migrated.projects[0].id, name: "PM", icon: "users" }))
   assert.equal(added.id, 8)
@@ -153,17 +162,18 @@ try {
   assert.deepEqual(
     legacy.projects.map((entry) => [entry.name, entry.detail, entry.detailEn]),
     [
+      ["Federica", null, null],
       ["Gabriele", "PoliNetwork Auth", null],
       ["Tommaso", "Webeepsync", "WeBeep Sync"],
       ["Dario", "Webeepsync", "WeBeep Sync"],
-      ["Federica", "Altri progetti", "Other projects"],
+      ["Giulia", "Altri progetti", "More projects"],
     ]
   )
   checked.push("getAll keeps the page's old shape")
 
   await assert.rejects(website.manage(), { code: "FORBIDDEN" })
-  assert.equal((await viewer.list()).projects.length, 4)
-  assert.equal((await viewer.manage()).projects.length, 4)
+  assert.equal((await viewer.list()).projects.length, 5)
+  assert.equal((await viewer.manage()).projects.length, 5)
   await assert.rejects(website.projects.create({ name: "X" }), { code: "FORBIDDEN" })
   await assert.rejects(viewer.projects.create({ name: "X" }), { code: "FORBIDDEN" })
   await assert.rejects(viewer.sections.create({ projectId: 1, name: "X", icon: "code" }), { code: "FORBIDDEN" })
@@ -176,7 +186,7 @@ try {
     name: "Infrastruttura",
     nameEn: "",
     url: "/progetti/infrastruttura",
-    position: 4,
+    position: 5,
   })
   await assert.rejects(editor.projects.create({ name: "  " }), { code: "BAD_REQUEST" })
   await assert.rejects(editor.projects.create({ name: "X", url: "javascript:alert(1)" }), { code: "BAD_REQUEST" })
@@ -224,7 +234,15 @@ try {
   await connection`UPDATE people_persons SET first_name = 'Annalisa' WHERE id = 'p-anna'`
   const page = await website.list()
   const infraPage = page.projects.find((project) => project.id === infra.id)
-  assert.deepEqual(infraPage?.credits, [{ id: anna.id, name: "Annalisa Bianchi", tag: "Lead", tagEn: null }])
+  const publicAnna = infraPage?.credits[0]
+  assert.ok(publicAnna?.contributorKey)
+  assert.deepEqual(publicAnna, {
+    id: anna.id,
+    name: "Annalisa Bianchi",
+    tag: "Lead",
+    tagEn: null,
+    contributorKey: publicAnna.contributorKey,
+  })
   assert.equal("personId" in (infraPage?.credits[0] ?? {}), false)
   const managed = (await editor.manage()).projects.find((project) => project.id === infra.id)
   assert.deepEqual(managed?.credits[0], {
@@ -380,11 +398,131 @@ try {
     assert.ok(!("error" in result) || result.error === null, JSON.stringify(result))
   checked.push("concurrent additions get distinct positions and reorders finish without deadlock")
 
+  // The old dashboard and the new site share writes, even after the website project has been reordered.
+  const compatWebsite = migrated.projects[0]
+  const extendedIcon = ok(
+    await editor.sections.create({ projectId: compatWebsite.id, name: "Nuova icona", icon: "star" })
+  )
+  const oldIcon = (await website.getAll()).website.find(({ id }) => id === extendedIcon.id)?.icon
+  assert.equal(oldIcon, "smile")
+  ok(await editor.updateGroup({ id: extendedIcon.id, title: "Titolo modificato", icon: oldIcon }))
+  assert.equal(
+    (await editor.manage()).projects
+      .find(({ id }) => id === compatWebsite.id)
+      ?.sections.find(({ id }) => id === extendedIcon.id)?.icon,
+    "star"
+  )
+  const compatGroup = ok(await editor.createGroup({ title: "Gruppo compatibile", icon: "users" }))
+  const compatList = { section: "website", groupId: compatGroup.id } as const
+  assert.ok(ok(await editor.updateGroup({ id: compatGroup.id, title: "Gruppo aggiornato" })))
+  const groupIds = (await website.getAll()).website.map(({ id }) => id).reverse()
+  assert.deepEqual(await editor.reorderGroups({ ids: groupIds }), { error: null })
+  assert.deepEqual(
+    (await website.getAll()).website.map(({ id }) => id),
+    groupIds
+  )
+  const compatEntry = ok(await editor.createEntry({ list: compatList, name: "Nome prova", detail: "a".repeat(75) }))
+  const groupEntry2 = ok(await editor.createEntry({ list: compatList, name: "Seconda persona" }))
+  assert.deepEqual(await editor.reorderEntries({ list: compatList, ids: [groupEntry2.id, compatEntry.id] }), {
+    error: null,
+  })
+  assert.equal(
+    ok(await editor.updateEntry({ id: compatEntry.id, detailEn: "Translated role" })).detailEn,
+    "Translated role"
+  )
+  const publicCompat = (await website.list()).projects.find(({ id }) => id === compatWebsite.id)
+  const compatSection = publicCompat?.sections.find(({ id }) => id === compatGroup.id)
+  assert.deepEqual(
+    compatSection?.credits.map(({ id }) => id),
+    [groupEntry2.id, compatEntry.id]
+  )
+  assert.equal(compatSection?.credits[1].tag?.length, 75)
+  assert.deepEqual(await editor.deleteGroup({ id: compatGroup.id }), { error: null })
+  assert.equal(
+    (await website.getAll()).website.some(({ id }) => id === compatGroup.id),
+    false
+  )
+  const flat = { section: "projects" } as const
+  const oldCredit = ok(
+    await editor.createEntry({ list: flat, name: "Persona dal vecchio admin", detail: "Progetto ponte" })
+  )
+  const updatedOld = ok(await editor.updateEntry({ id: oldCredit.id, detail: "Progetto di destinazione" }))
+  assert.equal(updatedOld.detail, "Progetto di destinazione")
+  assert.equal(
+    (await website.list()).projects.find(({ name }) => name === updatedOld.detail)?.credits[0].id,
+    oldCredit.id
+  )
+  const directWebsite = ok(
+    await editor.credits.create({ projectId: compatWebsite.id, name: "Credito diretto del sito" })
+  )
+  const legacyOrder = (await website.getAll()).projects.map(({ id }) => id).reverse()
+  assert.ok(legacyOrder.includes(directWebsite.id))
+  assert.deepEqual(await editor.reorderEntries({ list: flat, ids: legacyOrder }), { error: null })
+  assert.deepEqual(
+    (await website.getAll()).projects.map(({ id }) => id),
+    legacyOrder
+  )
+  assert.deepEqual(await editor.deleteEntry({ id: oldCredit.id }), { error: null })
+  assert.equal(
+    (await website.getAll()).projects.some(({ id }) => id === oldCredit.id),
+    false
+  )
+  await assert.rejects(viewer.createGroup({ title: "X", icon: "code" }), { code: "FORBIDDEN" })
+  checked.push("old dashboard CRUD and ordering operate on the new tables, and getAll includes direct website credits")
+
+  const firstName = "a".repeat(75)
+  const lastName = "b".repeat(75)
+  await connection`INSERT INTO people_persons (id, first_name, last_name, created_by, created_at, updated_by, updated_at)
+    VALUES ('p-alias-1', ${firstName}, ${lastName}, 'seed', now(), 'seed', now()),
+           ('p-alias-2', ${firstName}, ${lastName}, 'seed', now(), 'seed', now())`
+  const aCredit = ok(await editor.credits.create({ projectId: infra.id, personId: "p-alias-1" }))
+  const aSecondCredit = ok(await editor.credits.create({ projectId: infra.id, sectionId: null, personId: "p-alias-1" }))
+  const bCredit = ok(await editor.credits.create({ projectId: infra.id, personId: "p-alias-2" }))
+  const byId = new Map(
+    (await website.list()).projects.find(({ id }) => id === infra.id)?.credits.map((credit) => [credit.id, credit])
+  )
+  assert.equal(aCredit.name, `${firstName} ${lastName}`)
+  const aKey = byId.get(aCredit.id)?.contributorKey
+  const bKey = byId.get(bCredit.id)?.contributorKey
+  assert.ok(aKey && bKey)
+  assert.equal(aKey, byId.get(aSecondCredit.id)?.contributorKey)
+  assert.notEqual(aKey, bKey)
+  assert.equal(aKey.includes("p-alias-1"), false)
+  assert.equal(JSON.stringify(await website.list()).includes("personId"), false)
+  const auditInput = (
+    await connection`SELECT input #>> '{}' AS input FROM common_audit_events
+    WHERE action = 'credits.create' AND target_id = ${String(aCredit.id)}`
+  )[0].input
+  assert.deepEqual(JSON.parse(auditInput), { projectId: infra.id })
+  checked.push("long names and homonyms use opaque contributor keys, and raw personal data stays out of audit input")
+
+  let edit: ReturnType<typeof editor.credits.update> | undefined
+  await connection.begin(async (tx) => {
+    await tx`UPDATE web_acknowledgement_credits SET project_id = ${auth.id} WHERE id = ${aCredit.id}`
+    edit = editor.credits.update({ id: aCredit.id, tag: "Concurrent tag edit" })
+    for (let attempt = 0; attempt < 150; attempt++) {
+      await tx`SELECT pg_stat_clear_snapshot()`
+      const [{ waiting }] = await tx`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = ${database}
+        AND wait_event_type = 'Lock' AND query LIKE '%web_acknowledgement_credits%for update%') AS waiting`
+      if (waiting) return
+      await Bun.sleep(20)
+    }
+    assert.fail("the tag edit did not wait for the credit lock")
+  })
+  assert.ok(edit)
+  const afterMove = ok(await edit)
+  assert.deepEqual([afterMove.projectId, afterMove.tag], [auth.id, "Concurrent tag edit"])
+  checked.push("a concurrent tag edit keeps the new location of a moved credit")
+
   console.log(JSON.stringify({ checked }))
 } finally {
-  await closeBackend?.()
-  await connection.close()
-  await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`)
-  await admin.close()
-  await rm(folder, { recursive: true, force: true })
+  try {
+    try {
+      await Promise.all([closeBackend?.(), connection.close()])
+    } finally {
+      if (createdDatabase) await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`)
+    }
+  } finally {
+    await Promise.all([admin.close(), folder && rm(folder, { recursive: true, force: true })])
+  }
 }

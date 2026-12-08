@@ -14,7 +14,7 @@ it.skipIf(!process.env.SEED_TEST_DB_PORT)(
       }
     )
     const result = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}")
-    expect(result.checked).toHaveLength(11)
+    expect(result.checked).toHaveLength(14)
   },
   65000
 )

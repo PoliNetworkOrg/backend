@@ -465,16 +465,18 @@ Signatures are checked against the CIE certification authorities of the Minister
 
 `web.acknowledgements` is the website's `/ringraziamenti` page: projects (a name, an optional link to a page of the
 site or an http(s) address), their sections (a name and an icon from `acknowledgementIcons`) and the people credited in
-them, each with an optional tag shown under the name. A project's people sit in its sections, or directly under it
-when it has none; every list keeps its own order. A person is a People record, whose current name is shown, or a name
-typed in. `list` serves the website without the People links; `manage` adds them for the dashboard (`admin:access`);
+them, each with an optional tag shown under the name. A project can list people directly and in sections at the same
+time. Every list keeps its own order. A credit can use a typed name or the current name of a People record. `list`
+returns an opaque, page-scoped contributor key for linked records so the site can distinguish people with the same
+name. Only `manage` exposes the People links to the dashboard (`admin:access`);
 writes need `web:content:write` and are audited. Merging People records moves their credits to the record that stays;
 deleting one keeps its credits under the name saved with them.
 Migration `0061_web_acknowledgement_projects` copied the page's two old lists: the website's role groups became the
 sections of "Redesign Sito Web" (each person's note became their tag), and the projects list one project per note, with
 people without a note in "Altri progetti". The old tables (`web_acknowledgement_groups`, `web_acknowledgements`) are
-read by nothing and left in place until that copy is verified; `getAll` still serves the page in its old shape for
-website deploys that predate `list`.
+left in place until that copy is verified. Deploy the backend before the new web or dashboard. `getAll` and the old
+dashboard mutation names read and edit the canonical project tables during rollout and dashboard rollback. Stop
+routing mutations to the pre-migration backend at cutover. It still writes to the retired tables.
 
 ## Freshman content
 

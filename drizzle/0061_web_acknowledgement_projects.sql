@@ -56,10 +56,13 @@ CREATE INDEX "web_acknowledgement_credits_project_id_idx" ON "web_acknowledgemen
 CREATE INDEX "web_acknowledgement_credits_section_id_idx" ON "web_acknowledgement_credits" USING btree ("section_id");--> statement-breakpoint
 CREATE INDEX "web_acknowledgement_credits_person_id_idx" ON "web_acknowledgement_credits" USING btree ("person_id");--> statement-breakpoint
 CREATE INDEX "web_acknowledgement_sections_project_id_idx" ON "web_acknowledgement_sections" USING btree ("project_id");--> statement-breakpoint
+ALTER TABLE "web_acknowledgement_credits" ADD COLUMN "legacy_position" integer;--> statement-breakpoint
+ALTER TABLE "web_acknowledgement_projects" ADD COLUMN "legacy_kind" text;--> statement-breakpoint
+ALTER TABLE "web_acknowledgement_projects" ADD CONSTRAINT "web_acknowledgement_projects_legacy_kind_unique" UNIQUE("legacy_kind");--> statement-breakpoint
 -- Copies the page's two lists into projects; the legacy tables stay as they are, read by nothing.
 -- The website's role groups become the sections of "Redesign Sito Web", their people keep their note as their tag.
-INSERT INTO "web_acknowledgement_projects" ("name", "name_en", "position", "legacy_created_by_tg_id", "created_by_sub", "created_at")
-SELECT 'Redesign Sito Web', 'Website redesign', 0, g."legacy_created_by_tg_id", g."created_by_sub", g."created_at"
+INSERT INTO "web_acknowledgement_projects" ("name", "name_en", "position", "legacy_kind", "legacy_created_by_tg_id", "created_by_sub", "created_at")
+SELECT 'Redesign Sito Web', 'Website redesign', 0, 'website', g."legacy_created_by_tg_id", g."created_by_sub", g."created_at"
 FROM (SELECT * FROM "web_acknowledgement_groups" ORDER BY "position", "id" LIMIT 1) g;--> statement-breakpoint
 INSERT INTO "web_acknowledgement_sections" ("id", "project_id", "name", "name_en", "icon", "position", "legacy_created_by_tg_id", "legacy_modified_by_tg_id", "created_by_sub", "modified_by_sub", "updated_at", "created_at")
 OVERRIDING SYSTEM VALUE
@@ -76,29 +79,43 @@ SELECT a."id", s."project_id", s."id", a."name", nullif(btrim(a."detail"), ''), 
 FROM "web_acknowledgements" a
 JOIN "web_acknowledgement_sections" s ON s."id" = a."group_id"
 WHERE a."section" = 'website';--> statement-breakpoint
--- The projects list named each person's project in their note: one project per note, in the order of its first person,
--- without sections. People without a note go to "Altri progetti", last.
-INSERT INTO "web_acknowledgement_projects" ("name", "name_en", "position", "legacy_created_by_tg_id", "created_by_sub", "created_at")
-SELECT f."project", CASE WHEN f."unnamed" THEN 'Other projects' ELSE coalesce(nullif(btrim(f."detail_en"), ''), '') END,
-  (SELECT count(*) FROM "web_acknowledgement_projects")::int + (row_number() OVER (ORDER BY f."unnamed", f."position", f."id"))::int - 1,
-  f."legacy_created_by_tg_id", f."created_by_sub", f."created_at"
-FROM (
-  SELECT DISTINCT ON (coalesce(nullif(btrim(a."detail"), ''), 'Altri progetti'))
-    coalesce(nullif(btrim(a."detail"), ''), 'Altri progetti') AS "project", nullif(btrim(a."detail"), '') IS NULL AS "unnamed",
-    a."detail_en", a."position", a."id", a."legacy_created_by_tg_id", a."created_by_sub", a."created_at"
+-- Keep a blank note separate from a real project with the same display name.
+-- Use the first available English translation and keep the original flat order for old dashboards.
+WITH old_credits AS (
+  SELECT a.*, nullif(btrim(a."detail"), '') AS project,
+    (row_number() OVER (ORDER BY a."position", a."id"))::int - 1 AS legacy_position
   FROM "web_acknowledgements" a
   WHERE a."section" = 'projects'
-  ORDER BY coalesce(nullif(btrim(a."detail"), ''), 'Altri progetti'), a."position", a."id"
-) f;--> statement-breakpoint
-INSERT INTO "web_acknowledgement_credits" ("id", "project_id", "section_id", "name", "position", "legacy_created_by_tg_id", "legacy_modified_by_tg_id", "created_by_sub", "modified_by_sub", "updated_at", "created_at")
+), first_credit AS (
+  SELECT DISTINCT ON (project) project, "position", "id", "legacy_created_by_tg_id", "created_by_sub", "created_at",
+    (array_agg(nullif(btrim("detail_en"), '')) FILTER (WHERE nullif(btrim("detail_en"), '') IS NOT NULL)
+      OVER (PARTITION BY project ORDER BY "position", "id" ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))[1]
+      AS translation
+  FROM old_credits
+  ORDER BY project, "position", "id"
+), project_rows AS (
+  SELECT *,
+    (SELECT count(*) FROM "web_acknowledgement_projects")::int
+      + (row_number() OVER (ORDER BY project IS NULL, "position", "id"))::int - 1 AS project_position
+  FROM first_credit
+), inserted_projects AS (
+  INSERT INTO "web_acknowledgement_projects" ("name", "name_en", "position", "legacy_kind", "legacy_created_by_tg_id", "created_by_sub", "created_at")
+  SELECT coalesce(project, 'Altri progetti'),
+    CASE WHEN project IS NULL THEN coalesce(translation, 'Other projects') ELSE coalesce(translation, '') END,
+    project_position, CASE WHEN project IS NULL THEN 'unnamed' END,
+    "legacy_created_by_tg_id", "created_by_sub", "created_at"
+  FROM project_rows
+  ORDER BY project_position
+  RETURNING "id", "position"
+)
+INSERT INTO "web_acknowledgement_credits" ("id", "project_id", "section_id", "name", "position", "legacy_position", "legacy_created_by_tg_id", "legacy_modified_by_tg_id", "created_by_sub", "modified_by_sub", "updated_at", "created_at")
 OVERRIDING SYSTEM VALUE
 SELECT a."id", p."id", NULL, a."name",
-  (row_number() OVER (PARTITION BY p."id" ORDER BY a."position", a."id"))::int - 1,
+  (row_number() OVER (PARTITION BY p."id" ORDER BY a."legacy_position"))::int - 1, a."legacy_position",
   a."legacy_created_by_tg_id", a."legacy_modified_by_tg_id", a."created_by_sub", a."modified_by_sub", a."updated_at", a."created_at"
-FROM "web_acknowledgements" a
-JOIN "web_acknowledgement_projects" p ON p."name" = coalesce(nullif(btrim(a."detail"), ''), 'Altri progetti')
-  AND NOT EXISTS (SELECT 1 FROM "web_acknowledgement_sections" s WHERE s."project_id" = p."id")
-WHERE a."section" = 'projects';--> statement-breakpoint
+FROM old_credits a
+JOIN project_rows pr ON pr.project IS NOT DISTINCT FROM a.project
+JOIN inserted_projects p ON p."position" = pr.project_position;--> statement-breakpoint
 -- The copies kept their ids: new rows continue after them.
 SELECT setval(pg_get_serial_sequence('web_acknowledgement_sections', 'id'), coalesce((SELECT max("id") FROM "web_acknowledgement_sections"), 0) + 1, false);--> statement-breakpoint
 SELECT setval(pg_get_serial_sequence('web_acknowledgement_credits', 'id'), coalesce((SELECT max("id") FROM "web_acknowledgement_credits"), 0) + 1, false);

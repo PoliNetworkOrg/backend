@@ -5962,6 +5962,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "legacy_position": {
+          "name": "legacy_position",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "position": {
           "name": "position",
           "type": "integer",
@@ -6253,6 +6259,12 @@
           "notNull": true,
           "default": 0
         },
+        "legacy_kind": {
+          "name": "legacy_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "legacy_created_by_tg_id": {
           "name": "legacy_created_by_tg_id",
           "type": "bigint",
@@ -6294,7 +6306,15 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "web_acknowledgement_projects_legacy_kind_unique": {
+          "name": "web_acknowledgement_projects_legacy_kind_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "legacy_kind"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "web_acknowledgement_projects_creator_check": {

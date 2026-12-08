@@ -38,12 +38,16 @@ export const acknowledgementProjects = createTable.web(
     /** Where the project's name links to; none leaves it plain text. */
     url: text("url"),
     position: integer("position").notNull().default(0),
+    legacyKind: text("legacy_kind", { enum: ["website", "unnamed"] }),
     legacyCreatedByTgId: bigint("legacy_created_by_tg_id", { mode: "number" }),
     legacyModifiedByTgId: bigint("legacy_modified_by_tg_id", { mode: "number" }),
     ...authorSubColumns,
     ...timeColumns,
   },
-  (t) => [hasCreator("web_acknowledgement_projects", t)]
+  (t) => [
+    hasCreator("web_acknowledgement_projects", t),
+    unique("web_acknowledgement_projects_legacy_kind_unique").on(t.legacyKind),
+  ]
 )
 
 /** A sub-category of a project (Design, IT, Project Manager…), with an icon, in `position` order. */
@@ -89,6 +93,8 @@ export const acknowledgementCredits = createTable.web(
     tag: text("tag"),
     /** `tag` in English; none until translated. */
     tagEn: text("tag_en"),
+    // The old dashboard had one reorderable list across all projects.
+    legacyPosition: integer("legacy_position"),
     position: integer("position").notNull().default(0),
     legacyCreatedByTgId: bigint("legacy_created_by_tg_id", { mode: "number" }),
     legacyModifiedByTgId: bigint("legacy_modified_by_tg_id", { mode: "number" }),
