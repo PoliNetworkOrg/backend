@@ -63,6 +63,12 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
       "Rappresentanza terminata prima dell’unione",
       (q) => q.targetSub === merge.into || (q.kind === "membership" && q.by === merge.into && !q.staffProposal)
     )
+  else if (mine?.active || theirs?.active)
+    closePendingRepresentation(
+      r,
+      "Referente già attivo dopo l’unione degli account",
+      (q) => q.targetSub === merge.into && (q.kind === "access" || q.membershipSource === "invite")
+    )
   // Prefer a pending removal over a role change. Within the same kind keep the oldest eligible request.
   const preferred = r.requests.find(
     (q) =>

@@ -241,9 +241,11 @@ try {
   assert.equal((await store.published()).find((r) => r.id === a.id)?.published?.name, "New")
   // A crashed last attempt must be closed without sending again.
   await db.update(associationMail).set({ attempts: 20 }).where(eq(associationMail.id, invite.id))
-  await drainAssociationMail(db, store, () => {
-    throw new Error("Over-budget mail was sent")
+  let exhaustedSendCalls = 0
+  await drainAssociationMail(db, store, async () => {
+    exhaustedSendCalls++
   })
+  assert.equal(exhaustedSendCalls, 0)
   const [closed] = await db.select().from(associationMail).where(eq(associationMail.id, invite.id))
   assert.equal(closed.mail.text, "Undeliverable")
   assert.equal(closed.mail.sealedAction, undefined)

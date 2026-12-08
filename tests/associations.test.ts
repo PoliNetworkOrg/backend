@@ -569,6 +569,38 @@ describe("Representation lifecycle regressions", () => {
   const approve = (h: ReturnType<typeof harness>, id: string, requestId = latest(h, id).id) =>
     h.command(staff, id, { action: "review", requestId, decision: "approve", reason })
 
+  it.each([
+    "access",
+    "invite",
+  ] as const)("withdraws a redundant %s request when its applicant merges into an active representative", async (kind) => {
+    const h = harness()
+    const id = await h.registered()
+    if (kind === "access") await h.command(outsider, id, { action: "access", explanation: reason })
+    else await h.service.accept(outsider, await invite(h, id, "outsider@example.org"))
+    const redundantId = latest(h, id).id
+
+    await h.command(successor, id, { action: "access", explanation: reason })
+    await approve(h, id)
+    const promote = {
+      action: "membership",
+      sub: successor.sub,
+      role: "responsible",
+      remove: false,
+      explanation: "Board decision",
+    } as const
+    await h.command(owner, id, promote)
+    const changeId = latest(h, id).id
+
+    mergeAccountInto(record(h, id), { from: outsider.sub, into: successor.sub })
+
+    expect(record(h, id).requests.find((q) => q.id === redundantId)?.status).toBe("withdrawn")
+    expect(latest(h, id)).toMatchObject({ id: changeId, status: "submitted" })
+    await h.command(owner, id, { action: "withdraw", requestId: changeId })
+    await h.command(owner, id, promote)
+    await approve(h, id)
+    expect((await h.service.get(successor, id)).role).toBe("responsible")
+  })
+
   it("archives representations and queued invitations permanently across reactivation", async () => {
     const h = harness()
     const id = await h.registered()
