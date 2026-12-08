@@ -13,7 +13,7 @@
   "scripts": {
     "soci:preview": "bun --no-env-file ./scripts/soci-import-preview.ts",
     "dev": "bun --watch --no-clear-screen ./src/server.ts | pino-pretty",
-    "build": "shx rm -rf dist && bun build ./src/server.ts ./src/collab.ts --production --outdir ./dist --sourcemap=linked --target bun && shx cp -r ./drizzle ./dist/ && shx cp -r ./src/emails/assets ./dist/",
+    "build": "shx rm -rf dist && bun build ./src/server.ts ./src/collab.ts --production --external sharp --outdir ./dist --sourcemap=linked --target bun && shx cp -r ./drizzle ./dist/ && shx cp -r ./src/emails/assets ./dist/",
     "build:npm": "NODE_ENV=production tsup --config tsup.npm.config.ts",
     "email": "email dev --port 3012 --dir src/emails/templates",
     "start": "bun run ./dist/server.js",
@@ -84,6 +84,7 @@
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "redis": "^6.2.1",
+    "sharp": "0.34.4",
     "socket.io": "^4.8.3",
     "yjs": "^13.6.33",
     "zod": "^4.1.11"

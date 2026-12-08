@@ -1,13 +1,16 @@
 import { z } from "zod"
 
 const storedText = (schema: z.ZodString) =>
-  schema.refine((value) => !value.includes("\u0000"), "Text cannot contain NUL characters")
+  schema
+    .refine((value) => !value.includes("\u0000"), "Text cannot contain NUL characters")
+    .refine((value) => value.isWellFormed(), "Text must be valid Unicode")
 const text = storedText(z.string().trim().max(20000))
 const reason = storedText(z.string().trim().min(1).max(4000))
 export const httpUrl = z
   .url()
   .max(2048)
   .refine((value) => !value.includes("\u0000"), "Text cannot contain NUL characters")
+  .refine((value) => value.isWellFormed(), "Text must be valid Unicode")
   .refine((s) => /^https?:\/\//i.test(s), "Use an HTTP or HTTPS link")
 export const linkSchema = z.object({
   platform: z.enum([
@@ -47,6 +50,9 @@ export const requestSchema = z.object({
   byName: z.string(),
   explanation: z.string(),
   response: z.string(),
+  reply: z.string().optional(),
+  membershipSource: z.enum(["invite", "member"]).optional(),
+  staffProposal: z.boolean().optional(),
   profile: profileSchema.nullable(),
   targetSub: z.string().nullable(),
   targetName: z.string().nullable(),
@@ -132,6 +138,7 @@ export const commandSchema = z.discriminatedUnion("action", [
     action: z.literal("review"),
     requestId: commandUuid,
     decision: z.enum(["approve", "changes", "reject"]),
+    role: roleSchema.optional(),
     reason,
   }),
   z.object({

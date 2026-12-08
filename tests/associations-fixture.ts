@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { TRPCError } from "@trpc/server"
 import type { Command, Profile } from "@/associations/contract"
 import { createAssociationService, type Mail, type Record, type Store, type Viewer } from "@/associations/service"
 
@@ -26,10 +27,14 @@ export function harness() {
     published: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.published)),
     async create(r, command, actor) {
       const key = `${actor}:${command}`
-      if (creation.has(key)) return creation.get(key)!
+      const previous = creation.get(key)
+      if (previous) {
+        if (rows.get(previous)?.creationFingerprint !== r.creationFingerprint) throw new TRPCError({ code: "CONFLICT" })
+        return { id: previous, replayed: true }
+      }
       rows.set(r.id, structuredClone(r))
       creation.set(key, r.id)
-      return r.id
+      return { id: r.id, replayed: false }
     },
     async change(id, fn, options) {
       const r = structuredClone(rows.get(id)!)
@@ -38,10 +43,22 @@ export function harness() {
         ? [...rows.values()]
             .flatMap((row) => row.requests)
             .filter(
-              (q) => q.by === options.requester && ["access", "membership"].includes(q.kind) && q.createdAt > since
+              (q) =>
+                q.by === options.requester &&
+                ["access", "membership"].includes(q.kind) &&
+                q.createdAt > since &&
+                !q.staffProposal
             ).length
         : 0
-      const effects = { mail: [] as Mail[], recentRequests }
+      const recipient = options?.recipient?.toLowerCase()
+      const recentInvitation =
+        !!recipient &&
+        [...rows.values()].some((row) =>
+          row.requests.some(
+            (q) => q.membershipSource === "invite" && q.email.toLowerCase() === recipient && q.createdAt > since
+          )
+        )
+      const effects = { mail: [] as Mail[], recentRequests, recentInvitation }
       const result = fn(r, effects)
       rows.set(id, r)
       mails.push(...effects.mail)

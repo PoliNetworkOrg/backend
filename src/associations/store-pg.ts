@@ -1,11 +1,12 @@
 import { TRPCError } from "@trpc/server"
-import { desc, eq, inArray, or, sql } from "drizzle-orm"
+import { eq, inArray, or, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
 import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { httpUrl, linkSchema, type Profile, profileSchema } from "./contract"
+import { sealInvitation } from "./mail-secret"
 import type { ChangeEffects, Record, Store } from "./service"
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
@@ -65,23 +66,21 @@ export function createAssociationStore(db: typeof DB): Store {
     },
     async published() {
       const rows = await db
-        .select({
-          state: associationRegistry.state,
-          legacy: {
-            name: associations.name,
-            descriptionIt: associations.descriptionIt,
-            descriptionEn: associations.descriptionEn,
-          },
-        })
+        .select({ state: associationRegistry.state })
         .from(associationRegistry)
-        .leftJoin(associations, sql`(${associationRegistry.state}->>'legacyId')::integer = ${associations.id}`)
         .where(
           sql`(${associationRegistry.state}->>'registered')::boolean AND jsonb_typeof(${associationRegistry.state}->'published') = 'object'`
         )
-      return rows.map(({ state, legacy }) => {
+      return rows.map(({ state }) => {
         const record = readRecord(state)
-        // The legacy row is written only on publication and preserves text imported before the editor's limits.
-        if (record.published && legacy) record.published = { ...record.published, ...legacy }
+        if (record.published && record.importedPublicationText) {
+          const text = record.importedPublicationText
+          record.published = {
+            ...record.published,
+            ...text,
+            name: text.name.trim() ? text.name : record.published.name,
+          }
+        }
         return record
       })
     },
@@ -96,15 +95,23 @@ export function createAssociationStore(db: typeof DB): Store {
           .select({ key: sql<string>`${mergedSubjects.sub} || ':' || ${commandId}` })
           .from(mergedSubjects)
           .where(eq(mergedSubjects.intoSub, actor))
-        const [existing] = await tx
-          .select({ id: associationRegistry.id })
+        const existing = await tx
+          .select({
+            id: associationRegistry.id,
+            key: associationRegistry.creationKey,
+            fingerprint: sql<string | null>`${associationRegistry.state}->>'creationFingerprint'`,
+          })
           .from(associationRegistry)
           .where(
             or(eq(associationRegistry.creationKey, creationKey), inArray(associationRegistry.creationKey, previousKeys))
           )
-          .orderBy(desc(eq(associationRegistry.creationKey, creationKey)), associationRegistry.creationKey)
-          .limit(1)
-        if (existing) return existing.id
+        if (existing.length) {
+          const direct = existing.find((row) => row.key === creationKey)
+          const matches = (direct ? [direct] : existing).filter((row) => row.fingerprint === state.creationFingerprint)
+          if (matches.length !== 1)
+            throw new TRPCError({ code: "CONFLICT", message: "This registration command ID was already used." })
+          return { id: matches[0].id, replayed: true }
+        }
         // Only open applications count: rejected, withdrawn and redirected ones must not lock a user out for good.
         const [{ count }] = await tx
           .select({ count: sql<number>`count(*)::int` })
@@ -120,7 +127,7 @@ export function createAssociationStore(db: typeof DB): Store {
             message: "You already have ten registration drafts or requests. Contact PoliNetwork.",
           })
         await tx.insert(associationRegistry).values({ id: state.id, state, creationKey })
-        return state.id
+        return { id: state.id, replayed: false }
       })
     },
     async transfer<T>(from: string, to: string, operation: (source: Record, destination: Record) => T, actor?: string) {
@@ -144,7 +151,7 @@ export function createAssociationStore(db: typeof DB): Store {
     async change<T>(
       id: string,
       operation: (record: Record, effects: ChangeEffects) => T,
-      options: { requester?: string; actor?: string } = {}
+      options: { requester?: string; actor?: string; recipient?: string } = {}
     ) {
       return db.transaction(async (tx) => {
         if (options.actor) await requireLiveAssociationActor(tx, options.actor)
@@ -158,39 +165,63 @@ export function createAssociationStore(db: typeof DB): Store {
             .select({ count: sql<number>`count(*)::int` })
             .from(sql`${associationRegistry}, jsonb_array_elements(${associationRegistry.state}->'requests') q`)
             .where(
-              sql`q->>'by' = ${options.requester} AND q->>'kind' IN ('access', 'membership') AND q->>'createdAt' > ${since}`
+              sql`q->>'by' = ${options.requester} AND q->>'kind' IN ('access', 'membership') AND q->>'createdAt' > ${since} AND q->>'staffProposal' IS DISTINCT FROM 'true' `
             )
           recentRequests = count
+        }
+        let recentInvitation = false
+        if (options.recipient) {
+          const recipient = options.recipient.toLowerCase()
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${recipient}, 1))`)
+          const since = new Date(Date.now() - 86_400_000).toISOString()
+          const [recent] = await tx
+            .select({ found: sql`1` })
+            .from(sql`${associationRegistry}, jsonb_array_elements(${associationRegistry.state}->'requests') q`)
+            .where(
+              sql`q->>'membershipSource' = 'invite' AND lower((q->>'email') COLLATE "C") = ${recipient} AND q->>'createdAt' > ${since}`
+            )
+            .limit(1)
+          recentInvitation = !!recent
         }
         const [row] = await tx.select().from(associationRegistry).where(eq(associationRegistry.id, id)).for("update")
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Association not found" })
         const state = readRecord(row.state)
         const previouslyPublished = state.published
-        const effects: ChangeEffects = { mail: [], recentRequests }
+        const effects: ChangeEffects = { mail: [], recentRequests, recentInvitation }
         const result = operation(state, effects)
         const { mail } = effects
         // Preserve the old numeric public IDs and API shape. Only an approved version is copied into the old catalog.
+        if (previouslyPublished && !state.published && state.legacyId !== null) {
+          // A legacy reader after an application rollback must also stop seeing hidden content.
+          await tx.delete(associations).where(eq(associations.id, state.legacyId))
+        }
         if (state.published && state.published !== previouslyPublished) {
           const p = state.published
-          const links = Object.fromEntries(p.links.map((link) => [link.platform, link.url]))
+          const first = (platform: Profile["links"][number]["platform"]) =>
+            p.links.find((link) => link.platform === platform)?.url ?? null
           const values = {
             name: p.name,
             descriptionIt: p.descriptionIt,
             descriptionEn: p.descriptionEn,
             logo: p.logo,
             email: p.email || null,
-            website: links.website ?? null,
-            facebook: links.facebook ?? null,
-            instagram: links.instagram ?? null,
-            tiktok: links.tiktok ?? null,
-            x: links.x ?? null,
-            youtube: links.youtube ?? null,
-            telegram: links.telegram ?? null,
-            linkedin: links.linkedin ?? null,
-            spotify: links.spotify ?? null,
+            website: first("website"),
+            facebook: first("facebook"),
+            instagram: first("instagram"),
+            tiktok: first("tiktok"),
+            x: first("x"),
+            youtube: first("youtube"),
+            telegram: first("telegram"),
+            linkedin: first("linkedin"),
+            spotify: first("spotify"),
           }
-          if (state.legacyId) await tx.update(associations).set(values).where(eq(associations.id, state.legacyId))
-          else {
+          if (state.legacyId !== null) {
+            await tx
+              .insert(associations)
+              .overridingSystemValue()
+              .values({ ...values, id: state.legacyId, createdBySub: state.creator })
+              .onConflictDoUpdate({ target: associations.id, set: values })
+          } else {
             const [created] = await tx
               .insert(associations)
               .values({ ...values, createdBySub: state.creator })
@@ -199,7 +230,14 @@ export function createAssociationStore(db: typeof DB): Store {
           }
         }
         await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, id))
-        if (mail.length) await tx.insert(associationMail).values(mail.map((m) => ({ id: m.id, mail: m })))
+        if (mail.length) {
+          try {
+            await tx.insert(associationMail).values(mail.map((m) => ({ id: m.id, mail: sealInvitation(m) })))
+          } catch {
+            // Drizzle's raw error parameters contain the unconsumed invitation link.
+            throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Could not queue the notification" })
+          }
+        }
         return result
       })
     },

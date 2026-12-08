@@ -24,6 +24,8 @@ export type EmailOptions = {
    * request it gave up on could still be sent later.
    */
   noRetry?: boolean
+  /** Sensitive messages can opt out of transport diagnostics. The caller logs the safe delivery ID. */
+  logDelivery?: boolean
 }
 
 export async function sendEmail(
@@ -65,12 +67,13 @@ export async function sendEmail(
     const request = client.api(`/users/${sender}/sendMail`).header("Content-Type", "text/plain")
     if (options.noRetry) request.middlewareOptions([new RetryHandlerOptions(0, 0)])
     if (options.signal) request.option("signal", options.signal)
+    options.signal?.throwIfAborted()
     await request.post(base64Encoded)
-    logger.info({ subject, to, cc: options.cc }, "[Azure Graph API] Email sent")
+    if (options.logDelivery !== false) logger.info({ subject, to, cc: options.cc }, "[Azure Graph API] Email sent")
 
     return true
   } catch (error) {
-    logger.error({ error }, "[Azure Graph API] Could not send email")
+    if (options.logDelivery !== false) logger.error({ error }, "[Azure Graph API] Could not send email")
     if (options.throwOnError) throw error
     return false
   }

@@ -60,6 +60,9 @@ async function createDevTransport() {
     port: account.smtp.port,
     secure: account.smtp.secure,
     auth: { user: account.user, pass: account.pass },
+    connectionTimeout: 30_000,
+    greetingTimeout: 30_000,
+    socketTimeout: 60_000,
   })
 }
 
@@ -72,20 +75,23 @@ async function devSendMail(
   attachments: EmailAttachment[] = [],
   options: EmailOptions = {}
 ) {
+  options.signal?.throwIfAborted()
   const { html, text, inlineImages } = await renderEmail(component)
   devTransport ??= createDevTransport()
   const transporter = await devTransport
+  options.signal?.throwIfAborted()
   const res = await transporter.sendMail({
     from: options.from,
     to,
     cc: options.cc?.length ? options.cc : undefined,
     replyTo: options.replyTo,
     subject,
+    messageId: options.messageId,
     html,
     text,
     attachments: [...inlineImages, ...attachments.map((a) => ({ ...a, content: Buffer.from(a.content) }))],
   })
-  logger.info(`[EMAIL] new email, click to see: ${getTestMessageUrl(res)}`)
+  if (options.logDelivery !== false) logger.info(`[EMAIL] new email, click to see: ${getTestMessageUrl(res)}`)
   return true
 }
 
@@ -253,7 +259,7 @@ export async function sendRegulationDelegaEmail(
   })
 }
 
-export async function sendAssociationEmail(mail: AssociationMail) {
+export async function sendAssociationEmail(mail: AssociationMail, signal: AbortSignal) {
   return sendEmail(
     mail.to,
     makeSubject(mail.subject),
@@ -262,6 +268,9 @@ export async function sendAssociationEmail(mail: AssociationMail) {
     {
       throwOnError: true,
       messageId: `<association-${mail.id}@polinetwork.org>`,
+      noRetry: true,
+      logDelivery: false,
+      signal,
     }
   )
 }

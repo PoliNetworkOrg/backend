@@ -7,14 +7,7 @@ import { createTRPCRouter, policy } from "@/trpc"
 import * as C from "./contract"
 import type { createAssociationService } from "./service"
 
-const uploads = new Map<string, number[]>()
-function limitUploads(sub: string) {
-  const now = Date.now()
-  const recent = (uploads.get(sub) ?? []).filter((t) => t > now - 3600_000)
-  if (recent.length >= 20)
-    throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many logo uploads. Try later." })
-  uploads.set(sub, [...recent, now])
-}
+export const MAX_LOGO_BYTES = 1024 * 1024
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 /** Check the image envelope and reject obvious truncation before uploading. */
@@ -45,6 +38,25 @@ export function imageKind(bytes: Buffer): "png" | "jpeg" | null {
   return null
 }
 
+/** Decode and normalize the image so uploaded blobs contain only pixels and generated image metadata. */
+export async function normalizeLogo(bytes: Buffer, mime: string) {
+  const kind = imageKind(bytes)
+  if (kind && mime === (kind === "png" ? "image/png" : "image/jpeg")) {
+    try {
+      const { default: sharp } = await import("sharp")
+      const image = sharp(bytes, { limitInputPixels: 4_194_304, failOn: "warning" })
+      const metadata = await image.metadata()
+      if (metadata.format === kind && (metadata.pages ?? 1) === 1) {
+        const normalized = await image.rotate().toFormat(kind).toBuffer()
+        if (normalized.length <= MAX_LOGO_BYTES) return { bytes: normalized, extension: kind === "png" ? "png" : "jpg" }
+      }
+    } catch {
+      // The envelope can look valid even though the decoder cannot read the pixels.
+    }
+  }
+  throw new TRPCError({ code: "BAD_REQUEST", message: "Choose a valid PNG or JPEG logo up to 1 MiB and 4 megapixels" })
+}
+
 /** Approves registrations, access requests and representatives, together with `admin:access`. */
 export const REVIEW_PERMISSION = "associations:review"
 
@@ -59,25 +71,29 @@ const savedTarget: AuditTargetOf = ({ data }) => ({ type: "web.association", id:
 
 export function createAssociationRouter(
   service: ReturnType<typeof createAssociationService>,
-  identity: (sub: string) => Promise<{ name: string; email?: string }> = async (sub) => ({ name: sub })
+  identity: (sub: string) => Promise<{ name: string; email?: string }> = async (sub) => ({ name: sub }),
+  reserveUpload: (sub: string) => Promise<boolean> = async () => false
 ) {
   // Being authenticated admits an applicant; membership is checked afresh by the service, never trusted from input.
-  const user = policy({ user: { scope: SCOPE.admin } }).use(async ({ ctx, next }) => {
+  const signedIn = policy({ user: { scope: SCOPE.admin } })
+  const scoped = signedIn.use(({ ctx, next }) => {
     if (ctx.actor.kind !== "user") throw new TRPCError({ code: "FORBIDDEN" })
-    const subject = await identity(ctx.actor.sub)
     return next({
       ctx: {
         viewer: {
           sub: ctx.actor.sub,
-          name: subject.name,
-          email: subject.email,
+          name: ctx.actor.sub,
           operator: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION),
         },
       },
     })
   })
+  const user = scoped.use(async ({ ctx, next }) => {
+    const subject = await identity(ctx.viewer.sub)
+    return next({ ctx: { viewer: { ...ctx.viewer, name: subject.name, email: subject.email } } })
+  })
   return createTRPCRouter({
-    uploadLogo: user
+    uploadLogo: scoped
       .meta(audit.minimal({ target }))
       .input(
         z
@@ -86,11 +102,7 @@ export function createAssociationRouter(
           .pipe(
             z.object({
               id: z.uuid(),
-              file: z
-                .file()
-                .min(1)
-                .max(1024 * 1024)
-                .mime(["image/png", "image/jpeg"]),
+              file: z.file().min(1).max(MAX_LOGO_BYTES).mime(["image/png", "image/jpeg"]),
             })
           )
       )
@@ -104,17 +116,15 @@ export function createAssociationRouter(
           )
         )
           throw new TRPCError({ code: "FORBIDDEN" })
-        limitUploads(ctx.viewer.sub)
-        const bytes = Buffer.from(await input.file.arrayBuffer())
-        const kind = imageKind(bytes)
-        if (!kind || input.file.type !== (kind === "png" ? "image/png" : "image/jpeg"))
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Choose a valid PNG or JPEG logo" })
-        const uploaded = await uploadBlob(bytes, kind === "png" ? "png" : "jpg", input.file.type)
+        if (!(await reserveUpload(ctx.viewer.sub)))
+          throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many logo uploads. Try later." })
+        const normalized = await normalizeLogo(Buffer.from(await input.file.arrayBuffer()), input.file.type)
+        const uploaded = await uploadBlob(normalized.bytes, normalized.extension, input.file.type)
         return { url: uploaded.url }
       }),
-    list: user.output(C.dashboardSchema).query(({ ctx }) => service.list(ctx.viewer)),
-    directory: user.output(C.directorySchema).query(() => service.directory()),
-    get: user
+    list: scoped.output(C.dashboardSchema).query(({ ctx }) => service.list(ctx.viewer)),
+    directory: signedIn.output(C.directorySchema).query(() => service.directory()),
+    get: scoped
       .input(C.refSchema)
       .output(C.detailSchema)
       .query(({ ctx, input }) => service.get(ctx.viewer, input.id)),
@@ -123,7 +133,7 @@ export function createAssociationRouter(
       .meta(audit.full({ fields: ["submit"], target: savedTarget }))
       .input(C.createSchema)
       .output(C.refSchema)
-      .mutation(({ ctx, input }) => service.create(ctx.viewer, input)),
+      .mutation(({ ctx, input }) => service.create(ctx.viewer, input, () => ctx.audit.skip())),
     command: user
       // Profiles and free text stay in the association's own history; the audit keeps the decision.
       .meta(
@@ -140,7 +150,7 @@ export function createAssociationRouter(
         if (replayed) ctx.audit.skip()
         return { id }
       }),
-    invitation: user
+    invitation: signedIn
       .input(C.inviteSchema)
       .output(C.invitationSchema)
       .query(({ input }) => service.invitation(input.token)),
@@ -150,7 +160,7 @@ export function createAssociationRouter(
       .input(C.inviteSchema)
       .output(C.refSchema)
       .mutation(({ ctx, input }) => service.accept(ctx.viewer, input.token)),
-    lookup: user
+    lookup: signedIn
       .input(C.refSchema)
       .output(z.object({ id: z.uuid(), name: z.string(), revision: z.number() }))
       .query(async ({ input }) => {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { describe, expect, it } from "vitest"
 import { commandSchema, profileSchema } from "@/associations/contract"
+import { mergeAccountInto } from "@/associations/merge"
 import { MAX_DAILY_REQUESTS, MAX_REPRESENTATIVES } from "@/associations/service"
 import { harness, outsider, owner, profile, staff } from "./associations-fixture"
 
@@ -227,7 +228,7 @@ describe("Association registry and scoped review", () => {
     if (!record) throw new Error("Missing registered association")
     const old = record.invitations[0]
     old.expiresAt = "2000-01-01T00:00:00.000Z"
-    await expect(invite("member0@example.org")).resolves.toMatchObject({ id })
+    await expect(invite("replacement@example.org")).resolves.toMatchObject({ id })
     const latestMail = h.mails.at(-1)?.action
     const token = latestMail && new URL(latestMail.url).searchParams.get("token")
     if (!token) throw new Error("Missing invitation")
@@ -509,7 +510,6 @@ describe("Association registry and scoped review", () => {
 
 describe("account merges", () => {
   it("withdraws duplicate open access requests without touching decided ones", async () => {
-    const { mergeAccountInto } = await import("@/associations/merge")
     const h = harness()
     const id = await h.registered()
     const other = { ...outsider, sub: "other" }
@@ -522,7 +522,6 @@ describe("account merges", () => {
     expect(second.response).toContain("unione degli account")
   })
   it("moves representations, requests and command keys, without undoing a removal", async () => {
-    const { mergeAccountInto } = await import("@/associations/merge")
     const h = harness()
     const kept = await h.registered()
     const removed = await h.registered()
@@ -533,13 +532,110 @@ describe("account merges", () => {
     expect(a.creator).toBe("owner-google")
     expect(a.members).toEqual([expect.objectContaining({ sub: "owner-google", role: "responsible", active: true })])
     expect(a.requests.every((q) => q.by !== owner.sub && q.targetSub !== owner.sub)).toBe(true)
-    expect(a.commands.some((key) => key.startsWith(`${owner.sub}:`))).toBe(false)
+    expect(
+      a.commands.some((entry) => (typeof entry === "string" ? entry : entry.key).startsWith(`${owner.sub}:`))
+    ).toBe(false)
     expect(mergeAccountInto(a, merge)).toBe(false)
 
     // Both accounts were representatives here, one of them removed: the merged one stays removed.
     const b = structuredClone(h.rows.get(removed)!)
     b.members.push({ sub: "owner-google", name: "Owner", role: "collaborator", active: true })
     mergeAccountInto(b, merge)
-    expect(b.members).toEqual([expect.objectContaining({ sub: "owner-google", role: "responsible", active: false })])
+    expect(b.members).toEqual([expect.objectContaining({ sub: "owner-google", role: "collaborator", active: false })])
+  })
+})
+
+describe("Representation lifecycle regressions", () => {
+  const successor = { sub: "successor", name: "Successor", email: "successor@example.org", operator: false }
+  const reason = "Verified"
+  const invite = async (h: ReturnType<typeof harness>, id: string, email = successor.email) => {
+    await h.command(owner, id, { action: "invite", email, role: "collaborator", explanation: reason })
+    const action = h.mails.at(-1)?.action
+    if (!action) throw new Error("Missing invitation action")
+    const token = new URL(action.url).searchParams.get("token")
+    if (!token) throw new Error("Missing invitation token")
+    return token
+  }
+  const record = (h: ReturnType<typeof harness>, id: string) => {
+    const row = h.rows.get(id)
+    if (!row) throw new Error("Missing association")
+    return row
+  }
+  const latest = (h: ReturnType<typeof harness>, id: string) => {
+    const request = record(h, id).requests.at(-1)
+    if (!request) throw new Error("Missing association request")
+    return request
+  }
+  const approve = (h: ReturnType<typeof harness>, id: string, requestId = latest(h, id).id) =>
+    h.command(staff, id, { action: "review", requestId, decision: "approve", reason })
+
+  it("archives representations and queued invitations permanently across reactivation", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const token = await invite(h, id)
+    await h.command(staff, id, { action: "status", status: "archived", hide: false, reason })
+    await h.command(staff, id, { action: "status", status: "active", hide: false, reason })
+    expect(await h.service.get(owner, id)).toMatchObject({ role: null, canManage: false })
+    expect(latest(h, id).status).toBe("withdrawn")
+    await expect(h.service.accept(successor, token)).rejects.toMatchObject({ code: "NOT_FOUND" })
+  })
+
+  it("invalidates pre-merge access requests when the survivor was revoked", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(successor, id, { action: "access", explanation: reason })
+    const { id: requestId } = latest(h, id)
+    await h.command(staff, id, { action: "revoke", sub: owner.sub, reason })
+    mergeAccountInto(record(h, id), { from: successor.sub, into: owner.sub })
+    expect(latest(h, id).status).toBe("withdrawn")
+    await expect(approve(h, id, requestId)).rejects.toMatchObject({ code: "CONFLICT" })
+  })
+
+  it("hides edits to shared drafts from revoked authors and closes their outgoing proposals", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(successor, id, { action: "access", explanation: reason })
+    await approve(h, id)
+    const token = await invite(h, id)
+    const proposal = latest(h, id)
+    await h.command(owner, id, { action: "save", requestId: null, profile, explanation: "Before" })
+    const { id: requestId } = latest(h, id)
+    await h.command(staff, id, { action: "revoke", sub: owner.sub, reason })
+    await h.command(successor, id, { action: "save", requestId, profile, explanation: "Later private explanation" })
+    expect((await h.service.get(owner, id)).requests.some((q) => q.id === requestId)).toBe(false)
+    expect(record(h, id).requests.find((q) => q.id === proposal.id)?.status).toBe("withdrawn")
+    await expect(h.service.accept(outsider, token)).rejects.toMatchObject({ code: "NOT_FOUND" })
+  })
+
+  it("blocks overlapping access, and an internal removal target cannot reply as an invitee", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const token = await invite(h, id)
+    await h.service.accept(successor, token)
+    await expect(h.command(successor, id, { action: "access", explanation: reason })).rejects.toMatchObject({
+      code: "CONFLICT",
+    })
+    await approve(h, id)
+    await h.command(owner, id, {
+      action: "membership",
+      sub: successor.sub,
+      role: "collaborator",
+      remove: true,
+      explanation: "Original evidence",
+    })
+    const { id: requestId } = latest(h, id)
+    await h.command(staff, id, { action: "review", requestId, decision: "changes", reason })
+    await expect(
+      h.command(successor, id, { action: "reply", requestId, explanation: "Replace evidence" })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(latest(h, id).explanation).toBe("Original evidence")
+  })
+
+  it("keeps a recipient cooldown after withdrawal", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await invite(h, id)
+    await h.command(owner, id, { action: "withdraw", requestId: latest(h, id).id })
+    await expect(invite(h, id, successor.email.toUpperCase())).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" })
   })
 })

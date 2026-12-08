@@ -57,7 +57,8 @@ describe("Association API policies", () => {
       context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
     )
     await expect(stranger.get({ id })).rejects.toMatchObject({ code: "NOT_FOUND" })
-    expect(await stranger.directory()).toEqual([{ id, name: "Association", revision: 1 }])
+    expect(await stranger.directory()).toEqual([])
+    await expect(stranger.lookup({ id })).rejects.toMatchObject({ code: "NOT_FOUND" })
     // Approving needs associations:review with admin:access; editing website content is not enough any more.
     expect((await router.createCaller(context(["associations:review"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access"])).list()).operator).toBe(false)
@@ -82,13 +83,23 @@ describe("Association API policies", () => {
     expect(await approver.command(note as never)).toEqual({ id })
     await vi.waitFor(() => expect(audited).toHaveLength(1))
     expect(audited[0]).toMatchObject({ action: "command", targetType: "web.association", targetId: id })
+    await expect(
+      approver.command({
+        ...note,
+        action: "revoke",
+        sub: owner.sub,
+        reason: "Different command",
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" })
+    expect(audited).toHaveLength(2)
+    expect(await approver.get({ id })).toMatchObject({ members: [{ sub: owner.sub, active: true }] })
     expect(JSON.stringify(audited[0])).not.toContain("Secret")
   })
   it("validates stored text and treats UUID spellings as the same identifiers", async () => {
     const h = harness()
     const caller = makeRouter(h.service).createCaller(context())
     const id = await h.registered()
-    expect((await caller.lookup({ id: id.toUpperCase() })).id).toBe(id)
+    expect((await caller.get({ id: id.toUpperCase() })).id).toBe(id)
     const input = { profile, explanation: "Evidence", submit: false, commandId: randomUUID() }
     await expect(caller.create({ ...input, explanation: "before\u0000after" })).rejects.toMatchObject({
       code: "BAD_REQUEST",
@@ -134,5 +145,18 @@ describe("Association API policies", () => {
     )
     expect(imageKind(jpeg)).toBe("jpeg")
     expect(imageKind(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBeNull()
+  })
+})
+
+it("decodes a real image and rejects a JPEG marker envelope without pixels", async () => {
+  const { normalizeLogo } = await import("@/associations/router")
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",
+    "base64"
+  )
+  const normalized = await normalizeLogo(png, "image/png")
+  expect(imageKind(normalized.bytes)).toBe("png")
+  await expect(normalizeLogo(Buffer.from([0xff, 0xd8, 0xff, 0, 0xff, 0xd9]), "image/jpeg")).rejects.toMatchObject({
+    code: "BAD_REQUEST",
   })
 })

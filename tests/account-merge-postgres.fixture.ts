@@ -27,7 +27,7 @@ const { DB } = await import("@/db")
 const { schema } = await import("@/db/schema")
 const { applyAccountMerge } = await import("@/idp/account-merge")
 const { createAssociationStore } = await import("@/associations/store-pg")
-const { createAssociationService } = await import("@/associations/service")
+const { createAssociationService, fingerprint } = await import("@/associations/service")
 const { formerSubjects, resolveSubject } = await import("@/idp/merged-subjects")
 const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
@@ -155,7 +155,14 @@ try {
   }
   await DB.insert(associationRegistry).values({
     id: associationId,
-    state: association,
+    state: {
+      ...association,
+      creationFingerprint: fingerprint({
+        profile: association.profile,
+        explanation: "Retrying a draft after signing in again",
+        submit: false,
+      }),
+    },
     creationKey: `${B.id}:${originalCreationCommand}`,
   })
 

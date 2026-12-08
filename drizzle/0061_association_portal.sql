@@ -17,7 +17,8 @@ CREATE TABLE "web_association_registry" (
 INSERT INTO "web_association_registry" (id, state, creation_key)
 SELECT rid, jsonb_build_object(
   'id', rid, 'legacyId', a.id, 'revision', 0, 'creator', 'system', 'registered', true, 'status', 'active',
-  'profile', profile, 'published', profile, 'members', '[]'::jsonb, 'requests', '[]'::jsonb,
+  'profile', profile, 'published', profile,
+  'importedPublicationText', jsonb_build_object('name', a.name, 'descriptionIt', a.description_it, 'descriptionEn', a.description_en), 'members', '[]'::jsonb, 'requests', '[]'::jsonb,
   'events', '[]'::jsonb, 'invitations', '[]'::jsonb, 'notes', '', 'commands', '[]'::jsonb
 ), 'legacy:' || a.id
 FROM web_associations a

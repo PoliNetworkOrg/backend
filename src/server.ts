@@ -3,6 +3,7 @@ import { ACTOR_HEADER } from "@polinetwork/auth-kit"
 import { Hono } from "hono"
 import { logger as loggerMiddlware } from "hono/logger"
 import "./azure/blob"
+import { MAX_LOGO_BYTES } from "./associations/router"
 import { TRPC_PATH, WS_PATH } from "./constants"
 import { cron } from "./cron"
 import { DB, SCHEMA } from "./db"
@@ -41,7 +42,8 @@ logger.info(`Server running on ${server.url}`)
 logger.debug({ valueFromT3: env.NODE_ENV, valueFromProcess: process.env.NODE_ENV ?? "undefined" }, "NODE_ENV")
 
 if (env.NODE_ENV === "development") {
-  app.use(loggerMiddlware((msg, ...str) => logger.debug(str.length ? { props: str } : undefined, msg)))
+  // Request query strings can contain invitation links and other tRPC arguments.
+  app.use(loggerMiddlware((msg) => logger.debug(msg.replace(/\?[^\s]*/g, ""))))
 }
 
 // socket.io's engine sets the server's idle timeout to 50 s (twice its ping interval), and Bun closes a request whose
@@ -50,6 +52,19 @@ if (env.NODE_ENV === "development") {
 const TRPC_IDLE_TIMEOUT_SECONDS = 255
 app.use(`${TRPC_PATH}/*`, async (c, next) => {
   server.timeout(c.req.raw, TRPC_IDLE_TIMEOUT_SECONDS)
+  // Match the fetch adapter's order: trim slashes, decode the procedure path, then split batch calls.
+  const path = new URL(c.req.url).pathname.slice(TRPC_PATH.length).replace(/^\/+|\/+$/g, "")
+  let procedures: string[]
+  try {
+    procedures = decodeURIComponent(path).split(",")
+  } catch {
+    return c.text("Invalid procedure path", 400)
+  }
+  if (procedures.includes("associationPortal.uploadLogo")) {
+    const request = await limitRequestBody(c.req.raw, MAX_LOGO_BYTES + 32 * 1024)
+    if (request instanceof Response) return request
+    c.req.raw = request
+  }
   await next()
 })
 

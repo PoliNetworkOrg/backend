@@ -1,5 +1,6 @@
 import { customType, integer, text, timestamp, uuid } from "drizzle-orm/pg-core"
-import type { Mail, Record } from "@/associations/service"
+import type { QueuedMail } from "@/associations/mail-secret"
+import type { Record } from "@/associations/service"
 import { createTable } from "../create-table"
 
 /**
@@ -17,7 +18,7 @@ export const associationRegistry = createTable.web("association_registry", {
 })
 export const associationMail = createTable.web("association_mail", {
   id: uuid().primaryKey(),
-  mail: jsonObject<Mail>().notNull(),
+  mail: jsonObject<QueuedMail>().notNull(),
   attempts: integer().notNull().default(0),
   nextAttempt: timestamp("next_attempt", { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp("sent_at", { withTimezone: true }),

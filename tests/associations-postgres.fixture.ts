@@ -4,10 +4,12 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SQL } from "bun"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
-import { profileSchema } from "@/associations/contract"
+import { type Command, profileSchema } from "@/associations/contract"
+import { drainAssociationMail } from "@/associations/mail-outbox"
+import { openMail } from "@/associations/mail-secret"
 import { createAssociationService, MAX_DAILY_REQUESTS, type Viewer } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
@@ -226,10 +228,56 @@ try {
     explanation: "Board member",
   })
   const [invite] = await db.select().from(associationMail)
-  const token = new URL(invite.mail.action?.url ?? "").searchParams.get("token") ?? ""
+  assert.equal(invite.mail.action, undefined)
+  assert(invite.mail.sealedAction)
+  const token = new URL(openMail(invite.mail).action?.url ?? "").searchParams.get("token") ?? ""
+  assert(!JSON.stringify(invite.mail).includes(token))
   assert.equal((await service.invitation(token)).associationName, "New")
   assert.deepEqual(await objects(), ["object"])
   assert((await store.published()).some((r) => r.id === a.id))
+  const oldPublicId = (await store.get(a.id))?.legacyId
+  assert(oldPublicId != null)
+  await db.update(associations).set({ name: "Unreviewed legacy edit" }).where(eq(associations.id, oldPublicId))
+  assert.equal((await store.published()).find((r) => r.id === a.id)?.published?.name, "New")
+  // A crashed last attempt must be closed without sending again.
+  await db.update(associationMail).set({ attempts: 20 }).where(eq(associationMail.id, invite.id))
+  await drainAssociationMail(db, store, () => {
+    throw new Error("Over-budget mail was sent")
+  })
+  const [closed] = await db.select().from(associationMail).where(eq(associationMail.id, invite.id))
+  assert.equal(closed.mail.text, "Undeliverable")
+  assert.equal(closed.mail.sealedAction, undefined)
+  await service.command(user, {
+    id: a.id,
+    revision: invited.revision + 1,
+    commandId: randomUUID(),
+    action: "invite",
+    email: "cancelled@example.org",
+    role: "collaborator",
+    explanation: "Board member",
+  })
+  const beforeWithdraw = await service.get(user, a.id)
+  const canceledRequest = beforeWithdraw.requests.at(-1)
+  assert(canceledRequest)
+  await service.command(user, {
+    id: a.id,
+    revision: beforeWithdraw.revision,
+    commandId: randomUUID(),
+    action: "withdraw",
+    requestId: canceledRequest.id,
+  })
+  const sent: string[] = []
+  const send = async (mail: { to: string }) => {
+    sent.push(mail.to)
+  }
+  await Promise.all([drainAssociationMail(db, store, send), drainAssociationMail(db, store, send)])
+  assert.deepEqual(sent, [])
+  const [canceled] = await db
+    .select()
+    .from(associationMail)
+    .where(sql`${associationMail.mail}->>'to' = 'cancelled@example.org'`)
+  assert.equal(canceled?.mail.text, "Canceled")
+  assert.equal(canceled?.mail.sealedAction, undefined)
   // A new service instance sees persisted publication, roles and history.
   const restarted = createAssociationService(createAssociationStore(db), "https://admin.example.org")
   const persisted = await restarted.get(user, a.id)
@@ -244,6 +292,21 @@ try {
   })
   assert.equal((await restarted.get(user, a.id)).published, false)
   assert.equal((await db.select().from(associationRegistry)).length, 4)
+  assert.equal((await db.select().from(associations).where(eq(associations.id, oldPublicId))).length, 0)
+  assert(!(await restarted.directory()).some((r) => r.id === a.id))
+  type Change = Command extends infer T ? (T extends Command ? Omit<T, "id" | "revision" | "commandId"> : never) : never
+  const nextCommand = async (command: Change) => {
+    const current = await store.get(a.id)
+    assert(current)
+    await restarted.command(staff, { ...command, id: a.id, revision: current.revision, commandId: randomUUID() })
+  }
+  await nextCommand({ action: "save", requestId: null, profile, explanation: "Republish" })
+  const requestId = (await store.get(a.id))?.requests.at(-1)?.id
+  assert(requestId)
+  await nextCommand({ action: "submit", requestId })
+  await nextCommand({ action: "review", requestId, decision: "approve", reason: "Verified" })
+  assert.equal((await store.get(a.id))?.legacyId, oldPublicId)
+  assert.equal((await db.select().from(associations).where(eq(associations.id, oldPublicId)))[0]?.name, "New")
   console.log(
     JSON.stringify({
       checked: [
