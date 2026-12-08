@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server"
 import { asc, eq, max } from "drizzle-orm"
 import z from "zod"
 import { audit } from "@/audit/option"
@@ -36,20 +37,36 @@ const nameSchema = z.string().trim().min(1).max(80)
 /** A name in English; empty until translated. */
 const nameEnSchema = z.string().trim().max(80)
 const iconSchema = z.enum(acknowledgementIcons)
+const siteUrl = new URL("https://acknowledgements.invalid")
 /** A link on the website: a page of the site (`/progetti/...`) or an http(s) address. Empty means none. */
 const urlSchema = z
   .string()
   .trim()
   .max(500)
-  .refine(
-    (value) =>
-      value === "" || /^\/(?!\/)/.test(value) || (URL.canParse(value) && /^https?:$/.test(new URL(value).protocol)),
-    "A page of the site (/...) or an http(s) address"
-  )
+  .refine((value) => {
+    if (value === "") return true
+    if (value.startsWith("/")) {
+      // URL parsing removes tabs and line breaks and treats backslashes like slashes in HTTPS URLs.
+      const path = value.replace(/[\t\r\n]/g, "")
+      return /^\/(?![/\\])/.test(path) && URL.parse(value, siteUrl)?.origin === siteUrl.origin
+    }
+    const url = URL.parse(value)
+    return url?.protocol === "http:" || url?.protocol === "https:"
+  }, "A page of the site (/...) or an http(s) address")
   .nullish()
 const personNameSchema = z.string().trim().min(1).max(120)
 /** The small label under the name ("Main designer"). Empty means none. */
-const tagSchema = z.string().trim().max(80).nullish()
+const tagLimit = 80
+const tagSchema = z.string().trim().max(tagLimit).nullish()
+
+function updatedTag(value: string | null | undefined, previous: string | null) {
+  // Migrated notes can exceed the current limit. Keep their original text when resubmitted unchanged.
+  if (value === previous) return previous
+  const tag = value?.trim()
+  if (tag && tag.length > tagLimit)
+    throw new TRPCError({ code: "BAD_REQUEST", message: `Tags must be at most ${tagLimit} characters` })
+  return tag || null
+}
 
 /** A credited person: the name and the optional tag under it. */
 const creditSchema = z.object({
@@ -395,8 +412,8 @@ export default createTRPCRouter({
           projectId: idSchema.optional(),
           sectionId: idSchema.nullable().optional(),
           name: personNameSchema.optional(),
-          tag: tagSchema,
-          tagEn: tagSchema,
+          tag: z.string().nullish(),
+          tagEn: z.string().nullish(),
         })
       )
       .mutation(async ({ input, ctx }) => {
@@ -419,8 +436,8 @@ export default createTRPCRouter({
                 ? { projectId, sectionId, position: await nextCreditPosition(tx, { projectId, sectionId }) }
                 : {}),
               ...(name !== undefined ? { name } : {}),
-              ...(tag !== undefined ? { tag: tag || null } : {}),
-              ...(tagEn !== undefined ? { tagEn: tagEn || null } : {}),
+              ...(tag !== undefined ? { tag: updatedTag(tag, before.tag) } : {}),
+              ...(tagEn !== undefined ? { tagEn: updatedTag(tagEn, before.tagEn) } : {}),
               ...modifiedByColumns(authorOf(ctx.actor)),
             })
             .where(eq(CREDITS.id, id))

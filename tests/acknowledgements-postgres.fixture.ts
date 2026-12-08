@@ -40,15 +40,19 @@ try {
   // A group from the Telegram era has only a legacy author.
   await connection`INSERT INTO web_acknowledgement_groups (id, title, title_en, icon, position, legacy_created_by_tg_id)
     OVERRIDING SYSTEM VALUE VALUES (5, 'Design', '', 'palette', 0, 42)`
+  const legacyTag = "Sviluppo e revisione ".repeat(5).trim()
+  const legacyTagEn = "Development and review ".repeat(5).trim()
   await connection`INSERT INTO web_acknowledgements (id, section, group_id, name, detail, detail_en, position, created_by_sub)
-    OVERRIDING SYSTEM VALUE VALUES (20, 'website', 7, 'Lorenzo', 'Dev & reviewer', 'Dev & reviewer', 1, 'old'),
+    OVERRIDING SYSTEM VALUE VALUES (20, 'website', 7, 'Lorenzo', ${legacyTag}, ${legacyTagEn}, 1, 'old'),
            (21, 'website', 7, 'Bianca', 'Main dev', NULL, 0, 'old'),
            (22, 'website', 5, 'Caterina', NULL, NULL, 0, 'old'),
            (30, 'projects', NULL, 'Tommaso', 'Webeepsync', NULL, 2, 'old'),
            (31, 'projects', NULL, 'Dario', 'Webeepsync', 'WeBeep Sync', 3, 'old'),
            (32, 'projects', NULL, 'Gabriele', 'PoliNetwork Auth', NULL, 1, 'old'),
            (33, 'projects', NULL, 'Federica', NULL, NULL, 0, 'old'),
-           (34, 'projects', NULL, 'Giulia', 'Altri progetti', 'More projects', 4, 'old')`
+           (34, 'projects', NULL, 'Giulia', 'Altri progetti', 'More projects', 4, 'old'),
+           (35, 'projects', NULL, 'Marta', NULL, 'Course Finder', 5, 'old'),
+           (36, 'projects', NULL, 'Sara', '', 'Study Rooms', 6, 'old')`
 
   Object.assign(process.env, {
     NODE_ENV: "test",
@@ -105,19 +109,12 @@ try {
           "IT",
           [
             ["Bianca", "Main dev"],
-            ["Lorenzo", "Dev & reviewer"],
+            ["Lorenzo", legacyTag],
           ],
         ],
       ],
     ],
-    [
-      "Altri progetti",
-      [
-        ["Federica", null],
-        ["Giulia", null],
-      ],
-      [],
-    ],
+    ["Altri progetti", [["Federica", null]], []],
     ["PoliNetwork Auth", [["Gabriele", null]], []],
     [
       "Webeepsync",
@@ -127,34 +124,46 @@ try {
       ],
       [],
     ],
+    ["Altri progetti", [["Giulia", null]], []],
+    ["Course Finder", [["Marta", null]], []],
+    ["Study Rooms", [["Sara", null]], []],
   ])
   assert.deepEqual(
     migrated.projects.map(({ nameEn, url }) => [nameEn, url]),
     [
       ["Website redesign", null],
-      ["More projects", null],
+      ["Other projects", null],
       ["", null],
       ["WeBeep Sync", null],
+      ["More projects", null],
+      ["Course Finder", null],
+      ["Study Rooms", null],
     ]
   )
-  assert.deepEqual(migrated.projects[0].sections[1].credits[1], {
+  const legacyCredit = migrated.projects[0].sections[1].credits[1]
+  assert.deepEqual(legacyCredit, {
     id: 20,
     name: "Lorenzo",
-    tag: "Dev & reviewer",
-    tagEn: "Dev & reviewer",
+    tag: legacyTag,
+    tagEn: legacyTagEn,
+  })
+  const savedCredit = ok(await editor.credits.update({ ...legacyCredit, name: "Lorenzo Rossi" }))
+  assert.deepEqual([savedCredit.name, savedCredit.tag, savedCredit.tagEn], ["Lorenzo Rossi", legacyTag, legacyTagEn])
+  await assert.rejects(editor.credits.update({ id: legacyCredit.id, tagEn: `${legacyTagEn}!` }), {
+    code: "BAD_REQUEST",
   })
   assert.deepEqual(
     (await connection`SELECT legacy_created_by_tg_id, created_by_sub FROM web_acknowledgement_projects ORDER BY id`)[0],
     { legacy_created_by_tg_id: "42", created_by_sub: null }
   )
   // The legacy tables are left as they were.
-  assert.equal((await connection`SELECT count(*)::int AS count FROM web_acknowledgements`)[0].count, 8)
+  assert.equal((await connection`SELECT count(*)::int AS count FROM web_acknowledgements`)[0].count, 10)
   // The copies kept their ids, and new rows continue after them.
   const added = ok(await editor.sections.create({ projectId: migrated.projects[0].id, name: "PM", icon: "users" }))
   assert.deepEqual([added.id, added.position], [8, 2])
   checked.push("the migration copies the website's groups into a project and the projects list into one per note")
 
-  assert.equal((await viewer.list()).projects.length, 4)
+  assert.equal((await viewer.list()).projects.length, 7)
   await assert.rejects(website.projects.create({ name: "X" }), { code: "FORBIDDEN" })
   await assert.rejects(viewer.projects.create({ name: "X" }), { code: "FORBIDDEN" })
   await assert.rejects(viewer.sections.create({ projectId: 1, name: "X", icon: "code" }), { code: "FORBIDDEN" })
@@ -167,17 +176,21 @@ try {
     name: "Infrastruttura",
     nameEn: "",
     url: "/progetti/infrastruttura",
-    position: 4,
+    position: migrated.projects.length,
   })
   await assert.rejects(editor.projects.create({ name: "  " }), { code: "BAD_REQUEST" })
   await assert.rejects(editor.projects.create({ name: "X", url: "javascript:alert(1)" }), { code: "BAD_REQUEST" })
   await assert.rejects(editor.projects.create({ name: "X", url: "//evil.example" }), { code: "BAD_REQUEST" })
+  await assert.rejects(editor.projects.create({ name: "X", url: "/\\evil.example" }), { code: "BAD_REQUEST" })
   assert.deepEqual(await editor.projects.update({ id: 999_999, name: "X" }), { error: "NOT_FOUND" })
   assert.deepEqual(
     await editor.projects.update({ id: infra.id, nameEn: "Infrastructure", url: "https://github.com/PoliNetworkOrg" }),
     { ...infra, nameEn: "Infrastructure", url: "https://github.com/PoliNetworkOrg" }
   )
   assert.equal(ok(await editor.projects.update({ id: infra.id, url: "" })).url, null)
+  await assert.rejects(editor.projects.update({ id: infra.id, url: "/\t/acknowledgements.invalid" }), {
+    code: "BAD_REQUEST",
+  })
   assert.deepEqual(
     (
       await connection`SELECT created_by_sub, modified_by_sub FROM web_acknowledgement_projects WHERE id = ${infra.id}`
@@ -199,7 +212,7 @@ try {
   const anna = ok(await editor.credits.create({ projectId: infra.id, name: " Anna Bianchi ", tag: " Lead " }))
   assert.deepEqual(
     { id: anna.id, name: anna.name, tag: anna.tag, sectionId: anna.sectionId },
-    { id: 35, name: "Anna Bianchi", tag: "Lead", sectionId: null }
+    { id: 37, name: "Anna Bianchi", tag: "Lead", sectionId: null }
   )
   const elia = ok(await editor.credits.create({ projectId: infra.id, sectionId: ops.id, name: "Elia", tag: "" }))
   assert.equal(elia.tag, null)
@@ -331,9 +344,7 @@ try {
     (await events(action))
       .filter((event) => event.outcome === "success" && event.after === null)
       .map((event) => event.target_id)
-  // Reversing five projects leaves the middle one where it was.
-  const movedProjects = allIds.filter((_, index) => index !== 2)
-  assert.deepEqual((await reorderedRowIds("projects.update")).sort(), movedProjects.map(String).sort())
+  assert.deepEqual((await reorderedRowIds("projects.update")).sort(), allIds.map(String).sort())
   assert.deepEqual((await reorderedRowIds("sections.update")).sort(), [added.id, ...websiteSections].map(String).sort())
   assert.deepEqual((await reorderedRowIds("credits.update")).sort(), ["30", "31"])
   assert.equal((await events("credits.reorder")).length, 1)

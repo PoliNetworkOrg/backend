@@ -66,26 +66,39 @@ INSERT INTO "web_acknowledgement_credits" ("id", "project_id", "section_id", "na
 OVERRIDING SYSTEM VALUE
 SELECT a."id", s."project_id", s."id", a."name", a."detail", a."detail_en", a."position", a."legacy_created_by_tg_id", a."legacy_modified_by_tg_id", a."created_by_sub", a."modified_by_sub", a."updated_at", a."created_at"
 FROM "web_acknowledgements" a JOIN "web_acknowledgement_sections" s ON s."id" = a."group_id";--> statement-breakpoint
--- The projects list: one project per note, in the order of its first person, and "Altri progetti" for people without
--- one. Each person stays in the old list's order.
-INSERT INTO "web_acknowledgement_projects" ("name", "name_en", "position", "legacy_created_by_tg_id", "created_by_sub", "created_at")
-SELECT "project", "name_en",
-  (SELECT count(*) FROM "web_acknowledgement_projects")::int + (row_number() OVER (ORDER BY "position", "id"))::int - 1,
-  "legacy_created_by_tg_id", "created_by_sub", "created_at"
-FROM (
-  SELECT DISTINCT ON ("project") *,
-    coalesce(max(nullif("detail_en", '')) OVER (PARTITION BY "project"),
-      CASE WHEN "project" = 'Altri progetti' THEN 'Other projects' ELSE '' END) AS "name_en"
-  FROM (SELECT *, coalesce("detail", 'Altri progetti') AS "project" FROM "web_acknowledgements" WHERE "section" = 'projects') a
-  ORDER BY "project", "position", "id"
-) first_credit;--> statement-breakpoint
+-- Group by the Italian note when present, or by the English note on its own. Use "Altri progetti" as the display
+-- name for credits without either note. Order projects by their first credit and match them by the assigned position.
+WITH old_credits AS (
+  SELECT a.*, nullif("detail", '') AS italian_note,
+    CASE WHEN nullif("detail", '') IS NULL THEN nullif("detail_en", '') END AS english_only_note
+  FROM "web_acknowledgements" a
+  WHERE "section" = 'projects'
+), first_credit AS (
+  SELECT DISTINCT ON (italian_note, english_only_note) *,
+    max(nullif("detail_en", '')) OVER (PARTITION BY italian_note, english_only_note) AS translation
+  FROM old_credits
+  ORDER BY italian_note, english_only_note, "position", "id"
+), project_rows AS (
+  SELECT *,
+    (SELECT count(*) FROM "web_acknowledgement_projects")::int
+      + (row_number() OVER (ORDER BY "position", "id"))::int - 1 AS project_position
+  FROM first_credit
+), inserted_projects AS (
+  INSERT INTO "web_acknowledgement_projects" ("name", "name_en", "position", "legacy_created_by_tg_id", "created_by_sub", "created_at")
+  SELECT coalesce(italian_note, english_only_note, 'Altri progetti'),
+    coalesce(translation, CASE WHEN italian_note IS NULL THEN 'Other projects' ELSE '' END),
+    project_position, "legacy_created_by_tg_id", "created_by_sub", "created_at"
+  FROM project_rows
+  ORDER BY project_position
+  RETURNING "id", "position"
+)
 INSERT INTO "web_acknowledgement_credits" ("id", "project_id", "section_id", "name", "position", "legacy_created_by_tg_id", "legacy_modified_by_tg_id", "created_by_sub", "modified_by_sub", "updated_at", "created_at")
 OVERRIDING SYSTEM VALUE
 SELECT a."id", p."id", NULL, a."name", a."position", a."legacy_created_by_tg_id", a."legacy_modified_by_tg_id", a."created_by_sub", a."modified_by_sub", a."updated_at", a."created_at"
-FROM "web_acknowledgements" a
-JOIN "web_acknowledgement_projects" p ON p."name" = coalesce(a."detail", 'Altri progetti')
-  AND NOT EXISTS (SELECT FROM "web_acknowledgement_sections" s WHERE s."project_id" = p."id")
-WHERE a."section" = 'projects';--> statement-breakpoint
+FROM old_credits a
+JOIN project_rows pr ON pr.italian_note IS NOT DISTINCT FROM a.italian_note
+  AND pr.english_only_note IS NOT DISTINCT FROM a.english_only_note
+JOIN inserted_projects p ON p."position" = pr.project_position;--> statement-breakpoint
 -- The copied rows kept their ids: new ones continue after them.
 SELECT setval(pg_get_serial_sequence('web_acknowledgement_sections', 'id'), max("id"))
 FROM "web_acknowledgement_sections" HAVING count(*) > 0;--> statement-breakpoint

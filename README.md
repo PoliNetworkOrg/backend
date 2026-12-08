@@ -470,10 +470,13 @@ the same time. Every list keeps its own order. The website and the dashboard rea
 `web:content:write` and are audited.
 Migration `0061_web_acknowledgement_projects` copied the page's two old lists: the website's role groups became the
 sections of "Redesign Sito Web" (each person's note became their tag), and the projects list became one project per
-note, with people without a note in "Altri progetti". Project links start empty: editors set them in the dashboard. The
-old tables (`web_acknowledgement_groups`, `web_acknowledgements`) are left in place until that copy is verified. The
-old procedures (`getAll`, `createGroup`, `createEntry`, ...) are gone: deploy the backend, the dashboard and the website
-together.
+Italian note or English-only note, with people without either note in "Altri progetti". Project links start empty and
+editors set them in the dashboard. The old tables (`web_acknowledgement_groups`, `web_acknowledgements`) are left in
+place until that copy is verified.
+
+Stop accepting acknowledgements writes on the old backend and let in-flight writes finish before starting migration
+`0061`. Keep legacy writes disabled until all old backend instances are retired. Deploy the backend, dashboard and
+website together because the old procedures (`getAll`, `createGroup`, `createEntry`, ...) have been removed.
 
 ## Freshman content
 
