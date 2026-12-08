@@ -26,14 +26,13 @@ Object.assign(process.env, {
 const { DB } = await import("@/db")
 const { schema } = await import("@/db/schema")
 const { applyAccountMerge } = await import("@/idp/account-merge")
-const { claimRoleSync, createAssociationStore } = await import("@/associations/store-pg")
-const { createAssociationService, roleDecision } = await import("@/associations/service")
+const { createAssociationStore } = await import("@/associations/store-pg")
+const { createAssociationService } = await import("@/associations/service")
 const { formerSubjects, resolveSubject } = await import("@/idp/merged-subjects")
 const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
 const { createPeoplePgStore } = await import("@/people/store-pg")
-const portal = await import("@/db/schema/web/association-portal")
-const AP = { registry: portal.associationRegistry, roleSync: portal.associationRoleSync }
+const { associationRegistry } = await import("@/db/schema/web/association-portal")
 
 const P = { persons: schema.peoplePersons, assignments: schema.peopleAssignments, activity: schema.peopleActivity }
 const R = {
@@ -135,7 +134,7 @@ try {
   })
   await DB.insert(E.signers).values([signer(0, "signed"), signer(1, "pending")])
 
-  // Associations: B represents one and has a role change waiting for Auth.
+  // Associations: B represents one.
   const associationId = "00000000-0000-4000-8000-0000000000a1"
   const originalCreationCommand = randomUUID()
   const association = {
@@ -154,61 +153,11 @@ try {
     notes: "",
     commands: [`${B.id}:command-1`],
   }
-  await DB.insert(AP.registry).values({
+  await DB.insert(associationRegistry).values({
     id: associationId,
     state: association,
     creationKey: `${B.id}:${originalCreationCommand}`,
   })
-  const refusedId = "00000000-0000-4000-8000-0000000000b4"
-  const survivorGrant = randomUUID()
-  const survivorDrop = "00000000-0000-4000-8000-0000000000b5"
-  await DB.insert(AP.roleSync).values([
-    { id: "00000000-0000-4000-8000-0000000000b1", sub: B.id, actor: "staff", intent: "give", reason: "Approved" },
-    // B, as an approver, took someone else's role back: the command now acts as A.
-    { id: "00000000-0000-4000-8000-0000000000b2", sub: "other", actor: B.id, intent: "drop", reason: "Revoked" },
-    // Already attempted, unanswered, and maybe still in flight: Auth may have recorded its payload.
-    {
-      id: "00000000-0000-4000-8000-0000000000b3",
-      sub: B.id,
-      actor: B.id,
-      intent: "drop",
-      reason: "Left",
-      active: false,
-      attempts: 3,
-      lastError: "Auth unavailable",
-      lease: "00000000-0000-4000-8000-0000000000c1",
-      leasedUntil: new Date(Date.now() + 60_000),
-    },
-    {
-      id: refusedId,
-      sub: B.id,
-      actor: "staff",
-      intent: "give",
-      reason: "Approved",
-      active: true,
-      doneAt: now,
-      outcome: "Auth refused",
-    },
-    {
-      id: survivorGrant,
-      sub: A.id,
-      actor: "staff",
-      intent: "give",
-      reason: "Previously attempted grant",
-      active: true,
-      lease: randomUUID(),
-    },
-    {
-      id: survivorDrop,
-      sub: A.id,
-      actor: "staff",
-      intent: "drop",
-      reason: "Survivor had no other association",
-      active: false,
-      lease: randomUUID(),
-      leasedUntil: new Date(Date.now() + 60_000),
-    },
-  ])
 
   // The event, its retry arriving while it still runs, and a later replay.
   const merge = { jti: "account-merged-1", from: B.id, into: A.id }
@@ -227,56 +176,13 @@ try {
   assert.equal((await DB.select().from(C.merges)).length, 1)
   checked.push("an event and its concurrent retry are applied once, and a replay changes nothing")
 
-  const [club] = await DB.select().from(AP.registry)
+  const [club] = await DB.select().from(associationRegistry)
   assert.deepEqual(
     [club?.state.creator, club?.state.members.map((m) => m.sub), club?.state.commands, club?.state.revision],
     [A.id, [A.id], [`${A.id}:command-1`], 4]
   )
-  const queued = (await DB.select().from(AP.roleSync).orderBy(AP.roleSync.seq, AP.roleSync.id)).filter(
-    (row) => row.id !== refusedId && row.reason !== "Survivor had no other association" && row.id !== survivorGrant
-  )
-  assert.deepEqual(
-    queued.map((r) => [
-      r.id.startsWith("00000000-0000-4000-8000-0000000000b") ? r.id : "new",
-      r.sub,
-      r.actor,
-      r.intent,
-      r.active,
-      r.outcome,
-    ]),
-    [
-      ["00000000-0000-4000-8000-0000000000b1", A.id, "staff", "give", null, null],
-      ["00000000-0000-4000-8000-0000000000b2", "other", A.id, "drop", null, null],
-      // The attempted change keeps its payload and is closed; a `sync` for A takes its place, decided at delivery,
-      // once the attempt's lease has ended.
-      ["00000000-0000-4000-8000-0000000000b3", B.id, B.id, "drop", false, "merged"],
-      ["new", A.id, A.id, "sync", null, null],
-    ]
-  )
-  const [attempted, replacement] = queued.slice(2)
-  assert.equal(replacement?.seq, attempted?.seq)
-  assert.equal(replacement?.nextAttempt.getTime(), attempted?.leasedUntil?.getTime())
-  const portalStore = createAssociationStore(DB)
-  assert(
-    (await portalStore.roleIssues()).some(
-      (issue) => issue.id === replacement?.id && issue.message === "Auth unavailable"
-    )
-  )
-  const [unchangedGrant] = await DB.select().from(AP.roleSync).where(eq(AP.roleSync.id, survivorGrant))
-  assert.equal(unchangedGrant?.doneAt, null)
-  const [closedDrop] = await DB.select().from(AP.roleSync).where(eq(AP.roleSync.id, survivorDrop))
-  assert.equal(closedDrop?.outcome, "merged")
-  const survivorReplacement = (await DB.select().from(AP.roleSync)).find(
-    (row) => row.id !== survivorDrop && row.reason === "Survivor had no other association"
-  )
-  assert(survivorReplacement)
-  assert.equal(survivorReplacement.active, null)
-  assert.equal(roleDecision(await portalStore.list(), A.id, "drop"), null)
-  assert.equal((await claimRoleSync(DB, 60_000))?.sub, "other")
-  assert.equal(await claimRoleSync(DB, 60_000), undefined)
-
-  const oldViewer = { sub: B.id, name: B.name, operator: false, manage: true }
-  const associationService = createAssociationService(portalStore, "https://admin.example.org")
+  const oldViewer = { sub: B.id, name: B.name, operator: false }
+  const associationService = createAssociationService(createAssociationStore(DB), "https://admin.example.org")
   await assert.rejects(
     associationService.create(oldViewer, {
       profile: association.profile,
@@ -308,10 +214,7 @@ try {
     ),
     { id: associationId }
   )
-  await portalStore.resolveRoleIssue(refusedId, "retrying-operator", "retry")
-  const [retried] = await DB.select().from(AP.roleSync).where(eq(AP.roleSync.actor, "retrying-operator"))
-  assert.equal(retried?.sub, A.id)
-  checked.push("association representations and pending role changes follow the account")
+  checked.push("association representations, requests and command keys follow the account")
 
   const [person] = await DB.select().from(P.persons)
   assert.equal(person?.accountSub, A.id)

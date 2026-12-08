@@ -4,17 +4,15 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SQL } from "bun"
-import { and, eq, isNull, ne } from "drizzle-orm"
+import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { profileSchema } from "@/associations/contract"
-import { deliverRoleChanges } from "@/associations/delivery"
 import { createAssociationService, MAX_DAILY_REQUESTS, type Viewer } from "@/associations/service"
-import { claimRoleSync, createAssociationStore, STUCK_ATTEMPTS, updateLeased } from "@/associations/store-pg"
+import { createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
-import { associationMail, associationRegistry, associationRoleSync } from "@/db/schema/web/association-portal"
+import { associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
-import { type PeopleRoles, RoleChangeError, type RoleResult } from "@/people/roles"
 
 const connection = {
   hostname: "127.0.0.1",
@@ -74,8 +72,8 @@ try {
   assert.deepEqual(await objects(), ["object"])
   const store = createAssociationStore(db)
   const service = createAssociationService(store, "https://admin.example.org")
-  const staff = { sub: "staff", name: "Staff", operator: true, manage: true }
-  const user = { sub: "new", name: "New", operator: false, manage: true }
+  const staff = { sub: "staff", name: "Staff", operator: true }
+  const user = { sub: "new", name: "New", operator: false }
   const migrated = await store.list()
   assert.equal(migrated.length, 3)
   assert.equal(new Set(migrated.map((r) => r.id)).size, 3)
@@ -103,7 +101,6 @@ try {
   assert((await store.published()).some((r) => r.published?.name === "📚".repeat(101)))
   assert.equal((await store.published()).find((r) => r.id === messy.id)?.published?.descriptionIt.length, 20_001)
   assert((await store.byInvitation("missing")) === null)
-  assert.deepEqual(await store.roleIssues(), [])
   assert(migrated.every((r) => r.published && r.members.length === 0 && r.legacyId))
   // Migrated profiles meet the registry contract, working and published alike.
   assert(
@@ -139,203 +136,9 @@ try {
     service.command(staff, { ...review, commandId: randomUUID() }),
   ])
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1)
-  // The approval queued the representative role for Auth in the same transaction, once.
-  const queued = await db.select().from(associationRoleSync)
-  assert.deepEqual(
-    queued.map((r) => [r.sub, r.actor, r.intent, r.doneAt]),
-    [[user.sub, staff.sub, "give", null]]
-  )
-  // A person's changes reach Auth one at a time, in order: a `give` backing off holds back their later `drop`.
-  const [give] = queued
-  await db
-    .update(associationRoleSync)
-    .set({ nextAttempt: new Date(Date.now() + 60_000) })
-    .where(eq(associationRoleSync.id, give.id))
-  const unrelated = randomUUID()
-  await db.insert(associationRoleSync).values([
-    { id: randomUUID(), sub: user.sub, actor: user.sub, intent: "drop", reason: "Left" },
-    { id: unrelated, sub: "someone-else", actor: staff.sub, intent: "give", reason: "Approved" },
-  ])
-  assert.equal((await claimRoleSync(db, 60_000))?.id, unrelated)
-  assert.equal(await claimRoleSync(db, 60_000), undefined)
-  await db.delete(associationRoleSync).where(ne(associationRoleSync.id, give.id))
-  // A change unanswered after a few attempts shows as stuck, with its last error, and holds back the person's later
-  // changes until an operator sends it again or dismisses it. A refusal stays listed until an operator resolves it.
-  const [stuck, later, refused] = [randomUUID(), randomUUID(), randomUUID()]
-  await db.insert(associationRoleSync).values([
-    {
-      id: stuck,
-      sub: "issue",
-      actor: staff.sub,
-      intent: "give",
-      reason: "Approved",
-      attempts: STUCK_ATTEMPTS,
-      lastError: "503 Unavailable",
-      nextAttempt: new Date(Date.now() + 3_600_000),
-      createdAt: new Date(Date.now() - 60_000),
-    },
-    { id: later, sub: "issue", actor: "issue", intent: "drop", reason: "Left" },
-    {
-      id: refused,
-      sub: "refused",
-      actor: "former",
-      intent: "give",
-      reason: "Approved",
-      doneAt: new Date(),
-      outcome: "Missing associations:review",
-    },
-  ])
-  const issues = async () => (await store.roleIssues()).map((i) => [i.id, i.state, i.message, i.attempts].join(" "))
-  assert.deepEqual(
-    (await issues()).sort(),
-    [`${refused} refused Missing associations:review 0`, `${stuck} stuck 503 Unavailable ${STUCK_ATTEMPTS}`].sort()
-  )
-  assert.equal(await claimRoleSync(db, 60_000), undefined)
-  await service.resolveRoleIssue(staff, { id: stuck, action: "retry" })
-  assert.equal((await claimRoleSync(db, 60_000))?.id, stuck)
-  await service.resolveRoleIssue(staff, { id: stuck, action: "dismiss" })
-  // The dismissed change's attempt may still reach Auth: the later one waits until its lease ends.
-  assert.equal(await claimRoleSync(db, 60_000), undefined)
-  await db
-    .update(associationRoleSync)
-    .set({ leasedUntil: new Date(Date.now() - 1000) })
-    .where(eq(associationRoleSync.id, stuck))
-  assert.equal((await claimRoleSync(db, 60_000))?.id, later)
-  await service.resolveRoleIssue(staff, { id: refused, action: "retry" })
-  const retried = await db
-    .select()
-    .from(associationRoleSync)
-    .where(and(eq(associationRoleSync.sub, "refused"), isNull(associationRoleSync.doneAt)))
-  assert.deepEqual(
-    retried.map((r) => [r.actor, r.intent, r.active]),
-    [[staff.sub, "give", null]]
-  )
-  assert.deepEqual(await issues(), [])
-  await assert.rejects(service.resolveRoleIssue(staff, { id: refused, action: "dismiss" }), { code: "CONFLICT" })
-  await db.delete(associationRoleSync).where(ne(associationRoleSync.id, give.id))
-
-  const recovered = randomUUID()
-  await db.insert(associationRoleSync).values({
-    id: recovered,
-    sub: "recovered",
-    actor: staff.sub,
-    intent: "give",
-    reason: "Recovered",
-    attempts: STUCK_ATTEMPTS,
-    lastError: "503 Unavailable",
-    doneAt: new Date(),
-    outcome: "applied",
-  })
-  assert.equal((await store.roleIssues()).find((issue) => issue.id === recovered)?.state, "recovered")
-  await service.resolveRoleIssue(staff, { id: recovered, action: "dismiss" })
-  assert(!(await store.roleIssues()).some((issue) => issue.id === recovered))
-
-  // An attempt that lost its lease writes nothing, so it can't record a decision, send it, or close the row over the
-  // attempt that holds it now.
-  const fenced = randomUUID()
-  await db
-    .insert(associationRoleSync)
-    .values({ id: fenced, sub: "fence", actor: staff.sub, intent: "give", reason: "x" })
-  const stale = await claimRoleSync(db, 60_000)
-  assert.equal(stale?.id, fenced)
-  await db
-    .update(associationRoleSync)
-    .set({ leasedUntil: new Date(Date.now() - 1000) })
-    .where(eq(associationRoleSync.id, fenced))
-  const holder = await claimRoleSync(db, 60_000)
-  assert(stale && holder && holder.lease !== stale.lease)
-  assert.equal(await updateLeased(db, stale, { active: true }), false)
-  assert.equal(await updateLeased(db, holder, { doneAt: new Date(), outcome: "skipped" }), true)
-  assert.equal(await updateLeased(db, stale, { doneAt: new Date(), outcome: "applied" }), false)
-  assert.equal(
-    (await db.select().from(associationRoleSync).where(eq(associationRoleSync.id, fenced)))[0]?.outcome,
-    "skipped"
-  )
-  await db.delete(associationRoleSync).where(ne(associationRoleSync.id, give.id))
-
-  // Delivery reads Auth's answer: a success without the role bound to `association` is an issue, not `applied`; an
-  // unanswered command backs off with its last error; a held role closes as applied.
-  await db.delete(associationRoleSync)
-  let answer: () => Promise<RoleResult> = async () => ({ roles: [], held: [], assigned: [] })
-  const sent: string[] = []
-  const auth: PeopleRoles = {
-    directory: async () => ({ roles: [], users: [] }),
-    change: async (command) => {
-      sent.push(`${command.sub} ${command.changes[0]?.kind}`)
-      return answer()
-    },
-  }
-  const bound = { key: "referente", name: "Referente associazione", binding: "association" }
-  const queue = (id: string) =>
-    db.insert(associationRoleSync).values({ id, sub: user.sub, actor: staff.sub, intent: "give", reason: "Approved" })
-  const [unbound, down, held] = [randomUUID(), randomUUID(), randomUUID()]
-  await queue(unbound)
-  await deliverRoleChanges(db, () => store.list(), auth, 60_000)
-  assert.deepEqual(
-    (await store.roleIssues()).map((i) => [i.id, i.state, i.message]),
-    [[unbound, "refused", "PoliNetwork Auth has no role bound to association"]]
-  )
-  await service.resolveRoleIssue(staff, { id: unbound, action: "dismiss" })
-  // Auth refusing the give for the same reason is a refusal too: listed, with retry, never retried on its own.
-  const refusedByAuth = randomUUID()
-  await queue(refusedByAuth)
-  const noBinding = "No role is bound to association in Auth, so the representative was not approved."
-  answer = async () => {
-    throw new RoleChangeError(409, noBinding)
-  }
-  await deliverRoleChanges(db, () => store.list(), auth, 60_000)
-  assert.deepEqual(
-    (await store.roleIssues()).map((i) => [i.id, i.state, i.message]),
-    [[refusedByAuth, "refused", noBinding]]
-  )
-  await service.resolveRoleIssue(staff, { id: refusedByAuth, action: "dismiss" })
-  await queue(down)
-  answer = async () => {
-    throw new RoleChangeError(503, "PoliNetwork Auth could not be reached")
-  }
-  await deliverRoleChanges(db, () => store.list(), auth, 60_000)
-  const [backedOff] = await db.select().from(associationRoleSync).where(eq(associationRoleSync.id, down))
-  assert.deepEqual(
-    [backedOff?.attempts, backedOff?.lastError, backedOff?.leasedUntil, backedOff?.doneAt, backedOff?.active],
-    [1, "503 PoliNetwork Auth could not be reached", null, null, true]
-  )
-  await db.delete(associationRoleSync).where(eq(associationRoleSync.id, down))
-  await queue(held)
-  // Auth may confirm the effective role through inheritance, with no direct assignment.
-  answer = async () => ({ roles: [bound], held: [bound.key], assigned: [] })
-  await deliverRoleChanges(db, () => store.list(), auth, 60_000)
-  assert.equal(
-    (await db.select().from(associationRoleSync).where(eq(associationRoleSync.id, held)))[0]?.outcome,
-    "applied"
-  )
-  assert.equal(sent.length, 4)
-  const operatorRetry = randomUUID()
-  await queue(operatorRetry)
-  await db
-    .update(associationRoleSync)
-    .set({ attempts: STUCK_ATTEMPTS })
-    .where(eq(associationRoleSync.id, operatorRetry))
-  let attempts = 0
-  answer = async () => {
-    attempts++
-    if (attempts === 1) {
-      await service.resolveRoleIssue(staff, { id: operatorRetry, action: "retry" })
-      throw new RoleChangeError(503, "Auth is temporarily unavailable")
-    }
-    return { roles: [bound], held: [bound.key], assigned: [] }
-  }
-  await deliverRoleChanges(db, () => store.list(), auth, 60_000)
-  assert.equal(attempts, 2)
-  const [retriedImmediately] = await db
-    .select()
-    .from(associationRoleSync)
-    .where(eq(associationRoleSync.id, operatorRetry))
-  assert.equal(retriedImmediately.outcome, "applied")
-
-  await db.delete(associationRoleSync)
 
   // The daily request limit holds against concurrent requests from one account to different associations.
-  const limited: Viewer = { sub: "limit", name: "Limit", operator: false, manage: false }
+  const limited: Viewer = { sub: "limit", name: "Limit", operator: false }
   const now = new Date().toISOString()
   await store.change(messy.id, (r) => {
     for (let n = 0; n < MAX_DAILY_REQUESTS - 1; n++)
@@ -452,10 +255,6 @@ try {
         "restart",
         "unpublish without deletion",
         "jsonb objects and invitation lookup",
-        "role changes delivered in order per person",
-        "stuck and refused role changes retried or dismissed",
-        "attempts that lost their lease write nothing",
-        "Auth answers without the role are issues",
         "concurrent requests over the daily limit",
       ],
     })

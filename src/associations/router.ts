@@ -3,7 +3,6 @@ import { z } from "zod"
 import { type AuditTargetOf, audit } from "@/audit/option"
 import { uploadBlob } from "@/azure/blob"
 import { SCOPE } from "@/idp/policies"
-import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
 import * as C from "./contract"
 import type { createAssociationService } from "./service"
@@ -46,10 +45,8 @@ export function imageKind(bytes: Buffer): "png" | "jpeg" | null {
   return null
 }
 
-/** Approves registrations, access requests and representatives; implies `associations:manage` in Auth. */
+/** Approves registrations, access requests and representatives, together with `admin:access`. */
 export const REVIEW_PERMISSION = "associations:review"
-/** The role Auth gives an approved representative. */
-export const MANAGE_PERMISSION = "associations:manage"
 
 const idOf = (value: unknown) => {
   if (value instanceof FormData) value = { id: value.get("id") }
@@ -62,14 +59,8 @@ const savedTarget: AuditTargetOf = ({ data }) => ({ type: "web.association", id:
 
 export function createAssociationRouter(
   service: ReturnType<typeof createAssociationService>,
-  identity: (sub: string) => Promise<{ name: string; email?: string }> = async (sub) => ({ name: sub }),
-  /** Runs after a change that may have queued representative role changes, without delaying the answer. */
-  afterChange: () => Promise<unknown> = async () => undefined
+  identity: (sub: string) => Promise<{ name: string; email?: string }> = async (sub) => ({ name: sub })
 ) {
-  const settle = <T>(result: T) => {
-    afterChange().catch((error) => logger.error({ error }, "Association role delivery failed"))
-    return result
-  }
   // Being authenticated admits an applicant; membership is checked afresh by the service, never trusted from input.
   const user = policy({ user: { scope: SCOPE.admin } }).use(async ({ ctx, next }) => {
     if (ctx.actor.kind !== "user") throw new TRPCError({ code: "FORBIDDEN" })
@@ -81,7 +72,6 @@ export function createAssociationRouter(
           name: subject.name,
           email: subject.email,
           operator: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION),
-          manage: ctx.can(MANAGE_PERMISSION),
         },
       },
     })
@@ -122,26 +112,7 @@ export function createAssociationRouter(
         const uploaded = await uploadBlob(bytes, kind === "png" ? "png" : "jpg", input.file.type)
         return { url: uploaded.url }
       }),
-    list: user.output(C.dashboardSchema).query(async ({ ctx }) => {
-      const dashboard = await service.list(ctx.viewer)
-      const roleIssues = await Promise.all(
-        dashboard.roleIssues.map(async (issue) => ({ ...issue, name: (await identity(issue.sub)).name }))
-      )
-      return { ...dashboard, roleIssues }
-    }),
-    // A role change Auth refused or that is stuck: sent again acting as the operator, or dismissed once fixed by hand.
-    roleIssue: user
-      .meta(audit.full({ fields: ["id", "action"] }))
-      .input(C.roleIssueActionSchema)
-      .output(C.refSchema)
-      .mutation(async ({ ctx, input }) => {
-        const issue = await service.resolveRoleIssue(ctx.viewer, input)
-        ctx.audit.set({
-          target: { type: "web.association.role", id: input.id, label: (await identity(issue.sub)).name },
-          before: { state: issue.state, intent: issue.intent, attempts: issue.attempts },
-        })
-        return settle({ id: input.id })
-      }),
+    list: user.output(C.dashboardSchema).query(({ ctx }) => service.list(ctx.viewer)),
     directory: user.output(C.directorySchema).query(() => service.directory()),
     get: user
       .input(C.refSchema)
@@ -167,7 +138,7 @@ export function createAssociationRouter(
         const { id, replayed } = await service.command(ctx.viewer, input)
         // A retried command changed nothing the first call did not already record.
         if (replayed) ctx.audit.skip()
-        return settle({ id })
+        return { id }
       }),
     invitation: user
       .input(C.inviteSchema)

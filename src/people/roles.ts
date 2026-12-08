@@ -35,8 +35,6 @@ export type RoleCommandChange =
   | { kind: "admin"; active: boolean }
   | { kind: "capo"; active: boolean }
   | { kind: "team"; team: C.TeamId; role: C.Assignment["teamRole"] }
-  /** Representing a student association, given by the association portal, never by People. */
-  | { kind: "association"; active: boolean }
 /** `POST /api/internal/people-roles`: idempotent by `id`, applied all-or-nothing. */
 export type RoleCommand = {
   id: string

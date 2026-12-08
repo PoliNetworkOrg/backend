@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { describe, expect, it } from "vitest"
 import { commandSchema, profileSchema } from "@/associations/contract"
-import { MAX_DAILY_REQUESTS, MAX_REPRESENTATIVES, roleDecision } from "@/associations/service"
+import { MAX_DAILY_REQUESTS, MAX_REPRESENTATIVES } from "@/associations/service"
 import { harness, outsider, owner, profile, staff } from "./associations-fixture"
 
 describe("Association registry and scoped review", () => {
@@ -79,14 +79,11 @@ describe("Association registry and scoped review", () => {
     await h.command(staff, id, { action: "status", status: "active", hide: false, reason: "Checked" })
     await h.command(outsider, id, reply)
     await h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "Identity verified" })
-    // Approved, but nothing opens until Auth gives the role the approval queued.
-    expect((await h.service.get(outsider, id)).role).toBeNull()
-    expect(h.roles.at(-1)).toMatchObject({ sub: outsider.sub, actor: staff.sub, intent: "give" })
-    const invitee = { ...outsider, manage: true }
-    expect((await h.service.get(invitee, id)).role).toBe("collaborator")
-    await h.command(invitee, id, { action: "save", requestId: null, profile, explanation: "Edit" })
+    // Access starts as soon as the representation is approved.
+    expect((await h.service.get(outsider, id)).role).toBe("collaborator")
+    await h.command(outsider, id, { action: "save", requestId: null, profile, explanation: "Edit" })
     await expect(
-      h.command(invitee, id, { action: "submit", requestId: h.rows.get(id)!.requests.at(-1)!.id })
+      h.command(outsider, id, { action: "submit", requestId: h.rows.get(id)!.requests.at(-1)!.id })
     ).rejects.toMatchObject({ code: "FORBIDDEN" })
     await expect(
       h.command(outsider, id, {
@@ -402,65 +399,28 @@ describe("Association registry and scoped review", () => {
     expect(failure).toMatchObject({ code: "TOO_MANY_REQUESTS" })
   })
 
-  describe("representative role in Auth", () => {
-    it("queues giving the role on approval, and taking it back on revocation, leave and archive", async () => {
+  describe("representatives", () => {
+    it("lets a representative act only on their own association", async () => {
       const h = harness()
-      const id = await h.registered()
-      expect(h.roles).toMatchObject([{ sub: owner.sub, actor: staff.sub, intent: "give" }])
-      await h.command(staff, id, { action: "status", status: "archived", hide: true, reason: "Closed" })
-      await h.command(staff, id, { action: "status", status: "active", hide: false, reason: "Back" })
-      await h.command(staff, id, { action: "revoke", sub: owner.sub, reason: "Not a representative" })
-      expect(h.roles.map((r) => [r.sub, r.actor, r.intent])).toEqual([
-        [owner.sub, staff.sub, "give"],
-        [owner.sub, staff.sub, "drop"],
-        [owner.sub, staff.sub, "give"],
-        [owner.sub, staff.sub, "drop"],
-      ])
-      const other = await h.registered()
-      await h.command(owner, other, { action: "leave", reason: "Graduated" })
-      // Leaving gives up one's own role: the representative is the actor.
-      expect(h.roles.at(-1)).toMatchObject({ sub: owner.sub, actor: owner.sub, intent: "drop" })
-    })
-    it("keeps the role while suspended: only archiving and reactivating from the archive queue a change", async () => {
-      const h = harness()
-      const id = await h.registered()
-      const status = (status: "active" | "suspended" | "archived") =>
-        h.command(staff, id, { action: "status", status, hide: false, reason: "Check" })
-      await status("suspended")
-      await status("active")
-      await status("active")
-      expect(h.roles.map((r) => r.intent)).toEqual(["give"])
-      await status("archived")
-      await status("suspended")
-      expect(h.roles.map((r) => r.intent)).toEqual(["give", "drop", "give"])
-    })
-    it("decides at delivery: no role while revoked, kept while another association remains", async () => {
-      const h = harness()
-      const a = await h.registered()
-      const b = await h.registered()
-      const records = () => [...h.rows.values()]
-      expect(roleDecision(records(), owner.sub, "give")).toBe(true)
-      await h.command(owner, a, { action: "leave", reason: "Left one" })
-      expect(roleDecision(records(), owner.sub, "drop")).toBeNull()
-      await h.command(staff, b, { action: "status", status: "archived", hide: true, reason: "Closed" })
-      expect(roleDecision(records(), owner.sub, "drop")).toBe(false)
-      expect(roleDecision(records(), owner.sub, "give")).toBeNull()
-    })
-    it("gives the role only when a representation starts, never for a role edit", async () => {
-      const h = harness()
-      const id = await h.registered()
-      h.rows.get(id)!.members.push({ sub: "member", name: "Member", role: "collaborator", active: true })
-      await h.command(owner, id, {
-        action: "membership",
-        sub: "member",
-        role: "responsible",
-        remove: false,
-        explanation: "Promote",
+      const mine = await h.registered()
+      const { id: theirs } = await h.service.create(staff, {
+        profile,
+        explanation: "Register",
+        submit: true,
+        commandId: randomUUID(),
       })
-      const q = h.rows.get(id)!.requests.at(-1)!
-      await h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "Approved" })
-      expect(h.rows.get(id)!.members.find((m) => m.sub === "member")?.role).toBe("responsible")
-      expect(h.roles.map((r) => [r.sub, r.intent])).toEqual([[owner.sub, "give"]])
+      expect(await h.service.get(owner, mine)).toMatchObject({ role: "responsible", canEdit: true, canManage: true })
+      expect((await h.service.list(owner)).associations.map((a) => a.id)).toEqual([mine])
+      await expect(h.service.get(owner, theirs)).rejects.toMatchObject({ code: "NOT_FOUND" })
+      await expect(
+        h.command(owner, theirs, { action: "save", requestId: null, profile, explanation: "Edit" })
+      ).rejects.toMatchObject({ code: "NOT_FOUND" })
+      await expect(
+        h.command(owner, theirs, { action: "invite", email: "x@example.org", role: "collaborator", explanation: "x" })
+      ).rejects.toMatchObject({ code: "NOT_FOUND" })
+      await expect(h.command(owner, theirs, { action: "leave", reason: "x" })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      })
     })
     it("withdraws a representative's pending changes when their removal is approved", async () => {
       const h = harness()
@@ -478,30 +438,18 @@ describe("Association registry and scoped review", () => {
         h.command(staff, id, { action: "review", requestId: promotion, decision: "approve", reason: "Late" })
       ).rejects.toMatchObject({ code: "CONFLICT" })
       expect(h.rows.get(id)!.members.find((m) => m.sub === "member")?.active).toBe(false)
-      expect(h.roles.map((r) => [r.sub, r.intent])).toEqual([
-        [owner.sub, "give"],
-        ["member", "drop"],
-      ])
     })
-    it("opens nothing private on an archived association to a role kept for another", async () => {
+    it("opens nothing private on an archived association, even to its representatives", async () => {
       const h = harness()
       const archived = await h.registered()
-      await h.registered()
       await h.command(staff, archived, { action: "note", note: "Internal" })
       await h.command(staff, archived, { action: "status", status: "archived", hide: true, reason: "Closed" })
-      // The owner still represents the other association, so Auth keeps the role.
       const seen = await h.service.get(owner, archived)
       expect([seen.role, seen.members, seen.canEdit]).toEqual([null, [], false])
       // Their own application stays readable.
       expect(seen.requests.map((q) => q.kind)).toEqual(["registration"])
       expect(seen.events.every((e) => e.requestId)).toBe(true)
       expect((await h.service.list(owner)).associations.find((a) => a.id === archived)?.role).toBeNull()
-    })
-    it("syncs after a merge: whatever the records call for", async () => {
-      const h = harness()
-      await h.registered()
-      expect(roleDecision([...h.rows.values()], owner.sub, "sync")).toBe(true)
-      expect(roleDecision([...h.rows.values()], "nobody", "sync")).toBe(false)
     })
     it("caps representatives per association, pending proposals included", async () => {
       const h = harness()
@@ -593,23 +541,5 @@ describe("account merges", () => {
     b.members.push({ sub: "owner-google", name: "Owner", role: "collaborator", active: true })
     mergeAccountInto(b, merge)
     expect(b.members).toEqual([expect.objectContaining({ sub: "owner-google", role: "responsible", active: false })])
-  })
-  it("queues taking the role back when the merge ends the merged account's last representation", async () => {
-    const { mergeRecords } = await import("@/associations/merge")
-    const h = harness()
-    const id = await h.registered()
-    await h.command(staff, id, { action: "revoke", sub: owner.sub, reason: "Removed" })
-    const merge = { from: owner.sub, into: "owner-google" }
-    const removed = () => {
-      const r = structuredClone(h.rows.get(id)!)
-      r.members.push({ sub: "owner-google", name: "Owner", role: "collaborator", active: true })
-      return r
-    }
-    expect(mergeRecords([removed()], merge)).toMatchObject({ drop: true })
-    // Still representing another association among those merged: nothing to take back.
-    const other = structuredClone(h.rows.get(await h.registered())!)
-    expect(mergeRecords([removed(), other], merge)).toMatchObject({ drop: false })
-    // Nothing represented before: nothing to take back either.
-    expect(mergeRecords([structuredClone(h.rows.get(id)!)], merge)).toMatchObject({ drop: false })
   })
 })
