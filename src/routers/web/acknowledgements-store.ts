@@ -1,7 +1,6 @@
-import { and, eq, isNull, max, type SQL } from "drizzle-orm"
+import { and, eq, isNull, max, type SQL, sql } from "drizzle-orm"
 import type { AuditRecorder, AuditTarget } from "@/audit"
 import { DB, SCHEMA } from "@/db"
-import { lockAcknowledgements } from "@/db/acknowledgements-lock"
 
 export const PROJECTS = SCHEMA.WEB.acknowledgementProjects
 export const SECTIONS = SCHEMA.WEB.acknowledgementSections
@@ -26,25 +25,14 @@ export const creditColumns = {
   id: CREDITS.id,
   projectId: CREDITS.projectId,
   sectionId: CREDITS.sectionId,
-  personId: CREDITS.personId,
   name: CREDITS.name,
   tag: CREDITS.tag,
   tagEn: CREDITS.tagEn,
   position: CREDITS.position,
 }
 
-/** Kept separately from the canonical shape so only the legacy API sees it. */
-export const legacyCreditColumns = {
-  ...creditColumns,
-  legacyDetailEn: CREDITS.legacyDetailEn,
-  legacyPosition: CREDITS.legacyPosition,
-}
-
 export type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 export type Reader = Pick<Tx, "select">
-
-export const fullName = (person: { firstName: string; lastName: string }) =>
-  `${person.firstName} ${person.lastName}`.trim()
 
 /** A list of people: a section's, or the people directly under a project. */
 export type List = { projectId: number; sectionId: number | null }
@@ -55,12 +43,12 @@ export const inList = ({ projectId, sectionId }: List): SQL | undefined =>
   )
 
 /**
- * Acknowledgements are a small editorial dataset. One transaction lock serialises the old and new dashboards,
- * including changes spanning multiple projects and the legacy flat list.
+ * Acknowledgements are a small editorial dataset: one lock serialises every edit, so appends get distinct positions and
+ * concurrent reorders can't deadlock.
  */
 export function writeAcknowledgements<T>(write: (tx: Tx) => Promise<T>) {
   return DB.transaction(async (tx) => {
-    await lockAcknowledgements(tx)
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('web_acknowledgement_projects'))`)
     return write(tx)
   })
 }
@@ -102,7 +90,7 @@ export async function saveOrder<T extends { id: number }>(
   return true
 }
 
-type OrderedRow = { id: number; position: number; legacyPosition?: number | null }
+type OrderedRow = { id: number; position: number }
 
 /** Record changed rows after commit, using the same action and target as their single-row update. */
 export function auditOrder<T extends OrderedRow>(
@@ -115,7 +103,7 @@ export function auditOrder<T extends OrderedRow>(
   const priorById = new Map(before.map((row) => [row.id, row]))
   const changed = after.filter((row) => {
     const prior = priorById.get(row.id)
-    return prior?.position !== row.position || prior?.legacyPosition !== row.legacyPosition
+    return prior?.position !== row.position
   })
   if (!changed.length) {
     audit.skip()

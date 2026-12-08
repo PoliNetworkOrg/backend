@@ -1,32 +1,20 @@
-import { createHmac } from "node:crypto"
 import { asc, eq, max } from "drizzle-orm"
 import z from "zod"
 import { audit } from "@/audit/option"
 import { DB } from "@/db"
-import { persons } from "@/db/schema/people"
 import { acknowledgementIcons } from "@/db/schema/web/acknowledgements"
-import { env } from "@/env"
 import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import {
-  legacyAcknowledgementMutations,
-  legacyIcon,
-  legacyIconSchema,
-  legacyProjectDetailEn,
-} from "./acknowledgements-legacy"
-import {
   auditOrder,
   CREDITS,
   creditColumns,
-  fullName,
   inList,
-  legacyCreditColumns,
   nextCreditPosition,
   PROJECTS,
   projectColumns,
   projectExists,
-  type Reader,
   SECTIONS,
   saveOrder,
   sectionColumns,
@@ -36,7 +24,7 @@ import {
 
 /**
  * The website's acknowledgements page (`/ringraziamenti`): projects, their sections and the people credited in them.
- * `list` is what the website shows; `manage` adds what the dashboard needs to edit it (the linked People records).
+ * The website and the dashboard read it with `list`.
  */
 
 const idSchema = z.int32().positive() // The id columns are PostgreSQL integers.
@@ -61,20 +49,14 @@ const urlSchema = z
   .nullish()
 const personNameSchema = z.string().trim().min(1).max(120)
 /** The small label under the name ("Main designer"). Empty means none. */
-const tagSchema = z.string().trim().nullish()
-const newTagSchema = z.string().trim().max(80).nullish()
-const personIdSchema = z.string().trim().min(1).max(64)
+const tagSchema = z.string().trim().max(80).nullish()
 
-/** A credited person as the website shows them: the People record's name when linked, else the name typed in. */
+/** A credited person: the name and the optional tag under it. */
 const creditSchema = z.object({
   id: z.number(),
   name: z.string(),
   tag: z.string().nullable(),
   tagEn: z.string().nullable(),
-})
-const publicCreditSchema = creditSchema.extend({
-  // Every People link has an opaque key; only manually named credits have null.
-  contributorKey: z.string().min(1).nullable(),
 })
 const sectionSchema = z.object({
   id: z.number(),
@@ -93,79 +75,19 @@ const projectSchema = z.object({
   credits: z.array(creditSchema),
 })
 
-const publicProjectSchema = projectSchema.extend({
-  sections: z.array(sectionSchema.extend({ credits: z.array(publicCreditSchema) })),
-  credits: z.array(publicCreditSchema),
-})
-/** The dashboard also sees the linked People record and the name to show if the link goes away. */
-const managedCreditSchema = creditSchema.extend({ personId: z.string().nullable(), typedName: z.string() })
-const managedProjectSchema = projectSchema.extend({
-  sections: z.array(sectionSchema.extend({ credits: z.array(managedCreditSchema) })),
-  credits: z.array(managedCreditSchema),
-})
-
-/** The page as it was before projects (`getAll`), for website deploys that predate `list`. */
-const legacyEntrySchema = z.object({
-  id: z.number(),
-  name: z.string(),
-  detail: z.string().nullable(),
-  detailEn: z.string().nullable(),
-})
-const legacyGroupSchema = z.object({
-  id: z.number(),
-  title: z.string(),
-  titleEn: z.string(),
-  icon: legacyIconSchema,
-  entries: z.array(legacyEntrySchema),
-})
-
-/** The People record's full name, or null when there is no such record. */
-async function personName(tx: Reader, personId: string) {
-  const [row] = await tx
-    .select({ firstName: persons.firstName, lastName: persons.lastName })
-    .from(persons)
-    .where(eq(persons.id, personId))
-    .for("key share")
-  return row ? fullName(row) : null
-}
-
-/** Every project, section and person in display order, read from one snapshot, with the People names resolved. */
+/** Every project, section and person in display order, read from one snapshot. */
 async function readAll() {
   return DB.transaction(
     async (tx) => {
-      const projects = await tx
-        .select({ ...projectColumns, legacyKind: PROJECTS.legacyKind })
-        .from(PROJECTS)
-        .orderBy(asc(PROJECTS.position), asc(PROJECTS.id))
+      const projects = await tx.select(projectColumns).from(PROJECTS).orderBy(asc(PROJECTS.position), asc(PROJECTS.id))
       const sections = await tx.select(sectionColumns).from(SECTIONS).orderBy(asc(SECTIONS.position), asc(SECTIONS.id))
-      const credits = await tx
-        .select({
-          ...legacyCreditColumns,
-          firstName: persons.firstName,
-          lastName: persons.lastName,
-        })
-        .from(CREDITS)
-        .leftJoin(persons, eq(persons.id, CREDITS.personId))
-        .orderBy(asc(CREDITS.position), asc(CREDITS.id))
-      const credit = (row: (typeof credits)[number]) => ({
-        id: row.id,
-        name:
-          row.firstName !== null && row.lastName !== null
-            ? fullName({ firstName: row.firstName, lastName: row.lastName })
-            : row.name,
-        tag: row.tag,
-        tagEn: row.tagEn,
-        personId: row.personId,
-        typedName: row.name,
-        legacyPosition: row.legacyPosition,
-        legacyDetailEn: row.legacyDetailEn,
-      })
-      return projects.map(({ id, name, nameEn, url, legacyKind }) => ({
+      const credits = await tx.select(creditColumns).from(CREDITS).orderBy(asc(CREDITS.position), asc(CREDITS.id))
+      const credit = ({ id, name, tag, tagEn }: (typeof credits)[number]) => ({ id, name, tag, tagEn })
+      return projects.map(({ id, name, nameEn, url }) => ({
         id,
         name,
         nameEn,
         url,
-        legacyKind,
         sections: sections
           .filter((section) => section.projectId === id)
           .map((section) => ({
@@ -180,57 +102,6 @@ async function readAll() {
     },
     { isolationLevel: "repeatable read", accessMode: "read only" }
   )
-}
-
-type Managed = Awaited<ReturnType<typeof readAll>>
-type ManagedCredit = Managed[number]["credits"][number]
-
-/** What the website may see of a person: no People record, no name typed in under the record's. */
-const publicCredit = ({ id, name, tag, tagEn, personId }: ManagedCredit) => ({
-  id,
-  name,
-  tag,
-  tagEn,
-  contributorKey: personId
-    ? createHmac("sha256", Buffer.from(env.ENCRYPTION_KEY, "hex"))
-        .update("ringraziamenti:person:")
-        .update(personId)
-        .digest("base64url")
-    : null,
-})
-
-function legacyPage(projects: Managed) {
-  const website = projects.find((project) => project.legacyKind === "website")
-  const entry = (credit: ManagedCredit, detail: string | null, detailEn: string | null) => ({
-    id: credit.id,
-    name: credit.name,
-    detail,
-    detailEn,
-  })
-  const flat = projects.flatMap((project) => {
-    const credits =
-      project === website
-        ? project.credits
-        : [...project.credits, ...project.sections.flatMap((section) => section.credits)]
-    return credits.map((credit) => ({
-      value: entry(
-        credit,
-        project.legacyKind === "unnamed" ? null : project.name,
-        legacyProjectDetailEn(credit.legacyDetailEn, project)
-      ),
-      position: credit.legacyPosition ?? Number.MAX_SAFE_INTEGER,
-    }))
-  })
-  return {
-    website: (website?.sections ?? []).map((section) => ({
-      id: section.id,
-      title: section.name,
-      titleEn: section.nameEn,
-      icon: legacyIcon(section.icon),
-      entries: section.credits.map((credit) => entry(credit, credit.tag, credit.tagEn)),
-    })),
-    projects: flat.sort((a, b) => a.position - b.position).map(({ value }) => value),
-  }
 }
 
 const projectTarget = (row: { id: number; name?: string }) => ({
@@ -256,42 +127,20 @@ const sectionInput = z.object({
   nameEn: nameEnSchema.default(""),
   icon: iconSchema,
 })
-/** A person: a People record (`personId`, whose name is shown) or a name typed in; with a record, `name` may be left out. */
 const creditInput = z.object({
   projectId: idSchema,
   sectionId: idSchema.nullable().default(null),
-  personId: personIdSchema.nullish(),
-  name: personNameSchema.optional(),
-  tag: newTagSchema,
-  tagEn: newTagSchema,
+  name: personNameSchema,
+  tag: tagSchema,
+  tagEn: tagSchema,
 })
 
 // Audit states are set once a transaction has committed, and only for calls that changed something.
 export default createTRPCRouter({
-  /** The page as the website shows it: projects in order, each with its sections and people. */
+  /** The page in display order: projects, each with its sections and people. */
   list: policy(publicData)
-    .output(z.object({ projects: z.array(publicProjectSchema) }))
-    .query(async () => ({
-      projects: (await readAll()).map((project) => ({
-        ...project,
-        sections: project.sections.map((section) => ({ ...section, credits: section.credits.map(publicCredit) })),
-        credits: project.credits.map(publicCredit),
-      })),
-    })),
-
-  /** The page for the dashboard: as `list`, with each person's People record and the name typed in. */
-  manage: policy(dashboard("admin:access"))
-    .output(z.object({ projects: z.array(managedProjectSchema) }))
+    .output(z.object({ projects: z.array(projectSchema) }))
     .query(async () => ({ projects: await readAll() })),
-
-  /**
-   * @deprecated The old page shape for website and dashboard deployments during rollout and rollback.
-   */
-  getAll: policy(publicData)
-    .output(z.object({ website: z.array(legacyGroupSchema), projects: z.array(legacyEntrySchema) }))
-    .query(async () => legacyPage(await readAll())),
-
-  ...legacyAcknowledgementMutations,
 
   projects: createTRPCRouter({
     /** Adds a project at the end of the page. */
@@ -510,21 +359,16 @@ export default createTRPCRouter({
       .meta(audit.full({ fields: ["projectId", "sectionId"] }))
       .input(creditInput)
       .mutation(async ({ input, ctx }) => {
-        const { projectId, sectionId, personId, tag, tagEn } = input
+        const { projectId, sectionId, name, tag, tagEn } = input
         const result = await writeAcknowledgements(async (tx) => {
           if (!(await projectExists(tx, projectId))) return { error: "PROJECT_NOT_FOUND" as const }
           if (sectionId !== null && !(await sectionIn(tx, projectId, sectionId)))
             return { error: "SECTION_NOT_FOUND" as const }
-          const linkedName = personId ? await personName(tx, personId) : null
-          if (personId && linkedName === null) return { error: "PERSON_NOT_FOUND" as const }
-          const name = linkedName ?? input.name
-          if (!name) return { error: "NAME_REQUIRED" as const }
           const [row] = await tx
             .insert(CREDITS)
             .values({
               projectId,
               sectionId,
-              personId: personId || null,
               name,
               tag: tag || null,
               tagEn: tagEn || null,
@@ -540,8 +384,8 @@ export default createTRPCRouter({
       }),
 
     /**
-     * Changes the person (a People record, or a name typed in: `personId` null unlinks), the tag (empty removes it;
-     * `tagEn` only when sent) or where they are listed: another section, or another project, at the end of its list.
+     * Changes the name, the tag (empty removes it; `tagEn` only when sent) or where the person is listed: another
+     * section, or another project, at the end of its list.
      */
     update: policy(dashboard("web:content:write"))
       .meta(audit.full({ fields: ["id", "projectId", "sectionId"] }))
@@ -550,18 +394,14 @@ export default createTRPCRouter({
           id: idSchema,
           projectId: idSchema.optional(),
           sectionId: idSchema.nullable().optional(),
-          personId: personIdSchema.nullish(),
           name: personNameSchema.optional(),
-          // Migrated website notes are text and can exceed the current create limit.
           tag: tagSchema,
           tagEn: tagSchema,
         })
       )
       .mutation(async ({ input, ctx }) => {
-        const { id, personId, tag, tagEn } = input
+        const { id, name, tag, tagEn } = input
         const result = await writeAcknowledgements(async (tx) => {
-          const linkedName = personId ? await personName(tx, personId) : null
-          if (personId && linkedName === null) return { error: "PERSON_NOT_FOUND" as const }
           const [before] = await tx.select(creditColumns).from(CREDITS).where(eq(CREDITS.id, id)).for("update")
           if (!before) return { error: "NOT_FOUND" as const }
           const projectId = input.projectId ?? before.projectId
@@ -578,10 +418,7 @@ export default createTRPCRouter({
               ...(moved
                 ? { projectId, sectionId, position: await nextCreditPosition(tx, { projectId, sectionId }) }
                 : {}),
-              ...(projectId !== before.projectId ? { legacyDetailEn: null } : {}),
-              ...(personId !== undefined ? { personId: personId || null } : {}),
-              // The name typed in, or the record's name when linked: shown if the record goes away.
-              ...(linkedName !== null ? { name: linkedName } : input.name !== undefined ? { name: input.name } : {}),
+              ...(name !== undefined ? { name } : {}),
               ...(tag !== undefined ? { tag: tag || null } : {}),
               ...(tagEn !== undefined ? { tagEn: tagEn || null } : {}),
               ...modifiedByColumns(authorOf(ctx.actor)),

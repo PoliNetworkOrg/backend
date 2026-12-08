@@ -965,7 +965,7 @@ else {
     for (const [position, { sections, credits, ...project }] of ACKNOWLEDGEMENT_PROJECTS.entries()) {
       const [{ id: projectId }] = await tx
         .insert(SCHEMA.WEB.acknowledgementProjects)
-        .values({ ...project, position, legacyKind: position === 0 ? "website" : null, ...seedAuthor })
+        .values({ ...project, position, ...seedAuthor })
         .returning({ id: SCHEMA.WEB.acknowledgementProjects.id })
       if (credits.length)
         await tx.insert(SCHEMA.WEB.acknowledgementCredits).values(credits.map(credit(projectId, null)))

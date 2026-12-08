@@ -465,21 +465,15 @@ Signatures are checked against the CIE certification authorities of the Minister
 
 `web.acknowledgements` is the website's `/ringraziamenti` page: projects (a name, an optional link to a page of the
 site or an http(s) address), their sections (a name and an icon from `acknowledgementIcons`) and the people credited in
-them, each with an optional tag shown under the name. A project can list people directly and in sections at the same
-time. Every list keeps its own order. A credit can use a typed name or the current name of a People record. `list`
-returns an opaque, page-scoped contributor key for linked records so the site can distinguish people with the same
-name. Only `manage` exposes the People links to the dashboard (`admin:access`);
-writes need `web:content:write` and are audited. Merging People records moves their credits to the record that stays;
-deleting one keeps its credits under the name saved with them.
+them, by name, each with an optional tag shown under the name. A project can list people directly and in sections at
+the same time. Every list keeps its own order. The website and the dashboard read it with `list`; writes need
+`web:content:write` and are audited.
 Migration `0061_web_acknowledgement_projects` copied the page's two old lists: the website's role groups became the
-sections of "Redesign Sito Web" (each person's note became their tag), and the projects list one project per note, with
-people without a note in "Altri progetti". The old tables (`web_acknowledgement_groups`, `web_acknowledgements`) are
-left in place until that copy is verified. Migration `0062_web_acknowledgement_compatibility` copies the catalog links
-the old site generated into the stored project URLs. It preserves the old English labels per credit for legacy
-dashboard edits. The new site uses the project's own name, translation and URL.
-Deploy the backend with both migrations before the new web or dashboard. Stop routing writes to the old backend
-and let in-flight writes finish before starting the copy in `0061`. During rollout and dashboard rollback, `getAll`
-and the old dashboard mutations use the new project tables.
+sections of "Redesign Sito Web" (each person's note became their tag), and the projects list became one project per
+note, with people without a note in "Altri progetti". Project links start empty: editors set them in the dashboard. The
+old tables (`web_acknowledgement_groups`, `web_acknowledgements`) are left in place until that copy is verified. The
+old procedures (`getAll`, `createGroup`, `createEntry`, ...) are gone: deploy the backend, the dashboard and the website
+together.
 
 ## Freshman content
 

@@ -1,11 +1,9 @@
 import { desc, eq, inArray, sql } from "drizzle-orm"
 import type { PgTable } from "drizzle-orm/pg-core"
 import type { DB } from "@/db"
-import { lockAcknowledgements } from "@/db/acknowledgements-lock"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { activity, assignments, checklists, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
 import { courses } from "@/db/schema/polimi"
-import { acknowledgementCredits } from "@/db/schema/web/acknowledgements"
 import { emptyState, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
 
 type Transaction = Parameters<Parameters<(typeof DB)["transaction"]>[0]>[0]
@@ -140,8 +138,6 @@ const ends = (value: unknown, previous: unknown) =>
  */
 async function saveState(tx: Transaction, uow: UnitOfWork, before: PeopleState) {
   const { state, merges } = uow
-  // Serialize with the dashboard before touching People or credit rows that a merge or deletion can change.
-  if (merges.length || uow.deletes.length) await lockAcknowledgements(tx)
   const gone = new Set([...merges.map((m) => m.from), ...uow.deletes])
   const deleted = new Set(uow.deletes)
   const merging = new Set(merges.flatMap((m) => [m.from, m.into]))
@@ -188,11 +184,8 @@ async function saveState(tx: Transaction, uow: UnitOfWork, before: PeopleState) 
     .map((entry) => ({ ...entry, personId: survivor(entry.personId), at: new Date(entry.at) }))
     .filter((entry) => !deleted.has(entry.personId))
   if (entries.length) await tx.insert(activity).values(entries)
-  for (const { from, into } of merges) {
+  for (const { from, into } of merges)
     await tx.update(activity).set({ personId: into }).where(eq(activity.personId, from))
-    // The website's acknowledgements credit the record that stays; a deleted record's credits keep the name typed in.
-    await tx.update(acknowledgementCredits).set({ personId: into }).where(eq(acknowledgementCredits.personId, from))
-  }
   if (deleted.size) await tx.delete(activity).where(inArray(activity.personId, [...deleted]))
   if (gone.size) await tx.delete(persons).where(inArray(persons.id, [...gone]))
 }

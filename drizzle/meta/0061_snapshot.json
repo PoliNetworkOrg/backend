@@ -1,5 +1,5 @@
 {
-  "id": "d9139125-978b-4992-a212-4e2ccf82463d",
+  "id": "6a212651-4a58-41f3-ac3b-0678f8967fac",
   "prevId": "8e102f5f-281f-4f0b-85f7-907b63bc04bc",
   "version": "7",
   "dialect": "postgresql",
@@ -5938,12 +5938,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "person_id": {
-          "name": "person_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "name": {
           "name": "name",
           "type": "text",
@@ -5959,12 +5953,6 @@
         "tag_en": {
           "name": "tag_en",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "legacy_position": {
-          "name": "legacy_position",
-          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
@@ -6043,21 +6031,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "web_acknowledgement_credits_person_id_idx": {
-          "name": "web_acknowledgement_credits_person_id_idx",
-          "columns": [
-            {
-              "expression": "person_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -6072,19 +6045,6 @@
             "id"
           ],
           "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "web_acknowledgement_credits_person_id_people_persons_id_fk": {
-          "name": "web_acknowledgement_credits_person_id_people_persons_id_fk",
-          "tableFrom": "web_acknowledgement_credits",
-          "tableTo": "people_persons",
-          "columnsFrom": [
-            "person_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "web_acknowledgement_credits_section_fk": {
@@ -6259,12 +6219,6 @@
           "notNull": true,
           "default": 0
         },
-        "legacy_kind": {
-          "name": "legacy_kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "legacy_created_by_tg_id": {
           "name": "legacy_created_by_tg_id",
           "type": "bigint",
@@ -6306,15 +6260,7 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "web_acknowledgement_projects_legacy_kind_unique": {
-          "name": "web_acknowledgement_projects_legacy_kind_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "legacy_kind"
-          ]
-        }
-      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
         "web_acknowledgement_projects_creator_check": {
