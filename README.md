@@ -461,6 +461,26 @@ Emails (`src/emails/templates`, preview with `bun run email`):
 Signatures are checked against the CIE certification authorities of the Ministero dell'Interno bundled in
 `src/esign/trust`. Tests: `bunx vitest run tests/esign-*.test.ts` (validated with poppler `pdfsig` when installed).
 
+## Acknowledgements
+
+`web.acknowledgements` is the website's `/ringraziamenti` page: projects (a name, an optional link to a page of the
+site or an http(s) address), their sections (a name and an icon from `acknowledgementIcons`) and the people credited in
+them, by name, each with an optional tag shown under the name. A project can list people directly and in sections at
+the same time. Every list keeps its own order. The website and the dashboard read it with `list`; writes need
+`web:content:write` and are audited.
+Migration `0061_web_acknowledgement_projects` copied the page's two old lists: the website's role groups became the
+sections of "Redesign Sito Web" (each person's note became their tag), and the projects list became one project per
+Italian note or English-only note, with people without either note in "Altri progetti". A differing English note is
+kept on its contributor's credit. The old tables (`web_acknowledgement_groups`, `web_acknowledgements`) are left in
+place until that copy is verified.
+
+Prepare matching dashboard and website releases for the cutover. The backend applies migration `0061` at startup,
+and older clients call procedures that the new backend has removed.
+Stop accepting acknowledgements writes on the old backend and let in-flight writes finish before starting migration
+`0061`. Keep legacy writes disabled until all old backend instances are retired. Once the migration succeeds, use
+the new dashboard to restore any project links you want to keep before directing public traffic to the new website.
+The migrated links start empty.
+
 ## Freshman content
 
 `web.freshman` exposes fixed-slot content for the website and authorized admin editors. Migration
@@ -472,7 +492,7 @@ editor picks another. Migration `0046_freshman_telegram_groups` linked the slots
 link or public tag; the others keep their old link until an editor picks a group.
 Cards keep their Italian texts in `title` and `description` and the English ones in `titleEn` and `descriptionEn` (a
 Telegram slot only has `titleEn`); an empty English text means the website shows the Italian one. Migration
-`0053_website_english_texts` translated the cards still showing 0026's text. The acknowledgements' role groups and
-people have `titleEn` and `detailEn` in the same way.
+`0053_website_english_texts` translated the cards still showing 0026's text. The acknowledgements' projects, sections
+and tags have `nameEn` and `tagEn` in the same way.
 The development seed also initializes the card slots and selections; `--force` clears those selections before
 replacing the sample FAQ catalog.
