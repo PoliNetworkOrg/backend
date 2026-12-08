@@ -9,6 +9,7 @@ import type { FeeMailKind, SociMail } from "@/soci/types"
 import type { ProblemReport } from "./problem-report-routes"
 import { renderEmail } from "./render"
 import type { SecretSantaEmailRequest } from "./secret-santa-routes"
+import AssociationEventEmail, { associationEventSubject } from "./templates/association-event"
 import AssociationUpdateEmail from "./templates/association-update"
 import BirthdayEmail, { birthdaySubject } from "./templates/birthday"
 import FeeConfirmedEmail, { feeConfirmedSubject } from "./templates/fee-confirmed"
@@ -262,8 +263,12 @@ export async function sendRegulationDelegaEmail(
 export async function sendAssociationEmail(mail: AssociationMail, signal: AbortSignal) {
   return sendEmail(
     mail.to,
-    makeSubject(mail.subject),
-    <AssociationUpdateEmail subject={mail.subject} text={mail.text} action={mail.action} />,
+    makeSubject(mail.event ? associationEventSubject(mail.event) : mail.subject),
+    mail.event ? (
+      <AssociationEventEmail {...mail.event} />
+    ) : (
+      <AssociationUpdateEmail subject={mail.subject} text={mail.text} action={mail.action} />
+    ),
     [],
     {
       throwOnError: true,

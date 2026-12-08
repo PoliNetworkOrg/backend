@@ -11,6 +11,12 @@ export const EMAIL_HEADERS = {
   "request-completed": "Tutte le firme sono state raccolte",
   "request-delivery-failed": "Il PDF firmato non è stato consegnato",
   "signed-document": "Documento firmato",
+  "association-event-approved": "Evento approvato",
+  "association-event-changes": "Modifiche richieste",
+  "association-event-rejected": "Evento respinto",
+  "association-event-comment": "Nuovo commento",
+  "association-event-cancelled": "Evento annullato",
+  "association-event-deleted": "Evento eliminato",
 } as const
 
 export type EmailHeaderKind = keyof typeof EMAIL_HEADERS

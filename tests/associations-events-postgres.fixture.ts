@@ -1,0 +1,144 @@
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import { SQL } from "bun"
+import { drizzle } from "drizzle-orm/bun-sql"
+import { migrate } from "drizzle-orm/bun-sql/migrator"
+import type { EventContent } from "@/associations/contract"
+import { createEventService } from "@/associations/events"
+import { createEventStore } from "@/associations/events-pg"
+import { applyAssociationMerge } from "@/associations/merge"
+import { createAssociationService, type Viewer } from "@/associations/service"
+import { createAssociationStore } from "@/associations/store-pg"
+import { schema } from "@/db/schema"
+
+const connection = {
+  hostname: "127.0.0.1",
+  port: Number(process.env.SEED_TEST_DB_PORT),
+  username: "seed_test",
+  password: "seed_test",
+}
+const admin = new SQL({ ...connection, database: "postgres" })
+const name = `association_events_test_${process.pid}`
+let created = false
+let client: SQL | undefined
+try {
+  await admin.unsafe(`CREATE DATABASE ${name}`)
+  created = true
+  const sqlClient = new SQL({ ...connection, database: name })
+  client = sqlClient
+  const db = drizzle({ client, schema })
+  await migrate(db, { migrationsFolder: "./drizzle" })
+  const registry = createAssociationStore(db)
+  const portal = createAssociationService(registry, "https://admin.example.org")
+  const events = createEventService(createEventStore(db), registry, "https://admin.example.org")
+  const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
+  const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
+  const profile = {
+    name: "Alfa",
+    acronym: "",
+    descriptionIt: "IT",
+    descriptionEn: "EN",
+    email: "",
+    logo: null,
+    links: [],
+  }
+  async function association(name: string) {
+    const { id } = await portal.create(owner, {
+      profile: { ...profile, name },
+      explanation: "I represent it",
+      submit: true,
+      commandId: randomUUID(),
+    })
+    const r = (await registry.get(id))!
+    await portal.command(staff, {
+      id,
+      revision: r.revision,
+      commandId: randomUUID(),
+      action: "review",
+      requestId: r.requests[0].id,
+      decision: "approve",
+      reason: "Verified",
+    })
+    // Publish the profile too: the website lists only published associations.
+    const revision = async () => (await registry.get(id))!.revision
+    const command = (v: Viewer, action: object) =>
+      portal.command(v, { id, revision: 0, commandId: randomUUID(), ...action } as never)
+    await command(owner, {
+      revision: await revision(),
+      action: "save",
+      requestId: null,
+      profile: { ...profile, name },
+      explanation: "Profile",
+    })
+    const requestId = (await registry.get(id))!.requests.find((q) => q.kind === "content")!.id
+    await command(owner, { revision: await revision(), action: "submit", requestId })
+    await command(staff, { revision: await revision(), action: "review", requestId, decision: "approve", reason: "Ok" })
+    return id
+  }
+  const alfa = await association("Alfa")
+  const beta = await association("Beta")
+  const start = new Date(Date.now() + 7 * 86_400_000).toISOString()
+  const content: EventContent = {
+    title: "Serata",
+    descriptionIt: "IT",
+    descriptionEn: "EN",
+    startsAt: start,
+    endsAt: null,
+    online: true,
+    venue: "",
+    link: "",
+    poster: null,
+    coOrganizerIds: [beta],
+  }
+  const id = randomUUID()
+  assert.deepEqual(await events.create(owner, { id, associationId: alfa, content }), { id, replayed: false })
+  assert.deepEqual(await events.create(owner, { id, associationId: alfa, content }), { id, replayed: true })
+  // Listed for the owner and for the co-organizer, through the jsonb containment query.
+  assert.deepEqual(
+    (await events.list(staff, beta)).map((e) => e.id),
+    [id]
+  )
+  await events.command(owner, { id, revision: 0, action: "submit" })
+  await events.command(staff, { id, revision: 1, action: "approve", note: "Bene" })
+  assert.deepEqual(
+    (await events.upcoming()).map((e) => [e.id, e.status, e.coOrganizers.map((c) => c.name)]),
+    [[id, "approved", ["Beta"]]]
+  )
+  // PoliNetwork's approval reaches the author, queued as a jsonb object the outbox can read.
+  const mails = await sqlClient.unsafe(
+    `SELECT mail->>'to' AS "to", mail->'event'->>'outcome' AS outcome FROM web_association_mail WHERE mail ? 'event'`
+  )
+  assert.deepEqual([...mails], [{ to: "owner@example.org", outcome: "approved" }])
+  const transitions = await sqlClient.unsafe(
+    `SELECT to_status FROM web_association_event_transition WHERE event_id = $1 ORDER BY at`,
+    [id]
+  )
+  assert.deepEqual(
+    transitions.map((t: { to_status: string }) => t.to_status),
+    ["draft", "submitted", "approved"]
+  )
+  await assert.rejects(sqlClient.unsafe(`UPDATE web_association_event_transition SET note = 'x'`), /append-only/)
+  await assert.rejects(sqlClient.unsafe(`DELETE FROM web_association_event_transition`), /append-only/)
+  await events.command(owner, { id, revision: 2, action: "cancel", note: "" })
+  assert.equal((await events.upcoming())[0].status, "cancelled")
+  // The author's account is merged into another one: the event follows.
+  await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "owner", into: "owner2" }))
+  const [author] = await sqlClient.unsafe(`SELECT created_by, submitted_by FROM web_association_event WHERE id = $1`, [
+    id,
+  ])
+  assert.deepEqual(author, { created_by: "owner2", submitted_by: "owner2" })
+  const merged: Viewer = { ...owner, sub: "owner2" }
+  await events.command(merged, { id, revision: 3, action: "delete", note: "" })
+  assert.deepEqual(await events.upcoming(), [])
+  assert.deepEqual(await events.list(merged, alfa), [])
+  console.log(
+    JSON.stringify({ checked: ["create and replay", "co-organizer listing", "calendar", "append-only", "merge"] })
+  )
+} finally {
+  try {
+    await client?.close()
+  } finally {
+    if (created) await admin.unsafe(`DROP DATABASE ${name}`)
+    await admin.close()
+  }
+}

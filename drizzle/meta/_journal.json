@@ -442,6 +442,13 @@
       "when": 1796766612481,
       "tag": "0062_association_portal",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1796768484726,
+      "tag": "0063_association_events",
+      "breakpoints": true
     }
   ]
 }

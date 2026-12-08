@@ -1,5 +1,5 @@
 import { eq, sql } from "drizzle-orm"
-import { associationRegistry } from "@/db/schema/web/association-portal"
+import { associationEvent, associationRegistry } from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
 import { closePendingRepresentation, type Record } from "./service"
 
@@ -105,5 +105,8 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
     state.revision++
     await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, state.id))
   }
+  // Calendar events: the surviving account keeps authoring them and hears PoliNetwork's decisions.
+  await tx.update(associationEvent).set({ createdBy: merge.into }).where(eq(associationEvent.createdBy, merge.from))
+  await tx.update(associationEvent).set({ submittedBy: merge.into }).where(eq(associationEvent.submittedBy, merge.from))
   return changed.length
 }

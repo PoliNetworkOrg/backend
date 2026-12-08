@@ -38,24 +38,32 @@ export function imageKind(bytes: Buffer): "png" | "jpeg" | null {
   return null
 }
 
+type ImageLimits = { bytes: number; pixels: number; message: string }
+const LOGO: ImageLimits = {
+  bytes: MAX_LOGO_BYTES,
+  pixels: 4_194_304,
+  message: "Choose a valid PNG or JPEG logo up to 1 MiB and 4 megapixels",
+}
+
 /** Decode and normalize the image so uploaded blobs contain only pixels and generated image metadata. */
-export async function normalizeLogo(bytes: Buffer, mime: string) {
+export async function normalizeImage(bytes: Buffer, mime: string, limits: ImageLimits) {
   const kind = imageKind(bytes)
   if (kind && mime === (kind === "png" ? "image/png" : "image/jpeg")) {
     try {
       const { default: sharp } = await import("sharp")
-      const image = sharp(bytes, { limitInputPixels: 4_194_304, failOn: "warning" })
+      const image = sharp(bytes, { limitInputPixels: limits.pixels, failOn: "warning" })
       const metadata = await image.metadata()
       if (metadata.format === kind && (metadata.pages ?? 1) === 1) {
         const normalized = await image.rotate().toFormat(kind).toBuffer()
-        if (normalized.length <= MAX_LOGO_BYTES) return { bytes: normalized, extension: kind === "png" ? "png" : "jpg" }
+        if (normalized.length <= limits.bytes) return { bytes: normalized, extension: kind === "png" ? "png" : "jpg" }
       }
     } catch {
       // The envelope can look valid even though the decoder cannot read the pixels.
     }
   }
-  throw new TRPCError({ code: "BAD_REQUEST", message: "Choose a valid PNG or JPEG logo up to 1 MiB and 4 megapixels" })
+  throw new TRPCError({ code: "BAD_REQUEST", message: limits.message })
 }
+export const normalizeLogo = (bytes: Buffer, mime: string) => normalizeImage(bytes, mime, LOGO)
 
 /** Approves registrations, access requests and representatives, together with `admin:access`. */
 export const REVIEW_PERMISSION = "associations:review"
@@ -69,11 +77,10 @@ const idOf = (value: unknown) => {
 const target: AuditTargetOf = ({ input }) => ({ type: "web.association", id: idOf(input) })
 const savedTarget: AuditTargetOf = ({ data }) => ({ type: "web.association", id: idOf(data) })
 
-export function createAssociationRouter(
-  service: ReturnType<typeof createAssociationService>,
-  identity: (sub: string) => Promise<{ name: string; email?: string }> = async (sub) => ({ name: sub }),
-  reserveUpload: (sub: string) => Promise<boolean> = async () => false
-) {
+type Identity = (sub: string) => Promise<{ name: string; email?: string }>
+
+/** Procedures that know who is calling: `scoped` with the account only, `user` also with its name and email. */
+export function viewerProcedures(identity: Identity) {
   // Being authenticated admits an applicant; membership is checked afresh by the service, never trusted from input.
   const signedIn = policy({ user: { scope: SCOPE.admin } })
   const scoped = signedIn.use(({ ctx, next }) => {
@@ -92,6 +99,15 @@ export function createAssociationRouter(
     const subject = await identity(ctx.viewer.sub)
     return next({ ctx: { viewer: { ...ctx.viewer, name: subject.name, email: subject.email } } })
   })
+  return { signedIn, scoped, user }
+}
+
+export function createAssociationRouter(
+  service: ReturnType<typeof createAssociationService>,
+  identity: Identity = async (sub) => ({ name: sub }),
+  reserveUpload: (sub: string) => Promise<boolean> = async () => false
+) {
+  const { signedIn, scoped, user } = viewerProcedures(identity)
   return createTRPCRouter({
     uploadLogo: scoped
       .meta(audit.minimal({ target }))

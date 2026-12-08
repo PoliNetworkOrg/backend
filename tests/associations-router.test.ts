@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import type { Context } from "@/trpc"
-import { harness, owner, profile, staff } from "./associations-fixture"
+import { content, eventHarness, harness, owner, profile, staff } from "./associations-fixture"
 
 const audited: Record<string, unknown>[] = []
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
@@ -158,5 +158,36 @@ it("decodes a real image and rejects a JPEG marker envelope without pixels", asy
   expect(imageKind(normalized.bytes)).toBe("png")
   await expect(normalizeLogo(Buffer.from([0xff, 0xd8, 0xff, 0, 0xff, 0xd9]), "image/jpeg")).rejects.toMatchObject({
     code: "BAD_REQUEST",
+  })
+})
+
+describe("Association event API", () => {
+  it("records who did what to which event, never the event's text", async () => {
+    const { createAssociationEventRouter } = await import("@/associations/events-router")
+    const t = eventHarness()
+    const associationId = await t.association()
+    const router = createAssociationEventRouter(t.events, async (sub) => ({ name: sub, email: `${sub}@example.org` }))
+    const caller = router.createCaller(context())
+    const approver = router.createCaller(
+      context(["admin:access", "associations:review"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    audited.length = 0
+    const id = randomUUID()
+    await caller.create({ id, associationId, content: content({ descriptionIt: "Chiamate +39 333 000 0000" }) })
+    await caller.command({ id, revision: 0, action: "submit" })
+    await approver.command({ id, revision: 1, action: "comment", note: "Nota riservata", internal: true })
+    await vi.waitFor(() => expect(audited).toHaveLength(3))
+    expect(audited.map((e) => [e.action, e.targetType, e.targetId, e.input])).toEqual([
+      ["create", "web.association.event", id, { id, associationId }],
+      ["command", "web.association.event", id, { id, action: "submit" }],
+      ["command", "web.association.event", id, { id, action: "comment", internal: true }],
+    ])
+    expect(JSON.stringify(audited)).not.toMatch(/\+39|Nota riservata/)
+    await expect(router.createCaller(context()).queue({})).rejects.toMatchObject({ code: "FORBIDDEN" })
   })
 })

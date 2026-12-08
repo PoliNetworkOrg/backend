@@ -1,4 +1,6 @@
-import { customType, integer, text, timestamp, uuid } from "drizzle-orm/pg-core"
+import { sql } from "drizzle-orm"
+import { boolean, check, customType, index, integer, text, timestamp, uuid, varchar } from "drizzle-orm/pg-core"
+import type { EventContent, EventStatus } from "@/associations/contract"
 import type { QueuedMail } from "@/associations/mail-secret"
 import type { Record } from "@/associations/service"
 import { createTable } from "../create-table"
@@ -23,3 +25,55 @@ export const associationMail = createTable.web("association_mail", {
   nextAttempt: timestamp("next_attempt", { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp("sent_at", { withTimezone: true }),
 })
+
+// Calendar events, one row each: many per association, and an operator queue across associations.
+export const associationEvent = createTable.web(
+  "association_event",
+  {
+    id: uuid().primaryKey(),
+    associationId: uuid("association_id")
+      .notNull()
+      .references(() => associationRegistry.id),
+    status: varchar({ length: 24 }).$type<EventStatus>().notNull(),
+    revision: integer().notNull().default(0),
+    content: jsonObject<EventContent>().notNull(),
+    // Copied from the content, so that the calendar can be filtered and sorted in SQL.
+    startsAt: timestamp("starts_at", { withTimezone: true }),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    createdBy: text("created_by").notNull(),
+    createdByName: text("created_by_name").notNull(),
+    createdByEmail: text("created_by_email").notNull(),
+    submittedBy: text("submitted_by"),
+    submittedByName: text("submitted_by_name").notNull().default(""),
+    submittedByEmail: text("submitted_by_email").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (t) => [
+    check(
+      "web_association_event_status",
+      sql`${t.status} IN ('draft', 'submitted', 'changes_requested', 'approved', 'rejected', 'cancelled')`
+    ),
+    index("web_association_event_association_idx").on(t.associationId),
+    index("web_association_event_calendar_idx").on(t.status, t.startsAt),
+  ]
+)
+// An event's history: status changes and comments, never changed once written (a trigger enforces it).
+export const associationEventTransition = createTable.web(
+  "association_event_transition",
+  {
+    id: uuid().primaryKey(),
+    eventId: uuid("event_id")
+      .notNull()
+      .references(() => associationEvent.id),
+    kind: varchar({ length: 16 }).$type<"transition" | "comment">().notNull(),
+    fromStatus: varchar("from_status", { length: 24 }).$type<EventStatus>(),
+    toStatus: varchar("to_status", { length: 24 }).$type<EventStatus>(),
+    actorName: text("actor_name").notNull(),
+    note: text().notNull().default(""),
+    internal: boolean().notNull().default(false),
+    at: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [index("web_association_event_transition_event_idx").on(t.eventId, t.at)]
+)

@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server"
 import z from "zod"
-import { associationStore } from "@/associations"
+import { associationEvents, associationStore } from "@/associations"
 import { httpUrl, linkSchema } from "@/associations/contract"
 import { audit } from "@/audit/option"
 import { dashboard, publicData } from "@/idp/policies"
@@ -29,12 +29,38 @@ const associationSchema = z.object({
   extraLinks: z.array(linkSchema).optional(),
 })
 
+const publicAssociation = z.object({ id: z.number(), name: z.string() })
+const upcomingEventSchema = z.object({
+  id: z.uuid(),
+  /** Cancelled events stay on the calendar, marked as such, until they would have ended. */
+  status: z.enum(["approved", "cancelled"]),
+  /** The association's public ID, as in `getAllAssociations`. */
+  associationId: z.number(),
+  associationName: z.string(),
+  coOrganizers: z.array(publicAssociation),
+  title: z.string(),
+  descriptionIt: z.string(),
+  descriptionEn: z.string(),
+  startsAt: z.string(),
+  endsAt: z.string().nullable(),
+  online: z.boolean(),
+  venue: z.string(),
+  campus: z.null(),
+  link: z.string().nullable(),
+  poster: z.string().nullable(),
+})
+
 /** The legacy writes always refuse, so nothing to record: associations change through `associationPortal`. */
 const retiredAudit = audit.none(
   "Retired: always refused. Associations change through associationPortal, which is audited."
 )
 
 export default createTRPCRouter({
+  /** Approved and cancelled association events that are not over yet, soonest first. */
+  getUpcomingEvents: policy(publicData)
+    .output(z.array(upcomingEventSchema))
+    .query(() => associationEvents.upcoming()),
+
   getAllAssociations: policy(publicData)
     .output(z.array(associationSchema))
     .query(async () => {

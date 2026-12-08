@@ -4,12 +4,16 @@ import { sendAssociationEmail } from "@/emails/mailer"
 import { env } from "@/env"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
+import { createEventService } from "./events"
+import { createEventStore } from "./events-pg"
 import { drainAssociationMail } from "./mail-outbox"
 import { createAssociationService } from "./service"
 import { createAssociationStore } from "./store-pg"
 
 export const associationStore = createAssociationStore(DB)
-export const associationPortal = createAssociationService(associationStore, env.ESIGN_DASHBOARD_URL.replace(/\/$/, ""))
+const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
+export const associationPortal = createAssociationService(associationStore, dashboardUrl)
+export const associationEvents = createEventService(createEventStore(DB), associationStore, dashboardUrl)
 
 export function deliverAssociationMail() {
   return drainAssociationMail(DB, associationStore, sendAssociationEmail)

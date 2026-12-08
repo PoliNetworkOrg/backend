@@ -17,6 +17,18 @@ Migration `0062_association_portal.sql` (after `0061_web_acknowledgement_project
 
 `web.associations.getAllAssociations` retains the existing public response and adds `extraLinks` for repeated platform links (including Twitch). It reads only published registry snapshots, never private working profiles, notes, membership or evidence. Legacy mutation procedures now return `PRECONDITION_FAILED`; callers must use the reviewed registry.
 
+## Calendar events
+
+`associationEvents` lets an association's representatives propose events and PoliNetwork approve them for the website's calendar (migration `0063_association_events`: `web_association_event` and its history, `web_association_event_transition`, which a trigger keeps append-only).
+
+- **Who:** any representative of an active association drafts and edits drafts; a responsible sends the event to PoliNetwork, withdraws it, cancels and deletes it; an approver (`admin:access` + `associations:review`) asks for changes, approves, rejects, cancels and deletes. Representatives of a suspended association can still read its events.
+- **Statuses:** draft → submitted → changes requested, approved or rejected; approved → cancelled. A responsible editing an approved event sends it back to submitted, and it leaves the website until it is approved again. Deleting hides the event everywhere but keeps the row and its history (`deleted_at`).
+- **Co-organizers:** other registered, active associations chosen by the owner. Their representatives see the event read-only. The website lists only those with a published profile.
+- **Website:** `web.associations.getUpcomingEvents` returns approved and cancelled events of published associations that are not over yet (an event without an end counts as over a day after it starts), with `status`. Venues are free text; `campus` stays `null` for websites that still read it.
+- **Email:** only PoliNetwork's decisions (changes, approval, rejection, cancellation, deletion) and its public comments, never what representatives did themselves. They go through the same outbox to the author and the last submitter while they still represent the association, with the standard layout and a header per outcome (`association-event-*`).
+- **Retries:** the admin picks the event ID, so a retried creation finds the event it made; commands carry the event's revision, so a retried command conflicts instead of applying twice. Account merges move the author and the submitter.
+- **Posters:** `associationEvents.uploadPoster` takes a PNG or JPEG up to 5 MiB and 16 megapixels, re-encoded like logos and counted in the same upload limit.
+
 ## Deployment
 
 Migrate/deploy backend, then deploy admin (PoliNetworkOrg/admin#210). Nothing needs to change in PoliNetwork Auth: `associations:review` already exists and the Direttivo holds it. The old admin editor cannot write during the interval. The web PR can precede either because it supports responses without `extraLinks`. Use the normal migration procedure and database backup; these changes do not deploy or migrate production automatically. The migration normalises legacy values to the registry contract (only http(s) links and logos, valid emails). Stop all old backend instances before migrating: writes they make to `web_associations` afterwards are not seen by the registry. Representative names and emails come from the IdP directory, with one shared refresh per process, a one-minute cache and a fallback to the bare subject. Revoking or leaving cancels that account's pending representation requests. Unpublishing deletes the compatibility row atomically. Republishing restores the same numeric ID. A database restore still restores the visibility at the time of the backup.
@@ -30,7 +42,7 @@ The admin's `docs/associations/README.md` describes the operator and representat
 1. Verify sign-in with two clean external (Google) accounts and a Direttivo account in staging.
 2. Run the upgrade from the current backend schema against a disposable copy. Verify existing associations and their numeric IDs, then restore the pre-upgrade backup to rehearse rollback.
 3. Exercise an application or invite, approval and revocation: the representative can act on their association right after approval, and on no other. Check mail and logo upload in staging before exposing the website link.
-4. Release the extras after the base. Credit rules, grants and adjustments require the separate `associations:credits:manage` permission. Course-size bonus automation waits for a verified enrollment source.
+4. Release the calendar events after the base: propose an event as a collaborator, submit it as the responsible, approve it, check it on the website, then cancel and delete it. Check the email for each decision.
 
 ## Verification
 
