@@ -10,6 +10,11 @@ RUN bun run build
 
 FROM base AS release
 COPY --from=build /build/dist ./
+# Sharp loads platform-specific native modules at runtime.
+COPY --from=build /build/node_modules/sharp ./node_modules/sharp
+COPY --from=build /build/node_modules/@img ./node_modules/@img
+COPY --from=build /build/node_modules/detect-libc ./node_modules/detect-libc
+COPY --from=build /build/node_modules/semver ./node_modules/semver
 USER bun
 EXPOSE 3000
 ENTRYPOINT ["bun", "run", "server.js"]

@@ -44,6 +44,14 @@ export function cron() {
     }
   })
 
+  new Cron("0 * * * * *", { protect: true }, async () => {
+    try {
+      const { deliverAssociationMail } = await import("./associations")
+      await deliverAssociationMail()
+    } catch (error) {
+      logger.error(error, "[CRON] Association mail outbox")
+    }
+  })
   logger.info("[CRON] scheduled")
   // A run that takes longer than a minute (many role commands for Auth) is never overlapped by the next one.
   new Cron("0 * * * * *", { protect: true }, async () => {

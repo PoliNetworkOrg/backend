@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { SQL } from "bun"
 import { eq } from "drizzle-orm"
 
@@ -25,10 +26,13 @@ Object.assign(process.env, {
 const { DB } = await import("@/db")
 const { schema } = await import("@/db/schema")
 const { applyAccountMerge } = await import("@/idp/account-merge")
+const { createAssociationStore } = await import("@/associations/store-pg")
+const { createAssociationService, fingerprint } = await import("@/associations/service")
 const { formerSubjects, resolveSubject } = await import("@/idp/merged-subjects")
 const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
 const { createPeoplePgStore } = await import("@/people/store-pg")
+const { associationRegistry } = await import("@/db/schema/web/association-portal")
 
 const P = { persons: schema.peoplePersons, assignments: schema.peopleAssignments, activity: schema.peopleActivity }
 const R = {
@@ -130,6 +134,38 @@ try {
   })
   await DB.insert(E.signers).values([signer(0, "signed"), signer(1, "pending")])
 
+  // Associations: B represents one.
+  const associationId = "00000000-0000-4000-8000-0000000000a1"
+  const originalCreationCommand = randomUUID()
+  const association = {
+    id: associationId,
+    legacyId: null,
+    revision: 3,
+    creator: B.id,
+    registered: true,
+    status: "active" as const,
+    profile: { name: "Club", acronym: "", descriptionIt: "", descriptionEn: "", logo: null, email: "", links: [] },
+    published: null,
+    members: [{ sub: B.id, name: B.name, role: "responsible" as const, active: true }],
+    requests: [],
+    events: [],
+    invitations: [],
+    notes: "",
+    commands: [`${B.id}:command-1`],
+  }
+  await DB.insert(associationRegistry).values({
+    id: associationId,
+    state: {
+      ...association,
+      creationFingerprint: fingerprint({
+        profile: association.profile,
+        explanation: "Retrying a draft after signing in again",
+        submit: false,
+      }),
+    },
+    creationKey: `${B.id}:${originalCreationCommand}`,
+  })
+
   // The event, its retry arriving while it still runs, and a later replay.
   const merge = { jti: "account-merged-1", from: B.id, into: A.id }
   const results = await Promise.all([
@@ -141,10 +177,51 @@ try {
     people: ["P-0001"],
     regulations: { memberships: 1, mergedMemberships: 1, deleghe: 2, revokedDeleghe: 1 },
     esign: { profile: "copied", signers: 1, jobs: 0 },
+    associations: 1,
   })
   assert.equal(await applyAccountMerge(merge, { now: () => now }), null)
   assert.equal((await DB.select().from(C.merges)).length, 1)
   checked.push("an event and its concurrent retry are applied once, and a replay changes nothing")
+
+  const [club] = await DB.select().from(associationRegistry)
+  assert.deepEqual(
+    [club?.state.creator, club?.state.members.map((m) => m.sub), club?.state.commands, club?.state.revision],
+    [A.id, [A.id], [`${A.id}:command-1`], 4]
+  )
+  const oldViewer = { sub: B.id, name: B.name, operator: false }
+  const associationService = createAssociationService(createAssociationStore(DB), "https://admin.example.org")
+  await assert.rejects(
+    associationService.create(oldViewer, {
+      profile: association.profile,
+      explanation: "Starting a record",
+      submit: false,
+      commandId: randomUUID(),
+    }),
+    { code: "CONFLICT" }
+  )
+  await assert.rejects(
+    associationService.command(oldViewer, {
+      action: "access",
+      id: associationId,
+      revision: 4,
+      commandId: randomUUID(),
+      explanation: "Applying",
+    }),
+    { code: "CONFLICT" }
+  )
+  assert.deepEqual(
+    await associationService.create(
+      { ...oldViewer, sub: A.id, name: A.name },
+      {
+        profile: association.profile,
+        explanation: "Retrying a draft after signing in again",
+        submit: false,
+        commandId: originalCreationCommand,
+      }
+    ),
+    { id: associationId }
+  )
+  checked.push("association representations, requests and command keys follow the account")
 
   const [person] = await DB.select().from(P.persons)
   assert.equal(person?.accountSub, A.id)
@@ -204,6 +281,7 @@ try {
     people: [],
     regulations: { memberships: 0, mergedMemberships: 0, deleghe: 0, revokedDeleghe: 0 },
     esign: { profile: "none", signers: 0, jobs: 0 },
+    associations: 0,
   })
   checked.push("a chain of merges resolves to the last user, and the same merge twice is harmless")
 
@@ -213,6 +291,7 @@ try {
   const replay = await applyAccountMerge({ jti: "account-merged-4", from: B.id, into: A.id }, { now: () => now })
   assert.deepEqual(replay?.people, [])
   assert.deepEqual(replay?.esign, { profile: "none", signers: 0, jobs: 0 })
+  assert.equal(replay?.associations, 0)
   assert.equal(await resolveSubject(B.id), "c-new")
   assert.deepEqual((await formerSubjects("c-new")).sort(), [A.id, B.id])
   const [reset] = await DB.select().from(E.profiles).where(eq(E.profiles.sub, "c-new"))

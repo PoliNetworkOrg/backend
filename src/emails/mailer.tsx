@@ -1,5 +1,6 @@
 import { createTestAccount, createTransport, getTestMessageUrl } from "nodemailer"
 import type { JSX } from "react"
+import type { Mail as AssociationMail } from "@/associations/service"
 import { sendEmail as azureSendEmail, type EmailAttachment, type EmailOptions } from "@/azure/functions/emails"
 import { env } from "@/env"
 import type { RequestUpdate } from "@/esign/service"
@@ -8,6 +9,7 @@ import type { FeeMailKind, SociMail } from "@/soci/types"
 import type { ProblemReport } from "./problem-report-routes"
 import { renderEmail } from "./render"
 import type { SecretSantaEmailRequest } from "./secret-santa-routes"
+import AssociationUpdateEmail from "./templates/association-update"
 import BirthdayEmail, { birthdaySubject } from "./templates/birthday"
 import FeeConfirmedEmail, { feeConfirmedSubject } from "./templates/fee-confirmed"
 import FeeOpeningEmail, { feeOpeningSubject } from "./templates/fee-opening"
@@ -58,6 +60,9 @@ async function createDevTransport() {
     port: account.smtp.port,
     secure: account.smtp.secure,
     auth: { user: account.user, pass: account.pass },
+    connectionTimeout: 30_000,
+    greetingTimeout: 30_000,
+    socketTimeout: 60_000,
   })
 }
 
@@ -70,20 +75,23 @@ async function devSendMail(
   attachments: EmailAttachment[] = [],
   options: EmailOptions = {}
 ) {
+  options.signal?.throwIfAborted()
   const { html, text, inlineImages } = await renderEmail(component)
   devTransport ??= createDevTransport()
   const transporter = await devTransport
+  options.signal?.throwIfAborted()
   const res = await transporter.sendMail({
     from: options.from,
     to,
     cc: options.cc?.length ? options.cc : undefined,
     replyTo: options.replyTo,
     subject,
+    messageId: options.messageId,
     html,
     text,
     attachments: [...inlineImages, ...attachments.map((a) => ({ ...a, content: Buffer.from(a.content) }))],
   })
-  logger.info(`[EMAIL] new email, click to see: ${getTestMessageUrl(res)}`)
+  if (options.logDelivery !== false) logger.info(`[EMAIL] new email, click to see: ${getTestMessageUrl(res)}`)
   return true
 }
 
@@ -249,6 +257,22 @@ export async function sendRegulationDelegaEmail(
     from: input.from,
     messageId: input.messageId,
   })
+}
+
+export async function sendAssociationEmail(mail: AssociationMail, signal: AbortSignal) {
+  return sendEmail(
+    mail.to,
+    makeSubject(mail.subject),
+    <AssociationUpdateEmail subject={mail.subject} text={mail.text} action={mail.action} />,
+    [],
+    {
+      throwOnError: true,
+      messageId: `<association-${mail.id}@polinetwork.org>`,
+      noRetry: true,
+      logDelivery: false,
+      signal,
+    }
+  )
 }
 
 export async function sendProblemReportEmail(report: ProblemReport) {

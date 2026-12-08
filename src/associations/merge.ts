@@ -1,0 +1,109 @@
+import { eq, sql } from "drizzle-orm"
+import { associationRegistry } from "@/db/schema/web/association-portal"
+import type { RegulationsTx } from "@/regulations/db"
+import { closePendingRepresentation, type Record } from "./service"
+
+/**
+ * Moves what a record keys on `from` to `into`, in place. A representation held by both becomes one: the stronger role,
+ * and active only if no account had been removed, so a merge never undoes a revocation or a departure (they can ask
+ * again). Requests, applications and command keys follow; events keep the names they were written with.
+ * Returns whether anything changed.
+ */
+export function mergeAccountInto(r: Record, merge: { from: string; into: string }) {
+  let changed = false
+  const swap = <T extends string | null>(sub: T): T => {
+    if (sub !== merge.from) return sub
+    changed = true
+    return merge.into as T
+  }
+  r.creator = swap(r.creator)
+  const theirs = r.members.find((m) => m.sub === merge.from)
+  const mine = r.members.find((m) => m.sub === merge.into)
+  const inactive = theirs?.active === false || mine?.active === false
+  if (theirs) {
+    changed = true
+    if (!mine) theirs.sub = merge.into
+    else {
+      if (theirs.active && theirs.role === "responsible") mine.role = "responsible"
+      mine.active = mine.active && theirs.active
+      r.members = r.members.filter((m) => m !== theirs)
+    }
+  }
+  for (const q of r.requests) {
+    q.by = swap(q.by)
+    q.targetSub = swap(q.targetSub)
+  }
+  const receipts = new Map<string, Record["commands"][number]>()
+  for (const entry of r.commands) {
+    const key = typeof entry === "string" ? entry : entry.key
+    const separator = key.lastIndexOf(":")
+    const moves = separator !== -1 && key.slice(0, separator) === merge.from
+    const nextKey = moves ? `${merge.into}${key.slice(separator)}` : key
+    const next = typeof entry === "string" ? nextKey : { ...entry, key: nextKey }
+    const previous = receipts.get(nextKey)
+    if (moves) changed = true
+    if (previous !== undefined) {
+      // Conflicting receipts must never acknowledge a command for the wrong merged identity.
+      receipts.set(
+        nextKey,
+        typeof previous !== "string" &&
+          typeof next !== "string" &&
+          previous.fingerprint === next.fingerprint &&
+          previous.id === next.id
+          ? previous
+          : nextKey
+      )
+    } else receipts.set(nextKey, next)
+  }
+  if (!changed) return false
+  r.commands = [...receipts.values()]
+  if (inactive)
+    closePendingRepresentation(
+      r,
+      "Rappresentanza terminata prima dell’unione",
+      (q) => q.targetSub === merge.into || (q.kind === "membership" && q.by === merge.into && !q.staffProposal)
+    )
+  else if (mine?.active || theirs?.active)
+    closePendingRepresentation(
+      r,
+      "Referente già attivo dopo l’unione degli account",
+      (q) => q.targetSub === merge.into && (q.kind === "access" || q.membershipSource === "invite")
+    )
+  // Prefer a pending removal over a role change. Within the same kind keep the oldest eligible request.
+  const preferred = r.requests.find(
+    (q) =>
+      q.targetSub === merge.into &&
+      q.kind === "membership" &&
+      q.remove &&
+      (q.status === "submitted" || q.status === "changes")
+  )
+  let kept = !!preferred
+  closePendingRepresentation(r, "Richiesta duplicata dopo l’unione degli account", (q) => {
+    if (q.targetSub !== merge.into || q === preferred) return false
+    if (kept) return true
+    kept = true
+    return false
+  })
+  return changed
+}
+
+/**
+ * Follows an account merge in PoliNetwork Auth (see `applyAccountMerge`): every association record naming `from` moves
+ * to `into` (see `mergeAccountInto`). Returns how many records changed; applying it again changes nothing.
+ */
+export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: string; into: string }) {
+  // Without the closing quote, so that command keys (`"<sub>:<commandId>"`) match too.
+  const needle = JSON.stringify(merge.from).slice(0, -1)
+  const rows = await tx
+    .select()
+    .from(associationRegistry)
+    .where(sql`strpos(${associationRegistry.state}::text, ${needle}) > 0`)
+    .orderBy(associationRegistry.id)
+    .for("update")
+  const changed = rows.map((row) => row.state).filter((state) => mergeAccountInto(state, merge))
+  for (const state of changed) {
+    state.revision++
+    await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, state.id))
+  }
+  return changed.length
+}

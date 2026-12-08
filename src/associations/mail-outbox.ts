@@ -1,0 +1,117 @@
+import { and, eq, isNotNull, isNull, lte } from "drizzle-orm"
+import type { DB } from "@/db"
+import { associationMail } from "@/db/schema/web/association-portal"
+import { logger } from "@/logger"
+import { openMail, type QueuedMail } from "./mail-secret"
+import type { Mail, Store } from "./service"
+
+const LEASE_MS = 5 * 60_000
+const SEND_TIMEOUT_MS = 60_000
+const MAX_ATTEMPTS = 20
+const RETENTION_MS = 30 * 86_400_000
+
+const scrub = (mail: QueuedMail, text: string) => ({
+  ...mail,
+  text,
+  sealedAction: undefined,
+  action: undefined,
+  invitation: undefined,
+})
+
+/** Claims count as attempts, even if a process crashes before it can record the result. */
+export async function drainAssociationMail(
+  db: typeof DB,
+  store: Pick<Store, "byInvitation">,
+  send: (mail: Mail, signal: AbortSignal) => Promise<unknown>
+) {
+  await db
+    .delete(associationMail)
+    .where(and(isNotNull(associationMail.sentAt), lte(associationMail.sentAt, new Date(Date.now() - RETENTION_MS))))
+  for (let n = 0; n < 20; n++) {
+    const row = await db.transaction(async (tx) => {
+      const now = new Date()
+      const [claimed] = await tx
+        .select()
+        .from(associationMail)
+        .where(and(isNull(associationMail.sentAt), lte(associationMail.nextAttempt, now)))
+        .orderBy(associationMail.nextAttempt, associationMail.id)
+        .limit(1)
+        .for("update", { skipLocked: true })
+      if (!claimed) return null
+      if (claimed.attempts >= MAX_ATTEMPTS) {
+        await tx
+          .update(associationMail)
+          .set({ sentAt: now, mail: scrub(claimed.mail, "Undeliverable") })
+          .where(eq(associationMail.id, claimed.id))
+        return "closed" as const
+      }
+      const lease = new Date(now.getTime() + LEASE_MS)
+      const attempts = claimed.attempts + 1
+      await tx.update(associationMail).set({ nextAttempt: lease, attempts }).where(eq(associationMail.id, claimed.id))
+      return { ...claimed, lease, attempts }
+    })
+    if (!row) break
+    if (row === "closed") continue
+    // Both the attempt number and lease must still match. A previous replica must not finish a newer claim.
+    const currentLease = and(
+      eq(associationMail.id, row.id),
+      eq(associationMail.attempts, row.attempts),
+      eq(associationMail.nextAttempt, row.lease),
+      isNull(associationMail.sentAt)
+    )
+    const close = async (result: string) => {
+      await db
+        .update(associationMail)
+        .set({ sentAt: new Date(), mail: scrub(row.mail, result) })
+        .where(currentLease)
+    }
+    try {
+      if (row.mail.invitation) {
+        const { hash, associationId, requestId } = row.mail.invitation
+        const r = await store.byInvitation(hash)
+        const live =
+          r?.id === associationId &&
+          r.invitations.some(
+            (invite) =>
+              invite.requestId === requestId && invite.hash === hash && invite.expiresAt > new Date().toISOString()
+          )
+        if (!live || r.status === "archived") {
+          await close("Canceled")
+          continue
+        }
+        if (r.status === "suspended") {
+          // Pause without consuming an attempt. The lease still defers the next check.
+          await db
+            .update(associationMail)
+            .set({ attempts: row.attempts - 1 })
+            .where(currentLease)
+          continue
+        }
+      }
+      const controller = new AbortController()
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          send(openMail(row.mail), controller.signal),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => {
+              controller.abort()
+              reject(new Error("Association email timed out"))
+            }, SEND_TIMEOUT_MS)
+          }),
+        ])
+      } finally {
+        clearTimeout(timeout)
+      }
+      await close("Delivered")
+    } catch {
+      logger.error({ mailId: row.id }, "Association notification delivery failed")
+      if (row.attempts >= MAX_ATTEMPTS) await close("Undeliverable")
+      else
+        await db
+          .update(associationMail)
+          .set({ nextAttempt: new Date(Date.now() + Math.min(3600, 60 * 2 ** (row.attempts - 1)) * 1000) })
+          .where(currentLease)
+    }
+  }
+}

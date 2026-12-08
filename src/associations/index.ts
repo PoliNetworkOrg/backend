@@ -1,0 +1,66 @@
+import { TRPCError } from "@trpc/server"
+import { DB } from "@/db"
+import { sendAssociationEmail } from "@/emails/mailer"
+import { env } from "@/env"
+import { idp } from "@/idp"
+import { logger } from "@/logger"
+import { drainAssociationMail } from "./mail-outbox"
+import { createAssociationService } from "./service"
+import { createAssociationStore } from "./store-pg"
+
+export const associationStore = createAssociationStore(DB)
+export const associationPortal = createAssociationService(associationStore, env.ESIGN_DASHBOARD_URL.replace(/\/$/, ""))
+
+export function deliverAssociationMail() {
+  return drainAssociationMail(DB, associationStore, sendAssociationEmail)
+}
+
+const IDENTITY_TTL_MS = 60_000
+type Identity = { name?: string | null; email?: string | null }
+let identities: Map<string, Identity> | undefined
+let refreshAfter = 0
+let refreshing: Promise<void> | undefined
+
+export async function associationIdentity(sub: string) {
+  const directory = idp?.directory
+  if (!directory) return { name: sub, email: undefined }
+  if (Date.now() >= refreshAfter) {
+    refreshing ??= directory()
+      .then(
+        (accounts) => {
+          identities = new Map(accounts.map((account) => [account.sub, account]))
+          refreshAfter = Date.now() + IDENTITY_TTL_MS
+        },
+        () => {
+          logger.warn("Association identity directory unavailable")
+          refreshAfter = Date.now() + 10_000
+        }
+      )
+      .finally(() => {
+        refreshing = undefined
+      })
+    if (!identities) await refreshing
+  }
+  const account = identities?.get(sub)
+  return { name: account?.name ?? sub, email: account?.email ?? undefined }
+}
+
+/** One rolling window per account, shared by every backend replica. */
+export async function reserveLogoUpload(sub: string) {
+  const { redis } = await import("@/redis")
+  if (!redis.isReady)
+    throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Logo upload is temporarily unavailable" })
+  const result = await redis.eval(
+    `
+      local now = redis.call('TIME')
+      local ms = now[1] * 1000 + math.floor(now[2] / 1000)
+      redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ms - 3600000)
+      if redis.call('ZCARD', KEYS[1]) >= 20 then return 0 end
+      redis.call('ZADD', KEYS[1], ms, ARGV[1])
+      redis.call('PEXPIRE', KEYS[1], 3600000)
+      return 1
+    `,
+    { keys: [`association:logo-upload:${sub}`], arguments: [crypto.randomUUID()] }
+  )
+  return result === 1
+}
