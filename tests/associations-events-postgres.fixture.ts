@@ -211,6 +211,30 @@ try {
     ),
     /web_association_event_transition_kind/
   )
+  // A delivered invitation keeps no trace of who it was for; an unsent one follows its recipient's account merge, and
+  // one whose address is unknown is retried rather than dropped.
+  const [delivered] = await sqlClient.unsafe(
+    `SELECT count(*)::int AS left FROM web_association_mail WHERE sent_at IS NOT NULL AND mail ? 'eventInvite'`
+  )
+  assert.equal(delivered.left, 0)
+  const second = randomUUID()
+  await events.create(merged, { id: second, associationId: alfa, content })
+  await events.command(merged, { id: second, revision: 0, action: "submit" })
+  await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "partner", into: "partner2" }))
+  const [queued] = await sqlClient.unsafe(
+    `SELECT mail->'eventInvite'->>'recipientSub' AS sub, attempts FROM web_association_mail
+     WHERE sent_at IS NULL AND mail->'eventInvite'->>'eventId' = $1`,
+    [second]
+  )
+  assert.deepEqual(queued, { sub: "partner2", attempts: 0 })
+  const resent: string[] = []
+  await drainAssociationMail(db, registry, async (mail) => void resent.push(mail.to), events.resolveInvite)
+  assert.deepEqual(resent, [])
+  const [retried] = await sqlClient.unsafe(
+    `SELECT sent_at, attempts FROM web_association_mail WHERE mail->'eventInvite'->>'eventId' = $1`,
+    [second]
+  )
+  assert.deepEqual([retried.sent_at, retried.attempts], [null, 1])
   console.log(
     JSON.stringify({
       checked: [
@@ -221,6 +245,7 @@ try {
         "append-only",
         "merge",
         "deletion history",
+        "invitations after delivery, merge and a missing address",
       ],
     })
   )

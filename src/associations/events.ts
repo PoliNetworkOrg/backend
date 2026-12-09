@@ -12,6 +12,12 @@ import type {
 import type { Mail, Record, Viewer } from "./service"
 
 export type EventCollaborationDecisions = { [associationId: string]: EventCollaborationDecision | undefined }
+/** The version on the website: PoliNetwork's last approval, with the co-organizers' answers at that time. */
+export type PublishedEvent = {
+  content: EventContent
+  collaborationDecisions: EventCollaborationDecisions
+  approvedAt: string
+}
 
 /** An association's calendar event. Deleted events are kept, with `deletedAt`, but no one sees them any more. */
 export type CalendarEvent = {
@@ -21,6 +27,8 @@ export type CalendarEvent = {
   revision: number
   content: EventContent
   collaborationDecisions: EventCollaborationDecisions
+  /** Kept while a change is prepared and reviewed; replaced by the next approval. */
+  published: PublishedEvent | null
   createdBy: string
   createdByName: string
   createdByEmail: string
@@ -37,7 +45,7 @@ export type CalendarEvent = {
 export type EventStore = {
   /** Events not deleted: owned or co-organised by `associationId`, or all of them. */
   events(filter: { associationId?: string; status?: EventStatus }): Promise<CalendarEvent[]>
-  /** Approved and cancelled events that are not over yet, soonest first. */
+  /** Events with a published version that is not over yet, soonest first by that version. */
   upcoming(): Promise<CalendarEvent[]>
   event(id: string): Promise<CalendarEvent | null>
   /**
@@ -65,6 +73,7 @@ export type EventOutcome =
   | "approved"
   | "changes"
   | "rejected"
+  | "update-rejected"
   | "comment"
   | "cancelled"
   | "deleted"
@@ -91,7 +100,29 @@ function fail(code: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST", mess
 export const represents = (r: Record, sub: string) =>
   r.status !== "archived" ? r.members.find((m) => m.sub === sub && m.active) : undefined
 const responsibleFor = (r: Record, sub: string) => r.status === "active" && represents(r, sub)?.role === "responsible"
-const sharedWithCoOrganizers = (e: CalendarEvent) => e.status !== "draft" && e.status !== "changes_requested"
+/** A confirmation, or a co-organizer added before they were asked. */
+const consents = (decision: EventCollaborationDecision | undefined) => decision === "confirmed" || decision === "legacy"
+/**
+ * Co-organizers see an event, read-only, once it has been sent to PoliNetwork: from then on in every status, including
+ * a later draft or a change PoliNetwork asked for. A first draft stays the owner's.
+ */
+const sharedWithCoOrganizers = (e: CalendarEvent) => e.transitions.some((t) => t.to === "submitted")
+/** Invited to the version being prepared, or credited on the website's. */
+const coOrganizerIdsOf = (e: CalendarEvent) => [
+  ...new Set([...e.content.coOrganizerIds, ...(e.published?.content.coOrganizerIds ?? [])]),
+]
+/**
+ * Whether, since `revision`, the event only gained comments and co-organizers' answers. While it waits for review every
+ * command adds one entry to its history, so an answer can still be given on the submission the responder saw.
+ */
+function onlyNotesSince(e: CalendarEvent, revision: number) {
+  const added = e.revision - revision
+  return (
+    added >= 0 &&
+    added <= e.transitions.length &&
+    e.transitions.slice(e.transitions.length - added).every((t) => t.kind === "comment" || t.kind === "collaboration")
+  )
+}
 const MAX_DURATION_MS = 31 * 86_400_000
 const DAY_MS = 86_400_000
 /** When an event is over: at its end, or a day after it starts without one (as the website's calendar counts it). */
@@ -154,7 +185,7 @@ export function createEventService(
       !member &&
       !v.operator &&
       sharedWithCoOrganizers(e) &&
-      e.content.coOrganizerIds.some((id) => {
+      coOrganizerIdsOf(e).some((id) => {
         const r = associations.get(id)
         return !!r && !!represents(r, v.sub)
       })
@@ -186,16 +217,31 @@ export function createEventService(
       createdAt: e.createdAt,
       updatedAt: e.updatedAt,
       transitions: e.transitions.filter((t) => v.operator || !t.internal),
+      published: e.published && {
+        content: e.published.content,
+        approvedAt: e.published.approvedAt,
+        coOrganizers: credited(e.published, associations),
+      },
       coOrganizer,
       // A collaborator prepares drafts; changing an approved event sends it back to PoliNetwork, so only a responsible.
       canEdit: (open && !!writer) || (e.status === "approved" && responsible),
       canSubmit: open && responsible,
       canWithdraw: e.status === "submitted" && responsible,
-      canCancel: e.status === "approved" && (responsible || v.operator),
+      // Cancelling takes the published version off the calendar's list, marked as cancelled, even during a review.
+      canCancel:
+        (e.status === "approved" || (!!e.published && e.status !== "cancelled")) && (responsible || v.operator),
       canDelete: responsible || v.operator || (e.status === "draft" && e.createdBy === v.sub && !!writer),
       canComment: !!writer || v.operator,
       operator: v.operator,
     }
+  }
+
+  /** The co-organizers the website names for a published version: those that consented. */
+  function credited(p: PublishedEvent, associations: Map<string, Record>) {
+    return p.content.coOrganizerIds.flatMap((id) => {
+      const r = associations.get(id)
+      return r && consents(p.collaborationDecisions[id]) ? [{ id, name: r.profile.name }] : []
+    })
   }
 
   function eventMail(
@@ -250,12 +296,19 @@ export function createEventService(
     )
   }
 
-  function invite(e: CalendarEvent, owner: Record, associations: Map<string, Record>, submissionId: string): Mail[] {
+  /** One invitation per responsible of each co-organizer, except whoever sent it: they answer from the event's page. */
+  function invite(
+    e: CalendarEvent,
+    owner: Record,
+    associations: Map<string, Record>,
+    submissionId: string,
+    v: Viewer
+  ): Mail[] {
     return e.content.coOrganizerIds.flatMap((id) => {
       const association = associations.get(id)
       if (!association) return []
       return association.members
-        .filter((member) => member.active && member.role === "responsible")
+        .filter((member) => member.active && member.role === "responsible" && member.sub !== v.sub)
         .map((member) => ({
           ...eventMail(
             e,
@@ -328,6 +381,7 @@ export function createEventService(
           revision: 0,
           content: input.content,
           collaborationDecisions: {},
+          published: null,
           createdBy: v.sub,
           createdByName: v.name,
           createdByEmail: v.email ?? "",
@@ -352,9 +406,23 @@ export function createEventService(
         }
       })
     },
-    /** Returns the status before and after, and whether the event was deleted, for the audit. */
+    /**
+     * Returns, for the audit, the status before and after, whether the event was deleted, a co-organizer's answer and
+     * whether PoliNetwork published it without every co-organizer's consent.
+     */
     async command(v: Viewer, c: EventCommand) {
-      let outcome = { associationId: "", from: "draft" as EventStatus, to: "draft" as EventStatus, deleted: false }
+      let outcome: {
+        associationId: string
+        from: EventStatus
+        to: EventStatus
+        deleted: boolean
+        collaboration?: {
+          associationId: string
+          before: EventCollaborationDecision | null
+          after: EventCollaborationDecision | null
+        }
+        overrideConsent?: boolean
+      } = { associationId: "", from: "draft", to: "draft", deleted: false }
       await store.change(c.id, v.sub, c.action === "save" ? c.content.coOrganizerIds : [], (e, associations) => {
         const owner = associations.get(e.associationId)
         if (!owner) fail("NOT_FOUND", "Association not found")
@@ -362,15 +430,24 @@ export function createEventService(
         if (!view) fail("NOT_FOUND", "Event not found")
         if (view.coOrganizer && c.action !== "respondCollaboration" && !v.operator)
           fail("FORBIDDEN", "Only the owner association can change the event")
-        if (e.revision !== c.revision) fail("CONFLICT", "The event changed. Reload before continuing.")
+        // Two co-organizers answering at once both succeed; anything else needs the event as the viewer last saw it.
+        if (e.revision !== c.revision && !(c.action === "respondCollaboration" && onlyNotesSince(e, c.revision)))
+          fail("CONFLICT", "The event changed. Reload before continuing.")
         const from = e.status
+        let collaboration: (typeof outcome)["collaboration"]
+        let overrideConsent: boolean | undefined
         const now = new Date().toISOString()
-        const record = (to: EventStatus | null, note: string, internal = false, kind?: "deleted") => {
+        const record = (
+          to: EventStatus | null,
+          note: string,
+          internal = false,
+          kind?: "deleted" | "collaboration" | "restored"
+        ) => {
           const id = randomUUID()
           e.transitions.push({
             id,
             kind: kind ?? (to ? "transition" : "comment"),
-            from: to || kind ? e.status : null,
+            from: to || kind === "deleted" ? e.status : null,
             to,
             at: now,
             actorName: v.name,
@@ -392,7 +469,13 @@ export function createEventService(
           e.submittedByName = v.name
           e.submittedByEmail = v.email ?? ""
           e.collaborationDecisions = {}
-          return invite(e, owner, associations, record("submitted", ""))
+          return invite(e, owner, associations, record("submitted", ""), v)
+        }
+        /** Back to the version on the website: a refused change, or a cancellation during a review. */
+        const restorePublished = () => {
+          if (!e.published) return
+          e.content = structuredClone(e.published.content)
+          e.collaborationDecisions = { ...e.published.collaborationDecisions }
         }
         const decide = () => {
           if (!v.operator) fail("FORBIDDEN", "PoliNetwork approval is required")
@@ -404,13 +487,14 @@ export function createEventService(
             if (!view.canEdit) fail("FORBIDDEN", "You cannot edit this event")
             check(c.content, owner.id, associations, false, isUpload, e.content.poster)
             e.content = c.content
-            // A change to a published event goes back to PoliNetwork, and off the website until approved again. It may
-            // be running already: a venue can still be corrected until the event is over.
+            // A change to a published event goes back to PoliNetwork; the approved version stays on the website until
+            // the change is approved. It may be running already: a venue can still be corrected until it is over.
             if (e.status === "approved") mail = submit("unfinished")
             break
           case "submit":
             if (!view.canSubmit) fail("FORBIDDEN", "Only a responsible can send the event to PoliNetwork")
-            mail = submit("upcoming")
+            // A change to a published event, prepared as a draft, may come while it is running, as when edited directly.
+            mail = submit(e.published ? "unfinished" : "upcoming")
             break
           case "respondCollaboration": {
             const association = associations.get(c.associationId)
@@ -423,10 +507,17 @@ export function createEventService(
             if (e.status !== "submitted" || e.collaborationDecisions[c.associationId])
               fail("CONFLICT", "The collaboration invitation is no longer open")
             e.collaborationDecisions[c.associationId] = c.accept ? "confirmed" : "declined"
+            collaboration = {
+              associationId: c.associationId,
+              before: null,
+              after: e.collaborationDecisions[c.associationId] ?? null,
+            }
             const name = association.profile.name
             record(
               null,
-              c.accept ? `${name} ha confermato la collaborazione.` : `${name} ha rifiutato la collaborazione.`
+              c.accept ? `${name} ha confermato la collaborazione.` : `${name} ha rifiutato la collaborazione.`,
+              false,
+              "collaboration"
             )
             mail = notify(e, owner, v, c.accept ? "collaboration-confirmed" : "collaboration-declined", "", name)
             break
@@ -447,18 +538,37 @@ export function createEventService(
             if (owner.status !== "active") fail("CONFLICT", "Reactivate the association before approving")
             // It may have waited in the queue past its start: it can still go on the website until it is over.
             if (endOf(e.content) < Date.now()) fail("CONFLICT", "The event is already over")
-            if (!e.content.coOrganizerIds.every((id) => e.collaborationDecisions[id] === "confirmed"))
-              fail("CONFLICT", "All co-organizers must confirm before publication")
+            if (!e.content.coOrganizerIds.every((id) => consents(e.collaborationDecisions[id]))) {
+              // A precaution for PoliNetwork: those who have not confirmed are then not credited on the website.
+              if (!c.overrideConsent) fail("CONFLICT", "All co-organizers must confirm before publication")
+              if (!c.note)
+                fail("BAD_REQUEST", "Explain why the event is published without every co-organizer's confirmation")
+              overrideConsent = true
+            }
             record("approved", c.note)
+            e.published = {
+              content: structuredClone(e.content),
+              collaborationDecisions: { ...e.collaborationDecisions },
+              approvedAt: now,
+            }
             mail = notify(e, owner, v, "approved", c.note)
             break
           case "reject":
             decide()
-            record("rejected", c.note)
-            mail = notify(e, owner, v, "rejected", c.note)
+            if (e.published) {
+              // A change to a published event is refused: the approved version, still on the website, comes back.
+              restorePublished()
+              record("approved", c.note, false, "restored")
+              mail = notify(e, owner, v, "update-rejected", c.note)
+            } else {
+              record("rejected", c.note)
+              mail = notify(e, owner, v, "rejected", c.note)
+            }
             break
           case "cancel":
             if (!view.canCancel) fail("FORBIDDEN", "You cannot cancel this event")
+            // What is cancelled is the version on the website; a change being prepared or reviewed is dropped.
+            restorePublished()
             record("cancelled", c.note)
             if (v.operator) mail = notify(e, owner, v, "cancelled", c.note)
             break
@@ -477,14 +587,22 @@ export function createEventService(
         }
         e.revision++
         e.updatedAt = now
-        outcome = { associationId: owner.id, from, to: e.status, deleted: !!e.deletedAt }
+        outcome = {
+          associationId: owner.id,
+          from,
+          to: e.status,
+          deleted: !!e.deletedAt,
+          ...(collaboration && { collaboration }),
+          ...(overrideConsent && { overrideConsent }),
+        }
         return mail
       })
       return { id: c.id, ...outcome }
     },
     /**
-     * The website's calendar: approved and cancelled events of published associations, with co-organizers that are
-     * published too. Associations are named by their public numeric ID, as in `getAllAssociations`.
+     * The website's calendar: the published version of each event of a published association, marked as cancelled once
+     * cancelled, with the co-organizers that consented and are published too. A change under review does not show until
+     * it is approved. Associations are named by their public numeric ID, as in `getAllAssociations`.
      */
     async upcoming() {
       // The published records, as `getAllAssociations` lists them, so both name an association the same way.
@@ -495,24 +613,20 @@ export function createEventService(
       }
       return (await store.upcoming()).flatMap((e) => {
         const owner = listed(e.associationId)
-        const c = e.content
-        if (!owner || !c.startsAt || (e.status !== "approved" && e.status !== "cancelled")) return []
-        if (
-          c.coOrganizerIds.some((id) => {
-            const decision = e.collaborationDecisions[id]
-            return decision !== "confirmed" && decision !== "legacy"
-          })
-        )
-          return []
+        const p = e.published
+        const c = p?.content
+        if (!owner || !p || !c?.startsAt) return []
         return [
           {
             id: e.id,
-            status: e.status,
+            status: e.status === "cancelled" ? ("cancelled" as const) : ("approved" as const),
             associationId: owner.r.legacyId as number,
             associationName: owner.p.name,
             coOrganizers: c.coOrganizerIds.flatMap((id) => {
               const co = listed(id)
-              return co ? [{ id: co.r.legacyId as number, name: co.p.name }] : []
+              return co && consents(p.collaborationDecisions[id])
+                ? [{ id: co.r.legacyId as number, name: co.p.name }]
+                : []
             }),
             title: c.title,
             descriptionIt: c.descriptionIt,

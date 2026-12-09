@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm"
 import { boolean, check, customType, index, integer, text, timestamp, uuid, varchar } from "drizzle-orm/pg-core"
-import type { EventContent, EventStatus } from "@/associations/contract"
-import type { EventCollaborationDecisions } from "@/associations/events"
+import type { EventContent, EventStatus, EventTransition } from "@/associations/contract"
+import type { EventCollaborationDecisions, PublishedEvent } from "@/associations/events"
 import type { QueuedMail } from "@/associations/mail-secret"
 import type { Record } from "@/associations/service"
 import { createTable } from "../create-table"
@@ -41,6 +41,8 @@ export const associationEvent = createTable.web(
     collaborationDecisions: jsonObject<EventCollaborationDecisions>("collaboration_decisions")
       .notNull()
       .default(sql`'{}'::jsonb`),
+    // What the website shows: the version PoliNetwork last approved, kept while a change is reviewed.
+    published: jsonObject<PublishedEvent>("published"),
     // Copied from the content, so that the calendar can be filtered and sorted in SQL.
     startsAt: timestamp("starts_at", { withTimezone: true }),
     endsAt: timestamp("ends_at", { withTimezone: true }),
@@ -63,6 +65,11 @@ export const associationEvent = createTable.web(
     index("web_association_event_calendar_idx").on(t.status, t.startsAt),
     // The events an association co-organizes (`content->'coOrganizerIds' @> ...`).
     index("web_association_event_co_organizers_idx").using("gin", sql`(${t.content} -> 'coOrganizerIds')`),
+    // And those it is credited for on the website, which a change under review may have dropped.
+    index("web_association_event_published_co_organizers_idx").using(
+      "gin",
+      sql`(${t.published} -> 'content' -> 'coOrganizerIds')`
+    ),
   ]
 )
 // An event's history: status changes and comments, never changed once written (a trigger enforces it).
@@ -73,7 +80,7 @@ export const associationEventTransition = createTable.web(
     eventId: uuid("event_id")
       .notNull()
       .references(() => associationEvent.id),
-    kind: varchar({ length: 16 }).$type<"transition" | "comment" | "deleted">().notNull(),
+    kind: varchar({ length: 16 }).$type<EventTransition["kind"]>().notNull(),
     fromStatus: varchar("from_status", { length: 24 }).$type<EventStatus>(),
     toStatus: varchar("to_status", { length: 24 }).$type<EventStatus>(),
     actorName: text("actor_name").notNull(),
@@ -82,7 +89,10 @@ export const associationEventTransition = createTable.web(
     at: timestamp({ withTimezone: true }).notNull(),
   },
   (t) => [
-    check("web_association_event_transition_kind", sql`${t.kind} IN ('transition', 'comment', 'deleted')`),
+    check(
+      "web_association_event_transition_kind",
+      sql`${t.kind} IN ('transition', 'comment', 'deleted', 'collaboration', 'restored')`
+    ),
     check(
       "web_association_event_transition_from",
       sql`${t.fromStatus} IN ('draft', 'submitted', 'changes_requested', 'approved', 'rejected', 'cancelled')`

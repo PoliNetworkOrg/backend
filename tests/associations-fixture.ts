@@ -137,15 +137,16 @@ export function eventHarness() {
         [...rows.values()].filter(
           (e) =>
             visible(e) &&
-            (!associationId || e.associationId === associationId || e.content.coOrganizerIds.includes(associationId)) &&
+            (!associationId ||
+              e.associationId === associationId ||
+              e.content.coOrganizerIds.includes(associationId) ||
+              !!e.published?.content.coOrganizerIds.includes(associationId)) &&
             (!status || e.status === status)
         )
       ),
     upcoming: async () =>
       structuredClone(
-        [...rows.values()].filter(
-          (e) => visible(e) && ["approved", "cancelled"].includes(e.status) && Date.parse(e.content.startsAt ?? "") > 0
-        )
+        [...rows.values()].filter((e) => visible(e) && Date.parse(e.published?.content.startsAt ?? "") > 0)
       ),
     event: async (id) => structuredClone([...rows.values()].find((e) => e.id === id && visible(e)) ?? null),
     async create(id, associationId, actor, operation) {
@@ -163,7 +164,12 @@ export function eventHarness() {
       const e = structuredClone(rows.get(id))
       if (!e || e.deletedAt) throw new Error("not found")
       const associations = new Map(
-        [e.associationId, ...e.content.coOrganizerIds, ...additionalAssociationIds].flatMap((associationId) => {
+        [
+          e.associationId,
+          ...e.content.coOrganizerIds,
+          ...(e.published?.content.coOrganizerIds ?? []),
+          ...additionalAssociationIds,
+        ].flatMap((associationId) => {
           const association = h.rows.get(associationId)
           return association ? [[associationId, structuredClone(association)]] : []
         })

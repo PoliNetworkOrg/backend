@@ -1,5 +1,5 @@
 {
-  "id": "37b9c72d-2376-4103-a72e-80a1a6910c72",
+  "id": "49fc908e-80ae-497b-8ecf-1f1aadede53b",
   "prevId": "40e940c4-9e55-464c-9746-3345e0f7e6e5",
   "version": "7",
   "dialect": "postgresql",
@@ -6598,6 +6598,12 @@
           "notNull": true,
           "default": "'{}'::jsonb"
         },
+        "published": {
+          "name": "published",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "starts_at": {
           "name": "starts_at",
           "type": "timestamp with time zone",
@@ -6709,6 +6715,21 @@
           "columns": [
             {
               "expression": "(\"content\" -> 'coOrganizerIds')",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "web_association_event_published_co_organizers_idx": {
+          "name": "web_association_event_published_co_organizers_idx",
+          "columns": [
+            {
+              "expression": "(\"published\" -> 'content' -> 'coOrganizerIds')",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -6851,7 +6872,7 @@
       "checkConstraints": {
         "web_association_event_transition_kind": {
           "name": "web_association_event_transition_kind",
-          "value": "\"web_association_event_transition\".\"kind\" IN ('transition', 'comment', 'deleted')"
+          "value": "\"web_association_event_transition\".\"kind\" IN ('transition', 'comment', 'deleted', 'collaboration', 'restored')"
         },
         "web_association_event_transition_from": {
           "name": "web_association_event_transition_from",

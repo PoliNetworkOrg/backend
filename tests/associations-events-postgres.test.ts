@@ -17,7 +17,19 @@ it.skipIf(!process.env.SEED_TEST_DB_PORT)(
       },
       timeout: 60000,
     })
-    expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}").checked).toHaveLength(7)
+    expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}").checked).toHaveLength(8)
+  },
+  65000
+)
+
+it.skipIf(!process.env.SEED_TEST_DB_PORT)(
+  "backfills co-organizer consent and the published version of events from before migration 0064",
+  async () => {
+    const { stdout } = await promisify(execFile)("bun", ["tests/associations-events-migration.fixture.ts"], {
+      env: { ...process.env, LOG_LEVEL: "silent" },
+      timeout: 60000,
+    })
+    expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}").checked).toHaveLength(2)
   },
   65000
 )

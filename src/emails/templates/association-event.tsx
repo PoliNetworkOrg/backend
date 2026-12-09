@@ -8,6 +8,7 @@ const HEADER = {
   approved: "association-event-approved",
   changes: "association-event-changes",
   rejected: "association-event-rejected",
+  "update-rejected": "association-event-rejected",
   comment: "association-event-comment",
   cancelled: "association-event-cancelled",
   deleted: "association-event-deleted",
@@ -16,14 +17,16 @@ const HEADER = {
   "collaboration-declined": "association-request-update",
 } satisfies { [O in EventOutcome]: EmailHeaderKind }
 
-const collaborationSubjects: Partial<Record<EventOutcome, string>> = {
+/** Subjects for outcomes that share another outcome's header. */
+const subjects: Partial<Record<EventOutcome, string>> = {
+  "update-rejected": "Modifiche respinte",
   "collaboration-invite": "Invito a co-organizzare",
   "collaboration-confirmed": "Collaborazione confermata",
   "collaboration-declined": "Collaborazione rifiutata",
 }
 
 export const associationEventSubject = (notice: EventNotice) =>
-  `${collaborationSubjects[notice.outcome] ?? EMAIL_HEADERS[HEADER[notice.outcome]]}: ${notice.title}`
+  `${subjects[notice.outcome] ?? EMAIL_HEADERS[HEADER[notice.outcome]]}: ${notice.title}`
 
 function Summary({ outcome, title, associationName, coOrganizerName }: EventNotice) {
   const event = (
@@ -48,6 +51,13 @@ function Summary({ outcome, title, associationName, coOrganizerName }: EventNoti
       )
     case "rejected":
       return <>PoliNetwork ha respinto {event}.</>
+    case "update-rejected":
+      return (
+        <>
+          PoliNetwork ha respinto le modifiche all’evento <strong>{title}</strong> di {associationName}: resta valida la
+          versione approvata in precedenza.
+        </>
+      )
     case "comment":
       return <>PoliNetwork ha commentato {event}.</>
     case "cancelled":

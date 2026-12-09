@@ -105,6 +105,24 @@ describe("production email rendering", () => {
     ])
   })
 
+  it("tells representatives that a refused change leaves the approved version in place", async () => {
+    const props = {
+      outcome: "update-rejected",
+      recipientName: "Ada",
+      associationName: "Alfa",
+      title: "Serata",
+      note: "Il titolo non cambia",
+      url: "https://admin.example.org/dashboard/associations/events/123",
+    } as const
+    const { text, inlineImages } = await renderEmail(createElement(AssociationEvent, props))
+    expect(associationEventSubject(props)).toBe("Modifiche respinte: Serata")
+    expect(text).toContain("resta valida la versione approvata")
+    expect(text).toContain("Il titolo non cambia")
+    expect(inlineImages.map(({ cid }) => cid)).toEqual([
+      "polinetwork-header-association-event-rejected@polinetwork.org",
+    ])
+  })
+
   it("uses recipient data and the current fee year with one matching inline PNG", async () => {
     const rendered = await renderEmail(
       createElement(FeeOpening, {
