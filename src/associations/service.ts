@@ -28,8 +28,10 @@ export type Record = {
   creationFingerprint?: string
   importedPublicationText?: Pick<Profile, "name" | "descriptionIt" | "descriptionEn">
 }
-/** An email in the outbox; `text` is one paragraph per line, `action` the button (its URL scrubbed once sent). */
 type CommandReceipt = { key: string; fingerprint: string; id: string }
+type ReviewDecision = Extract<Command, { action: "review" }>["decision"]
+
+/** An email in the outbox; `text` is one paragraph per line, `action` the button (its URL scrubbed once sent). */
 export type Mail = {
   id: string
   to: string
@@ -37,6 +39,7 @@ export type Mail = {
   text: string
   action?: { label: string; url: string }
   invitation?: { associationId: string; requestId: string; hash: string }
+  reviewDecision?: ReviewDecision
   /** A calendar event notification, sent with the standard email layout instead of `text`. */
   event?: EventNotice
 }
@@ -71,14 +74,57 @@ function fail(
   throw new TRPCError({ code, message })
 }
 const MAX_COMMAND_KEYS = 200
-/** A decided request, as the update email words it. */
-const STATUS_IT: { [S in Request["status"]]: string } = {
-  draft: "salvata in bozza",
-  submitted: "inviata",
-  changes: "rimandata indietro: servono altre informazioni",
-  approved: "approvata",
-  rejected: "respinta",
-  withdrawn: "ritirata",
+const invitationDate = new Intl.DateTimeFormat("it-IT", {
+  dateStyle: "long",
+  timeStyle: "short",
+  timeZone: "Europe/Rome",
+})
+
+const reviewSubject = {
+  approve: "Richiesta approvata",
+  changes: "Integrazioni richieste",
+  reject: "Richiesta respinta",
+} satisfies { [Decision in ReviewDecision]: string }
+
+function reviewMailText(request: Request, associationName: string, decision: ReviewDecision) {
+  const purpose =
+    request.kind === "registration"
+      ? "registrazione"
+      : request.kind === "content"
+        ? "pubblicazione della scheda"
+        : request.kind === "access" || request.membershipSource === "invite"
+          ? "accesso come referente"
+          : request.remove
+            ? "rimozione di un referente"
+            : "cambio di ruolo"
+  const subject = `${reviewSubject[decision]} — ${associationName}`
+  const description = `la richiesta di ${purpose} per ${associationName}`
+  if (decision === "changes") {
+    return {
+      subject,
+      text: [
+        `Il Direttivo ti chiede di integrare ${description}.`,
+        "Apri la richiesta per leggere le indicazioni e inviare le integrazioni.",
+      ].join("\n"),
+    }
+  }
+  if (decision === "reject") {
+    return {
+      subject,
+      text: [`Il Direttivo ha respinto ${description}.`, "Apri la richiesta per leggere la motivazione."].join("\n"),
+    }
+  }
+  const next =
+    request.kind === "content"
+      ? "La scheda approvata è ora pubblicata sul sito di PoliNetwork."
+      : request.kind === "registration"
+        ? request.targetSub
+          ? "L’associazione è ora nel registro. Da Le mie associazioni puoi gestirla e proporre la scheda per il sito."
+          : "L’associazione è ora nel registro."
+        : request.kind === "access" || request.membershipSource === "invite"
+          ? "Ora puoi gestire l’associazione dal portale con l’account approvato."
+          : "Puoi consultare l’elenco aggiornato dei referenti nel portale."
+  return { subject, text: [`Il Direttivo ha approvato ${description}.`, next].join("\n") }
 }
 /** Access and representative requests an account may open per day, across associations. */
 export const MAX_DAILY_REQUESTS = 20
@@ -472,21 +518,24 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
                 fail("CONFLICT", "An invitation is already pending for this address")
               q.email = c.email
               const token = randomBytes(32).toString("base64url")
+              const expiresAt = new Date(Date.now() + 14 * 86400000)
+              const role = c.role === "responsible" ? "responsabile" : "collaboratore"
               r.invitations.push({
                 requestId: q.id,
                 hash: hash(token),
-                expiresAt: new Date(Date.now() + 14 * 86400000).toISOString(),
+                expiresAt: expiresAt.toISOString(),
               })
               mail.push({
                 id: randomUUID(),
                 to: c.email,
-                subject: `Invito — ${r.profile.name}`,
+                subject: `Invito a rappresentare ${r.profile.name}`,
                 text: [
-                  `Sei stato invitato come referente di ${r.profile.name} sulla dashboard di PoliNetwork.`,
-                  "Accedi con il tuo account Google, o con l'account PoliNetwork se sei socio. Il Direttivo di PoliNetwork approverà poi il collegamento.",
-                  "L'invito scade fra 14 giorni e vale una sola volta.",
+                  `${v.name} ti invita a entrare nel portale come ${role} di ${r.profile.name}.`,
+                  "Se sei socio, accedi con il tuo account PoliNetwork. Puoi usare anche un account Google.",
+                  "Dopo l’accettazione, il Direttivo verificherà il collegamento. Potrai gestire l’associazione una volta ricevuta l’approvazione.",
+                  `L’invito si può usare una sola volta e scade il ${invitationDate.format(expiresAt)} (ora italiana).`,
                 ].join("\n"),
-                action: { label: "Accetta l'invito", url: `${dashboardUrl}/associations/invite?token=${token}` },
+                action: { label: "Accetta l’invito", url: `${dashboardUrl}/associations/invite?token=${token}` },
                 invitation: { associationId: r.id, requestId: q.id, hash: hash(token) },
               })
             } else {
@@ -583,12 +632,12 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
               mail.push({
                 id: randomUUID(),
                 to: q.membershipSource === "invite" && q.accepted ? q.targetEmail || q.email : q.email,
-                subject: `Aggiornamento richiesta — ${r.profile.name}`,
-                text: [
-                  `La richiesta per ${r.profile.name} è stata ${STATUS_IT[q.status]}.`,
-                  "Accedi alla dashboard per leggere la risposta di PoliNetwork.",
-                ].join("\n"),
-                action: { label: "Apri la richiesta", url: `${dashboardUrl}/dashboard/associations/${r.id}` },
+                ...reviewMailText(q, r.profile.name, c.decision),
+                reviewDecision: c.decision,
+                action: {
+                  label: "Apri la richiesta",
+                  url: `${dashboardUrl}/dashboard/associations/${r.id}?tab=requests&request=${q.id}`,
+                },
               })
             event(r, v, `Request ${q.status}`, c.reason, q.id)
           } else if (c.action === "status") {

@@ -267,7 +267,13 @@ export async function sendAssociationEmail(mail: AssociationMail, signal: AbortS
     mail.event ? (
       <AssociationEventEmail {...mail.event} />
     ) : (
-      <AssociationUpdateEmail subject={mail.subject} text={mail.text} action={mail.action} />
+      <AssociationUpdateEmail
+        subject={mail.subject}
+        text={mail.text}
+        action={mail.action}
+        invitation={!!mail.invitation}
+        reviewDecision={mail.reviewDecision}
+      />
     ),
     [],
     {
