@@ -19,6 +19,7 @@ export const EMAIL_HEADERS = {
   "association-event-approved": "Evento approvato",
   "association-event-changes": "Modifiche richieste",
   "association-event-rejected": "Evento respinto",
+  "association-event-update-rejected": "Modifiche respinte",
   "association-event-comment": "Nuovo commento",
   "association-event-cancelled": "Evento annullato",
   "association-event-deleted": "Evento eliminato",

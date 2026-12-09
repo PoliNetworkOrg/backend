@@ -28,6 +28,8 @@ const toEvent = (row: Row, transitions: TransitionRow[]): CalendarEvent => ({
   createdByName: row.createdByName,
   createdByEmail: row.createdByEmail,
   submittedBy: row.submittedBy,
+  submissionId: row.submissionId,
+  submittedRevision: row.submittedRevision,
   submittedByName: row.submittedByName,
   submittedByEmail: row.submittedByEmail,
   createdAt: row.createdAt.toISOString(),

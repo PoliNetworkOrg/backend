@@ -8,7 +8,7 @@ const HEADER = {
   approved: "association-event-approved",
   changes: "association-event-changes",
   rejected: "association-event-rejected",
-  "update-rejected": "association-event-rejected",
+  "update-rejected": "association-event-update-rejected",
   comment: "association-event-comment",
   cancelled: "association-event-cancelled",
   deleted: "association-event-deleted",

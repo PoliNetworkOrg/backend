@@ -235,6 +235,29 @@ try {
     [second]
   )
   assert.deepEqual([retried.sent_at, retried.attempts], [null, 1])
+  // A merge between the outbox claiming an invitation and resolving it: the claim is void, not a cancellation.
+  const third = randomUUID()
+  await events.create(merged, { id: third, associationId: alfa, content })
+  await events.command(merged, { id: third, revision: 0, action: "submit" })
+  let mergedDuringSend = false
+  await drainAssociationMail(
+    db,
+    registry,
+    async () => {},
+    async (invitation) => {
+      if (!mergedDuringSend) {
+        mergedDuringSend = true
+        await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "partner2", into: "partner3" }))
+      }
+      return events.resolveInvite(invitation)
+    }
+  )
+  const [requeued] = await sqlClient.unsafe(
+    `SELECT sent_at, mail->'eventInvite'->>'recipientSub' AS sub FROM web_association_mail
+     WHERE mail->'eventInvite'->>'eventId' = $1`,
+    [third]
+  )
+  assert.deepEqual([mergedDuringSend, requeued.sent_at, requeued.sub], [true, null, "partner3"])
   console.log(
     JSON.stringify({
       checked: [
@@ -246,6 +269,7 @@ try {
         "merge",
         "deletion history",
         "invitations after delivery, merge and a missing address",
+        "merge during delivery",
       ],
     })
   )

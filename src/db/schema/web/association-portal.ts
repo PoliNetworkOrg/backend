@@ -50,6 +50,9 @@ export const associationEvent = createTable.web(
     createdByName: text("created_by_name").notNull(),
     createdByEmail: text("created_by_email").notNull(),
     submittedBy: text("submitted_by"),
+    // The latest submission's history entry and the revision it reached (see `CalendarEvent`).
+    submissionId: uuid("submission_id"),
+    submittedRevision: integer("submitted_revision"),
     submittedByName: text("submitted_by_name").notNull().default(""),
     submittedByEmail: text("submitted_by_email").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),

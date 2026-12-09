@@ -315,6 +315,31 @@ describe("Association calendar events", () => {
     await expect(answer(stranger, otherId, seen)).rejects.toMatchObject({ code: "CONFLICT" })
   })
 
+  it("refuses an answer to an earlier submission, whatever order the clock gave the history", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    t.h.rows.get(partnerId)!.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId] })
+    for (const note of ["Uno", "Due"]) await t.command(staff, id, { action: "comment", note, internal: false })
+    const seen = t.rows.get(id)!.revision
+    await t.command(owner, id, { action: "withdraw" })
+    await t.command(owner, id, { action: "submit" })
+    // As if the clock had gone back: the comments on the first submission now sort last.
+    const e = t.rows.get(id)!
+    e.transitions.sort((a, b) => Number(a.kind === "comment") - Number(b.kind === "comment"))
+    await expect(
+      t.events.command(partner, {
+        id,
+        revision: seen,
+        action: "respondCollaboration",
+        associationId: partnerId,
+        accept: true,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" })
+    expect(t.rows.get(id)!.collaborationDecisions).toEqual({})
+  })
+
   it("clears the answers when PoliNetwork asks for changes, and accepts co-organizers from before consent", async () => {
     const t = eventHarness()
     const associationId = await t.association()

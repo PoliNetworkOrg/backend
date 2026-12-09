@@ -1,5 +1,5 @@
 {
-  "id": "49fc908e-80ae-497b-8ecf-1f1aadede53b",
+  "id": "ac28d981-f891-4173-a317-d0d43066afa3",
   "prevId": "40e940c4-9e55-464c-9746-3345e0f7e6e5",
   "version": "7",
   "dialect": "postgresql",
@@ -6637,6 +6637,18 @@
         "submitted_by": {
           "name": "submitted_by",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "submission_id": {
+          "name": "submission_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "submitted_revision": {
+          "name": "submitted_revision",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },

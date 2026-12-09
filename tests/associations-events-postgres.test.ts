@@ -17,7 +17,7 @@ it.skipIf(!process.env.SEED_TEST_DB_PORT)(
       },
       timeout: 60000,
     })
-    expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}").checked).toHaveLength(8)
+    expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}").checked).toHaveLength(9)
   },
   65000
 )
@@ -29,7 +29,7 @@ it.skipIf(!process.env.SEED_TEST_DB_PORT)(
       env: { ...process.env, LOG_LEVEL: "silent" },
       timeout: 60000,
     })
-    expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}").checked).toHaveLength(2)
+    expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}").checked).toHaveLength(3)
   },
   65000
 )

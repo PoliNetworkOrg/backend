@@ -78,9 +78,22 @@ try {
       [events.approved[0], at]
     )
 
+  // The submitted event was sent twice; the latest submission is the one waiting for review.
+  const latestSubmission = "00000000-0000-4000-8000-0000000000f2"
+  for (const [id, at] of [
+    ["00000000-0000-4000-8000-0000000000f1", "2026-11-02T09:00:00Z"],
+    [latestSubmission, "2026-11-03T09:00:00Z"],
+  ])
+    await connection.unsafe(
+      `INSERT INTO web_association_event_transition (id, event_id, kind, from_status, to_status, actor_name, at)
+       VALUES ($1, $2, 'transition', 'draft', 'submitted', 'Owner', $3)`,
+      [id, events.submitted[0], at]
+    )
+
   await migrateWith("drizzle")
   const rows = await connection.unsafe(
-    `SELECT id, collaboration_decisions AS decisions, published FROM web_association_event ORDER BY id`
+    `SELECT id, collaboration_decisions AS decisions, published, submission_id, submitted_revision
+     FROM web_association_event ORDER BY id`
   )
   const row = (key: keyof typeof events) => rows.find((r: { id: string }) => r.id === events[key][0])
 
@@ -95,6 +108,11 @@ try {
   assert.equal(Date.parse(row("cancelled").published.approvedAt), Date.parse("2026-11-20T10:00:00Z"))
   for (const key of ["submitted", "draft", "changes"] as const) assert.equal(row(key).published, null, key)
   checked.push("approved and cancelled events keep their current content as the published version")
+
+  assert.deepEqual([row("submitted").submission_id, row("submitted").submitted_revision], [latestSubmission, 1])
+  for (const key of ["approved", "cancelled", "draft", "changes"] as const)
+    assert.deepEqual([row(key).submission_id, row(key).submitted_revision], [null, null], key)
+  checked.push("an event waiting for review answers to its latest submission")
 
   console.log(JSON.stringify({ checked }))
 } finally {

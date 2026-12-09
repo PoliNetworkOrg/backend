@@ -34,6 +34,12 @@ export type CalendarEvent = {
   createdByEmail: string
   /** Who last sent it to PoliNetwork: with the author, the one told about PoliNetwork's decisions. */
   submittedBy: string | null
+  /**
+   * The latest submission's history entry and the revision it reached. Invitations and answers are checked against
+   * them, never against the order of the history, which comes from the clock.
+   */
+  submissionId: string | null
+  submittedRevision: number | null
   submittedByName: string
   submittedByEmail: string
   createdAt: string
@@ -112,17 +118,12 @@ const coOrganizerIdsOf = (e: CalendarEvent) => [
   ...new Set([...e.content.coOrganizerIds, ...(e.published?.content.coOrganizerIds ?? [])]),
 ]
 /**
- * Whether, since `revision`, the event only gained comments and co-organizers' answers. While it waits for review every
- * command adds one entry to its history, so an answer can still be given on the submission the responder saw.
+ * Whether `revision` was seen during the submission waiting for review. While it waits only comments and answers
+ * follow (anything else ends the review or submits again), so an answer can still be given on the submission the
+ * responder saw, never on an earlier one.
  */
-function onlyNotesSince(e: CalendarEvent, revision: number) {
-  const added = e.revision - revision
-  return (
-    added >= 0 &&
-    added <= e.transitions.length &&
-    e.transitions.slice(e.transitions.length - added).every((t) => t.kind === "comment" || t.kind === "collaboration")
-  )
-}
+const withinCurrentSubmission = (e: CalendarEvent, revision: number) =>
+  e.status === "submitted" && e.submittedRevision !== null && revision >= e.submittedRevision && revision <= e.revision
 const MAX_DURATION_MS = 31 * 86_400_000
 const DAY_MS = 86_400_000
 /** When an event is over: at its end, or a day after it starts without one (as the website's calendar counts it). */
@@ -353,7 +354,7 @@ export function createEventService(
         e?.status !== "submitted" ||
         !e.content.coOrganizerIds.includes(invitation.associationId) ||
         e.collaborationDecisions[invitation.associationId] ||
-        e.transitions.findLast((transition) => transition.to === "submitted")?.id !== invitation.submissionId ||
+        e.submissionId !== invitation.submissionId ||
         !association ||
         !responsibleFor(association, invitation.recipientSub)
       )
@@ -386,6 +387,8 @@ export function createEventService(
           createdByName: v.name,
           createdByEmail: v.email ?? "",
           submittedBy: null,
+          submissionId: null,
+          submittedRevision: null,
           submittedByName: "",
           submittedByEmail: "",
           createdAt: now,
@@ -431,7 +434,10 @@ export function createEventService(
         if (view.coOrganizer && c.action !== "respondCollaboration" && !v.operator)
           fail("FORBIDDEN", "Only the owner association can change the event")
         // Two co-organizers answering at once both succeed; anything else needs the event as the viewer last saw it.
-        if (e.revision !== c.revision && !(c.action === "respondCollaboration" && onlyNotesSince(e, c.revision)))
+        if (
+          e.revision !== c.revision &&
+          !(c.action === "respondCollaboration" && withinCurrentSubmission(e, c.revision))
+        )
           fail("CONFLICT", "The event changed. Reload before continuing.")
         const from = e.status
         let collaboration: (typeof outcome)["collaboration"]
@@ -469,7 +475,10 @@ export function createEventService(
           e.submittedByName = v.name
           e.submittedByEmail = v.email ?? ""
           e.collaborationDecisions = {}
-          return invite(e, owner, associations, record("submitted", ""), v)
+          e.submissionId = record("submitted", "")
+          // The command's own revision, which `command` applies once the operation is done.
+          e.submittedRevision = e.revision + 1
+          return invite(e, owner, associations, e.submissionId, v)
         }
         /** Back to the version on the website: a refused change, or a cancellation during a review. */
         const restorePublished = () => {

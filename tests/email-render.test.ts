@@ -119,8 +119,9 @@ describe("production email rendering", () => {
     expect(text).toContain("resta valida la versione approvata")
     expect(text).toContain("Il titolo non cambia")
     expect(inlineImages.map(({ cid }) => cid)).toEqual([
-      "polinetwork-header-association-event-rejected@polinetwork.org",
+      "polinetwork-header-association-event-update-rejected@polinetwork.org",
     ])
+    expect(text.startsWith("Modifiche respinte")).toBe(true)
   })
 
   it("uses recipient data and the current fee year with one matching inline PNG", async () => {
