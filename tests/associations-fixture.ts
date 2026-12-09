@@ -148,9 +148,9 @@ export function eventHarness() {
         )
       ),
     event: async (id) => structuredClone([...rows.values()].find((e) => e.id === id && visible(e)) ?? null),
-    async create(associationId, actor, operation) {
-      const e = operation(structuredClone(h.rows.get(associationId)!))
-      const existing = rows.get(e.id)
+    async create(id, associationId, actor, operation) {
+      const existing = rows.get(id)
+      const e = operation(structuredClone(h.rows.get(associationId)!), !!existing)
       if (existing) {
         if (existing.createdBy !== actor || existing.deletedAt) throw new Error("conflict")
         if (JSON.stringify(existing.content) !== JSON.stringify(e.content)) throw new Error("conflict: other content")

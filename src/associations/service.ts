@@ -39,6 +39,8 @@ export type Mail = {
   invitation?: { associationId: string; requestId: string; hash: string }
   /** A calendar event notification, sent with the standard email layout instead of `text`. */
   event?: EventNotice
+  /** Sent only while `sub` still represents the association, as the outbox checks before sending. */
+  recipient?: { associationId: string; sub: string }
 }
 /** What a change may emit besides the record, and the requester's requests in the last day, counted under a lock. */
 export type ChangeEffects = { mail: Mail[]; recentRequests: number; recentInvitation: boolean }
@@ -253,12 +255,13 @@ export function createAssociationService(
 ) {
   /**
    * A logo is uploaded through the portal. One already in the record, such as a logo imported from the old website,
-   * stays allowed until it is replaced.
+   * stays allowed until it is replaced: in its current or published profile, or in a request still being worked on, not
+   * in one closed long ago.
    */
   function checkLogo(profile: Profile, r?: Record) {
     if (!profile.logo || isUpload(profile.logo)) return
-    const kept =
-      r && [r.profile, r.published, ...r.requests.map((q) => q.profile)].some((p) => p?.logo === profile.logo)
+    const open = r?.requests.filter((q) => ["draft", "changes", "submitted"].includes(q.status)) ?? []
+    const kept = r && [r.profile, r.published, ...open.map((q) => q.profile)].some((p) => p?.logo === profile.logo)
     if (!kept) fail("BAD_REQUEST", "Upload the logo through the portal")
   }
   return {

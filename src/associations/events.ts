@@ -32,12 +32,14 @@ export type EventStore = {
   event(id: string): Promise<CalendarEvent | null>
   /**
    * Inserts the event the operation builds, under a shared lock on its association so that a revocation cannot slip
-   * between the check and the write. `replayed` when an event with that ID already exists for the same author.
+   * between the check and the write. `replayed` when an event with that ID already exists for the same author: the
+   * operation is told so, and then only checks access, since nothing is written.
    */
   create(
+    id: string,
     associationId: string,
     actor: string,
-    operation: (owner: Record) => CalendarEvent
+    operation: (owner: Record, replay: boolean) => CalendarEvent
   ): Promise<{ id: string; replayed: boolean }>
   /** Changes the event under its row lock (and a shared lock on its association) and queues the emails returned. */
   change(id: string, actor: string, operation: (event: CalendarEvent, owner: Record) => Mail[]): Promise<void>
@@ -59,7 +61,7 @@ function fail(code: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST", mess
 }
 
 /** An approved representation of an association that is not archived; changing events also needs it to be active. */
-const represents = (r: Record, sub: string) =>
+export const represents = (r: Record, sub: string) =>
   r.status !== "archived" ? r.members.find((m) => m.sub === sub && m.active) : undefined
 const MAX_DURATION_MS = 31 * 86_400_000
 const DAY_MS = 86_400_000
@@ -67,12 +69,15 @@ const DAY_MS = 86_400_000
 const endOf = (c: EventContent) =>
   c.endsAt ? Date.parse(c.endsAt) : c.startsAt ? Date.parse(c.startsAt) + DAY_MS : Number.NEGATIVE_INFINITY
 
-/** Drafts may be incomplete; what goes to PoliNetwork must be complete and in the future. */
+/**
+ * Drafts may be incomplete; what goes to PoliNetwork must be complete and in the future (`upcoming`). A change to an
+ * approved event may come while it is running, so it only has to be not over yet (`unfinished`).
+ */
 function check(
   c: EventContent,
   ownerId: string,
   associations: Map<string, Record>,
-  complete: boolean,
+  complete: false | "upcoming" | "unfinished",
   isUpload: (url: string) => boolean,
   stored: string | null = null
 ) {
@@ -94,7 +99,9 @@ function check(
   if (!c.title || !c.descriptionIt || !c.descriptionEn)
     fail("BAD_REQUEST", "Add a title and both descriptions before submitting")
   if (!c.startsAt) fail("BAD_REQUEST", "Choose when the event starts")
-  if (Date.parse(c.startsAt) < Date.now()) fail("BAD_REQUEST", "The event has already started")
+  if (complete === "upcoming" && Date.parse(c.startsAt) < Date.now())
+    fail("BAD_REQUEST", "The event has already started")
+  if (endOf(c) < Date.now()) fail("BAD_REQUEST", "The event is already over")
   if (!c.online && !c.venue) fail("BAD_REQUEST", "Add the venue, or mark the event as online")
 }
 
@@ -167,6 +174,8 @@ export function createEventService(
               // The mailer words the subject from the outcome; this one is what the outbox keeps.
               subject: `${title} — ${owner.profile.name}`,
               text: "",
+              // The outbox checks again, when it sends, that the recipient still represents the association.
+              recipient: { associationId: owner.id, sub },
               event: {
                 outcome,
                 recipientName: name,
@@ -206,10 +215,10 @@ export function createEventService(
     },
     async create(v: Viewer, input: z.infer<typeof eventCreateSchema>) {
       const associations = await byId()
-      return store.create(input.associationId, v.sub, (owner) => {
+      return store.create(input.id, input.associationId, v.sub, (owner, replay) => {
         if (owner.status !== "active" || !represents(owner, v.sub))
           fail("FORBIDDEN", "Only the representatives of an active association can propose an event")
-        check(input.content, owner.id, associations, false, isUpload)
+        if (!replay) check(input.content, owner.id, associations, false, isUpload)
         const now = new Date().toISOString()
         return {
           id: input.id,
@@ -267,8 +276,8 @@ export function createEventService(
           })
           if (to) e.status = to
         }
-        const submit = () => {
-          check(e.content, owner.id, associations, true, isUpload, e.content.poster)
+        const submit = (complete: "upcoming" | "unfinished") => {
+          check(e.content, owner.id, associations, complete, isUpload, e.content.poster)
           e.submittedBy = v.sub
           e.submittedByName = v.name
           e.submittedByEmail = v.email ?? ""
@@ -284,12 +293,13 @@ export function createEventService(
             if (!view.canEdit) fail("FORBIDDEN", "You cannot edit this event")
             check(c.content, owner.id, associations, false, isUpload, e.content.poster)
             e.content = c.content
-            // A change to a published event goes back to PoliNetwork, and off the website until approved again.
-            if (e.status === "approved") submit()
+            // A change to a published event goes back to PoliNetwork, and off the website until approved again. It may
+            // be running already: a venue can still be corrected until the event is over.
+            if (e.status === "approved") submit("unfinished")
             break
           case "submit":
             if (!view.canSubmit) fail("FORBIDDEN", "Only a responsible can send the event to PoliNetwork")
-            submit()
+            submit("upcoming")
             break
           case "withdraw":
             if (!view.canWithdraw) fail("FORBIDDEN", "You cannot withdraw this event")

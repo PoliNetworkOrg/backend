@@ -49,3 +49,8 @@ $$;
 CREATE TRIGGER "web_association_event_transition_append_only"
   BEFORE UPDATE OR DELETE ON "web_association_event_transition"
   FOR EACH ROW EXECUTE FUNCTION "web_association_event_transition_append_only"();
+--> statement-breakpoint
+-- TRUNCATE skips row triggers, and a TRUNCATE ... CASCADE from the events or the registry would reach this table too.
+CREATE TRIGGER "web_association_event_transition_no_truncate"
+  BEFORE TRUNCATE ON "web_association_event_transition"
+  FOR EACH STATEMENT EXECUTE FUNCTION "web_association_event_transition_append_only"();

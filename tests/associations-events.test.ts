@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { describe, expect, it } from "vitest"
+import { eventContentSchema } from "@/associations/contract"
 import {
   collaborator,
   content,
@@ -156,10 +157,11 @@ describe("Association calendar events", () => {
     const associationId = await t.association()
     const id = await t.submitted(associationId)
     const revision = t.rows.get(id)!.revision
-    await t.events.command(staff, { id, revision, action: "approve", note: "" })
-    await expect(t.events.command(staff, { id, revision, action: "approve", note: "" })).rejects.toMatchObject({
-      code: "CONFLICT",
-    })
+    const comment = { id, revision, action: "comment", note: "Visto", internal: true } as const
+    await t.events.command(staff, comment)
+    // Still valid in this status: only the revision tells that it was already applied.
+    await expect(t.events.command(staff, comment)).rejects.toMatchObject({ code: "CONFLICT" })
+    expect(t.rows.get(id)!.transitions.filter((x) => x.kind === "comment")).toHaveLength(1)
   })
 
   it("lets an operator who also represents a co-organizer act as PoliNetwork", async () => {
@@ -223,6 +225,59 @@ describe("Association calendar events", () => {
     await expect(
       t.command(owner, id, { action: "save", content: content({ poster: "https://example.org/poster.png" }) })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+  })
+
+  it("lets a responsible correct an approved event while it is running, not once it is over", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const id = await t.submitted(associationId)
+    await t.command(staff, id, { action: "approve", note: "" })
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
+    const running = { startsAt: ago(1), endsAt: ago(-2) }
+    t.rows.get(id)!.content = content(running)
+    await t.command(owner, id, { action: "save", content: content({ ...running, venue: "Aula Magna" }) })
+    expect(t.rows.get(id)?.status).toBe("submitted")
+    await t.command(staff, id, { action: "approve", note: "" })
+    t.rows.get(id)!.content = content({ startsAt: ago(5), endsAt: ago(1) })
+    await expect(
+      t.command(owner, id, { action: "save", content: content({ startsAt: ago(5), endsAt: ago(1), venue: "Aula" }) })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", message: "The event is already over" })
+    // A draft still has to be sent before it starts.
+    const draft = (await t.events.create(owner, { id: randomUUID(), associationId, content: content() })).id
+    t.rows.get(draft)!.content = content(running)
+    await expect(t.command(owner, draft, { action: "submit" })).rejects.toMatchObject({
+      message: "The event has already started",
+    })
+  })
+
+  it("confirms a retried creation even if a co-organizer was suspended meanwhile", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    const input = { id: randomUUID(), associationId, content: content({ coOrganizerIds: [partnerId] }) }
+    await t.events.create(owner, input)
+    t.h.rows.get(partnerId)!.status = "suspended"
+    expect(await t.events.create(owner, input)).toEqual({ id: input.id, replayed: true })
+    await expect(t.events.create(owner, { ...input, id: randomUUID() })).rejects.toMatchObject({ code: "BAD_REQUEST" })
+  })
+
+  it("takes event times to the millisecond at most, as they are stored", () => {
+    const valid = (startsAt: string | null, endsAt: string | null) =>
+      eventContentSchema.safeParse(content({ startsAt, endsAt })).success
+    expect(valid("2027-03-28T12:00:00.0009Z", "2027-03-28T12:00:00.0001Z")).toBe(false)
+    expect(valid("2027-03-28T12:00:00.123+01:00", "2027-03-28T14:00:00Z")).toBe(true)
+    expect(valid(null, null)).toBe(true)
+  })
+
+  it("names the association and the recipient on each notice, for the outbox to check again", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const id = await t.submitted(associationId)
+    await t.command(staff, id, { action: "approve", note: "" })
+    expect(t.mails.map((m) => m.recipient)).toEqual([
+      { associationId, sub: collaborator.sub },
+      { associationId, sub: owner.sub },
+    ])
   })
 
   it("refuses a retried creation that carries other content, or after the event was deleted", async () => {

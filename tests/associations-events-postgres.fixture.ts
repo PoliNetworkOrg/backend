@@ -6,10 +6,12 @@ import { migrate } from "drizzle-orm/bun-sql/migrator"
 import type { EventContent } from "@/associations/contract"
 import { createEventService } from "@/associations/events"
 import { createEventStore } from "@/associations/events-pg"
+import { drainAssociationMail } from "@/associations/mail-outbox"
 import { applyAssociationMerge } from "@/associations/merge"
 import { createAssociationService, type Viewer } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
+import { associationMail } from "@/db/schema/web/association-portal"
 
 const connection = {
   hostname: "127.0.0.1",
@@ -114,6 +116,41 @@ try {
     `SELECT mail->>'to' AS "to", mail->'event'->>'outcome' AS outcome FROM web_association_mail WHERE mail ? 'event'`
   )
   assert.deepEqual([...mails], [{ to: "owner@example.org", outcome: "approved" }])
+  // Sent while the recipient still represents the association; a notice for someone who no longer does is dropped.
+  const gone = randomUUID()
+  await db.insert(associationMail).values({
+    id: gone,
+    mail: {
+      id: gone,
+      to: "gone@example.org",
+      subject: "Serata — Alfa",
+      text: "",
+      event: {
+        outcome: "comment",
+        recipientName: "Gone",
+        associationName: "Alfa",
+        title: "Serata",
+        note: "",
+        url: null,
+      },
+      recipient: { associationId: alfa, sub: "gone" },
+    },
+  })
+  const sent: string[] = []
+  await drainAssociationMail(db, registry, async (mail) => {
+    if (mail.event) sent.push(mail.to)
+  })
+  assert.deepEqual(sent, ["owner@example.org"])
+  // Closed notices keep neither the title, in their subject, nor the note.
+  const [canceled] = await sqlClient.unsafe(
+    `SELECT mail->>'text' AS text, mail->>'subject' AS subject FROM web_association_mail WHERE id = $1`,
+    [gone]
+  )
+  assert.deepEqual(canceled, { text: "Canceled", subject: "" })
+  const [{ left }] = await sqlClient.unsafe(
+    `SELECT count(*)::int AS left FROM web_association_mail WHERE mail ? 'event' OR mail->>'subject' LIKE 'Serata%'`
+  )
+  assert.equal(left, 0)
   const transitions = await sqlClient.unsafe(
     `SELECT to_status FROM web_association_event_transition WHERE event_id = $1 ORDER BY at`,
     [id]
@@ -124,6 +161,8 @@ try {
   )
   await assert.rejects(sqlClient.unsafe(`UPDATE web_association_event_transition SET note = 'x'`), /append-only/)
   await assert.rejects(sqlClient.unsafe(`DELETE FROM web_association_event_transition`), /append-only/)
+  await assert.rejects(sqlClient.unsafe(`TRUNCATE web_association_event_transition`), /append-only/)
+  await assert.rejects(sqlClient.unsafe(`TRUNCATE web_association_registry CASCADE`), /append-only/)
   await events.command(owner, { id, revision: 2, action: "cancel", note: "" })
   assert.equal((await events.upcoming())[0].status, "cancelled")
   // The author's account is merged into another one: the event follows.
@@ -151,7 +190,15 @@ try {
   )
   console.log(
     JSON.stringify({
-      checked: ["create and replay", "co-organizer listing", "calendar", "append-only", "merge", "deletion history"],
+      checked: [
+        "create and replay",
+        "co-organizer listing",
+        "calendar",
+        "outbox",
+        "append-only",
+        "merge",
+        "deletion history",
+      ],
     })
   )
 } finally {

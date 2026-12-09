@@ -695,6 +695,10 @@ describe("Representation lifecycle regressions", () => {
     const save = (logo: string | null) =>
       h.command(owner, id, { action: "save", requestId: null, profile: { ...profile, logo }, explanation: "Edit" })
     await expect(save("https://example.org/other.png")).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    // Not one that only a closed request still names.
+    const closed = h.rows.get(id)!.requests.find((q) => q.status === "approved")!
+    closed.profile = { ...profile, logo: "https://example.org/replaced.png" }
+    await expect(save("https://example.org/replaced.png")).rejects.toMatchObject({ code: "BAD_REQUEST" })
     await save(legacy)
   })
 })

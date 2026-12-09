@@ -83,9 +83,9 @@ async function queue(tx: Tx, mail: Mail[]) {
 }
 
 export function createEventStore(db: typeof DB): EventStore {
-  async function withTransitions(rows: Row[]) {
+  async function withTransitions(tx: Tx, rows: Row[]) {
     if (!rows.length) return []
-    const transitions = await db
+    const transitions = await tx
       .select()
       .from(associationEventTransition)
       .where(
@@ -95,21 +95,27 @@ export function createEventStore(db: typeof DB): EventStore {
         )
       )
       .orderBy(asc(associationEventTransition.at))
-    return rows.map((row) =>
-      toEvent(
-        row,
-        transitions.filter((t) => t.eventId === row.id)
-      )
-    )
+    const byEvent = new Map<string, TransitionRow[]>()
+    for (const t of transitions) {
+      const group = byEvent.get(t.eventId)
+      if (group) group.push(t)
+      else byEvent.set(t.eventId, [t])
+    }
+    return rows.map((row) => toEvent(row, byEvent.get(row.id) ?? []))
   }
-  function rows(...where: (SQL | undefined)[]) {
-    return db
+  function rows(reader: Tx | typeof DB, ...where: (SQL | undefined)[]) {
+    return reader
       .select()
       .from(associationEvent)
       .where(and(isNull(associationEvent.deletedAt), ...where))
       .orderBy(sql`${associationEvent.startsAt} ASC NULLS LAST`, asc(associationEvent.createdAt))
   }
-  const select = async (...where: (SQL | undefined)[]) => withTransitions(await rows(...where))
+  // One snapshot, so that an event's status and revision match the history returned with it.
+  const select = (...where: (SQL | undefined)[]) =>
+    db.transaction(async (tx) => withTransitions(tx, await rows(tx, ...where)), {
+      isolationLevel: "repeatable read",
+      accessMode: "read only",
+    })
   return {
     events: ({ associationId, status }) =>
       select(
@@ -127,17 +133,47 @@ export function createEventStore(db: typeof DB): EventStore {
     upcoming: async () =>
       (
         await rows(
+          db,
           inArray(associationEvent.status, ["approved", "cancelled"]),
-          sql`coalesce(${associationEvent.endsAt}, ${associationEvent.startsAt} + interval '1 day') >= now()`
+          // 24 elapsed hours, as approval counts them: '1 day' would follow the session's daylight saving changes.
+          sql`coalesce(${associationEvent.endsAt}, ${associationEvent.startsAt} + interval '24 hours') >= now()`
         )
       ).map((row) => toEvent(row, [])),
     async event(id) {
       return (await select(eq(associationEvent.id, id)))[0] ?? null
     },
-    async create(associationId, actor, operation) {
+    async create(id, associationId, actor, operation) {
       return db.transaction(async (tx) => {
         await requireLiveAssociationActor(tx, actor)
-        const e = operation(await lockOwner(tx, associationId))
+        const owner = await lockOwner(tx, associationId)
+        const stored = async () =>
+          (
+            await tx
+              .select({
+                associationId: associationEvent.associationId,
+                createdBy: associationEvent.createdBy,
+                content: associationEvent.content,
+                deletedAt: associationEvent.deletedAt,
+              })
+              .from(associationEvent)
+              .where(eq(associationEvent.id, id))
+          )[0]
+        const replay = (existing: Awaited<ReturnType<typeof stored>>, e: CalendarEvent) => {
+          if (existing?.associationId !== associationId || existing.createdBy !== actor || existing.deletedAt)
+            throw new TRPCError({ code: "CONFLICT", message: "This event ID is already in use. Reload and try again." })
+          // A retry that carries other content would lose it silently: the event was saved, but not with these changes.
+          if (!isDeepStrictEqual(existing.content, e.content))
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "The event was already saved. Reload it before changing it.",
+            })
+          return { id, replayed: true }
+        }
+        // A retry finds the saved event before the content is checked again, so it still confirms the save after,
+        // say, a co-organizer was suspended.
+        const existing = await stored()
+        const e = operation(owner, !!existing)
+        if (existing) return replay(existing, e)
         const [inserted] = await tx
           .insert(associationEvent)
           .values(toRow(e))
@@ -145,26 +181,9 @@ export function createEventStore(db: typeof DB): EventStore {
           .returning({ id: associationEvent.id })
         if (inserted) {
           await insertTransitions(tx, e, 0)
-          return { id: e.id, replayed: false }
+          return { id, replayed: false }
         }
-        const [existing] = await tx
-          .select({
-            associationId: associationEvent.associationId,
-            createdBy: associationEvent.createdBy,
-            content: associationEvent.content,
-            deletedAt: associationEvent.deletedAt,
-          })
-          .from(associationEvent)
-          .where(eq(associationEvent.id, e.id))
-        if (existing?.associationId !== associationId || existing.createdBy !== actor || existing.deletedAt)
-          throw new TRPCError({ code: "CONFLICT", message: "This event ID is already in use. Reload and try again." })
-        // A retry that carries other content would lose it silently: the event was saved, but not with these changes.
-        if (!isDeepStrictEqual(existing.content, e.content))
-          throw new TRPCError({
-            code: "CONFLICT",
-            message: "The event was already saved. Reload it before changing it.",
-          })
-        return { id: e.id, replayed: true }
+        return replay(await stored(), e)
       })
     },
     async change(id, actor, operation) {
