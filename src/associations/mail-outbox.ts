@@ -16,6 +16,8 @@ const scrub = (mail: QueuedMail, text: string) => ({
   sealedAction: undefined,
   action: undefined,
   invitation: undefined,
+  // A calendar event's notice carries the note, the title and the recipient's name.
+  event: undefined,
 })
 
 /** Claims count as attempts, even if a process crashes before it can record the result. */

@@ -57,6 +57,8 @@ export const associationEvent = createTable.web(
     ),
     index("web_association_event_association_idx").on(t.associationId),
     index("web_association_event_calendar_idx").on(t.status, t.startsAt),
+    // The events an association co-organizes (`content->'coOrganizerIds' @> ...`).
+    index("web_association_event_co_organizers_idx").using("gin", sql`(${t.content} -> 'coOrganizerIds')`),
   ]
 )
 // An event's history: status changes and comments, never changed once written (a trigger enforces it).
@@ -67,7 +69,7 @@ export const associationEventTransition = createTable.web(
     eventId: uuid("event_id")
       .notNull()
       .references(() => associationEvent.id),
-    kind: varchar({ length: 16 }).$type<"transition" | "comment">().notNull(),
+    kind: varchar({ length: 16 }).$type<"transition" | "comment" | "deleted">().notNull(),
     fromStatus: varchar("from_status", { length: 24 }).$type<EventStatus>(),
     toStatus: varchar("to_status", { length: 24 }).$type<EventStatus>(),
     actorName: text("actor_name").notNull(),
@@ -75,5 +77,16 @@ export const associationEventTransition = createTable.web(
     internal: boolean().notNull().default(false),
     at: timestamp({ withTimezone: true }).notNull(),
   },
-  (t) => [index("web_association_event_transition_event_idx").on(t.eventId, t.at)]
+  (t) => [
+    check("web_association_event_transition_kind", sql`${t.kind} IN ('transition', 'comment', 'deleted')`),
+    check(
+      "web_association_event_transition_from",
+      sql`${t.fromStatus} IN ('draft', 'submitted', 'changes_requested', 'approved', 'rejected', 'cancelled')`
+    ),
+    check(
+      "web_association_event_transition_to",
+      sql`${t.toStatus} IN ('draft', 'submitted', 'changes_requested', 'approved', 'rejected', 'cancelled')`
+    ),
+    index("web_association_event_transition_event_idx").on(t.eventId, t.at),
+  ]
 )

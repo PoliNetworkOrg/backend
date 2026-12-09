@@ -187,6 +187,17 @@ describe("Association event API", () => {
       ["command", "web.association.event", id, { id, action: "submit" }],
       ["command", "web.association.event", id, { id, action: "comment", internal: true }],
     ])
+    expect(audited.map((e) => [e.before, e.after])).toEqual([
+      [null, null],
+      [
+        { associationId, status: "draft" },
+        { associationId, status: "submitted", deleted: false },
+      ],
+      [
+        { associationId, status: "submitted" },
+        { associationId, status: "submitted", deleted: false },
+      ],
+    ])
     expect(JSON.stringify(audited)).not.toMatch(/\+39|Nota riservata/)
     await expect(router.createCaller(context()).queue({})).rejects.toMatchObject({ code: "FORBIDDEN" })
   })

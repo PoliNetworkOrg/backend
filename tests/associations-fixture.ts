@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server"
 import type { Command, EventCommand, EventContent, Profile } from "@/associations/contract"
 import { type CalendarEvent, createEventService, type EventStore } from "@/associations/events"
 import { createAssociationService, type Mail, type Record, type Store, type Viewer } from "@/associations/service"
+import { uploadedImages } from "@/associations/uploads"
 
 export const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
 export const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
@@ -74,7 +75,7 @@ export function harness() {
       return result
     },
   }
-  const service = createAssociationService(store, "https://admin.example.org")
+  const service = createAssociationService(store, "https://admin.example.org", uploaded)
   async function command(
     v: Viewer,
     id: string,
@@ -119,6 +120,11 @@ export const content = (patch: Partial<EventContent> = {}): EventContent => ({
   ...patch,
 })
 
+/** Where the tests' uploads live: `uploaded(url)` as in production, for this account and container. */
+export const uploaded = uploadedImages("teststorage", "uploads")
+export const uploadedUrl = (name = "AbCdEfGhIjKlMnOpQrStU.png") =>
+  `https://teststorage.blob.core.windows.net/uploads/${name}`
+
 /** Calendar events over an in-memory store, on top of `harness()`. */
 export function eventHarness() {
   const h = harness()
@@ -146,7 +152,8 @@ export function eventHarness() {
       const e = operation(structuredClone(h.rows.get(associationId)!))
       const existing = rows.get(e.id)
       if (existing) {
-        if (existing.createdBy !== actor) throw new Error("conflict")
+        if (existing.createdBy !== actor || existing.deletedAt) throw new Error("conflict")
+        if (JSON.stringify(existing.content) !== JSON.stringify(e.content)) throw new Error("conflict: other content")
         return { id: e.id, replayed: true }
       }
       rows.set(e.id, structuredClone(e))
@@ -159,7 +166,7 @@ export function eventHarness() {
       rows.set(id, e)
     },
   }
-  const events = createEventService(store, h.store, "https://admin.example.org")
+  const events = createEventService(store, h.store, "https://admin.example.org", uploaded)
   /** A registered association whose representatives are `owner` (responsible) and `collaborator`. */
   async function association() {
     const id = await h.registered()

@@ -245,7 +245,22 @@ export function present(r: Record, v: Viewer) {
     operator: v.operator,
   }
 }
-export function createAssociationService(store: Store, dashboardUrl: string) {
+export function createAssociationService(
+  store: Store,
+  dashboardUrl: string,
+  /** Whether a URL is an image uploaded through the portal (see `uploadedImages`). */
+  isUpload: (url: string) => boolean = () => false
+) {
+  /**
+   * A logo is uploaded through the portal. One already in the record, such as a logo imported from the old website,
+   * stays allowed until it is replaced.
+   */
+  function checkLogo(profile: Profile, r?: Record) {
+    if (!profile.logo || isUpload(profile.logo)) return
+    const kept =
+      r && [r.profile, r.published, ...r.requests.map((q) => q.profile)].some((p) => p?.logo === profile.logo)
+    if (!kept) fail("BAD_REQUEST", "Upload the logo through the portal")
+  }
   return {
     async list(v: Viewer) {
       const records = (await store.list()).filter((r) => accessible(r, v))
@@ -268,6 +283,7 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
       return present(r, v)
     },
     async create(v: Viewer, input: z.infer<typeof createSchema>, onReplay?: () => void) {
+      checkLogo(input.profile)
       const q = request(v, "registration", input.explanation, input.profile)
       q.status = input.submit ? "submitted" : "draft"
       q.targetSub = v.operator ? null : v.sub
@@ -393,6 +409,8 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
             } else if (!writable(r, v)) fail("FORBIDDEN", "You cannot edit this association")
             if (q && !["draft", "changes"].includes(q.status))
               fail("CONFLICT", "Withdraw the submitted request before editing")
+            // Before a new request is added, so that only logos already in the record count as kept.
+            checkLogo(c.profile, r)
             if (!q) {
               if (c.requestId) fail("NOT_FOUND", "Request not found")
               if (r.requests.some((q) => q.kind === "content" && ["draft", "changes", "submitted"].includes(q.status)))

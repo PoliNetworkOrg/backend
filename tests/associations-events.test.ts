@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto"
 import { describe, expect, it } from "vitest"
-import { collaborator, content, eventHarness, owner, partner, profile, staff, stranger } from "./associations-fixture"
+import {
+  collaborator,
+  content,
+  eventHarness,
+  owner,
+  partner,
+  profile,
+  staff,
+  stranger,
+  uploadedUrl,
+} from "./associations-fixture"
 
 describe("Association calendar events", () => {
   it("lets a collaborator draft, a responsible submit, and only PoliNetwork approve", async () => {
@@ -150,5 +160,78 @@ describe("Association calendar events", () => {
     await expect(t.events.command(staff, { id, revision, action: "approve", note: "" })).rejects.toMatchObject({
       code: "CONFLICT",
     })
+  })
+
+  it("lets an operator who also represents a co-organizer act as PoliNetwork", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    t.h.rows.get(partnerId)!.members.push({ sub: staff.sub, name: staff.name, role: "responsible", active: true })
+    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId] })
+    expect(await t.events.get(staff, id)).toMatchObject({ coOrganizer: false, operator: true, canComment: true })
+    await t.command(staff, id, { action: "comment", note: "Visto", internal: false })
+    await t.command(staff, id, { action: "approve", note: "" })
+    expect(t.rows.get(id)?.status).toBe("approved")
+  })
+
+  it("keeps who deleted an event and why in its history", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const id = await t.submitted(associationId)
+    await t.command(owner, id, { action: "delete", note: "Evento spostato" })
+    expect(t.rows.get(id)?.transitions.at(-1)).toMatchObject({
+      kind: "deleted",
+      from: "submitted",
+      to: null,
+      actorName: owner.name,
+      note: "Evento spostato",
+    })
+  })
+
+  it("approves an event that waited past its start until it is over", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const started = await t.submitted(associationId)
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
+    // Started an hour ago, ends in two: it can still go on the website.
+    t.rows.get(started)!.content = content({ startsAt: ago(1), endsAt: ago(-2) })
+    await t.command(staff, started, { action: "approve", note: "" })
+    expect(t.rows.get(started)?.status).toBe("approved")
+    const over = await t.submitted(associationId)
+    t.rows.get(over)!.content = content({ startsAt: ago(30), endsAt: null })
+    await expect(t.command(staff, over, { action: "approve", note: "" })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "The event is already over",
+    })
+  })
+
+  it("accepts only posters uploaded through the portal", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    await expect(
+      t.events.create(owner, {
+        id: randomUUID(),
+        associationId,
+        content: content({ poster: "https://example.org/poster.png" }),
+      })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Upload the poster through the portal" })
+    const { id } = await t.events.create(owner, {
+      id: randomUUID(),
+      associationId,
+      content: content({ poster: uploadedUrl("AbCdEfGhIjKlMnOpQrStU.jpg") }),
+    })
+    await expect(
+      t.command(owner, id, { action: "save", content: content({ poster: "https://example.org/poster.png" }) })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+  })
+
+  it("refuses a retried creation that carries other content, or after the event was deleted", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const input = { id: randomUUID(), associationId, content: content() }
+    await t.events.create(owner, input)
+    await expect(t.events.create(owner, { ...input, content: content({ title: "Altro" }) })).rejects.toThrow()
+    await t.command(owner, input.id, { action: "delete", note: "" })
+    await expect(t.events.create(owner, input)).rejects.toThrow()
   })
 })

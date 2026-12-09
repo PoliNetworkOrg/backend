@@ -62,9 +62,23 @@ function fail(code: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST", mess
 const represents = (r: Record, sub: string) =>
   r.status !== "archived" ? r.members.find((m) => m.sub === sub && m.active) : undefined
 const MAX_DURATION_MS = 31 * 86_400_000
+const DAY_MS = 86_400_000
+/** When an event is over: at its end, or a day after it starts without one (as the website's calendar counts it). */
+const endOf = (c: EventContent) =>
+  c.endsAt ? Date.parse(c.endsAt) : c.startsAt ? Date.parse(c.startsAt) + DAY_MS : Number.NEGATIVE_INFINITY
 
 /** Drafts may be incomplete; what goes to PoliNetwork must be complete and in the future. */
-function check(c: EventContent, ownerId: string, associations: Map<string, Record>, complete: boolean) {
+function check(
+  c: EventContent,
+  ownerId: string,
+  associations: Map<string, Record>,
+  complete: boolean,
+  isUpload: (url: string) => boolean,
+  stored: string | null = null
+) {
+  // Only images re-encoded by `uploadPoster`, never an outside URL whose image could change after approval.
+  if (c.poster && c.poster !== stored && !isUpload(c.poster))
+    fail("BAD_REQUEST", "Upload the poster through the portal")
   if (c.startsAt && c.endsAt) {
     const length = Date.parse(c.endsAt) - Date.parse(c.startsAt)
     if (length < 0) fail("BAD_REQUEST", "The event cannot end before it starts")
@@ -86,8 +100,10 @@ function check(c: EventContent, ownerId: string, associations: Map<string, Recor
 
 export function createEventService(
   store: EventStore,
-  registry: { get(id: string): Promise<Record | null>; list(): Promise<Record[]> },
-  dashboardUrl: string
+  registry: { get(id: string): Promise<Record | null>; list(): Promise<Record[]>; published(): Promise<Record[]> },
+  dashboardUrl: string,
+  /** Whether a URL is an image uploaded through the portal (see `uploadedImages`). */
+  isUpload: (url: string) => boolean = () => false
 ) {
   const byId = async () => new Map((await registry.list()).map((r) => [r.id, r]))
 
@@ -95,8 +111,10 @@ export function createEventService(
     const owner = associations.get(e.associationId)
     if (!owner) return null
     const member = represents(owner, v.sub)
+    // An operator acts as PoliNetwork even when they also represent a co-organizer.
     const coOrganizer =
       !member &&
+      !v.operator &&
       e.content.coOrganizerIds.some((id) => {
         const r = associations.get(id)
         return !!r && !!represents(r, v.sub)
@@ -191,7 +209,7 @@ export function createEventService(
       return store.create(input.associationId, v.sub, (owner) => {
         if (owner.status !== "active" || !represents(owner, v.sub))
           fail("FORBIDDEN", "Only the representatives of an active association can propose an event")
-        check(input.content, owner.id, associations, false)
+        check(input.content, owner.id, associations, false, isUpload)
         const now = new Date().toISOString()
         return {
           id: input.id,
@@ -223,8 +241,10 @@ export function createEventService(
         }
       })
     },
+    /** Returns the status before and after, and whether the event was deleted, for the audit. */
     async command(v: Viewer, c: EventCommand) {
       const associations = await byId()
+      let outcome = { associationId: "", from: "draft" as EventStatus, to: "draft" as EventStatus, deleted: false }
       await store.change(c.id, v.sub, (e, owner) => {
         // The owner as locked by the store, not as read before the transaction.
         associations.set(owner.id, owner)
@@ -232,12 +252,13 @@ export function createEventService(
         if (!view) fail("NOT_FOUND", "Event not found")
         if (view.coOrganizer) fail("FORBIDDEN", "Only the owner association can change the event")
         if (e.revision !== c.revision) fail("CONFLICT", "The event changed. Reload before continuing.")
+        const from = e.status
         const now = new Date().toISOString()
-        const record = (to: EventStatus | null, note: string, internal = false) => {
+        const record = (to: EventStatus | null, note: string, internal = false, kind?: "deleted") => {
           e.transitions.push({
             id: randomUUID(),
-            kind: to ? "transition" : "comment",
-            from: to ? e.status : null,
+            kind: kind ?? (to ? "transition" : "comment"),
+            from: to || kind ? e.status : null,
             to,
             at: now,
             actorName: v.name,
@@ -247,7 +268,7 @@ export function createEventService(
           if (to) e.status = to
         }
         const submit = () => {
-          check(e.content, owner.id, associations, true)
+          check(e.content, owner.id, associations, true, isUpload, e.content.poster)
           e.submittedBy = v.sub
           e.submittedByName = v.name
           e.submittedByEmail = v.email ?? ""
@@ -261,7 +282,7 @@ export function createEventService(
         switch (c.action) {
           case "save":
             if (!view.canEdit) fail("FORBIDDEN", "You cannot edit this event")
-            check(c.content, owner.id, associations, false)
+            check(c.content, owner.id, associations, false, isUpload, e.content.poster)
             e.content = c.content
             // A change to a published event goes back to PoliNetwork, and off the website until approved again.
             if (e.status === "approved") submit()
@@ -282,6 +303,8 @@ export function createEventService(
           case "approve":
             decide()
             if (owner.status !== "active") fail("CONFLICT", "Reactivate the association before approving")
+            // It may have waited in the queue past its start: it can still go on the website until it is over.
+            if (endOf(e.content) < Date.now()) fail("CONFLICT", "The event is already over")
             record("approved", c.note)
             mail = notify(e, owner, v, "approved", c.note)
             break
@@ -297,6 +320,8 @@ export function createEventService(
             break
           case "delete":
             if (!view.canDelete) fail("FORBIDDEN", "You cannot delete this event")
+            // The history keeps who deleted it and why, though no one sees the event any more.
+            record(null, c.note, false, "deleted")
             e.deletedAt = now
             mail = notify(e, owner, v, "deleted", c.note)
             break
@@ -308,16 +333,18 @@ export function createEventService(
         }
         e.revision++
         e.updatedAt = now
+        outcome = { associationId: owner.id, from, to: e.status, deleted: !!e.deletedAt }
         return mail
       })
-      return { id: c.id }
+      return { id: c.id, ...outcome }
     },
     /**
      * The website's calendar: approved and cancelled events of published associations, with co-organizers that are
      * published too. Associations are named by their public numeric ID, as in `getAllAssociations`.
      */
     async upcoming() {
-      const associations = await byId()
+      // The published records, as `getAllAssociations` lists them, so both name an association the same way.
+      const associations = new Map((await registry.published()).map((r) => [r.id, r]))
       const listed = (id: string) => {
         const r = associations.get(id)
         return r?.published && r.status !== "archived" && r.legacyId !== null ? { r, p: r.published } : null

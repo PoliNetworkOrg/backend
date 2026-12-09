@@ -93,6 +93,11 @@ try {
   const id = randomUUID()
   assert.deepEqual(await events.create(owner, { id, associationId: alfa, content }), { id, replayed: false })
   assert.deepEqual(await events.create(owner, { id, associationId: alfa, content }), { id, replayed: true })
+  // A retry with other content would drop it silently: it is refused. jsonb reorders keys, which is not a change.
+  await assert.rejects(
+    events.create(owner, { id, associationId: alfa, content: { ...content, title: "Altro" } }),
+    /already saved/
+  )
   // Listed for the owner and for the co-organizer, through the jsonb containment query.
   assert.deepEqual(
     (await events.list(staff, beta)).map((e) => e.id),
@@ -128,11 +133,26 @@ try {
   ])
   assert.deepEqual(author, { created_by: "owner2", submitted_by: "owner2" })
   const merged: Viewer = { ...owner, sub: "owner2" }
-  await events.command(merged, { id, revision: 3, action: "delete", note: "" })
+  await events.command(merged, { id, revision: 3, action: "delete", note: "Doppione" })
   assert.deepEqual(await events.upcoming(), [])
   assert.deepEqual(await events.list(merged, alfa), [])
+  const [deletion] = await sqlClient.unsafe(
+    `SELECT kind, from_status, to_status, note FROM web_association_event_transition WHERE event_id = $1 ORDER BY at DESC LIMIT 1`,
+    [id]
+  )
+  assert.deepEqual(deletion, { kind: "deleted", from_status: "cancelled", to_status: null, note: "Doppione" })
+  await assert.rejects(events.create(merged, { id, associationId: alfa, content }), /already in use/)
+  await assert.rejects(
+    sqlClient.unsafe(
+      `INSERT INTO web_association_event_transition (id, event_id, kind, actor_name, at) VALUES ($1, $2, 'other', 'x', now())`,
+      [randomUUID(), id]
+    ),
+    /web_association_event_transition_kind/
+  )
   console.log(
-    JSON.stringify({ checked: ["create and replay", "co-organizer listing", "calendar", "append-only", "merge"] })
+    JSON.stringify({
+      checked: ["create and replay", "co-organizer listing", "calendar", "append-only", "merge", "deletion history"],
+    })
   )
 } finally {
   try {

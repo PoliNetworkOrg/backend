@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
 import { and, asc, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm"
 import type { DB } from "@/db"
@@ -101,14 +102,14 @@ export function createEventStore(db: typeof DB): EventStore {
       )
     )
   }
-  async function select(...where: (SQL | undefined)[]) {
-    const rows = await db
+  function rows(...where: (SQL | undefined)[]) {
+    return db
       .select()
       .from(associationEvent)
       .where(and(isNull(associationEvent.deletedAt), ...where))
       .orderBy(sql`${associationEvent.startsAt} ASC NULLS LAST`, asc(associationEvent.createdAt))
-    return withTransitions(rows)
   }
+  const select = async (...where: (SQL | undefined)[]) => withTransitions(await rows(...where))
   return {
     events: ({ associationId, status }) =>
       select(
@@ -121,12 +122,15 @@ export function createEventStore(db: typeof DB): EventStore {
           : undefined,
         status ? eq(associationEvent.status, status) : undefined
       ),
-    // Not over yet: an event without an end counts as over a day after it starts.
-    upcoming: () =>
-      select(
-        inArray(associationEvent.status, ["approved", "cancelled"]),
-        sql`coalesce(${associationEvent.endsAt}, ${associationEvent.startsAt} + interval '1 day') >= now()`
-      ),
+    // Not over yet: an event without an end counts as over a day after it starts. The public calendar shows no history,
+    // so it is not read.
+    upcoming: async () =>
+      (
+        await rows(
+          inArray(associationEvent.status, ["approved", "cancelled"]),
+          sql`coalesce(${associationEvent.endsAt}, ${associationEvent.startsAt} + interval '1 day') >= now()`
+        )
+      ).map((row) => toEvent(row, [])),
     async event(id) {
       return (await select(eq(associationEvent.id, id)))[0] ?? null
     },
@@ -144,11 +148,22 @@ export function createEventStore(db: typeof DB): EventStore {
           return { id: e.id, replayed: false }
         }
         const [existing] = await tx
-          .select({ associationId: associationEvent.associationId, createdBy: associationEvent.createdBy })
+          .select({
+            associationId: associationEvent.associationId,
+            createdBy: associationEvent.createdBy,
+            content: associationEvent.content,
+            deletedAt: associationEvent.deletedAt,
+          })
           .from(associationEvent)
           .where(eq(associationEvent.id, e.id))
-        if (existing?.associationId !== associationId || existing.createdBy !== actor)
+        if (existing?.associationId !== associationId || existing.createdBy !== actor || existing.deletedAt)
           throw new TRPCError({ code: "CONFLICT", message: "This event ID is already in use. Reload and try again." })
+        // A retry that carries other content would lose it silently: the event was saved, but not with these changes.
+        if (!isDeepStrictEqual(existing.content, e.content))
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "The event was already saved. Reload it before changing it.",
+          })
         return { id: e.id, replayed: true }
       })
     },

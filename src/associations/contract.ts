@@ -180,8 +180,11 @@ export const eventContentSchema = z.object({
 })
 export const eventTransitionSchema = z.object({
   id: z.uuid(),
-  /** A status change, or a comment that leaves the status as it is. */
-  kind: z.enum(["transition", "comment"]),
+  /**
+   * A status change, or a comment that leaves the status as it is. `deleted` records who deleted the event and why: no
+   * one sees a deleted event, so it never reaches a response.
+   */
+  kind: z.enum(["transition", "comment", "deleted"]),
   from: eventStatus.nullable(),
   to: eventStatus.nullable(),
   at: z.string(),
