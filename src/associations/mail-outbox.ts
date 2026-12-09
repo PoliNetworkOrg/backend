@@ -3,6 +3,7 @@ import type { DB } from "@/db"
 import { associationMail } from "@/db/schema/web/association-portal"
 import { logger } from "@/logger"
 import type { EventInvite } from "./events"
+import { represents } from "./events"
 import { openMail, type QueuedMail } from "./mail-secret"
 import type { Mail, Store } from "./service"
 
@@ -17,13 +18,15 @@ const scrub = (mail: QueuedMail, text: string) => ({
   sealedAction: undefined,
   action: undefined,
   invitation: undefined,
+  // A calendar event's notice carries the note, the title and the recipient's name; its subject, the title too.
+  ...(mail.event && { subject: "", event: undefined, recipient: undefined }),
   eventInvite: undefined,
 })
 
 /** Claims count as attempts, even if a process crashes before it can record the result. */
 export async function drainAssociationMail(
   db: typeof DB,
-  store: Pick<Store, "byInvitation">,
+  store: Pick<Store, "byInvitation" | "get">,
   send: (mail: Mail, signal: AbortSignal) => Promise<unknown>,
   resolveEventInvite?: (invitation: EventInvite) => Promise<string | null>
 ) {
@@ -88,6 +91,15 @@ export async function drainAssociationMail(
             .update(associationMail)
             .set({ attempts: row.attempts - 1 })
             .where(currentLease)
+          continue
+        }
+      }
+      // A calendar event's notice goes only to someone who still represents the association, as when it was queued.
+      if (row.mail.recipient) {
+        const { associationId, sub } = row.mail.recipient
+        const r = await store.get(associationId)
+        if (!r || !represents(r, sub)) {
+          await close("Canceled")
           continue
         }
       }

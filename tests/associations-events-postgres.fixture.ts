@@ -11,6 +11,7 @@ import { applyAssociationMerge } from "@/associations/merge"
 import { createAssociationService, type Viewer } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
+import { associationMail } from "@/db/schema/web/association-portal"
 
 const connection = {
   hostname: "127.0.0.1",
@@ -34,8 +35,12 @@ try {
   const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
   const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
   const partner: Viewer = { sub: "partner", name: "Partner", email: "partner@example.org", operator: false }
-  const events = createEventService(createEventStore(db), registry, "https://admin.example.org", async (sub) =>
-    sub === partner.sub ? partner : {}
+  const events = createEventService(
+    createEventStore(db),
+    registry,
+    "https://admin.example.org",
+    undefined,
+    async (sub) => (sub === partner.sub ? partner : {})
   )
   const profile = {
     name: "Alfa",
@@ -97,6 +102,11 @@ try {
   const id = randomUUID()
   assert.deepEqual(await events.create(owner, { id, associationId: alfa, content }), { id, replayed: false })
   assert.deepEqual(await events.create(owner, { id, associationId: alfa, content }), { id, replayed: true })
+  // A retry with other content would drop it silently: it is refused. jsonb reorders keys, which is not a change.
+  await assert.rejects(
+    events.create(owner, { id, associationId: alfa, content: { ...content, title: "Altro" } }),
+    /already saved/
+  )
   // The partner gets access only after the owner has sent the invitation.
   assert.deepEqual(await events.list(partner, beta), [])
   await events.command(owner, { id, revision: 0, action: "submit" })
@@ -117,7 +127,8 @@ try {
     (await events.upcoming()).map((e) => [e.id, e.status, e.coOrganizers.map((c) => c.name)]),
     [[id, "approved", ["Beta"]]]
   )
-  // PoliNetwork's approval reaches the author, queued as a jsonb object the outbox can read.
+  // PoliNetwork's approval and the confirmation reach the author, queued as jsonb objects the outbox can read. The
+  // invitation, already sent, no longer carries its notice.
   const mails = await sqlClient.unsafe(
     `SELECT mail->>'to' AS "to", mail->'event'->>'outcome' AS outcome FROM web_association_mail WHERE mail ? 'event'`
   )
@@ -126,9 +137,43 @@ try {
     [
       { to: "owner@example.org", outcome: "approved" },
       { to: "owner@example.org", outcome: "collaboration-confirmed" },
-      { to: "", outcome: "collaboration-invite" },
     ]
   )
+  // Sent while the recipient still represents the association; a notice for someone who no longer does is dropped.
+  const gone = randomUUID()
+  await db.insert(associationMail).values({
+    id: gone,
+    mail: {
+      id: gone,
+      to: "gone@example.org",
+      subject: "Serata — Alfa",
+      text: "",
+      event: {
+        outcome: "comment",
+        recipientName: "Gone",
+        associationName: "Alfa",
+        title: "Serata",
+        note: "",
+        url: null,
+      },
+      recipient: { associationId: alfa, sub: "gone" },
+    },
+  })
+  const sent: string[] = []
+  await drainAssociationMail(db, registry, async (mail) => {
+    if (mail.event) sent.push(mail.to)
+  })
+  assert.deepEqual(sent, ["owner@example.org", "owner@example.org"])
+  // Closed notices keep neither the title, in their subject, nor the note.
+  const [canceled] = await sqlClient.unsafe(
+    `SELECT mail->>'text' AS text, mail->>'subject' AS subject FROM web_association_mail WHERE id = $1`,
+    [gone]
+  )
+  assert.deepEqual(canceled, { text: "Canceled", subject: "" })
+  const [{ left }] = await sqlClient.unsafe(
+    `SELECT count(*)::int AS left FROM web_association_mail WHERE mail ? 'event' OR mail->>'subject' LIKE 'Serata%'`
+  )
+  assert.equal(left, 0)
   const transitions = await sqlClient.unsafe(
     `SELECT to_status FROM web_association_event_transition WHERE event_id = $1 ORDER BY at`,
     [id]
@@ -139,6 +184,8 @@ try {
   )
   await assert.rejects(sqlClient.unsafe(`UPDATE web_association_event_transition SET note = 'x'`), /append-only/)
   await assert.rejects(sqlClient.unsafe(`DELETE FROM web_association_event_transition`), /append-only/)
+  await assert.rejects(sqlClient.unsafe(`TRUNCATE web_association_event_transition`), /append-only/)
+  await assert.rejects(sqlClient.unsafe(`TRUNCATE web_association_registry CASCADE`), /append-only/)
   await events.command(owner, { id, revision: 3, action: "cancel", note: "" })
   assert.equal((await events.upcoming())[0].status, "cancelled")
   // The author's account is merged into another one: the event follows.
@@ -148,11 +195,34 @@ try {
   ])
   assert.deepEqual(author, { created_by: "owner2", submitted_by: "owner2" })
   const merged: Viewer = { ...owner, sub: "owner2" }
-  await events.command(merged, { id, revision: 4, action: "delete", note: "" })
+  await events.command(merged, { id, revision: 4, action: "delete", note: "Doppione" })
   assert.deepEqual(await events.upcoming(), [])
   assert.deepEqual(await events.list(merged, alfa), [])
+  const [deletion] = await sqlClient.unsafe(
+    `SELECT kind, from_status, to_status, note FROM web_association_event_transition WHERE event_id = $1 ORDER BY at DESC LIMIT 1`,
+    [id]
+  )
+  assert.deepEqual(deletion, { kind: "deleted", from_status: "cancelled", to_status: null, note: "Doppione" })
+  await assert.rejects(events.create(merged, { id, associationId: alfa, content }), /already in use/)
+  await assert.rejects(
+    sqlClient.unsafe(
+      `INSERT INTO web_association_event_transition (id, event_id, kind, actor_name, at) VALUES ($1, $2, 'other', 'x', now())`,
+      [randomUUID(), id]
+    ),
+    /web_association_event_transition_kind/
+  )
   console.log(
-    JSON.stringify({ checked: ["create and replay", "co-organizer listing", "calendar", "append-only", "merge"] })
+    JSON.stringify({
+      checked: [
+        "create and replay",
+        "co-organizer listing",
+        "calendar",
+        "outbox",
+        "append-only",
+        "merge",
+        "deletion history",
+      ],
+    })
   )
 } finally {
   try {

@@ -1,4 +1,10 @@
-import { associationEvents, associationIdentity, associationPortal, reserveLogoUpload } from "@/associations"
+import {
+  associationEvents,
+  associationIdentity,
+  associationPortal,
+  reserveLogoUpload,
+  reservePosterUpload,
+} from "@/associations"
 import { createAssociationEventRouter } from "@/associations/events-router"
 import { createAssociationRouter } from "@/associations/router"
 import { createTRPCRouter } from "@/trpc"
@@ -20,7 +26,7 @@ import { webRouter } from "./web"
  * All routers added in /api/routers should be manually added here.
  */
 export const appRouter = createTRPCRouter({
-  associationEvents: createAssociationEventRouter(associationEvents, associationIdentity, reserveLogoUpload),
+  associationEvents: createAssociationEventRouter(associationEvents, associationIdentity, reservePosterUpload),
   associationPortal: createAssociationRouter(associationPortal, associationIdentity, reserveLogoUpload),
   audit: auditRouter,
   azure: azureRouter,

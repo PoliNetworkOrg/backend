@@ -33,7 +33,12 @@ function Summary({ outcome, title, associationName, coOrganizerName }: EventNoti
   )
   switch (outcome) {
     case "approved":
-      return <>PoliNetwork ha approvato {event}: ora è nel calendario del sito.</>
+      return (
+        <>
+          PoliNetwork ha approvato {event}: compare nel calendario del sito finché il profilo dell’associazione è
+          pubblicato e l’evento non è concluso.
+        </>
+      )
     case "changes":
       return (
         <>
@@ -46,7 +51,12 @@ function Summary({ outcome, title, associationName, coOrganizerName }: EventNoti
     case "comment":
       return <>PoliNetwork ha commentato {event}.</>
     case "cancelled":
-      return <>PoliNetwork ha annullato {event}: sul sito resta visibile come annullato.</>
+      return (
+        <>
+          PoliNetwork ha annullato {event}: se compariva nel calendario del sito, ora vi appare come annullato fino alla
+          sua conclusione.
+        </>
+      )
     case "deleted":
       return <>PoliNetwork ha eliminato {event}: non è più nel portale né sul sito.</>
     case "collaboration-invite":

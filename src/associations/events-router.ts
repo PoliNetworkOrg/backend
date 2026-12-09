@@ -58,7 +58,16 @@ export function createAssociationEventRouter(
       .meta(audit.full({ fields: ["action", "id", "internal", "associationId", "accept"], target }))
       .input(C.eventCommandSchema)
       .output(C.refSchema)
-      .mutation(({ ctx, input }) => events.command(ctx.viewer, input)),
+      .mutation(async ({ ctx, input }) => {
+        const { id, associationId, from, to, deleted } = await events.command(ctx.viewer, input)
+        // Statuses read and written under the event's lock; the association names whose event it is.
+        ctx.audit.set({
+          target: { type: "web.association.event", id },
+          before: { associationId, status: from },
+          after: { associationId, status: to, deleted },
+        })
+        return { id }
+      }),
     uploadPoster: scoped
       .meta(audit.minimal({ target: owner }))
       .input(

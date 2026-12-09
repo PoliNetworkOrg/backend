@@ -9,14 +9,17 @@ import { createEventStore } from "./events-pg"
 import { drainAssociationMail } from "./mail-outbox"
 import { createAssociationService } from "./service"
 import { createAssociationStore } from "./store-pg"
+import { uploadedImages } from "./uploads"
 
 export const associationStore = createAssociationStore(DB)
 const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
-export const associationPortal = createAssociationService(associationStore, dashboardUrl)
+const isUpload = uploadedImages(env.AZURE_BLOB_STORAGE_ACCOUNT, env.AZURE_BLOB_STORAGE_CONTAINER)
+export const associationPortal = createAssociationService(associationStore, dashboardUrl, isUpload)
 export const associationEvents = createEventService(
   createEventStore(DB),
   associationStore,
   dashboardUrl,
+  isUpload,
   associationIdentity
 )
 
@@ -54,11 +57,10 @@ export async function associationIdentity(sub: string) {
   return { name: account?.name ?? sub, email: account?.email ?? undefined }
 }
 
-/** One rolling window per account, shared by every backend replica. */
-export async function reserveLogoUpload(sub: string) {
+/** Logos and posters share one rolling window per account (the key keeps its first name), across every replica. */
+const reserveImageUpload = (unavailable: string) => async (sub: string) => {
   const { redis } = await import("@/redis")
-  if (!redis.isReady)
-    throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Logo upload is temporarily unavailable" })
+  if (!redis.isReady) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: unavailable })
   const result = await redis.eval(
     `
       local now = redis.call('TIME')
@@ -73,3 +75,5 @@ export async function reserveLogoUpload(sub: string) {
   )
   return result === 1
 }
+export const reserveLogoUpload = reserveImageUpload("Logo upload is temporarily unavailable")
+export const reservePosterUpload = reserveImageUpload("Poster upload is temporarily unavailable")

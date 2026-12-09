@@ -164,12 +164,16 @@ export type Event = z.infer<typeof eventSchema>
 
 // Calendar events. An association proposes them; they reach the website only once PoliNetwork approves them.
 export const eventStatus = z.enum(["draft", "submitted", "changes_requested", "approved", "rejected", "cancelled"])
+/** At most milliseconds, as stored: finer digits would be compared and saved differently from what is returned. */
+const eventTime = z.iso
+  .datetime({ offset: true })
+  .refine((s) => !/\.\d{4,}/.test(s), "Give the time to the millisecond at most")
 export const eventContentSchema = z.object({
   title: storedText(z.string().trim().max(200)),
   descriptionIt: storedText(z.string().trim().max(5000)),
   descriptionEn: storedText(z.string().trim().max(5000)),
-  startsAt: z.iso.datetime({ offset: true }).nullable(),
-  endsAt: z.iso.datetime({ offset: true }).nullable(),
+  startsAt: eventTime.nullable(),
+  endsAt: eventTime.nullable(),
   online: z.boolean(),
   /** Where it takes place, as the association writes it (a room, an address). */
   venue: storedText(z.string().trim().max(300)),
@@ -180,8 +184,11 @@ export const eventContentSchema = z.object({
 })
 export const eventTransitionSchema = z.object({
   id: z.uuid(),
-  /** A status change, or a comment that leaves the status as it is. */
-  kind: z.enum(["transition", "comment"]),
+  /**
+   * A status change, or a comment that leaves the status as it is. `deleted` records who deleted the event and why: no
+   * one sees a deleted event, so it never reaches a response.
+   */
+  kind: z.enum(["transition", "comment", "deleted"]),
   from: eventStatus.nullable(),
   to: eventStatus.nullable(),
   at: z.string(),

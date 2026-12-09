@@ -1,5 +1,5 @@
 {
-  "id": "fbbd7a93-e4bc-4c92-a896-10c9a32b6da3",
+  "id": "40e940c4-9e55-464c-9746-3345e0f7e6e5",
   "prevId": "3a389bad-30db-480a-b108-feb11817e30c",
   "version": "7",
   "dialect": "postgresql",
@@ -6696,6 +6696,21 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "web_association_event_co_organizers_idx": {
+          "name": "web_association_event_co_organizers_idx",
+          "columns": [
+            {
+              "expression": "(\"content\" -> 'coOrganizerIds')",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -6826,7 +6841,20 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "web_association_event_transition_kind": {
+          "name": "web_association_event_transition_kind",
+          "value": "\"web_association_event_transition\".\"kind\" IN ('transition', 'comment', 'deleted')"
+        },
+        "web_association_event_transition_from": {
+          "name": "web_association_event_transition_from",
+          "value": "\"web_association_event_transition\".\"from_status\" IN ('draft', 'submitted', 'changes_requested', 'approved', 'rejected', 'cancelled')"
+        },
+        "web_association_event_transition_to": {
+          "name": "web_association_event_transition_to",
+          "value": "\"web_association_event_transition\".\"to_status\" IN ('draft', 'submitted', 'changes_requested', 'approved', 'rejected', 'cancelled')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.web_association_mail": {
