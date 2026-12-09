@@ -21,6 +21,7 @@ const toEvent = (row: Row, transitions: TransitionRow[]): CalendarEvent => ({
   status: row.status,
   revision: row.revision,
   content: row.content,
+  collaborationDecisions: row.collaborationDecisions,
   createdBy: row.createdBy,
   createdByName: row.createdByName,
   createdByEmail: row.createdByEmail,
@@ -152,15 +153,9 @@ export function createEventStore(db: typeof DB): EventStore {
         return { id: e.id, replayed: true }
       })
     },
-    async change(id, actor, operation) {
+    async change(id, actor, additionalAssociationIds, operation) {
       await db.transaction(async (tx) => {
         await requireLiveAssociationActor(tx, actor)
-        const [head] = await tx
-          .select({ associationId: associationEvent.associationId })
-          .from(associationEvent)
-          .where(and(eq(associationEvent.id, id), isNull(associationEvent.deletedAt)))
-        if (!head) throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" })
-        const owner = await lockOwner(tx, head.associationId)
         const [row] = await tx
           .select()
           .from(associationEvent)
@@ -173,7 +168,14 @@ export function createEventStore(db: typeof DB): EventStore {
           .where(eq(associationEventTransition.eventId, id))
           .orderBy(asc(associationEventTransition.at))
         const e = toEvent(row, stored)
-        const mail = operation(e, owner)
+        const ids = [...new Set([e.associationId, ...e.content.coOrganizerIds, ...additionalAssociationIds])]
+        const associations = await tx
+          .select({ state: associationRegistry.state })
+          .from(associationRegistry)
+          .where(inArray(associationRegistry.id, ids))
+          .orderBy(asc(associationRegistry.id))
+          .for("share")
+        const mail = operation(e, new Map(associations.map(({ state }) => [state.id, state])))
         await tx.update(associationEvent).set(toRow(e)).where(eq(associationEvent.id, id))
         await insertTransitions(tx, e, stored.length)
         await queue(tx, mail)

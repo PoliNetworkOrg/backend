@@ -6,6 +6,7 @@ import { migrate } from "drizzle-orm/bun-sql/migrator"
 import type { EventContent } from "@/associations/contract"
 import { createEventService } from "@/associations/events"
 import { createEventStore } from "@/associations/events-pg"
+import { drainAssociationMail } from "@/associations/mail-outbox"
 import { applyAssociationMerge } from "@/associations/merge"
 import { createAssociationService, type Viewer } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
@@ -30,9 +31,12 @@ try {
   await migrate(db, { migrationsFolder: "./drizzle" })
   const registry = createAssociationStore(db)
   const portal = createAssociationService(registry, "https://admin.example.org")
-  const events = createEventService(createEventStore(db), registry, "https://admin.example.org")
   const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
   const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
+  const partner: Viewer = { sub: "partner", name: "Partner", email: "partner@example.org", operator: false }
+  const events = createEventService(createEventStore(db), registry, "https://admin.example.org", async (sub) =>
+    sub === partner.sub ? partner : {}
+  )
   const profile = {
     name: "Alfa",
     acronym: "",
@@ -42,8 +46,8 @@ try {
     logo: null,
     links: [],
   }
-  async function association(name: string) {
-    const { id } = await portal.create(owner, {
+  async function association(name: string, responsible = owner) {
+    const { id } = await portal.create(responsible, {
       profile: { ...profile, name },
       explanation: "I represent it",
       submit: true,
@@ -63,7 +67,7 @@ try {
     const revision = async () => (await registry.get(id))!.revision
     const command = (v: Viewer, action: object) =>
       portal.command(v, { id, revision: 0, commandId: randomUUID(), ...action } as never)
-    await command(owner, {
+    await command(responsible, {
       revision: await revision(),
       action: "save",
       requestId: null,
@@ -71,12 +75,12 @@ try {
       explanation: "Profile",
     })
     const requestId = (await registry.get(id))!.requests.find((q) => q.kind === "content")!.id
-    await command(owner, { revision: await revision(), action: "submit", requestId })
+    await command(responsible, { revision: await revision(), action: "submit", requestId })
     await command(staff, { revision: await revision(), action: "review", requestId, decision: "approve", reason: "Ok" })
     return id
   }
   const alfa = await association("Alfa")
-  const beta = await association("Beta")
+  const beta = await association("Beta", partner)
   const start = new Date(Date.now() + 7 * 86_400_000).toISOString()
   const content: EventContent = {
     title: "Serata",
@@ -93,13 +97,22 @@ try {
   const id = randomUUID()
   assert.deepEqual(await events.create(owner, { id, associationId: alfa, content }), { id, replayed: false })
   assert.deepEqual(await events.create(owner, { id, associationId: alfa, content }), { id, replayed: true })
-  // Listed for the owner and for the co-organizer, through the jsonb containment query.
-  assert.deepEqual(
-    (await events.list(staff, beta)).map((e) => e.id),
-    [id]
-  )
+  // The partner gets access only after the owner has sent the invitation.
+  assert.deepEqual(await events.list(partner, beta), [])
   await events.command(owner, { id, revision: 0, action: "submit" })
-  await events.command(staff, { id, revision: 1, action: "approve", note: "Bene" })
+  const [invited] = await events.list(partner, beta)
+  assert.equal(invited?.id, id)
+  assert.equal(invited.coOrganizers[0].canRespond, true)
+  const sentInvites: string[] = []
+  const send = async (mail: { to: string; event?: { outcome: string } }) => {
+    if (mail.event?.outcome === "collaboration-invite") sentInvites.push(mail.to)
+  }
+  await drainAssociationMail(db, registry, send, events.resolveInvite)
+  assert.deepEqual(sentInvites, ["partner@example.org"])
+  await assert.rejects(events.command(staff, { id, revision: 1, action: "approve", note: "Bene" }), /must confirm/)
+  await events.command(partner, { id, revision: 1, action: "respondCollaboration", associationId: beta, accept: true })
+  assert.equal((await events.get(partner, id)).coOrganizers[0].decision, "confirmed")
+  await events.command(staff, { id, revision: 2, action: "approve", note: "Bene" })
   assert.deepEqual(
     (await events.upcoming()).map((e) => [e.id, e.status, e.coOrganizers.map((c) => c.name)]),
     [[id, "approved", ["Beta"]]]
@@ -108,18 +121,25 @@ try {
   const mails = await sqlClient.unsafe(
     `SELECT mail->>'to' AS "to", mail->'event'->>'outcome' AS outcome FROM web_association_mail WHERE mail ? 'event'`
   )
-  assert.deepEqual([...mails], [{ to: "owner@example.org", outcome: "approved" }])
+  assert.deepEqual(
+    [...mails].sort((a, b) => a.outcome.localeCompare(b.outcome)),
+    [
+      { to: "owner@example.org", outcome: "approved" },
+      { to: "owner@example.org", outcome: "collaboration-confirmed" },
+      { to: "", outcome: "collaboration-invite" },
+    ]
+  )
   const transitions = await sqlClient.unsafe(
     `SELECT to_status FROM web_association_event_transition WHERE event_id = $1 ORDER BY at`,
     [id]
   )
   assert.deepEqual(
     transitions.map((t: { to_status: string }) => t.to_status),
-    ["draft", "submitted", "approved"]
+    ["draft", "submitted", null, "approved"]
   )
   await assert.rejects(sqlClient.unsafe(`UPDATE web_association_event_transition SET note = 'x'`), /append-only/)
   await assert.rejects(sqlClient.unsafe(`DELETE FROM web_association_event_transition`), /append-only/)
-  await events.command(owner, { id, revision: 2, action: "cancel", note: "" })
+  await events.command(owner, { id, revision: 3, action: "cancel", note: "" })
   assert.equal((await events.upcoming())[0].status, "cancelled")
   // The author's account is merged into another one: the event follows.
   await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "owner", into: "owner2" }))
@@ -128,7 +148,7 @@ try {
   ])
   assert.deepEqual(author, { created_by: "owner2", submitted_by: "owner2" })
   const merged: Viewer = { ...owner, sub: "owner2" }
-  await events.command(merged, { id, revision: 3, action: "delete", note: "" })
+  await events.command(merged, { id, revision: 4, action: "delete", note: "" })
   assert.deepEqual(await events.upcoming(), [])
   assert.deepEqual(await events.list(merged, alfa), [])
   console.log(

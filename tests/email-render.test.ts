@@ -3,6 +3,7 @@ import { createElement } from "react"
 import { describe, expect, it } from "vitest"
 import { FEE_PREVIEW } from "@/emails/components/fee-payment"
 import { renderEmail } from "@/emails/render"
+import AssociationEvent, { associationEventSubject } from "@/emails/templates/association-event"
 import AssociationUpdate from "@/emails/templates/association-update"
 import FeeOpening from "@/emails/templates/fee-opening"
 import PeopleInvite from "@/emails/templates/people-invite"
@@ -76,6 +77,31 @@ describe("production email rendering", () => {
     expect(rendered.text).toContain(url)
     expect(rendered.inlineImages.map((image) => image.cid)).toEqual([
       `polinetwork-header-association-request-${kind}@polinetwork.org`,
+    ])
+  })
+
+  it("renders a co-organizer’s invitation with the PoliNetwork header and the response link", async () => {
+    const url = "https://admin.example.org/dashboard/associations/events/123"
+    const props = {
+      outcome: "collaboration-invite",
+      recipientName: "Ada",
+      associationName: "Alfa",
+      coOrganizerName: "Beta",
+      title: "Serata <insieme>",
+      note: "",
+      url,
+    } as const
+    const { html, text, inlineImages } = await renderEmail(createElement(AssociationEvent, props))
+    expect(associationEventSubject(props)).toBe("Invito a co-organizzare: Serata <insieme>")
+    const link = parse(html)
+      .querySelectorAll("a")
+      .find((a) => a.text === "Rispondi all’invito")
+    expect(link?.getAttribute("href")).toBe(url)
+    expect(html).toContain("Serata &lt;insieme&gt;")
+    expect(text).toContain("Beta")
+    expect(text).toContain(url)
+    expect(inlineImages.map(({ cid }) => cid)).toEqual([
+      "polinetwork-header-association-request-update@polinetwork.org",
     ])
   })
 

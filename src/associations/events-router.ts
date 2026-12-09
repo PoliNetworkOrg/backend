@@ -55,7 +55,7 @@ export function createAssociationEventRouter(
         return { id }
       }),
     command: user
-      .meta(audit.full({ fields: ["action", "id", "internal"], target }))
+      .meta(audit.full({ fields: ["action", "id", "internal", "associationId", "accept"], target }))
       .input(C.eventCommandSchema)
       .output(C.refSchema)
       .mutation(({ ctx, input }) => events.command(ctx.viewer, input)),

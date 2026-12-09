@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
 import type { Command, createSchema, Event, Member, Profile, Request } from "./contract"
-import type { EventNotice } from "./events"
+import type { EventInvite, EventNotice } from "./events"
 
 /**
  * Who is calling. `operator` approves (`admin:access` + `associations:review`). A representative needs no permission:
@@ -42,6 +42,7 @@ export type Mail = {
   reviewDecision?: ReviewDecision
   /** A calendar event notification, sent with the standard email layout instead of `text`. */
   event?: EventNotice
+  eventInvite?: EventInvite
 }
 /** What a change may emit besides the record, and the requester's requests in the last day, counted under a lock. */
 export type ChangeEffects = { mail: Mail[]; recentRequests: number; recentInvitation: boolean }

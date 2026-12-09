@@ -2,6 +2,7 @@ import { and, eq, isNotNull, isNull, lte } from "drizzle-orm"
 import type { DB } from "@/db"
 import { associationMail } from "@/db/schema/web/association-portal"
 import { logger } from "@/logger"
+import type { EventInvite } from "./events"
 import { openMail, type QueuedMail } from "./mail-secret"
 import type { Mail, Store } from "./service"
 
@@ -16,13 +17,15 @@ const scrub = (mail: QueuedMail, text: string) => ({
   sealedAction: undefined,
   action: undefined,
   invitation: undefined,
+  eventInvite: undefined,
 })
 
 /** Claims count as attempts, even if a process crashes before it can record the result. */
 export async function drainAssociationMail(
   db: typeof DB,
   store: Pick<Store, "byInvitation">,
-  send: (mail: Mail, signal: AbortSignal) => Promise<unknown>
+  send: (mail: Mail, signal: AbortSignal) => Promise<unknown>,
+  resolveEventInvite?: (invitation: EventInvite) => Promise<string | null>
 ) {
   await db
     .delete(associationMail)
@@ -88,11 +91,17 @@ export async function drainAssociationMail(
           continue
         }
       }
+      const mail = openMail(row.mail)
+      const to = mail.eventInvite ? await resolveEventInvite?.(mail.eventInvite) : mail.to
+      if (to == null) {
+        await close("Canceled")
+        continue
+      }
       const controller = new AbortController()
       let timeout: ReturnType<typeof setTimeout> | undefined
       try {
         await Promise.race([
-          send(openMail(row.mail), controller.signal),
+          send({ ...mail, to }, controller.signal),
           new Promise<never>((_, reject) => {
             timeout = setTimeout(() => {
               controller.abort()

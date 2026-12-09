@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm"
 import { boolean, check, customType, index, integer, text, timestamp, uuid, varchar } from "drizzle-orm/pg-core"
 import type { EventContent, EventStatus } from "@/associations/contract"
+import type { EventCollaborationDecisions } from "@/associations/events"
 import type { QueuedMail } from "@/associations/mail-secret"
 import type { Record } from "@/associations/service"
 import { createTable } from "../create-table"
@@ -9,8 +10,8 @@ import { createTable } from "../create-table"
  * jsonb that reaches PostgreSQL as an object. Drizzle's `jsonb()` with Bun SQL sends a JSON-encoded string, which is
  * stored as a jsonb *string*: reads still parse, but `state->'published'` and other JSON operators then match nothing.
  */
-export const jsonObject = <T>() =>
-  customType<{ data: T; driverData: T }>({ dataType: () => "jsonb", toDriver: (value) => value })()
+export const jsonObject = <T>(name?: string) =>
+  customType<{ data: T; driverData: T }>({ dataType: () => "jsonb", toDriver: (value) => value })(name ?? "")
 
 // One locked aggregate per association: requests, membership and publication change atomically.
 export const associationRegistry = createTable.web("association_registry", {
@@ -37,6 +38,9 @@ export const associationEvent = createTable.web(
     status: varchar({ length: 24 }).$type<EventStatus>().notNull(),
     revision: integer().notNull().default(0),
     content: jsonObject<EventContent>().notNull(),
+    collaborationDecisions: jsonObject<EventCollaborationDecisions>("collaboration_decisions")
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     // Copied from the content, so that the calendar can be filtered and sorted in SQL.
     startsAt: timestamp("starts_at", { withTimezone: true }),
     endsAt: timestamp("ends_at", { withTimezone: true }),
