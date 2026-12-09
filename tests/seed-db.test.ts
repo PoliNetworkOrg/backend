@@ -46,7 +46,9 @@ describe.skipIf(!testPort)("database seed", () => {
   }, 30_000)
 
   beforeEach(async () => {
+    // As a replica, so that the trigger keeping the association event history append-only lets it be emptied too.
     await query(`DO $$ DECLARE tables text; BEGIN
+      PERFORM set_config('session_replication_role', 'replica', true);
       SELECT string_agg(quote_ident(tablename), ', ') INTO tables FROM pg_tables WHERE schemaname = 'public';
       EXECUTE 'TRUNCATE ' || tables || ' RESTART IDENTITY CASCADE';
     END $$`)

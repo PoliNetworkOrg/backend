@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
 import type { Command, createSchema, Event, Member, Profile, Request } from "./contract"
+import type { EventNotice } from "./events"
 
 /**
  * Who is calling. `operator` approves (`admin:access` + `associations:review`). A representative needs no permission:
@@ -36,6 +37,10 @@ export type Mail = {
   text: string
   action?: { label: string; url: string }
   invitation?: { associationId: string; requestId: string; hash: string }
+  /** A calendar event notification, sent with the standard email layout instead of `text`. */
+  event?: EventNotice
+  /** Sent only while `sub` still represents the association, as the outbox checks before sending. */
+  recipient?: { associationId: string; sub: string }
 }
 /** What a change may emit besides the record, and the requester's requests in the last day, counted under a lock. */
 export type ChangeEffects = { mail: Mail[]; recentRequests: number; recentInvitation: boolean }
@@ -242,7 +247,23 @@ export function present(r: Record, v: Viewer) {
     operator: v.operator,
   }
 }
-export function createAssociationService(store: Store, dashboardUrl: string) {
+export function createAssociationService(
+  store: Store,
+  dashboardUrl: string,
+  /** Whether a URL is an image uploaded through the portal (see `uploadedImages`). */
+  isUpload: (url: string) => boolean = () => false
+) {
+  /**
+   * A logo is uploaded through the portal. One already in the record, such as a logo imported from the old website,
+   * stays allowed until it is replaced: in its current or published profile, or in a request still being worked on, not
+   * in one closed long ago.
+   */
+  function checkLogo(profile: Profile, r?: Record) {
+    if (!profile.logo || isUpload(profile.logo)) return
+    const open = r?.requests.filter((q) => ["draft", "changes", "submitted"].includes(q.status)) ?? []
+    const kept = r && [r.profile, r.published, ...open.map((q) => q.profile)].some((p) => p?.logo === profile.logo)
+    if (!kept) fail("BAD_REQUEST", "Upload the logo through the portal")
+  }
   return {
     async list(v: Viewer) {
       const records = (await store.list()).filter((r) => accessible(r, v))
@@ -265,6 +286,7 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
       return present(r, v)
     },
     async create(v: Viewer, input: z.infer<typeof createSchema>, onReplay?: () => void) {
+      checkLogo(input.profile)
       const q = request(v, "registration", input.explanation, input.profile)
       q.status = input.submit ? "submitted" : "draft"
       q.targetSub = v.operator ? null : v.sub
@@ -390,6 +412,8 @@ export function createAssociationService(store: Store, dashboardUrl: string) {
             } else if (!writable(r, v)) fail("FORBIDDEN", "You cannot edit this association")
             if (q && !["draft", "changes"].includes(q.status))
               fail("CONFLICT", "Withdraw the submitted request before editing")
+            // Before a new request is added, so that only logos already in the record count as kept.
+            checkLogo(c.profile, r)
             if (!q) {
               if (c.requestId) fail("NOT_FOUND", "Request not found")
               if (r.requests.some((q) => q.kind === "content" && ["draft", "changes", "submitted"].includes(q.status)))

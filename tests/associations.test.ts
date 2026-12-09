@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import { commandSchema, profileSchema } from "@/associations/contract"
 import { mergeAccountInto } from "@/associations/merge"
 import { MAX_DAILY_REQUESTS, MAX_REPRESENTATIVES } from "@/associations/service"
-import { harness, outsider, owner, profile, staff } from "./associations-fixture"
+import { harness, outsider, owner, profile, staff, uploadedUrl } from "./associations-fixture"
 
 describe("Association registry and scoped review", () => {
   it("registers an applicant without publishing or granting global permissions", async () => {
@@ -669,5 +669,36 @@ describe("Representation lifecycle regressions", () => {
     await invite(h, id)
     await h.command(owner, id, { action: "withdraw", requestId: latest(h, id).id })
     await expect(invite(h, id, successor.email.toUpperCase())).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" })
+  })
+
+  it("accepts only uploaded logos, keeping one already in the record until it is replaced", async () => {
+    const h = harness()
+    const create = (logo: string | null) =>
+      h.service.create(owner, {
+        profile: { ...profile, logo },
+        explanation: "I represent this association",
+        submit: false,
+        commandId: randomUUID(),
+      })
+    await expect(create("https://example.org/logo.png")).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Upload the logo through the portal",
+    })
+    // Same storage, but not a name `uploadBlob` gives.
+    await expect(create(uploadedUrl("../other/logo.png"))).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    await create(uploadedUrl())
+    const id = await h.registered()
+    // A logo imported from the old website is kept as it is.
+    const legacy = "https://example.org/legacy.png"
+    h.rows.get(id)!.profile.logo = legacy
+    h.rows.get(id)!.published = { ...h.rows.get(id)!.profile }
+    const save = (logo: string | null) =>
+      h.command(owner, id, { action: "save", requestId: null, profile: { ...profile, logo }, explanation: "Edit" })
+    await expect(save("https://example.org/other.png")).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    // Not one that only a closed request still names.
+    const closed = h.rows.get(id)!.requests.find((q) => q.status === "approved")!
+    closed.profile = { ...profile, logo: "https://example.org/replaced.png" }
+    await expect(save("https://example.org/replaced.png")).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    await save(legacy)
   })
 })

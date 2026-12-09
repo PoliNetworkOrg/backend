@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
-import type { Command, Profile } from "@/associations/contract"
+import type { Command, EventCommand, EventContent, Profile } from "@/associations/contract"
+import { type CalendarEvent, createEventService, type EventStore } from "@/associations/events"
 import { createAssociationService, type Mail, type Record, type Store, type Viewer } from "@/associations/service"
+import { uploadedImages } from "@/associations/uploads"
 
 export const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
 export const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
@@ -73,7 +75,7 @@ export function harness() {
       return result
     },
   }
-  const service = createAssociationService(store, "https://admin.example.org")
+  const service = createAssociationService(store, "https://admin.example.org", uploaded)
   async function command(
     v: Viewer,
     id: string,
@@ -93,4 +95,98 @@ export function harness() {
     return id
   }
   return { service, store, rows, mails, command, registered }
+}
+
+export const collaborator: Viewer = {
+  sub: "collaborator",
+  name: "Collaborator",
+  email: "co@example.org",
+  operator: false,
+}
+export const partner: Viewer = { sub: "partner", name: "Partner", email: "partner@example.org", operator: false }
+export const stranger: Viewer = { sub: "stranger", name: "Stranger", operator: false }
+const inAWeek = (hours = 0) => new Date(Date.now() + 7 * 86_400_000 + hours * 3_600_000).toISOString()
+export const content = (patch: Partial<EventContent> = {}): EventContent => ({
+  title: "Serata giochi",
+  descriptionIt: "Giochi da tavolo",
+  descriptionEn: "Board games",
+  startsAt: inAWeek(),
+  endsAt: inAWeek(3),
+  online: false,
+  venue: "Aula B.2.1",
+  link: "",
+  poster: null,
+  coOrganizerIds: [],
+  ...patch,
+})
+
+/** Where the tests' uploads live: `uploaded(url)` as in production, for this account and container. */
+export const uploaded = uploadedImages("teststorage", "uploads")
+export const uploadedUrl = (name = "AbCdEfGhIjKlMnOpQrStU.png") =>
+  `https://teststorage.blob.core.windows.net/uploads/${name}`
+
+/** Calendar events over an in-memory store, on top of `harness()`. */
+export function eventHarness() {
+  const h = harness()
+  const rows = new Map<string, CalendarEvent>()
+  const mails: Mail[] = []
+  const visible = (e: CalendarEvent) => !e.deletedAt
+  const store: EventStore = {
+    events: async ({ associationId, status }) =>
+      structuredClone(
+        [...rows.values()].filter(
+          (e) =>
+            visible(e) &&
+            (!associationId || e.associationId === associationId || e.content.coOrganizerIds.includes(associationId)) &&
+            (!status || e.status === status)
+        )
+      ),
+    upcoming: async () =>
+      structuredClone(
+        [...rows.values()].filter(
+          (e) => visible(e) && ["approved", "cancelled"].includes(e.status) && Date.parse(e.content.startsAt ?? "") > 0
+        )
+      ),
+    event: async (id) => structuredClone([...rows.values()].find((e) => e.id === id && visible(e)) ?? null),
+    async create(id, associationId, actor, operation) {
+      const existing = rows.get(id)
+      const e = operation(structuredClone(h.rows.get(associationId)!), !!existing)
+      if (existing) {
+        if (existing.createdBy !== actor || existing.deletedAt) throw new Error("conflict")
+        if (JSON.stringify(existing.content) !== JSON.stringify(e.content)) throw new Error("conflict: other content")
+        return { id: e.id, replayed: true }
+      }
+      rows.set(e.id, structuredClone(e))
+      return { id: e.id, replayed: false }
+    },
+    async change(id, _actor, operation) {
+      const e = structuredClone(rows.get(id))
+      if (!e || e.deletedAt) throw new Error("not found")
+      mails.push(...operation(e, structuredClone(h.rows.get(e.associationId)!)))
+      rows.set(id, e)
+    },
+  }
+  const events = createEventService(store, h.store, "https://admin.example.org", uploaded)
+  /** A registered association whose representatives are `owner` (responsible) and `collaborator`. */
+  async function association() {
+    const id = await h.registered()
+    const r = h.rows.get(id)!
+    r.members.push({ sub: collaborator.sub, name: collaborator.name, role: "collaborator", active: true })
+    r.published = r.profile
+    r.legacyId = h.rows.size
+    return id
+  }
+  async function command(
+    v: Viewer,
+    id: string,
+    action: EventCommand extends infer T ? (T extends EventCommand ? Omit<T, "id" | "revision"> : never) : never
+  ) {
+    return events.command(v, { ...action, id, revision: rows.get(id)!.revision } as EventCommand)
+  }
+  async function submitted(associationId: string, patch: Partial<EventContent> = {}) {
+    const { id } = await events.create(collaborator, { id: randomUUID(), associationId, content: content(patch) })
+    await command(owner, id, { action: "submit" })
+    return id
+  }
+  return { h, rows, mails, events, association, command, submitted }
 }

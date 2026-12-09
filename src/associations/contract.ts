@@ -161,3 +161,83 @@ export type Detail = z.infer<typeof detailSchema>
 export type Command = z.infer<typeof commandSchema>
 export type Member = z.infer<typeof memberSchema>
 export type Event = z.infer<typeof eventSchema>
+
+// Calendar events. An association proposes them; they reach the website only once PoliNetwork approves them.
+export const eventStatus = z.enum(["draft", "submitted", "changes_requested", "approved", "rejected", "cancelled"])
+/** At most milliseconds, as stored: finer digits would be compared and saved differently from what is returned. */
+const eventTime = z.iso
+  .datetime({ offset: true })
+  .refine((s) => !/\.\d{4,}/.test(s), "Give the time to the millisecond at most")
+export const eventContentSchema = z.object({
+  title: storedText(z.string().trim().max(200)),
+  descriptionIt: storedText(z.string().trim().max(5000)),
+  descriptionEn: storedText(z.string().trim().max(5000)),
+  startsAt: eventTime.nullable(),
+  endsAt: eventTime.nullable(),
+  online: z.boolean(),
+  /** Where it takes place, as the association writes it (a room, an address). */
+  venue: storedText(z.string().trim().max(300)),
+  link: z.union([z.literal(""), httpUrl]),
+  poster: httpUrl.nullable(),
+  /** Other registered associations organising the event together with the owner. They can read it, not change it. */
+  coOrganizerIds: z.array(commandUuid).max(10),
+})
+export const eventTransitionSchema = z.object({
+  id: z.uuid(),
+  /**
+   * A status change, or a comment that leaves the status as it is. `deleted` records who deleted the event and why: no
+   * one sees a deleted event, so it never reaches a response.
+   */
+  kind: z.enum(["transition", "comment", "deleted"]),
+  from: eventStatus.nullable(),
+  to: eventStatus.nullable(),
+  at: z.string(),
+  actorName: z.string(),
+  note: z.string(),
+  /** Only operators see internal notes. */
+  internal: z.boolean(),
+})
+export const calendarEventSchema = z.object({
+  id: z.uuid(),
+  associationId: z.uuid(),
+  associationName: z.string(),
+  coOrganizers: z.array(z.object({ id: z.uuid(), name: z.string() })),
+  status: eventStatus,
+  revision: z.number().int(),
+  content: eventContentSchema,
+  createdByName: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  transitions: z.array(eventTransitionSchema),
+  /** The viewer represents a co-organizer, not the owner: they can read the event, not change it. */
+  coOrganizer: z.boolean(),
+  canEdit: z.boolean(),
+  canSubmit: z.boolean(),
+  canWithdraw: z.boolean(),
+  canCancel: z.boolean(),
+  canDelete: z.boolean(),
+  canComment: z.boolean(),
+  operator: z.boolean(),
+})
+export const calendarEventListSchema = z.array(calendarEventSchema)
+export const eventListSchema = z.object({ associationId: commandUuid })
+export const eventQueueSchema = z.object({ status: eventStatus.optional() })
+/** The client picks the event's ID, so a retried creation finds the event it already made. */
+export const eventCreateSchema = z.object({ id: commandUuid, associationId: commandUuid, content: eventContentSchema })
+const eventBase = { id: commandUuid, revision: z.number().int().nonnegative() }
+const note = storedText(z.string().trim().max(4000))
+export const eventCommandSchema = z.discriminatedUnion("action", [
+  z.object({ ...eventBase, action: z.literal("save"), content: eventContentSchema }),
+  z.object({ ...eventBase, action: z.literal("submit") }),
+  z.object({ ...eventBase, action: z.literal("withdraw") }),
+  z.object({ ...eventBase, action: z.literal("changes"), note: reason }),
+  z.object({ ...eventBase, action: z.literal("approve"), note }),
+  z.object({ ...eventBase, action: z.literal("reject"), note: reason }),
+  z.object({ ...eventBase, action: z.literal("cancel"), note }),
+  z.object({ ...eventBase, action: z.literal("delete"), note }),
+  z.object({ ...eventBase, action: z.literal("comment"), note: reason, internal: z.boolean() }),
+])
+export type EventStatus = z.infer<typeof eventStatus>
+export type EventContent = z.infer<typeof eventContentSchema>
+export type EventTransition = z.infer<typeof eventTransitionSchema>
+export type EventCommand = z.infer<typeof eventCommandSchema>
