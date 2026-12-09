@@ -326,7 +326,9 @@ export function createAssociationService(
     },
     async directory() {
       return (await store.published()).flatMap((r) =>
-        r.status === "active" && r.published ? [{ id: r.id, name: r.published.name, revision: r.revision }] : []
+        r.status === "active" && r.published
+          ? [{ id: r.id, name: r.published.name, logo: r.published.logo, revision: r.revision }]
+          : []
       )
     },
     async get(v: Viewer, id: string) {

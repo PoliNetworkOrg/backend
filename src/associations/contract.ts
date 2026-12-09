@@ -103,7 +103,9 @@ export const dashboardSchema = z.object({
   associations: z.array(summarySchema),
   requests: z.array(requestSchema.extend({ associationId: z.uuid(), associationName: z.string() })),
 })
-export const directorySchema = z.array(z.object({ id: z.uuid(), name: z.string(), revision: z.number() }))
+export const directorySchema = z.array(
+  z.object({ id: z.uuid(), name: z.string(), logo: z.string().nullable(), revision: z.number() })
+)
 const commandUuid = z.uuid().transform((id) => id.toLowerCase())
 export const refSchema = z.object({ id: commandUuid })
 export const createSchema = z.object({
