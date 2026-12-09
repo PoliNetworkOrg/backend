@@ -79,6 +79,8 @@ export const summarySchema = z.object({
   status: z.enum(["pending", "active", "suspended", "archived"]),
   registered: z.boolean(),
   published: z.boolean(),
+  /** The published profile's logo. */
+  logo: z.string().nullable(),
   role: roleSchema.nullable(),
   pending: z.number(),
   unrepresented: z.boolean(),

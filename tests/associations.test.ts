@@ -19,6 +19,16 @@ describe("Association registry and scoped review", () => {
     await expect(h.service.get(outsider, id)).rejects.toMatchObject({ code: "NOT_FOUND" })
     expect((await h.service.list(outsider)).associations).toEqual([])
   })
+  it("lists an association with its published logo only", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const row = h.rows.get(id)!
+    row.profile = { ...row.profile, logo: uploadedUrl("draft.png") }
+    const listed = async () => (await h.service.list(owner)).associations.find((a) => a.id === id)
+    expect((await listed())?.logo).toBeNull()
+    row.published = { ...row.profile, logo: uploadedUrl("published.png") }
+    expect((await listed())?.logo).toBe(uploadedUrl("published.png"))
+  })
   it("registers an operator-created association without making the operator a representative", async () => {
     const h = harness()
     const { id } = await h.service.create(staff, {
