@@ -27,7 +27,7 @@ export const profile: Profile = {
 }
 export function harness(
   options: {
-    afterMerge?: (v: Viewer, destinationId: string, eventIds: string[]) => Promise<void>
+    afterMerge?: (v: Viewer, destinationId: string, moved: MovedEvent[]) => Promise<void>
     /** Replaces the directory lookup, e.g. to make it fail. */
     findAccount?: (email: string) => Promise<Account | null>
   } = {}
@@ -152,7 +152,7 @@ export const uploadedUrl = (name = "AbCdEfGhIjKlMnOpQrStU.png") =>
 
 /** Calendar events over an in-memory store, on top of `harness()`. */
 export function eventHarness() {
-  const h = harness({ afterMerge: (v, destinationId, eventIds) => events.inviteAfterMerge(v, destinationId, eventIds) })
+  const h = harness({ afterMerge: (v, destinationId, moved) => events.afterMerge(v, destinationId, moved) })
   const rows = new Map<string, CalendarEvent>()
   const mails: Mail[] = []
   const visible = (e: CalendarEvent) => !e.deletedAt
@@ -213,7 +213,8 @@ export function eventHarness() {
         const { changed, invite } = moveEventAndInvitation(e, from, to)
         if (!changed) continue
         e.revision++
-        moved.push({ id: e.id, invite: invite && !e.deletedAt })
+        const waiting = e.status === "submitted" && !e.deletedAt
+        moved.push({ id: e.id, invite: invite && waiting, waiting })
       }
       moveEvents(moved)
     }

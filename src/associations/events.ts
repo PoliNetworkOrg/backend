@@ -11,7 +11,7 @@ import type {
   eventCreateAsPoliNetworkSchema,
   eventCreateSchema,
 } from "./contract"
-import type { Mail, Record, Viewer } from "./service"
+import type { Mail, MovedEvent, Record, Viewer } from "./service"
 
 export type EventCollaborationDecisions = { [associationId: string]: EventCollaborationDecision | undefined }
 
@@ -336,7 +336,8 @@ export function createEventService(
         manager &&
         (open || e.status === "submitted") &&
         organizerDecision !== "declined" &&
-        (!unanswered(e).length || !!v.override),
+        // A deleted association is no longer asked: the next change drops it.
+        (!unanswered({ ...e, content: visible(e.content, associations) }).length || !!v.override),
       // Cancelling takes the published version off the calendar's list, marked as cancelled, even during a review.
       canCancel:
         (e.status === "approved" || (!!e.published && e.status !== "cancelled")) && (responsible || v.operator),
@@ -552,24 +553,54 @@ export function createEventService(
       })
     },
     /**
-     * After a merge of associations: invites the destination's responsibles to the events that now wait for its answer
-     * in place of the source's (see `moveEventAndInvitation`), for the submission still open.
+     * After a merge of associations, for each moved event still waiting for answers: invites the destination's
+     * responsibles when it now waits for the destination's answer in place of the source's (see
+     * `moveEventAndInvitation`), and publishes a Direttivo's event the merge left with every answer a confirmation, as
+     * the last confirmation would have. An event deleted since is skipped; any other failure is reported once the others
+     * are done.
      */
-    async inviteAfterMerge(v: Viewer, destinationId: string, eventIds: string[]) {
-      for (const id of eventIds)
-        await store.change(id, v.sub, [destinationId], (e, locked) => {
-          const associations = withoutDeleted(locked)
-          const owner = e.associationId ? associations.get(e.associationId) : null
-          if (
-            owner === undefined ||
-            e.status !== "submitted" ||
-            !e.submissionId ||
-            !invitedIds(e).includes(destinationId) ||
-            e.collaborationDecisions[destinationId]
-          )
+    async afterMerge(v: Viewer, destinationId: string, moved: MovedEvent[]) {
+      let failure: unknown
+      for (const { id, invite: inviteDestination } of moved)
+        await store
+          .change(id, v.sub, [destinationId], (e, locked) => {
+            const associations = withoutDeleted(locked)
+            const owner = e.associationId ? associations.get(e.associationId) : null
+            if (owner === undefined || e.status !== "submitted" || !e.submissionId) return []
+            if (inviteDestination && invitedIds(e).includes(destinationId) && !e.collaborationDecisions[destinationId])
+              return invite(e, owner, associations, e.submissionId, v, [destinationId])
+            if (
+              byPoliNetwork(e) &&
+              invitedIds(e).every((id) => consents(e.collaborationDecisions[id])) &&
+              endOf(e.content) >= Date.now() &&
+              (!owner || owner.status === "active")
+            ) {
+              const now = new Date().toISOString()
+              e.transitions.push({
+                id: randomUUID(),
+                kind: "transition",
+                from: e.status,
+                to: "approved",
+                at: now,
+                actorName: POLINETWORK,
+                note: "Pubblicato dopo la conferma di tutte le associazioni.",
+                internal: false,
+              })
+              e.status = "approved"
+              e.published = {
+                content: structuredClone(e.content),
+                collaborationDecisions: { ...e.collaborationDecisions },
+                approvedAt: now,
+              }
+              e.revision++
+              e.updatedAt = now
+            }
             return []
-          return invite(e, owner, associations, e.submissionId, v, [destinationId])
-        })
+          })
+          .catch((error: unknown) => {
+            if (!(error instanceof TRPCError && error.code === "NOT_FOUND")) failure ??= error
+          })
+      if (failure) throw failure
     },
     /** The Direttivo's own event, organized by PoliNetwork or by an active association that will be asked to confirm. */
     async createAsPoliNetwork(v: Viewer, input: z.infer<typeof eventCreateAsPoliNetworkSchema>) {
@@ -608,6 +639,17 @@ export function createEventService(
           const keep = (ids: string[]) => ids.filter((id) => !gone.has(id))
           e.content = { ...e.content, coOrganizerIds: keep(e.content.coOrganizerIds) }
           for (const id of gone) delete e.collaborationDecisions[id]
+          // From the published version too, so that restoring it after a refused change or a cancellation does not
+          // bring the association back.
+          if (e.published) {
+            const answers = { ...e.published.collaborationDecisions }
+            for (const id of gone) delete answers[id]
+            e.published = {
+              ...e.published,
+              content: { ...e.published.content, coOrganizerIds: keep(e.published.content.coOrganizerIds) },
+              collaborationDecisions: answers,
+            }
+          }
           if (c.action === "save") c.content = { ...c.content, coOrganizerIds: keep(c.content.coOrganizerIds) }
         }
         const associations = withoutDeleted(locked)

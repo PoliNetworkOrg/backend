@@ -36,7 +36,7 @@ try {
     "https://admin.example.org",
     undefined,
     undefined,
-    (viewer, destinationId, eventIds) => events.inviteAfterMerge(viewer, destinationId, eventIds)
+    (viewer, destinationId, moved) => events.afterMerge(viewer, destinationId, moved)
   )
   const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
   const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
@@ -326,9 +326,9 @@ try {
   assert.deepEqual(
     gammaMerge.movedEvents?.sort((a, b) => a.id.localeCompare(b.id)),
     [
-      { id: gammaEvent, invite: false },
-      { id: withGamma, invite: false },
-      { id: waitingGamma, invite: true },
+      { id: gammaEvent, invite: false, waiting: false },
+      { id: withGamma, invite: false, waiting: true },
+      { id: waitingGamma, invite: true, waiting: true },
     ].sort((a, b) => a.id.localeCompare(b.id))
   )
   const [deltaInvite] = await sqlClient.unsafe(

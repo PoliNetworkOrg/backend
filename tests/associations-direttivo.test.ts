@@ -308,7 +308,7 @@ describe("Merging and deleting associations with calendar events", () => {
     expect(merged).toMatchObject({
       id: destination,
       after: { deleted: true, mergedInto: destination },
-      movedEvents: [{ id: waiting, invite: true }],
+      movedEvents: [{ id: waiting, invite: true, waiting: true }],
     })
     // The destination's responsibles are asked: the source's invitation went to an association that no longer exists.
     expect(t.rows.get(waiting)?.content.coOrganizerIds).toEqual([destination])

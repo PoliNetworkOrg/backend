@@ -19,10 +19,13 @@ export const associationPortal = createAssociationService(
   dashboardUrl,
   isUpload,
   associationAccount,
-  // The merge is saved: invitations that cannot be queued now are logged, and the event's page still offers the answer.
-  (viewer, destinationId, eventIds) =>
-    associationEvents.inviteAfterMerge(viewer, destinationId, eventIds).catch((error: unknown) => {
-      logger.error({ err: error, destinationId, eventIds }, "Association merge: event invitations not queued")
+  // The merge is saved: what cannot follow now is logged; the event's page still offers the answer and Pubblica.
+  (viewer, destinationId, moved) =>
+    associationEvents.afterMerge(viewer, destinationId, moved).catch((error: unknown) => {
+      logger.error(
+        { err: error, destinationId, eventIds: moved.map((e) => e.id) },
+        "Association merge: event invitations or publication not done"
+      )
     })
 )
 export const associationEvents = createEventService(

@@ -229,7 +229,8 @@ export function createAssociationStore(db: typeof DB): Store {
         for (const e of events) {
           const { changed, invite } = moveEventAndInvitation(e, from, to)
           if (!changed) continue
-          moved.push({ id: e.id, invite: invite && !e.deletedAt })
+          const waiting = e.status === "submitted" && !e.deletedAt
+          moved.push({ id: e.id, invite: invite && waiting, waiting })
           await tx
             .update(associationEvent)
             .set({

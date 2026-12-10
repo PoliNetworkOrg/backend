@@ -771,13 +771,78 @@ describe("The Direttivo's own events", () => {
     expect(t.rows.get(declined)?.collaborationDecisions).toEqual({})
   })
 
+  it("no longer waits for a deleted co-organizer, nor brings it back with the published version", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const gone = await t.association()
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId, gone] }),
+    })
+    await t.command(director, id, { action: "submit" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    await t.command(owner, id, { action: "respondCollaboration", associationId: gone, accept: true })
+    expect(t.rows.get(id)?.published?.content.coOrganizerIds).toEqual([partnerId, gone])
+
+    // A change waits for a newly named association; the deleted one is not asked and blocks nothing.
+    const third = await t.association()
+    t.h.rows.get(third)!.members = [{ sub: stranger.sub, name: stranger.name, role: "responsible", active: true }]
+    await t.command(director, id, { action: "save", content: content({ coOrganizerIds: [partnerId, gone, third] }) })
+    await t.h.command(staff, gone, { action: "delete", reason: "Chiusa" })
+    await t.h.command(staff, third, { action: "delete", reason: "Chiusa" })
+    expect(await t.events.get(director, id)).toMatchObject({ canPublish: true })
+    // Cancelling brings back the published version, without the deleted association, even once it is restored.
+    await t.command(director, id, { action: "cancel", note: "Rinviato" })
+    await t.h.command(staff, gone, { action: "restore", reason: "Errore" })
+    expect(t.rows.get(id)?.published).toMatchObject({
+      content: { coOrganizerIds: [partnerId] },
+      collaborationDecisions: { [partnerId]: "confirmed" },
+    })
+    expect(t.rows.get(id)?.content.coOrganizerIds).toEqual([partnerId])
+  })
+
+  it("publishes a Direttivo's event a merge leaves with every answer a confirmation, and skips a deleted one", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const source = await t.association()
+    t.h.rows.get(source)!.members = [{ sub: stranger.sub, name: stranger.name, role: "responsible", active: true }]
+    const deleted = randomUUID()
+    const id = randomUUID()
+    for (const event of [deleted, id]) {
+      await t.events.createAsPoliNetwork(director, {
+        id: event,
+        associationId: null,
+        content: content({ coOrganizerIds: [partnerId, source] }),
+      })
+      await t.command(director, event, { action: "submit" })
+      await t.command(partner, event, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    }
+    await t.command(director, deleted, { action: "delete", note: "Doppione" })
+    // The source has not answered, the destination has: the merge leaves nothing to wait for.
+    const merged = await t.h.service.command(staff, {
+      action: "merge",
+      destinationId: partnerId,
+      reason: "Doppione",
+      id: source,
+      revision: t.h.rows.get(source)!.revision,
+      commandId: randomUUID(),
+    })
+    expect(merged.movedEvents?.map((e) => e.id)).toContain(id)
+    expect(t.rows.get(id)).toMatchObject({ status: "approved", content: { coOrganizerIds: [partnerId] } })
+    expect(t.rows.get(id)?.transitions.at(-1)).toMatchObject({ to: "approved", actorName: "PoliNetwork" })
+    expect((await t.events.upcoming()).map((e) => e.id)).toEqual([id])
+  })
+
   it("finds the event a retried creation made, even if its organizer was suspended since", async () => {
     const t = eventHarness()
     const associationId = await t.association()
     const id = randomUUID()
-    await t.events.createAsPoliNetwork(director, { id, associationId, content: content() })
+    const input = { id, associationId, content: content() }
+    await t.events.createAsPoliNetwork(director, input)
     t.h.rows.get(associationId)!.status = "suspended"
-    expect(await t.events.createAsPoliNetwork(director, { id, associationId, content: content() })).toEqual({
+    expect(await t.events.createAsPoliNetwork(director, input)).toEqual({
       id,
       replayed: true,
     })
