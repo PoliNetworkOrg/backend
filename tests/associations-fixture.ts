@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { Command, EventCommand, EventContent, Profile } from "@/associations/contract"
-import { type CalendarEvent, createEventService, type EventStore, moveEventAssociation } from "@/associations/events"
-import { createAssociationService, type Mail, type Record, type Store, type Viewer } from "@/associations/service"
+import { type CalendarEvent, createEventService, type EventStore, moveEventAndInvitation } from "@/associations/events"
+import {
+  type Account,
+  createAssociationService,
+  type Mail,
+  type MovedEvent,
+  type Record,
+  type Store,
+  type Viewer,
+} from "@/associations/service"
 import { uploadedImages } from "@/associations/uploads"
 
 export const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
@@ -17,7 +25,13 @@ export const profile: Profile = {
   logo: null,
   links: [{ platform: "telegram", label: "Canale", url: "https://t.me/example" }],
 }
-export function harness() {
+export function harness(
+  options: {
+    afterMerge?: (v: Viewer, destinationId: string, eventIds: string[]) => Promise<void>
+    /** Replaces the directory lookup, e.g. to make it fail. */
+    findAccount?: (email: string) => Promise<Account | null>
+  } = {}
+) {
   const rows = new Map<string, Record>()
   const creation = new Map<string, string>()
   const mails: Mail[] = []
@@ -80,7 +94,13 @@ export function harness() {
     const account = [owner, collaborator, partner, stranger].find((v) => v.email === email.toLowerCase())
     return account ? { sub: account.sub, name: account.name, email: account.email ?? null } : null
   }
-  const service = createAssociationService(store, "https://admin.example.org", uploaded, findAccount)
+  const service = createAssociationService(
+    store,
+    "https://admin.example.org",
+    uploaded,
+    options.findAccount ?? findAccount,
+    options.afterMerge
+  )
   async function command(
     v: Viewer,
     id: string,
@@ -132,7 +152,7 @@ export const uploadedUrl = (name = "AbCdEfGhIjKlMnOpQrStU.png") =>
 
 /** Calendar events over an in-memory store, on top of `harness()`. */
 export function eventHarness() {
-  const h = harness()
+  const h = harness({ afterMerge: (v, destinationId, eventIds) => events.inviteAfterMerge(v, destinationId, eventIds) })
   const rows = new Map<string, CalendarEvent>()
   const mails: Mail[] = []
   const visible = (e: CalendarEvent) => !e.deletedAt
@@ -187,7 +207,16 @@ export function eventHarness() {
   const transfer = h.store.transfer
   h.store.transfer = async (from, to, fn, actor, moveEvents) => {
     const result = await transfer(from, to, fn, actor, moveEvents)
-    if (moveEvents) for (const e of rows.values()) if (moveEventAssociation(e, from, to)) e.revision++
+    if (moveEvents) {
+      const moved: MovedEvent[] = []
+      for (const e of rows.values()) {
+        const { changed, invite } = moveEventAndInvitation(e, from, to)
+        if (!changed) continue
+        e.revision++
+        moved.push({ id: e.id, invite: invite && !e.deletedAt })
+      }
+      moveEvents(moved)
+    }
     return result
   }
   const events = createEventService(

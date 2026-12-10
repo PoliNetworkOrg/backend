@@ -51,6 +51,26 @@ export function moveEventAssociation(
     }
   return changed
 }
+/**
+ * `moveEventAssociation`, also saying whether the event now waits for an answer from `into` that it was never asked for:
+ * `from` was invited to the submission waiting for answers and had not answered, and `into` takes its place.
+ */
+export function moveEventAndInvitation(
+  e: Pick<CalendarEvent, "associationId" | "managedBy" | "status" | "content" | "collaborationDecisions" | "published">,
+  from: string,
+  into: string
+) {
+  const asked = e.status === "submitted" ? invitedIds(e) : []
+  const waitedForSource = asked.includes(from) && !e.collaborationDecisions[from]
+  const changed = moveEventAssociation(e, from, into)
+  const invite =
+    changed &&
+    waitedForSource &&
+    !asked.includes(into) &&
+    invitedIds(e).includes(into) &&
+    !e.collaborationDecisions[into]
+  return { changed, invite }
+}
 /** The version on the website: PoliNetwork's last approval, with the co-organizers' answers at that time. */
 export type PublishedEvent = {
   content: EventContent
@@ -159,7 +179,7 @@ const responsibleFor = (r: Record, sub: string) => r.status === "active" && repr
 /** A confirmation, or a co-organizer added before they were asked. */
 const consents = (decision: EventCollaborationDecision | undefined) =>
   decision === "confirmed" || decision === "legacy" || decision === "polinetwork"
-const byPoliNetwork = (e: CalendarEvent) => e.managedBy === "polinetwork"
+const byPoliNetwork = (e: Pick<CalendarEvent, "managedBy">) => e.managedBy === "polinetwork"
 /**
  * Invited associations see an event, read-only, once it has been sent: from then on in every status, including a later
  * draft or a change PoliNetwork asked for. A first draft stays its author's. The Direttivo's event goes straight to
@@ -168,10 +188,13 @@ const byPoliNetwork = (e: CalendarEvent) => e.managedBy === "polinetwork"
 const sharedWithCoOrganizers = (e: CalendarEvent) =>
   e.transitions.some((t) => t.to === "submitted" || (byPoliNetwork(e) && t.to === "approved"))
 /** The associations whose confirmation publication waits for: the co-organizers, and the organizer of a Direttivo's event. */
-const invitedIds = (e: CalendarEvent) => [
+const invitedIds = (e: Pick<CalendarEvent, "managedBy" | "associationId" | "content">) => [
   ...(byPoliNetwork(e) && e.associationId ? [e.associationId] : []),
   ...e.content.coOrganizerIds,
 ]
+/** The invited associations that have not answered the version being prepared. */
+const unanswered = (e: Pick<CalendarEvent, "managedBy" | "associationId" | "content" | "collaborationDecisions">) =>
+  invitedIds(e).filter((id) => !e.collaborationDecisions[id])
 /** Invited to the version being prepared, or credited on the website's. */
 const coOrganizerIdsOf = (e: CalendarEvent) => [
   ...new Set([...invitedIds(e), ...(e.published?.content.coOrganizerIds ?? [])]),
@@ -290,13 +313,14 @@ export function createEventService(
       }),
       status: e.status,
       revision: e.revision,
-      content: e.content,
+      // Without the deleted associations, which no one sees: the next save drops them for good.
+      content: visible(e.content, associations),
       createdByName: e.createdByName,
       createdAt: e.createdAt,
       updatedAt: e.updatedAt,
       transitions: e.transitions.filter((t) => v.operator || !t.internal),
       published: e.published && {
-        content: e.published.content,
+        content: visible(e.published.content, associations),
         approvedAt: e.published.approvedAt,
         coOrganizers: credited(e.published, associations),
       },
@@ -307,7 +331,12 @@ export function createEventService(
         : (open && !!writer) || (e.status === "approved" && responsible),
       canSubmit: open && (managed ? manager : responsible),
       canWithdraw: e.status === "submitted" && (managed ? manager : responsible),
-      canPublish: manager && (open || e.status === "submitted"),
+      // Only once every association answered: publishing without an answer is the Master Admin's bypass (`override`).
+      canPublish:
+        manager &&
+        (open || e.status === "submitted") &&
+        organizerDecision !== "declined" &&
+        (!unanswered(e).length || !!v.override),
       // Cancelling takes the published version off the calendar's list, marked as cancelled, even during a review.
       canCancel:
         (e.status === "approved" || (!!e.published && e.status !== "cancelled")) && (responsible || v.operator),
@@ -315,6 +344,13 @@ export function createEventService(
       canComment: !!writer || v.operator,
       operator: v.operator,
     }
+  }
+
+  /** The content without the co-organizers that are gone (deleted associations). */
+  function visible(c: EventContent, associations: Map<string, Record>): EventContent {
+    return c.coOrganizerIds.every((id) => associations.has(id))
+      ? c
+      : { ...c, coOrganizerIds: c.coOrganizerIds.filter((id) => associations.has(id)) }
   }
 
   /** The co-organizers the website names for a published version: those that consented. */
@@ -395,9 +431,10 @@ export function createEventService(
     owner: Record | null,
     associations: Map<string, Record>,
     submissionId: string,
-    v: Viewer
+    v: Viewer,
+    only = invitedIds(e)
   ): Mail[] {
-    return invitedIds(e).flatMap((id) => {
+    return only.flatMap((id) => {
       const association = associations.get(id)
       if (!association) return []
       return association.members
@@ -514,12 +551,33 @@ export function createEventService(
         return draft(v, input.id, owner.id, "association", input.content)
       })
     },
+    /**
+     * After a merge of associations: invites the destination's responsibles to the events that now wait for its answer
+     * in place of the source's (see `moveEventAndInvitation`), for the submission still open.
+     */
+    async inviteAfterMerge(v: Viewer, destinationId: string, eventIds: string[]) {
+      for (const id of eventIds)
+        await store.change(id, v.sub, [destinationId], (e, locked) => {
+          const associations = withoutDeleted(locked)
+          const owner = e.associationId ? associations.get(e.associationId) : null
+          if (
+            owner === undefined ||
+            e.status !== "submitted" ||
+            !e.submissionId ||
+            !invitedIds(e).includes(destinationId) ||
+            e.collaborationDecisions[destinationId]
+          )
+            return []
+          return invite(e, owner, associations, e.submissionId, v, [destinationId])
+        })
+    },
     /** The Direttivo's own event, organized by PoliNetwork or by an active association that will be asked to confirm. */
     async createAsPoliNetwork(v: Viewer, input: z.infer<typeof eventCreateAsPoliNetworkSchema>) {
       if (!v.operator) fail("FORBIDDEN", "PoliNetwork approval is required")
       const associations = await byId()
       return store.create(input.id, input.associationId, v.sub, (owner, replay) => {
-        if (input.associationId && (owner?.status !== "active" || !owner.registered))
+        // A retry finds the event it made, even if the organizer has changed since.
+        if (!replay && input.associationId && (owner?.status !== "active" || !owner.registered))
           fail("BAD_REQUEST", "Choose an active association as the organizer")
         if (!replay) check(input.content, input.associationId, associations, false, isUpload)
         return draft(v, input.id, input.associationId, "polinetwork", input.content)
@@ -543,6 +601,15 @@ export function createEventService(
         overrideConsent?: boolean
       } = { associationId: null, from: "draft", to: "draft", deleted: false }
       await store.change(c.id, v.sub, c.action === "save" ? c.content.coOrganizerIds : [], (e, locked) => {
+        // A deleted association is no one's co-organizer any more: it leaves the event when it next changes, so that
+        // a co-organizer no one can see blocks neither saving nor sending.
+        const gone = new Set([...locked.values()].flatMap((r) => (r.deletedAt ? [r.id] : [])))
+        if (gone.size) {
+          const keep = (ids: string[]) => ids.filter((id) => !gone.has(id))
+          e.content = { ...e.content, coOrganizerIds: keep(e.content.coOrganizerIds) }
+          for (const id of gone) delete e.collaborationDecisions[id]
+          if (c.action === "save") c.content = { ...c.content, coOrganizerIds: keep(c.content.coOrganizerIds) }
+        }
         const associations = withoutDeleted(locked)
         const owner = e.associationId ? associations.get(e.associationId) : null
         if (owner === undefined) fail("NOT_FOUND", "Association not found")
@@ -600,17 +667,22 @@ export function createEventService(
           e.submittedByName = v.name
           e.submittedByEmail = v.email ?? ""
         }
-        const submit = (complete: "upcoming" | "unfinished") => {
-          ready(complete)
-          if (
-            invitedIds(e).some((id) => !associations.get(id)?.members.some((m) => m.active && m.role === "responsible"))
-          )
+        /** Every association asked must have someone to answer: an active responsible. */
+        const answerable = (ids: string[]) => {
+          if (ids.some((id) => !associations.get(id)?.members.some((m) => m.active && m.role === "responsible")))
             fail(
               "BAD_REQUEST",
-              managed && owner && !owner.members.some((m) => m.active && m.role === "responsible")
+              managed &&
+                owner &&
+                ids.includes(owner.id) &&
+                !owner.members.some((m) => m.active && m.role === "responsible")
                 ? "The organizing association needs an active responsible"
                 : "Each co-organizer needs an active responsible"
             )
+        }
+        const submit = (complete: "upcoming" | "unfinished") => {
+          ready(complete)
+          answerable(invitedIds(e))
           e.collaborationDecisions = {}
           // The Direttivo's event with no association to ask goes straight to the website.
           if (managed && !invitedIds(e).length) {
@@ -623,22 +695,37 @@ export function createEventService(
           return invite(e, owner, associations, e.submissionId, v)
         }
         /**
-         * The Direttivo publishes its own event at once, asking and emailing no one: the associations that have not
-         * answered are credited all the same; one that declined is not, and an organizer that declined stops it.
+         * A change to the Direttivo's published event that names an association not asked yet: only the new ones are
+         * asked, the others' answers stand, and the version on the website stays until the last confirmation.
+         */
+        const askNew = (complete: "upcoming" | "unfinished") => {
+          ready(complete)
+          const pending = unanswered(e)
+          answerable(pending)
+          const invited = new Set(invitedIds(e))
+          e.collaborationDecisions = Object.fromEntries(
+            Object.entries(e.collaborationDecisions).filter(([id, decision]) => invited.has(id) && decision)
+          )
+          e.submissionId = record("submitted", "")
+          e.submittedRevision = e.revision + 1
+          return invite(e, owner, associations, e.submissionId, v, pending)
+        }
+        /**
+         * The Direttivo publishes its own event at once, emailing no one, once every association asked has answered:
+         * those that declined are not credited, and an organizer that declined stops it. Publishing without an answer,
+         * crediting an association all the same (`polinetwork`), is the Master Admin's bypass for extreme cases.
          */
         const publishNow = (complete: "upcoming" | "unfinished") => {
           ready(complete)
           if (endOf(e.content) < Date.now()) fail("CONFLICT", "The event is already over")
           if (owner && e.collaborationDecisions[owner.id] === "declined")
             fail("CONFLICT", "The organizing association declined the event")
-          const unanswered = invitedIds(e).filter((id) => !e.collaborationDecisions[id])
-          for (const id of unanswered) e.collaborationDecisions[id] = "polinetwork"
-          if (unanswered.length) overrideConsent = true
-          publish(
-            unanswered.length && e.status !== "approved"
-              ? "Pubblicato da PoliNetwork senza attendere la conferma delle associazioni."
-              : ""
-          )
+          const pending = unanswered(e)
+          if (pending.length && !v.override)
+            fail("FORBIDDEN", "Every association must answer before the event is published")
+          for (const id of pending) e.collaborationDecisions[id] = "polinetwork"
+          if (pending.length) overrideConsent = true
+          publish(pending.length ? "Pubblicato senza attendere la risposta di tutte le associazioni." : "")
         }
         /** Back to the version on the website: a refused change, or a cancellation during a review. */
         const restorePublished = () => {
@@ -658,10 +745,12 @@ export function createEventService(
             e.content = c.content
             // A change to a published event goes back to PoliNetwork; the approved version stays on the website until
             // the change is approved. It may be running already: a venue can still be corrected until it is over.
-            // The Direttivo's own event is not reviewed: its change goes online at once, without asking anyone again.
+            // The Direttivo's own event is not reviewed: its change goes online at once, without asking again those that
+            // already answered. An association it newly names is asked first.
             if (e.status === "approved") {
-              if (managed) publishNow("unfinished")
-              else mail = submit("unfinished")
+              if (!managed) mail = submit("unfinished")
+              else if (unanswered(e).length) mail = askNew("unfinished")
+              else publishNow("unfinished")
             }
             break
           case "submit":
@@ -708,12 +797,18 @@ export function createEventService(
             break
           }
           case "publish":
-            if (!view.canPublish) fail("FORBIDDEN", "Only PoliNetwork publishes its own events directly")
+            // `canPublish` also waits for the answers; `publishNow` says which one is missing.
+            if (!managed || !v.operator || !["draft", "changes_requested", "submitted"].includes(e.status))
+              fail("FORBIDDEN", "Only PoliNetwork publishes its own events directly")
             publishNow(e.published ? "unfinished" : "upcoming")
             break
           case "withdraw":
             if (!view.canWithdraw) fail("FORBIDDEN", "You cannot withdraw this event")
-            e.collaborationDecisions = {}
+            // The Direttivo's event keeps the refusals, so that publishing it does not credit them: only sending it
+            // again asks those associations anew.
+            e.collaborationDecisions = managed
+              ? Object.fromEntries(Object.entries(e.collaborationDecisions).filter(([, d]) => d === "declined"))
+              : {}
             record("draft", "")
             break
           case "changes":

@@ -1,14 +1,14 @@
 import { TRPCError } from "@trpc/server"
-import { eq, inArray, or, sql } from "drizzle-orm"
+import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
 import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { httpUrl, linkSchema, type Profile, profileSchema } from "./contract"
-import { moveEventAssociation } from "./events"
+import { moveEventAndInvitation } from "./events"
 import { sealInvitation } from "./mail-secret"
-import type { ChangeEffects, Record, Store } from "./service"
+import type { ChangeEffects, MovedEvent, Record, Store } from "./service"
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 
@@ -181,25 +181,28 @@ export function createAssociationStore(db: typeof DB): Store {
       to: string,
       operation: (source: Record, destination: Record) => T,
       actor?: string,
-      moveEvents = false
+      moveEvents?: (moved: MovedEvent[]) => void
     ) {
       return db.transaction(async (tx) => {
         if (actor) await requireLiveAssociationActor(tx, actor)
-        // Events first, as an event's change locks it before its associations.
-        const events = moveEvents
-          ? await tx
-              .select()
-              .from(associationEvent)
-              .where(
+        const naming = (except: string[]) =>
+          tx
+            .select()
+            .from(associationEvent)
+            .where(
+              and(
                 or(
                   eq(associationEvent.associationId, from),
                   sql`${associationEvent.content}->'coOrganizerIds' @> jsonb_build_array(${from}::text)`,
                   sql`${associationEvent.published}->'content'->'coOrganizerIds' @> jsonb_build_array(${from}::text)`
-                )
+                ),
+                except.length ? notInArray(associationEvent.id, except) : undefined
               )
-              .orderBy(associationEvent.id)
-              .for("update")
-          : []
+            )
+            .orderBy(associationEvent.id)
+            .for("update")
+        // Events first, as an event's change locks it before its associations.
+        const events = moveEvents ? await naming([]) : []
         const rows = await tx
           .select()
           .from(associationRegistry)
@@ -209,6 +212,10 @@ export function createAssociationStore(db: typeof DB): Store {
         const source = rows.find((r) => r.id === from)?.state
         const destination = rows.find((r) => r.id === to)?.state
         if (!source || !destination) throw new TRPCError({ code: "NOT_FOUND" })
+        // An event created or changed to name the source just before these locks, committed while the merge waited for
+        // them: it moves too. Its row is locked after the associations, unlike an event's own change, so a change racing
+        // for it now ends in a deadlock PostgreSQL resolves by failing one of the two.
+        if (moveEvents) events.push(...(await naming(events.map((e) => e.id))))
         readRecord(source)
         readRecord(destination)
         const before = new Map([source, destination].map((state) => [state.id, state.published]))
@@ -218,8 +225,11 @@ export function createAssociationStore(db: typeof DB): Store {
           await syncCatalog(tx, state, before.get(state.id) ?? null)
           await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, state.id))
         }
+        const moved: MovedEvent[] = []
         for (const e of events) {
-          if (!moveEventAssociation(e, from, to)) continue
+          const { changed, invite } = moveEventAndInvitation(e, from, to)
+          if (!changed) continue
+          moved.push({ id: e.id, invite: invite && !e.deletedAt })
           await tx
             .update(associationEvent)
             .set({
@@ -232,6 +242,7 @@ export function createAssociationStore(db: typeof DB): Store {
             })
             .where(eq(associationEvent.id, e.id))
         }
+        moveEvents?.(moved)
         return result
       })
     },

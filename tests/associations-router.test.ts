@@ -95,6 +95,64 @@ describe("Association API policies", () => {
     expect(await approver.get({ id })).toMatchObject({ members: [{ sub: owner.sub, active: true }] })
     expect(JSON.stringify(audited[0])).not.toContain("Secret")
   })
+  it("records what the Direttivo's direct changes change: a representative's role and each event a merge moves", async () => {
+    const t = eventHarness()
+    const source = await t.association()
+    const destination = await t.association()
+    const event = randomUUID()
+    await t.events.create(owner, { id: event, associationId: source, content: content() })
+    const router = makeRouter(t.h.service)
+    const approver = router.createCaller(
+      context(["admin:access", "associations:review"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    audited.length = 0
+    await approver.command({
+      id: destination,
+      revision: t.h.rows.get(destination)!.revision,
+      commandId: randomUUID(),
+      action: "add",
+      email: partner.email!,
+      role: "collaborator",
+      reason: "Verificato",
+    })
+    await vi.waitFor(() => expect(audited).toHaveLength(1))
+    expect(audited[0]).toMatchObject({
+      targetId: destination,
+      before: { sub: partner.sub, role: null },
+      after: { sub: partner.sub, role: "collaborator" },
+    })
+    expect(JSON.stringify(audited[0])).not.toContain(partner.email!)
+    audited.length = 0
+    await approver.command({
+      id: source,
+      revision: t.h.rows.get(source)!.revision,
+      commandId: randomUUID(),
+      action: "merge",
+      destinationId: destination,
+      reason: "Doppione",
+    })
+    // The merge and the events it moved are written together.
+    await vi.waitFor(() => expect(audited.flat()).toHaveLength(2))
+    expect(audited.flat()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          targetType: "web.association",
+          targetId: source,
+          after: expect.objectContaining({ deleted: true, mergedInto: destination, events: 1 }),
+        }),
+        expect.objectContaining({
+          action: "associationEvents.move",
+          targetType: "web.association.event",
+          targetId: event,
+        }),
+      ])
+    )
+  })
   it("validates stored text and treats UUID spellings as the same identifiers", async () => {
     const h = harness()
     const caller = makeRouter(h.service).createCaller(context())

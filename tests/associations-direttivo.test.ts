@@ -6,6 +6,7 @@ import {
   content,
   eventHarness,
   harness,
+  outsider,
   owner,
   partner,
   profile,
@@ -85,6 +86,71 @@ describe("The Direttivo's direct changes to an association", () => {
     await h.command(partner, id, { action: "save", requestId: null, profile, explanation: "Bozza" })
   })
 
+  it("answers a retried add without the directory, keeps the address out of the history and names the change", async () => {
+    let lookups = 0
+    const h = harness({
+      findAccount: async (email) => {
+        lookups++
+        if (lookups > 1) throw new Error("directory down")
+        return email === partner.email ? { sub: partner.sub, name: partner.name, email: partner.email } : null
+      },
+    })
+    const id = await h.registered()
+    const add = {
+      action: "add",
+      email: partner.email!,
+      role: "collaborator",
+      reason: "Nuovo",
+      id,
+      revision: h.rows.get(id)!.revision,
+      commandId: randomUUID(),
+    } as const
+    expect(await h.service.command(staff, add)).toMatchObject({
+      replayed: false,
+      before: { sub: partner.sub, role: null },
+      after: { sub: partner.sub, role: "collaborator" },
+    })
+    expect(await h.service.command(staff, add)).toEqual({ id, replayed: true })
+    expect(lookups).toBe(1)
+    const history = h.rows.get(id)!.events.at(-1)!
+    expect(history).toMatchObject({ action: "Representative added by PoliNetwork" })
+    expect(history.detail).not.toContain(partner.email!)
+  })
+
+  it("counts the request of the account it adds as the place it takes", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const r = h.rows.get(id)!
+    for (let i = r.members.length; i < MAX_REPRESENTATIVES - 1; i++)
+      r.members.push({ sub: `member-${i}`, name: `Member ${i}`, role: "collaborator", active: true })
+    await h.command(partner, id, { action: "access", explanation: "Faccio parte del direttivo" })
+    await h.command(staff, id, { action: "add", email: partner.email!, role: "collaborator", reason: "Verificato" })
+    expect(h.rows.get(id)!.members.filter((m) => m.active)).toHaveLength(MAX_REPRESENTATIVES)
+    expect(h.rows.get(id)!.requests.at(-1)).toMatchObject({ kind: "access", status: "withdrawn" })
+  })
+
+  it("names the role it changes, and publishes no profile of a suspended association", async () => {
+    const h = harness()
+    const id = await h.registered()
+    h.rows.get(id)!.members.push({ sub: collaborator.sub, name: collaborator.name, role: "collaborator", active: true })
+    expect(
+      await h.service.command(staff, {
+        action: "role",
+        sub: collaborator.sub,
+        role: "responsible",
+        reason: "Passaggio",
+        id,
+        revision: h.rows.get(id)!.revision,
+        commandId: randomUUID(),
+      })
+    ).toMatchObject({ before: { sub: collaborator.sub, role: "collaborator" }, after: { role: "responsible" } })
+    h.rows.get(id)!.status = "suspended"
+    await expect(h.command(staff, id, { action: "publish", profile, note: "" })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "Reactivate the association before approving changes",
+    })
+  })
+
   it("adds no one past the representative cap", async () => {
     const h = harness()
     const id = await h.registered()
@@ -142,6 +208,23 @@ describe("The Direttivo's direct changes to an association", () => {
     expect(h.rows.get(id)).toMatchObject({ status: "pending", requests: [{ status: "withdrawn" }] })
     expect((await h.service.list(staff)).requests.filter((q) => q.status === "submitted")).toEqual([])
     await expect(h.service.get(stranger, id)).rejects.toMatchObject({ code: "NOT_FOUND" })
+    // Nothing tells anyone but the approvers that it was deleted.
+    await expect(h.command(outsider, id, { action: "access", explanation: "Vorrei entrare" })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    })
+
+    // Restored by mistake or not, the application comes back waiting for review, as it was.
+    await h.command(staff, id, { action: "restore", reason: "Non era spam" })
+    expect(h.rows.get(id)).toMatchObject({ status: "pending", requests: [{ status: "submitted", response: "" }] })
+    expect(h.rows.get(id)!.deletionClosed).toBeUndefined()
+    expect((await h.service.list(staff)).requests.map((q) => q.status)).toEqual(["submitted"])
+    await h.command(staff, id, {
+      action: "review",
+      requestId: h.rows.get(id)!.requests[0].id,
+      decision: "approve",
+      reason: "Verificata",
+    })
+    expect(h.rows.get(id)).toMatchObject({ registered: true, status: "active" })
   })
 })
 
@@ -185,6 +268,70 @@ describe("Merging and deleting associations with calendar events", () => {
     await expect(t.h.command(staff, source, { action: "restore", reason: "No" })).rejects.toMatchObject({
       code: "CONFLICT",
     })
+  })
+
+  it("asks the destination in place of the source, counts pending representatives, and names the moved events", async () => {
+    const t = eventHarness()
+    const source = await t.association()
+    const destination = await t.association()
+    const owning = await t.association()
+    t.h.rows.get(destination)!.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    t.h.rows.get(owning)!.members = [{ sub: stranger.sub, name: stranger.name, role: "responsible", active: true }]
+    const waiting = randomUUID()
+    await t.events.create(stranger, {
+      id: waiting,
+      associationId: owning,
+      content: content({ coOrganizerIds: [source] }),
+    })
+    await t.command(stranger, waiting, { action: "submit" })
+    t.mails.length = 0
+
+    // Destination full once those awaiting approval count: the merge is refused.
+    const d = t.h.rows.get(destination)!
+    for (let i = 0; i < MAX_REPRESENTATIVES - 3; i++)
+      d.members.push({ sub: `member-${i}`, name: `Member ${i}`, role: "collaborator", active: true })
+    await t.h.command(outsider, destination, { action: "access", explanation: "Ci sono anch'io" })
+    await expect(
+      t.h.command(staff, source, { action: "merge", destinationId: destination, reason: "Doppione" })
+    ).rejects.toMatchObject({ code: "CONFLICT" })
+    // A change replaces the stored record: free a place in the current one.
+    t.h.rows.get(destination)!.members.splice(-1)
+
+    const merged = await t.h.service.command(staff, {
+      action: "merge",
+      destinationId: destination,
+      reason: "Doppione",
+      id: source,
+      revision: t.h.rows.get(source)!.revision,
+      commandId: randomUUID(),
+    })
+    expect(merged).toMatchObject({
+      id: destination,
+      after: { deleted: true, mergedInto: destination },
+      movedEvents: [{ id: waiting, invite: true }],
+    })
+    // The destination's responsibles are asked: the source's invitation went to an association that no longer exists.
+    expect(t.rows.get(waiting)?.content.coOrganizerIds).toEqual([destination])
+    expect(t.mails.map((m) => [m.eventInvite?.associationId, m.eventInvite?.recipientSub]).sort()).toEqual([
+      [destination, owner.sub],
+      [destination, partner.sub],
+    ])
+    expect(await t.events.resolveInvite(t.mails[0].eventInvite!)).toBeTruthy()
+  })
+
+  it("drops a deleted co-organizer from an event when it next changes, so that it blocks nothing", async () => {
+    const t = eventHarness()
+    const id = await t.association()
+    const gone = await t.association()
+    const event = randomUUID()
+    await t.events.create(owner, { id: event, associationId: id, content: content({ coOrganizerIds: [gone] }) })
+    await t.h.command(staff, gone, { action: "delete", reason: "Chiusa" })
+    const seen = await t.events.get(owner, event)
+    expect([seen.content.coOrganizerIds, seen.coOrganizers]).toEqual([[], []])
+    // An older page still naming it saves; sending needs nothing from it.
+    await t.command(owner, event, { action: "save", content: content({ coOrganizerIds: [gone], venue: "Aula C" }) })
+    await t.command(owner, event, { action: "submit" })
+    expect(t.rows.get(event)).toMatchObject({ status: "submitted", content: { coOrganizerIds: [], venue: "Aula C" } })
   })
 
   it("hides a deleted association's events, and brings them back with it", async () => {

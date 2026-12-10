@@ -14,7 +14,17 @@ import { uploadedImages } from "./uploads"
 export const associationStore = createAssociationStore(DB)
 const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
 const isUpload = uploadedImages(env.AZURE_BLOB_STORAGE_ACCOUNT, env.AZURE_BLOB_STORAGE_CONTAINER)
-export const associationPortal = createAssociationService(associationStore, dashboardUrl, isUpload, associationAccount)
+export const associationPortal = createAssociationService(
+  associationStore,
+  dashboardUrl,
+  isUpload,
+  associationAccount,
+  // The merge is saved: invitations that cannot be queued now are logged, and the event's page still offers the answer.
+  (viewer, destinationId, eventIds) =>
+    associationEvents.inviteAfterMerge(viewer, destinationId, eventIds).catch((error: unknown) => {
+      logger.error({ err: error, destinationId, eventIds }, "Association merge: event invitations not queued")
+    })
+)
 export const associationEvents = createEventService(
   createEventStore(DB),
   associationStore,
@@ -59,7 +69,8 @@ export async function associationIdentity(sub: string) {
 
 /**
  * The account that uses an address in PoliNetwork Auth, for a representative the Direttivo adds directly. Read fresh, not
- * from the identities cache: the person may have signed up a moment ago. Null when none, or more than one, does.
+ * from the identities cache: the person may have signed up a moment ago. Null when none does; more than one is refused,
+ * since the address does not say which one is meant.
  */
 async function associationAccount(email: string) {
   const directory = idp?.directory
@@ -70,7 +81,12 @@ async function associationAccount(email: string) {
   })
   const address = email.trim().toLowerCase()
   const matches = accounts.filter((account) => account.email?.toLowerCase() === address)
-  return matches.length === 1 ? { sub: matches[0].sub, name: matches[0].name, email: matches[0].email } : null
+  if (matches.length > 1)
+    throw new TRPCError({
+      code: "CONFLICT",
+      message: "More than one account uses this address: send an invitation instead",
+    })
+  return matches.length ? { sub: matches[0].sub, name: matches[0].name, email: matches[0].email } : null
 }
 
 /** Logos and posters share one rolling window per account (the key keeps its first name), across every replica. */

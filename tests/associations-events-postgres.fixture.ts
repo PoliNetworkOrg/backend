@@ -31,7 +31,13 @@ try {
   const db = drizzle({ client, schema })
   await migrate(db, { migrationsFolder: "./drizzle" })
   const registry = createAssociationStore(db)
-  const portal = createAssociationService(registry, "https://admin.example.org")
+  const portal = createAssociationService(
+    registry,
+    "https://admin.example.org",
+    undefined,
+    undefined,
+    (viewer, destinationId, eventIds) => events.inviteAfterMerge(viewer, destinationId, eventIds)
+  )
   const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
   const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
   const partner: Viewer = { sub: "partner", name: "Partner", email: "partner@example.org", operator: false }
@@ -301,7 +307,15 @@ try {
     associationId: gamma,
     accept: true,
   })
-  await portal.command(staff, {
+  // Another event still waits for Gamma's answer: Delta is asked in its place.
+  const waitingGamma = randomUUID()
+  await events.create(epsilonOwner, {
+    id: waitingGamma,
+    associationId: epsilon,
+    content: { ...content, coOrganizerIds: [gamma] },
+  })
+  await events.command(epsilonOwner, { id: waitingGamma, revision: 0, action: "submit" })
+  const gammaMerge = await portal.command(staff, {
     id: gamma,
     revision: (await registry.get(gamma))!.revision,
     commandId: randomUUID(),
@@ -309,6 +323,20 @@ try {
     destinationId: delta,
     reason: "Doppione",
   })
+  assert.deepEqual(
+    gammaMerge.movedEvents?.sort((a, b) => a.id.localeCompare(b.id)),
+    [
+      { id: gammaEvent, invite: false },
+      { id: withGamma, invite: false },
+      { id: waitingGamma, invite: true },
+    ].sort((a, b) => a.id.localeCompare(b.id))
+  )
+  const [deltaInvite] = await sqlClient.unsafe(
+    `SELECT mail->'eventInvite'->>'recipientSub' AS sub FROM web_association_mail
+     WHERE mail->'eventInvite'->>'eventId' = $1 AND mail->'eventInvite'->>'associationId' = $2`,
+    [waitingGamma, delta]
+  )
+  assert.equal(deltaInvite?.sub, deltaOwner.sub)
   const [movedOwn] = await sqlClient.unsafe(`SELECT association_id FROM web_association_event WHERE id = $1`, [
     gammaEvent,
   ])
