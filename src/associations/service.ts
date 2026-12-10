@@ -6,9 +6,11 @@ import type { EventInvite, EventNotice } from "./events"
 
 /**
  * Who is calling. `operator` approves (`admin:access` + `associations:review`). A representative needs no permission:
- * the approved representation in the association's record is what lets them act on it, and only on it.
+ * the approved representation in the association's record is what lets them act on it, and only on it. `override`
+ * (an operator with `associations:override`, which only the Master Admin holds) may also publish a Direttivo's event
+ * without the associations' answers, to fix extreme cases.
  */
-export type Viewer = { sub: string; name: string; operator: boolean; email?: string }
+export type Viewer = { sub: string; name: string; operator: boolean; override?: boolean; email?: string }
 export type Invitation = { requestId: string; hash: string; expiresAt: string }
 export type Record = {
   id: string
@@ -27,6 +29,29 @@ export type Record = {
   commands: (string | CommandReceipt)[]
   creationFingerprint?: string
   importedPublicationText?: Pick<Profile, "name" | "descriptionIt" | "descriptionEn">
+  /** Deleted by the Direttivo (see `retire`): kept, with its history, for approvers only. */
+  deletedAt?: string
+  deletedReason?: string
+  /** The association it was merged into, when deleted by a merge. */
+  mergedInto?: string
+  /** The requests of an unregistered application its deletion closed, with what they were, for `restore`. */
+  deletionClosed?: { id: string; status: Request["status"]; response: string }[]
+}
+/** An account PoliNetwork Auth knows, found by its address for a representative added without an invitation. */
+export type Account = { sub: string; name: string; email: string | null }
+/**
+ * A calendar event a merge moved to the destination. `waiting` when it still waits for answers (`submitted`); `invite`
+ * when it now waits for the destination's answer, which it was never asked for: the source's invitation, still
+ * unanswered, moved with it.
+ */
+export type MovedEvent = { id: string; invite: boolean; waiting: boolean }
+/** What a command changed, for the audit log: the states of what it names, and the events a merge moved. */
+export type CommandResult = {
+  id: string
+  replayed: boolean
+  before?: unknown
+  after?: unknown
+  movedEvents?: MovedEvent[]
 }
 type CommandReceipt = { key: string; fingerprint: string; id: string }
 type ReviewDecision = Extract<Command, { action: "review" }>["decision"]
@@ -54,11 +79,16 @@ export type Store = {
   byInvitation(hash: string): Promise<Record | null>
   published(): Promise<Record[]>
   create(record: Record, commandId: string, actor: string): Promise<{ id: string; replayed: boolean }>
+  /**
+   * Changes two records under their row locks. With `moveEvents`, the source's calendar events move to the destination in
+   * the same transaction (`moveEventAssociation`): its own, and those it co-organizes. It is told which ones moved.
+   */
   transfer<T>(
     from: string,
     to: string,
     operation: (source: Record, destination: Record) => T,
-    actor?: string
+    actor?: string,
+    moveEvents?: (moved: MovedEvent[]) => void
   ): Promise<T>
   /**
    * Changes one record under its row lock. With `requester`, first takes that account's lock and counts its access and
@@ -210,7 +240,8 @@ const endRepresentation = (r: Record, sub: string, except?: string) =>
     (q) => q.id !== except && (q.targetSub === sub || (q.kind === "membership" && q.by === sub && !q.staffProposal))
   )
 
-const accessible = (r: Record, v: Viewer) =>
+const accessible = (r: Record, v: Viewer) => (r.deletedAt ? v.operator : accessibleRecord(r, v))
+const accessibleRecord = (r: Record, v: Viewer) =>
   v.operator ||
   !!activeMember(r, v) ||
   r.creator === v.sub ||
@@ -265,8 +296,51 @@ function summary(r: Record, v: Viewer) {
     role: activeMember(r, v)?.role ?? null,
     pending: r.requests.filter((q) => q.status === "submitted" && (v.operator || q.by === v.sub)).length,
     unrepresented: !r.members.some((m) => m.active && m.role === "responsible"),
+    deletedAt: r.deletedAt ?? null,
+    mergedInto: r.mergedInto ?? null,
   }
 }
+/**
+ * Deletes a record without erasing it: what archiving does, and its open requests close too. It leaves every list but
+ * the approvers' and the website (its published profile goes), and its calendar events are hidden with it.
+ */
+function retire(r: Record, response: string, reason: string, mergedInto?: string) {
+  const now = new Date().toISOString()
+  for (const member of r.members) member.active = false
+  const closed: NonNullable<Record["deletionClosed"]> = []
+  for (const q of r.requests) {
+    if (!["draft", "submitted", "changes"].includes(q.status)) continue
+    closed.push({ id: q.id, status: q.status, response: q.response })
+    q.status = "withdrawn"
+    q.response = response
+    q.updatedAt = now
+  }
+  if (!r.registered) r.deletionClosed = closed
+  r.invitations = []
+  r.published = null
+  delete r.importedPublicationText
+  if (r.registered) r.status = "archived"
+  r.deletedAt = now
+  r.deletedReason = reason
+  if (mergedInto) r.mergedInto = mergedInto
+}
+/**
+ * Restores a deleted record. A registered association comes back archived, as deleting left it; an application still
+ * waiting for registration comes back as it was, its requests reopened, since archiving does not apply to it.
+ */
+function unretire(r: Record) {
+  for (const { id, status, response } of r.deletionClosed ?? []) {
+    const q = r.requests.find((q) => q.id === id && q.status === "withdrawn")
+    if (!q) continue
+    q.status = status
+    q.response = response
+    q.updatedAt = new Date().toISOString()
+  }
+  delete r.deletionClosed
+  delete r.deletedAt
+  delete r.deletedReason
+}
+const roleName = (role: Member["role"]) => (role === "responsible" ? "responsabile" : "collaboratore")
 export function present(r: Record, v: Viewer) {
   if (!accessible(r, v)) fail("NOT_FOUND", "Association not found")
   const member = !!activeMember(r, v)
@@ -300,7 +374,15 @@ export function createAssociationService(
   store: Store,
   dashboardUrl: string,
   /** Whether a URL is an image uploaded through the portal (see `uploadedImages`). */
-  isUpload: (url: string) => boolean = () => false
+  isUpload: (url: string) => boolean = () => false,
+  /** The account that uses an address, if exactly one does (PoliNetwork Auth's directory). */
+  findAccount: (email: string) => Promise<Account | null> = async () => null,
+  /**
+   * After a merge, for the moved events still waiting for answers: invites the destination's responsibles where it now
+   * must answer, and publishes a Direttivo's event the merge completed. Run after the merge is saved; a failure is
+   * logged there, never undoing the merge.
+   */
+  afterMerge: (v: Viewer, destinationId: string, events: MovedEvent[]) => Promise<void> = async () => {}
 ) {
   /**
    * A logo is uploaded through the portal. One already in the record, such as a logo imported from the old website,
@@ -379,10 +461,82 @@ export function createAssociationService(
       if (result.replayed) onReplay?.()
       return { id: result.id }
     },
-    async command(v: Viewer, c: Command) {
+    async command(v: Viewer, c: Command): Promise<CommandResult> {
       const { commandId, revision: _, ...payload } = c
       const key = `${v.sub}:${commandId}`
       const digest = fingerprint(payload)
+      if (c.action === "merge") {
+        operator(v)
+        const [from, to] = [c.id.toLowerCase(), c.destinationId.toLowerCase()]
+        if (from === to) fail("BAD_REQUEST", "Choose a different association")
+        let movedEvents: MovedEvent[] = []
+        const merged: CommandResult = await store.transfer(
+          from,
+          to,
+          (source, destination) => {
+            const prior = replay(source, key, digest)
+            if (prior) return prior
+            if (source.revision !== c.revision) fail("CONFLICT", "The association changed. Reload before continuing.")
+            if (source.deletedAt || !source.registered) fail("CONFLICT", "Only a registered association can be merged")
+            if (destination.deletedAt || !destination.registered || destination.status === "archived")
+              fail("CONFLICT", "Merge into a registered association that is not archived")
+            // Its representatives keep representing, there: the stronger role for someone already in both.
+            const moved = new Set<string>()
+            for (const member of source.members.filter((m) => m.active)) {
+              const there = destination.members.find((m) => m.sub === member.sub)
+              if (there?.active) {
+                if (member.role === "responsible") there.role = "responsible"
+              } else if (there) {
+                there.active = true
+                there.role = member.role
+              } else destination.members.push({ ...member })
+              moved.add(member.sub)
+            }
+            closePendingRepresentation(
+              destination,
+              "Referente aggiunto con l’unione delle associazioni",
+              (q) => !!q.targetSub && moved.has(q.targetSub) && (q.kind === "access" || q.membershipSource === "invite")
+            )
+            // Those awaiting approval count too, as for any other addition.
+            if (representatives(destination) > MAX_REPRESENTATIVES)
+              fail(
+                "CONFLICT",
+                `An association can have at most ${MAX_REPRESENTATIVES} representatives. Remove some first.`
+              )
+            retire(source, `Associazione unita a ${destination.profile.name}`, c.reason, destination.id)
+            remember(source, { key, fingerprint: digest, id: destination.id })
+            source.revision++
+            destination.revision++
+            event(source, v, "Association merged into another", `${destination.profile.name}. ${c.reason}`)
+            event(destination, v, "Association merged into this one", `${source.profile.name}. ${c.reason}`)
+            return {
+              id: destination.id,
+              replayed: false,
+              before: { deleted: false, mergedInto: null },
+              after: { deleted: true, mergedInto: destination.id, representatives: moved.size },
+            }
+          },
+          v.sub,
+          (events) => {
+            movedEvents = events
+          }
+        )
+        if (merged.replayed) return merged
+        const waiting = movedEvents.filter((e) => e.waiting)
+        if (waiting.length) await afterMerge(v, merged.id, waiting)
+        return { ...merged, movedEvents }
+      }
+      let added: Account | null = null
+      if (c.action === "add") {
+        operator(v)
+        // A retry answers as the first call did, without asking the directory again.
+        const current = await store.get(c.id)
+        const prior = current && replay(current, key, digest)
+        if (prior) return prior
+        added = await findAccount(c.email)
+        if (!added) fail("NOT_FOUND", "No account uses this address: send an invitation instead")
+      }
+      let states: Pick<CommandResult, "before" | "after"> = {}
       if (c.action === "redirect") {
         operator(v)
         // Canonical IDs: the store returns them lowercase, and the same association must not pass as two.
@@ -441,10 +595,13 @@ export function createAssociationService(
         c.id,
         (r, { mail, recentRequests, recentInvitation }) => {
           // Recheck authorization before idempotency: a former representative cannot reuse commands to read the record.
-          if (c.action !== "access" && !accessible(r, v)) fail("NOT_FOUND", "Association not found")
+          // Only approvers know that a deleted association exists, even through an old receipt or revision.
+          if ((c.action !== "access" || r.deletedAt) && !accessible(r, v)) fail("NOT_FOUND", "Association not found")
           const prior = replay(r, key, digest)
           if (prior) return prior
           if (r.revision !== c.revision) fail("CONFLICT", "The association changed. Reload before continuing.")
+          if (r.deletedAt && c.action !== "restore" && c.action !== "note")
+            fail("CONFLICT", "Restore the association first")
           if (requesting && recentRequests >= MAX_DAILY_REQUESTS)
             fail("TOO_MANY_REQUESTS", "Too many requests today. Contact PoliNetwork.")
           // `membership` changes the role of someone already active, so only access requests and invitations add one.
@@ -696,10 +853,106 @@ export function createAssociationService(
             member.active = false
             endRepresentation(r, member.sub)
             event(r, v, c.action === "leave" ? "Representative left" : "Representative revoked", c.reason)
+          } else if (c.action === "publish") {
+            operator(v)
+            if (!r.registered) fail("BAD_REQUEST", "Register the association first")
+            // As when approving a proposed profile.
+            if (r.status === "archived" || r.status === "suspended")
+              fail("CONFLICT", "Reactivate the association before approving changes")
+            checkLogo(c.profile, r)
+            validatePublication(c.profile)
+            r.profile = c.profile
+            r.published = c.profile
+            delete r.importedPublicationText
+            event(r, v, "Profile published by PoliNetwork", c.note)
+          } else if (c.action === "role") {
+            operator(v)
+            if (r.status === "archived") fail("CONFLICT", "Reactivate the association first")
+            const member = memberOf(r, c.sub)
+            if (!member) fail("NOT_FOUND", "Active representative not found")
+            if (member.role === c.role) fail("CONFLICT", "The representative already has this role")
+            if (
+              member.role === "responsible" &&
+              !r.members.some((m) => m.active && m.role === "responsible" && m.sub !== member.sub)
+            )
+              fail("CONFLICT", "Name another responsible first")
+            const was = member.role
+            member.role = c.role
+            states = { before: { sub: member.sub, role: was }, after: { sub: member.sub, role: c.role } }
+            // A pending change of their role is settled; a former responsible's proposals lose their proposer.
+            closePendingRepresentation(
+              r,
+              "Ruolo cambiato dal Direttivo",
+              (q) => q.kind === "membership" && q.targetSub === member.sub && !q.remove
+            )
+            if (was === "responsible")
+              closePendingRepresentation(
+                r,
+                "Responsabile sostituito",
+                (q) => q.kind === "membership" && q.by === member.sub && !q.staffProposal
+              )
+            event(r, v, "Representative role changed", `${member.name}: ${roleName(c.role)}. ${c.reason}`)
+          } else if (c.action === "add") {
+            const account = added
+            if (!account) fail("NOT_FOUND", "No account uses this address: send an invitation instead")
+            if (!r.registered) fail("BAD_REQUEST", "Register the association first")
+            if (r.status === "archived") fail("CONFLICT", "Reactivate the association first")
+            if (memberOf(r, account.sub)) fail("CONFLICT", "This account already represents the association")
+            const former = r.members.find((m) => m.sub === account.sub)
+            if (former) {
+              former.active = true
+              former.role = c.role
+              former.name = account.name
+            } else r.members.push({ sub: account.sub, name: account.name, role: c.role, active: true })
+            // Their request or invitation closes, an invitation to this address too if not yet accepted.
+            const address = c.email.trim().toLowerCase()
+            closePendingRepresentation(
+              r,
+              "Referente aggiunto dal Direttivo",
+              (q) =>
+                (q.targetSub === account.sub && (q.kind === "access" || q.membershipSource === "invite")) ||
+                (q.membershipSource === "invite" && !q.accepted && q.email.trim().toLowerCase() === address)
+            )
+            // Counted once added: the request or invitation of theirs it closes frees its place.
+            if (representatives(r) > MAX_REPRESENTATIVES)
+              fail(
+                "CONFLICT",
+                `An association can have at most ${MAX_REPRESENTATIVES} representatives. Remove one first.`
+              )
+            states = { before: { sub: account.sub, role: null }, after: { sub: account.sub, role: c.role } }
+            if (account.email)
+              mail.push({
+                id: randomUUID(),
+                to: account.email,
+                subject: `Ora rappresenti ${r.profile.name}`,
+                text: [
+                  `Il Direttivo di PoliNetwork ti ha aggiunto come ${roleName(c.role)} di ${r.profile.name}.`,
+                  "Puoi già gestire l’associazione dal portale con questo account.",
+                ].join("\n"),
+                action: {
+                  label: "Apri l’associazione",
+                  url: `${dashboardUrl}/dashboard/associations/${r.id}`,
+                },
+                recipient: { associationId: r.id, sub: account.sub },
+              })
+            // Not the address: the history is every representative's to read.
+            event(r, v, "Representative added by PoliNetwork", `${account.name}: ${roleName(c.role)}. ${c.reason}`)
+          } else if (c.action === "delete") {
+            operator(v)
+            retire(r, "Associazione eliminata", c.reason)
+            event(r, v, "Association deleted", c.reason)
+            states = { before: { deleted: false }, after: { deleted: true } }
+          } else if (c.action === "restore") {
+            operator(v)
+            if (!r.deletedAt) fail("CONFLICT", "The association is not deleted")
+            if (r.mergedInto) fail("CONFLICT", "A merged association cannot be restored")
+            unretire(r)
+            event(r, v, "Association restored", c.reason)
+            states = { before: { deleted: true }, after: { deleted: false, status: r.status } }
           }
           remember(r, { key, fingerprint: digest, id: r.id })
           r.revision++
-          return { id: r.id, replayed: false }
+          return { id: r.id, replayed: false, ...states }
         },
         {
           actor: v.sub,

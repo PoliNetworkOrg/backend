@@ -1,0 +1,4 @@
+ALTER TABLE "web_association_event" ALTER COLUMN "association_id" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "web_association_event" ADD COLUMN "managed_by" varchar(16) DEFAULT 'association' NOT NULL;--> statement-breakpoint
+ALTER TABLE "web_association_event" ADD CONSTRAINT "web_association_event_managed_by" CHECK ("web_association_event"."managed_by" IN ('association', 'polinetwork'));--> statement-breakpoint
+ALTER TABLE "web_association_event" ADD CONSTRAINT "web_association_event_owner" CHECK ("web_association_event"."association_id" IS NOT NULL OR "web_association_event"."managed_by" = 'polinetwork');

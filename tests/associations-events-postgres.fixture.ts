@@ -31,7 +31,13 @@ try {
   const db = drizzle({ client, schema })
   await migrate(db, { migrationsFolder: "./drizzle" })
   const registry = createAssociationStore(db)
-  const portal = createAssociationService(registry, "https://admin.example.org")
+  const portal = createAssociationService(
+    registry,
+    "https://admin.example.org",
+    undefined,
+    undefined,
+    (viewer, destinationId, moved) => events.afterMerge(viewer, destinationId, moved)
+  )
   const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
   const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
   const partner: Viewer = { sub: "partner", name: "Partner", email: "partner@example.org", operator: false }
@@ -258,6 +264,97 @@ try {
     [third]
   )
   assert.deepEqual([mergedDuringSend, requeued.sent_at, requeued.sub], [true, null, "partner3"])
+
+  // PoliNetwork's own event: no association, published as soon as the Direttivo sends it.
+  const own = randomUUID()
+  const ownContent = { ...content, coOrganizerIds: [] }
+  await events.createAsPoliNetwork(staff, { id: own, associationId: null, content: ownContent })
+  assert.deepEqual(await events.createAsPoliNetwork(staff, { id: own, associationId: null, content: ownContent }), {
+    id: own,
+    replayed: true,
+  })
+  await events.command(staff, { id: own, revision: 0, action: "submit" })
+  const listedOwn = (await events.upcoming()).find((e) => e.id === own)
+  assert.deepEqual([listedOwn?.associationId, listedOwn?.associationName], [null, "PoliNetwork"])
+  // Only the Direttivo's events may have no association.
+  await assert.rejects(
+    sqlClient.unsafe(`UPDATE web_association_event SET managed_by = 'association' WHERE id = $1`, [own]),
+    /web_association_event_owner/
+  )
+
+  // Merging associations moves their events in the same transaction: Gamma's own event and its place among Epsilon's
+  // co-organizers go to Delta, which keeps Gamma's answer, and Gamma is deleted. Accounts of their own: earlier checks
+  // merged the owner's and the partner's into others.
+  const gammaOwner: Viewer = { sub: "gamma-owner", name: "Gamma owner", operator: false }
+  const deltaOwner: Viewer = { sub: "delta-owner", name: "Delta owner", operator: false }
+  const epsilonOwner: Viewer = { sub: "epsilon-owner", name: "Epsilon owner", operator: false }
+  const gamma = await association("Gamma", gammaOwner)
+  const delta = await association("Delta", deltaOwner)
+  const epsilon = await association("Epsilon", epsilonOwner)
+  const gammaEvent = randomUUID()
+  await events.create(gammaOwner, { id: gammaEvent, associationId: gamma, content: { ...content, coOrganizerIds: [] } })
+  const withGamma = randomUUID()
+  await events.create(epsilonOwner, {
+    id: withGamma,
+    associationId: epsilon,
+    content: { ...content, coOrganizerIds: [gamma] },
+  })
+  await events.command(epsilonOwner, { id: withGamma, revision: 0, action: "submit" })
+  await events.command(gammaOwner, {
+    id: withGamma,
+    revision: 1,
+    action: "respondCollaboration",
+    associationId: gamma,
+    accept: true,
+  })
+  // Another event still waits for Gamma's answer: Delta is asked in its place.
+  const waitingGamma = randomUUID()
+  await events.create(epsilonOwner, {
+    id: waitingGamma,
+    associationId: epsilon,
+    content: { ...content, coOrganizerIds: [gamma] },
+  })
+  await events.command(epsilonOwner, { id: waitingGamma, revision: 0, action: "submit" })
+  const gammaMerge = await portal.command(staff, {
+    id: gamma,
+    revision: (await registry.get(gamma))!.revision,
+    commandId: randomUUID(),
+    action: "merge",
+    destinationId: delta,
+    reason: "Doppione",
+  })
+  assert.deepEqual(
+    gammaMerge.movedEvents?.sort((a, b) => a.id.localeCompare(b.id)),
+    [
+      { id: gammaEvent, invite: false, waiting: false },
+      { id: withGamma, invite: false, waiting: true },
+      { id: waitingGamma, invite: true, waiting: true },
+    ].sort((a, b) => a.id.localeCompare(b.id))
+  )
+  const [deltaInvite] = await sqlClient.unsafe(
+    `SELECT mail->'eventInvite'->>'recipientSub' AS sub FROM web_association_mail
+     WHERE mail->'eventInvite'->>'eventId' = $1 AND mail->'eventInvite'->>'associationId' = $2`,
+    [waitingGamma, delta]
+  )
+  assert.equal(deltaInvite?.sub, deltaOwner.sub)
+  const [movedOwn] = await sqlClient.unsafe(`SELECT association_id FROM web_association_event WHERE id = $1`, [
+    gammaEvent,
+  ])
+  const [movedShared] = await sqlClient.unsafe(
+    `SELECT content->'coOrganizerIds' AS ids, collaboration_decisions AS decisions FROM web_association_event WHERE id = $1`,
+    [withGamma]
+  )
+  assert.deepEqual(
+    [movedOwn.association_id, movedShared.ids, movedShared.decisions],
+    [delta, [delta], { [delta]: "confirmed" }]
+  )
+  const gammaRecord = (await registry.get(gamma))!
+  assert.deepEqual([gammaRecord.mergedInto, gammaRecord.published, !!gammaRecord.deletedAt], [delta, null, true])
+  assert.ok((await registry.get(delta))!.members.some((m) => m.sub === gammaOwner.sub && m.active))
+  // Its legacy catalog row went with its published profile.
+  const [catalog] = await sqlClient.unsafe(`SELECT count(*)::int AS n FROM web_associations WHERE name = 'Gamma'`)
+  assert.equal(catalog.n, 0)
+
   console.log(
     JSON.stringify({
       checked: [
@@ -270,6 +367,8 @@ try {
         "deletion history",
         "invitations after delivery, merge and a missing address",
         "merge during delivery",
+        "PoliNetwork's own event",
+        "merge moves events",
       ],
     })
   )

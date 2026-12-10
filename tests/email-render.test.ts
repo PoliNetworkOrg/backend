@@ -105,6 +105,33 @@ describe("production email rendering", () => {
     ])
   })
 
+  it("asks the organizer of a Direttivo's event to confirm it, and names PoliNetwork as the inviter", async () => {
+    const url = "https://admin.example.org/dashboard/associations/events/456"
+    const organizer = {
+      outcome: "organizer-invite",
+      recipientName: "Ada",
+      associationName: "Alfa",
+      coOrganizerName: "Alfa",
+      inviterName: "PoliNetwork",
+      title: "Festa di benvenuto",
+      note: "",
+      url,
+    } as const
+    const rendered = await renderEmail(createElement(AssociationEvent, organizer))
+    expect(associationEventSubject(organizer)).toBe("Conferma un evento della tua associazione: Festa di benvenuto")
+    expect(rendered.text).toContain("Il Direttivo di PoliNetwork ha preparato l’evento")
+    expect(
+      parse(rendered.html)
+        .querySelectorAll("a")
+        .find((a) => a.text === "Rispondi all’invito")
+        ?.getAttribute("href")
+    ).toBe(url)
+    const coOrganizer = { ...organizer, outcome: "collaboration-invite", coOrganizerName: "Beta" } as const
+    const { text } = await renderEmail(createElement(AssociationEvent, coOrganizer))
+    expect(text).toContain("PoliNetwork ha invitato")
+    expect(text).toContain("di Alfa")
+  })
+
   it("tells representatives that a refused change leaves the approved version in place", async () => {
     const props = {
       outcome: "update-rejected",

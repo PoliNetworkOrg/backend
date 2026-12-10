@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { Command, EventCommand, EventContent, Profile } from "@/associations/contract"
-import { type CalendarEvent, createEventService, type EventStore } from "@/associations/events"
-import { createAssociationService, type Mail, type Record, type Store, type Viewer } from "@/associations/service"
+import { type CalendarEvent, createEventService, type EventStore, moveEventAndInvitation } from "@/associations/events"
+import {
+  type Account,
+  createAssociationService,
+  type Mail,
+  type MovedEvent,
+  type Record,
+  type Store,
+  type Viewer,
+} from "@/associations/service"
 import { uploadedImages } from "@/associations/uploads"
 
 export const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
@@ -17,7 +25,13 @@ export const profile: Profile = {
   logo: null,
   links: [{ platform: "telegram", label: "Canale", url: "https://t.me/example" }],
 }
-export function harness() {
+export function harness(
+  options: {
+    afterMerge?: (v: Viewer, destinationId: string, moved: MovedEvent[]) => Promise<void>
+    /** Replaces the directory lookup, e.g. to make it fail. */
+    findAccount?: (email: string) => Promise<Account | null>
+  } = {}
+) {
   const rows = new Map<string, Record>()
   const creation = new Map<string, string>()
   const mails: Mail[] = []
@@ -75,7 +89,18 @@ export function harness() {
       return result
     },
   }
-  const service = createAssociationService(store, "https://admin.example.org", uploaded)
+  // The accounts PoliNetwork Auth knows, by address, for representatives the Direttivo adds directly.
+  const findAccount = async (email: string) => {
+    const account = [owner, collaborator, partner, stranger].find((v) => v.email === email.toLowerCase())
+    return account ? { sub: account.sub, name: account.name, email: account.email ?? null } : null
+  }
+  const service = createAssociationService(
+    store,
+    "https://admin.example.org",
+    uploaded,
+    options.findAccount ?? findAccount,
+    options.afterMerge
+  )
   async function command(
     v: Viewer,
     id: string,
@@ -127,7 +152,7 @@ export const uploadedUrl = (name = "AbCdEfGhIjKlMnOpQrStU.png") =>
 
 /** Calendar events over an in-memory store, on top of `harness()`. */
 export function eventHarness() {
-  const h = harness()
+  const h = harness({ afterMerge: (v, destinationId, moved) => events.afterMerge(v, destinationId, moved) })
   const rows = new Map<string, CalendarEvent>()
   const mails: Mail[] = []
   const visible = (e: CalendarEvent) => !e.deletedAt
@@ -151,7 +176,7 @@ export function eventHarness() {
     event: async (id) => structuredClone([...rows.values()].find((e) => e.id === id && visible(e)) ?? null),
     async create(id, associationId, actor, operation) {
       const existing = rows.get(id)
-      const e = operation(structuredClone(h.rows.get(associationId)!), !!existing)
+      const e = operation(associationId ? structuredClone(h.rows.get(associationId)!) : null, !!existing)
       if (existing) {
         if (existing.createdBy !== actor || existing.deletedAt) throw new Error("conflict")
         if (JSON.stringify(existing.content) !== JSON.stringify(e.content)) throw new Error("conflict: other content")
@@ -165,7 +190,7 @@ export function eventHarness() {
       if (!e || e.deletedAt) throw new Error("not found")
       const associations = new Map(
         [
-          e.associationId,
+          ...(e.associationId ? [e.associationId] : []),
           ...e.content.coOrganizerIds,
           ...(e.published?.content.coOrganizerIds ?? []),
           ...additionalAssociationIds,
@@ -177,6 +202,24 @@ export function eventHarness() {
       mails.push(...operation(e, associations))
       rows.set(id, e)
     },
+  }
+  // A merge of associations moves their events, as the PostgreSQL store does in the same transaction.
+  const transfer = h.store.transfer
+  h.store.transfer = async (from, to, fn, actor, moveEvents) => {
+    const result = await transfer(from, to, fn, actor, moveEvents)
+    if (moveEvents) {
+      const moved: MovedEvent[] = []
+      for (const e of rows.values()) {
+        const { changed, invite } = moveEventAndInvitation(e, from, to)
+        if (!changed) continue
+        e.revision++
+        if (e.status === "submitted") e.submittedRevision = e.revision
+        const waiting = e.status === "submitted" && !e.deletedAt
+        moved.push({ id: e.id, invite: invite && waiting, waiting })
+      }
+      moveEvents(moved)
+    }
+    return result
   }
   const events = createEventService(
     store,

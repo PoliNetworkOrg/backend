@@ -67,6 +67,11 @@ export const normalizeLogo = (bytes: Buffer, mime: string) => normalizeImage(byt
 
 /** Approves registrations, access requests and representatives, together with `admin:access`. */
 export const REVIEW_PERMISSION = "associations:review"
+/**
+ * Publishing a Direttivo's event without the associations' answers, crediting them all the same: a bypass for extreme
+ * cases. No role grants it, so only the Master Admin, who holds every permission, has it.
+ */
+export const OVERRIDE_PERMISSION = "associations:override"
 
 const idOf = (value: unknown) => {
   if (value instanceof FormData) value = { id: value.get("id") }
@@ -91,6 +96,7 @@ export function viewerProcedures(identity: Identity) {
           sub: ctx.actor.sub,
           name: ctx.actor.sub,
           operator: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION),
+          override: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION) && ctx.can(OVERRIDE_PERMISSION),
         },
       },
     })
@@ -161,9 +167,17 @@ export function createAssociationRouter(
       .input(C.commandSchema)
       .output(C.refSchema)
       .mutation(async ({ ctx, input }) => {
-        const { id, replayed } = await service.command(ctx.viewer, input)
+        const { id, replayed, before, after, movedEvents } = await service.command(ctx.viewer, input)
         // A retried command changed nothing the first call did not already record.
         if (replayed) ctx.audit.skip()
+        // The Direttivo's direct changes name what they changed: a representative's role, the deletion, the merge.
+        else if (before !== undefined || after !== undefined) ctx.audit.set({ before, after })
+        // A merge moves the source's calendar events too: each one is recorded, and the merge counts them.
+        if (!replayed && movedEvents) {
+          for (const event of movedEvents)
+            ctx.audit.add({ action: "associationEvents.move", target: { type: "web.association.event", id: event.id } })
+          ctx.audit.set({ after: { ...(after as object), events: movedEvents.length } })
+        }
         return { id }
       }),
     invitation: signedIn

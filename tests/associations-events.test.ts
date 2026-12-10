@@ -539,3 +539,399 @@ describe("Association calendar events", () => {
     await expect(t.events.create(owner, input)).rejects.toThrow()
   })
 })
+
+describe("The Direttivo's own events", () => {
+  const director = { ...staff, sub: "director", name: "Director", email: "director@example.org" }
+  // Only the Master Admin holds `associations:override`.
+  const master = { ...staff, sub: "master", name: "Master Admin", email: "master@example.org", override: true }
+
+  async function withPartner(t: ReturnType<typeof eventHarness>) {
+    const partnerId = await t.association()
+    const r = t.h.rows.get(partnerId)!
+    r.profile = { ...profile, name: "Partner association" }
+    r.published = r.profile
+    r.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    return partnerId
+  }
+
+  it("publishes PoliNetwork's own event as soon as the Direttivo sends it, when no association is asked", async () => {
+    const t = eventHarness()
+    const id = randomUUID()
+    await expect(
+      t.events.createAsPoliNetwork(owner, { id, associationId: null, content: content() })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await t.events.createAsPoliNetwork(director, { id, associationId: null, content: content() })
+    const draft = await t.events.get(director, id)
+    expect(draft).toMatchObject({
+      associationId: null,
+      associationName: "PoliNetwork",
+      managedBy: "polinetwork",
+      organizerConsent: null,
+      canEdit: true,
+      canSubmit: true,
+    })
+    await expect(t.events.get(owner, id)).rejects.toMatchObject({ code: "NOT_FOUND" })
+    await t.command(director, id, { action: "submit" })
+    expect(t.rows.get(id)?.status).toBe("approved")
+    expect(t.mails).toEqual([])
+    expect((await t.events.upcoming()).map((e) => [e.id, e.associationId, e.associationName])).toEqual([
+      [id, null, "PoliNetwork"],
+    ])
+    // It is not reviewed: the Direttivo changes it, and the change is published at once.
+    await t.command(director, id, { action: "save", content: content({ venue: "Aula Magna" }) })
+    expect((await t.events.upcoming()).map((e) => e.venue)).toEqual(["Aula Magna"])
+  })
+
+  it("asks the organizing association and the co-organizers, and publishes on the last confirmation", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await withPartner(t)
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    // A draft stays the Direttivo's: the organizer sees it once it is sent.
+    await expect(t.events.get(owner, id)).rejects.toMatchObject({ code: "NOT_FOUND" })
+    expect(await t.events.list(owner, associationId)).toEqual([])
+    await t.command(director, id, { action: "submit" })
+    expect(
+      t.mails.map((m) => [
+        m.eventInvite?.recipientSub,
+        m.event?.outcome,
+        m.event?.coOrganizerName,
+        m.event?.inviterName,
+      ])
+    ).toEqual([
+      [owner.sub, "organizer-invite", "Association", "PoliNetwork"],
+      [partner.sub, "collaboration-invite", "Partner association", "PoliNetwork"],
+    ])
+    const invite = t.mails[0].eventInvite!
+    expect(await t.events.resolveInvite(invite)).toBe(owner.email)
+    t.mails.length = 0
+
+    const seen = await t.events.get(owner, id)
+    expect(seen).toMatchObject({
+      coOrganizer: true,
+      canEdit: false,
+      canSubmit: false,
+      canWithdraw: false,
+      organizerConsent: { decision: null, canRespond: true },
+    })
+    expect((await t.events.list(owner, associationId)).map((e) => e.id)).toEqual([id])
+    // A collaborator of the organizer cannot answer for it, and the representatives cannot change the event.
+    await expect(
+      t.command(collaborator, id, { action: "respondCollaboration", associationId, accept: true })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(t.command(owner, id, { action: "save", content: content() })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    })
+    // It is not reviewed: the Direttivo publishes it directly, or waits for the answers.
+    for (const command of [
+      { action: "approve", note: "Urgente", overrideConsent: true },
+      { action: "changes", note: "No" },
+    ] as const)
+      await expect(t.command(director, id, command)).rejects.toMatchObject({ code: "CONFLICT" })
+    await expect(t.command(owner, id, { action: "publish" })).rejects.toMatchObject({ code: "FORBIDDEN" })
+
+    await t.command(owner, id, { action: "respondCollaboration", associationId, accept: true })
+    expect(t.rows.get(id)?.status).toBe("submitted")
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    expect(t.rows.get(id)).toMatchObject({ status: "approved" })
+    expect(t.rows.get(id)?.transitions.at(-1)).toMatchObject({ to: "approved", actorName: "PoliNetwork" })
+    // The Direttivo member who sent it hears each answer.
+    expect(t.mails.map((m) => [m.to, m.event?.outcome, m.event?.coOrganizerName])).toEqual([
+      [director.email, "collaboration-confirmed", "Association"],
+      [director.email, "collaboration-confirmed", "Partner association"],
+    ])
+    expect(t.mails.every((m) => !m.recipient)).toBe(true)
+    const [online] = await t.events.upcoming()
+    expect([online.associationId, online.associationName, online.coOrganizers.map((c) => c.name)]).toEqual([
+      t.h.rows.get(associationId)!.legacyId,
+      "Association",
+      ["Partner association"],
+    ])
+  })
+
+  it("publishes without the associations' answers only for the Master Admin, crediting them, emailing no one", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await withPartner(t)
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    // The Direttivo cannot name associations on the website without their answer.
+    expect(await t.events.get(director, id)).toMatchObject({ canPublish: false })
+    await expect(t.command(director, id, { action: "publish" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: "Every association must answer before the event is published",
+    })
+    expect(await t.events.get(master, id)).toMatchObject({ canPublish: true })
+    await t.command(master, id, { action: "publish" })
+    expect(t.mails).toEqual([])
+    const published = await t.events.get(director, id)
+    expect(published).toMatchObject({
+      status: "approved",
+      canPublish: false,
+      organizerConsent: { decision: "polinetwork", canRespond: false },
+      coOrganizers: [{ id: partnerId, decision: "polinetwork", canRespond: false }],
+    })
+    expect(published.transitions.at(-1)).toMatchObject({
+      to: "approved",
+      note: "Pubblicato senza attendere la risposta di tutte le associazioni.",
+    })
+    const [online] = await t.events.upcoming()
+    expect([online.associationName, online.coOrganizers.map((c) => c.name)]).toEqual([
+      "Association",
+      ["Partner association"],
+    ])
+    // The associations see it as theirs, read-only.
+    expect(await t.events.get(owner, id)).toMatchObject({ coOrganizer: true, canEdit: false })
+    // A change goes online at once, without asking again those that answered.
+    await t.command(director, id, {
+      action: "save",
+      content: content({ coOrganizerIds: [partnerId], venue: "Aula A" }),
+    })
+    expect([t.rows.get(id)?.status, (await t.events.upcoming())[0].venue, t.mails]).toEqual(["approved", "Aula A", []])
+  })
+
+  it("asks an association a change of a published Direttivo's event newly names, keeping the version online", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    await t.command(director, id, { action: "submit" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    expect(t.rows.get(id)?.status).toBe("approved")
+    t.mails.length = 0
+
+    const third = await t.association()
+    await t.command(director, id, {
+      action: "save",
+      content: content({ coOrganizerIds: [partnerId, third], venue: "Aula Magna" }),
+    })
+    // Only the new association is asked; the partner's confirmation stands, and the website keeps the version it had.
+    expect(t.rows.get(id)).toMatchObject({ status: "submitted", collaborationDecisions: { [partnerId]: "confirmed" } })
+    expect(t.mails.map((m) => [m.eventInvite?.associationId, m.event?.outcome])).toEqual([
+      [third, "collaboration-invite"],
+    ])
+    expect((await t.events.upcoming()).map((e) => [e.venue, e.coOrganizers.length])).toEqual([["Aula B.2.1", 1]])
+    expect(await t.events.get(director, id)).toMatchObject({ canPublish: false })
+    await t.command(owner, id, { action: "respondCollaboration", associationId: third, accept: true })
+    expect((await t.events.upcoming()).map((e) => [e.venue, e.coOrganizers.length])).toEqual([["Aula Magna", 2]])
+  })
+
+  it("publishes a sent event once every association answered, without a co-organizer that declined, never with an organizer that declined", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await withPartner(t)
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    await t.command(director, id, { action: "submit" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: false })
+    await t.command(owner, id, { action: "respondCollaboration", associationId, accept: true })
+    // A refusal stops the automatic publication; the Direttivo publishes without that association.
+    expect(t.rows.get(id)?.status).toBe("submitted")
+    t.mails.length = 0
+    await t.command(director, id, { action: "publish" })
+    expect(t.mails).toEqual([])
+    expect(t.rows.get(id)?.collaborationDecisions).toEqual({ [associationId]: "confirmed", [partnerId]: "declined" })
+    expect((await t.events.upcoming())[0].coOrganizers).toEqual([])
+    // Invitations no longer open once it is published.
+    await expect(
+      t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    ).rejects.toMatchObject({ code: "CONFLICT" })
+
+    const declined = randomUUID()
+    await t.events.createAsPoliNetwork(director, { id: declined, associationId, content: content() })
+    await t.command(director, declined, { action: "submit" })
+    await t.command(owner, declined, { action: "respondCollaboration", associationId, accept: false })
+    expect(await t.events.get(master, declined)).toMatchObject({ canPublish: false })
+    await expect(t.command(master, declined, { action: "publish" })).rejects.toMatchObject({ code: "CONFLICT" })
+    // Withdrawing keeps the refusal: not even the Master Admin publishes over it, until it is sent again.
+    await t.command(director, declined, { action: "withdraw" })
+    expect(t.rows.get(declined)).toMatchObject({
+      status: "draft",
+      collaborationDecisions: { [associationId]: "declined" },
+    })
+    await expect(t.command(master, declined, { action: "publish" })).rejects.toMatchObject({ code: "CONFLICT" })
+    await t.command(director, declined, { action: "submit" })
+    expect(t.rows.get(declined)?.collaborationDecisions).toEqual({})
+  })
+
+  it("no longer waits for a deleted co-organizer, nor brings it back with the published version", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const gone = await t.association()
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId, gone] }),
+    })
+    await t.command(director, id, { action: "submit" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    await t.command(owner, id, { action: "respondCollaboration", associationId: gone, accept: true })
+    expect(t.rows.get(id)?.published?.content.coOrganizerIds).toEqual([partnerId, gone])
+
+    // A change waits for a newly named association; the deleted one is not asked and blocks nothing.
+    const third = await t.association()
+    t.h.rows.get(third)!.members = [{ sub: stranger.sub, name: stranger.name, role: "responsible", active: true }]
+    await t.command(director, id, { action: "save", content: content({ coOrganizerIds: [partnerId, gone, third] }) })
+    await t.h.command(staff, gone, { action: "delete", reason: "Chiusa" })
+    await t.h.command(staff, third, { action: "delete", reason: "Chiusa" })
+    expect(await t.events.get(director, id)).toMatchObject({ canPublish: true })
+    // Cancelling brings back the published version, without the deleted association, even once it is restored.
+    await t.command(director, id, { action: "cancel", note: "Rinviato" })
+    await t.h.command(staff, gone, { action: "restore", reason: "Errore" })
+    expect(t.rows.get(id)?.published).toMatchObject({
+      content: { coOrganizerIds: [partnerId] },
+      collaborationDecisions: { [partnerId]: "confirmed" },
+    })
+    expect(t.rows.get(id)?.content.coOrganizerIds).toEqual([partnerId])
+  })
+
+  it("publishes a Direttivo's event a merge leaves with every answer a confirmation, and skips a deleted one", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const source = await t.association()
+    t.h.rows.get(source)!.members = [{ sub: stranger.sub, name: stranger.name, role: "responsible", active: true }]
+    const deleted = randomUUID()
+    const id = randomUUID()
+    for (const event of [deleted, id]) {
+      await t.events.createAsPoliNetwork(director, {
+        id: event,
+        associationId: null,
+        content: content({ coOrganizerIds: [partnerId, source] }),
+      })
+      await t.command(director, event, { action: "submit" })
+      await t.command(partner, event, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    }
+    await t.command(director, deleted, { action: "delete", note: "Doppione" })
+    // The source has not answered, the destination has: the merge leaves nothing to wait for.
+    const merged = await t.h.service.command(staff, {
+      action: "merge",
+      destinationId: partnerId,
+      reason: "Doppione",
+      id: source,
+      revision: t.h.rows.get(source)!.revision,
+      commandId: randomUUID(),
+    })
+    expect(merged.movedEvents?.map((e) => e.id)).toContain(id)
+    expect(t.rows.get(id)).toMatchObject({ status: "approved", content: { coOrganizerIds: [partnerId] } })
+    expect(t.rows.get(id)?.transitions.at(-1)).toMatchObject({ to: "approved", actorName: "PoliNetwork" })
+    expect((await t.events.upcoming()).map((e) => e.id)).toEqual([id])
+  })
+
+  it("publishes a sent event that has started, until it is over", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    await t.command(director, id, { action: "submit" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: false })
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
+    t.rows.get(id)!.content = content({ coOrganizerIds: [partnerId], startsAt: ago(1), endsAt: ago(-2) })
+    await t.command(director, id, { action: "publish" })
+    expect(t.rows.get(id)?.status).toBe("approved")
+  })
+
+  it("asks again an association a published Direttivo's event names again after dropping it", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    await t.command(director, id, { action: "submit" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    await t.command(director, id, { action: "save", content: content() })
+    expect(t.rows.get(id)).toMatchObject({ status: "approved", collaborationDecisions: {} })
+    t.mails.length = 0
+    await t.command(director, id, { action: "save", content: content({ coOrganizerIds: [partnerId] }) })
+    expect(t.rows.get(id)?.status).toBe("submitted")
+    expect(t.mails.map((m) => [m.eventInvite?.associationId, m.event?.outcome])).toEqual([
+      [partnerId, "collaboration-invite"],
+    ])
+  })
+
+  it("publishes after a merge an event that waited only for an association deleted since", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const source = await t.association()
+    const gone = await t.association()
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId, source, gone] }),
+    })
+    await t.command(director, id, { action: "submit" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    await t.h.command(staff, gone, { action: "delete", reason: "Chiusa" })
+    await t.h.command(staff, source, { action: "merge", destinationId: partnerId, reason: "Doppione" })
+    expect(t.rows.get(id)).toMatchObject({ status: "approved", content: { coOrganizerIds: [partnerId] } })
+  })
+
+  it("refuses an answer from a page opened before a merge changed the event", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await withPartner(t)
+    const source = await t.association()
+    t.h.rows.get(source)!.members = [{ sub: stranger.sub, name: stranger.name, role: "responsible", active: true }]
+    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId, source] })
+    const seen = t.rows.get(id)!.revision
+    await t.h.command(staff, source, { action: "merge", destinationId: partnerId, reason: "Doppione" })
+    await expect(
+      t.events.command(partner, {
+        id,
+        revision: seen,
+        action: "respondCollaboration",
+        associationId: partnerId,
+        accept: true,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    expect(t.rows.get(id)?.collaborationDecisions).toEqual({ [partnerId]: "confirmed" })
+  })
+
+  it("finds the event a retried creation made, even if its organizer was suspended since", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const id = randomUUID()
+    const input = { id, associationId, content: content() }
+    await t.events.createAsPoliNetwork(director, input)
+    t.h.rows.get(associationId)!.status = "suspended"
+    expect(await t.events.createAsPoliNetwork(director, input)).toEqual({
+      id,
+      replayed: true,
+    })
+  })
+
+  it("refuses an inactive association as the organizer", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    t.h.rows.get(associationId)!.status = "suspended"
+    await expect(
+      t.events.createAsPoliNetwork(director, { id: randomUUID(), associationId, content: content() })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+  })
+})

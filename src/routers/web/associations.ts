@@ -34,8 +34,8 @@ const upcomingEventSchema = z.object({
   id: z.uuid(),
   /** Cancelled events stay on the calendar, marked as such, until they would have ended. */
   status: z.enum(["approved", "cancelled"]),
-  /** The association's public ID, as in `getAllAssociations`. */
-  associationId: z.number(),
+  /** The association's public ID, as in `getAllAssociations`; null for PoliNetwork's own event. */
+  associationId: z.number().nullable(),
   associationName: z.string(),
   coOrganizers: z.array(publicAssociation),
   title: z.string(),

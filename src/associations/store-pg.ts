@@ -1,13 +1,14 @@
 import { TRPCError } from "@trpc/server"
-import { eq, inArray, or, sql } from "drizzle-orm"
+import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
-import { associationMail, associationRegistry } from "@/db/schema/web/association-portal"
+import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
 import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { httpUrl, linkSchema, type Profile, profileSchema } from "./contract"
+import { moveEventAndInvitation } from "./events"
 import { sealInvitation } from "./mail-secret"
-import type { ChangeEffects, Record, Store } from "./service"
+import type { ChangeEffects, MovedEvent, Record, Store } from "./service"
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 
@@ -41,6 +42,51 @@ function readRecord(record: Record) {
   record.profile = profile(record.profile)
   if (record.published) record.published = profile(record.published)
   return record
+}
+
+/**
+ * Preserves the old numeric public IDs and API shape: the approved version is copied into the old catalog, and removed
+ * from it once the record stops being published.
+ */
+async function syncCatalog(tx: Tx, state: Record, previouslyPublished: Profile | null) {
+  if (previouslyPublished && !state.published && state.legacyId !== null) {
+    // A legacy reader after an application rollback must also stop seeing hidden content.
+    await tx.delete(associations).where(eq(associations.id, state.legacyId))
+  }
+  if (state.published && state.published !== previouslyPublished) {
+    const p = state.published
+    const first = (platform: Profile["links"][number]["platform"]) =>
+      p.links.find((link) => link.platform === platform)?.url ?? null
+    const values = {
+      name: p.name,
+      descriptionIt: p.descriptionIt,
+      descriptionEn: p.descriptionEn,
+      logo: p.logo,
+      email: p.email || null,
+      website: first("website"),
+      facebook: first("facebook"),
+      instagram: first("instagram"),
+      tiktok: first("tiktok"),
+      x: first("x"),
+      youtube: first("youtube"),
+      telegram: first("telegram"),
+      linkedin: first("linkedin"),
+      spotify: first("spotify"),
+    }
+    if (state.legacyId !== null) {
+      await tx
+        .insert(associations)
+        .overridingSystemValue()
+        .values({ ...values, id: state.legacyId, createdBySub: state.creator })
+        .onConflictDoUpdate({ target: associations.id, set: values })
+    } else {
+      const [created] = await tx
+        .insert(associations)
+        .values({ ...values, createdBySub: state.creator })
+        .returning({ id: associations.id })
+      state.legacyId = created.id
+    }
+  }
 }
 
 export function createAssociationStore(db: typeof DB): Store {
@@ -130,9 +176,33 @@ export function createAssociationStore(db: typeof DB): Store {
         return { id: state.id, replayed: false }
       })
     },
-    async transfer<T>(from: string, to: string, operation: (source: Record, destination: Record) => T, actor?: string) {
+    async transfer<T>(
+      from: string,
+      to: string,
+      operation: (source: Record, destination: Record) => T,
+      actor?: string,
+      moveEvents?: (moved: MovedEvent[]) => void
+    ) {
       return db.transaction(async (tx) => {
         if (actor) await requireLiveAssociationActor(tx, actor)
+        const naming = (except: string[]) =>
+          tx
+            .select()
+            .from(associationEvent)
+            .where(
+              and(
+                or(
+                  eq(associationEvent.associationId, from),
+                  sql`${associationEvent.content}->'coOrganizerIds' @> jsonb_build_array(${from}::text)`,
+                  sql`${associationEvent.published}->'content'->'coOrganizerIds' @> jsonb_build_array(${from}::text)`
+                ),
+                except.length ? notInArray(associationEvent.id, except) : undefined
+              )
+            )
+            .orderBy(associationEvent.id)
+            .for("update")
+        // Events first, as an event's change locks it before its associations.
+        const events = moveEvents ? await naming([]) : []
         const rows = await tx
           .select()
           .from(associationRegistry)
@@ -142,9 +212,40 @@ export function createAssociationStore(db: typeof DB): Store {
         const source = rows.find((r) => r.id === from)?.state
         const destination = rows.find((r) => r.id === to)?.state
         if (!source || !destination) throw new TRPCError({ code: "NOT_FOUND" })
-        const result = operation(readRecord(source), readRecord(destination))
-        for (const state of [source, destination])
+        // An event created or changed to name the source just before these locks, committed while the merge waited for
+        // them: it moves too. Its row is locked after the associations, unlike an event's own change, so a change racing
+        // for it now ends in a deadlock PostgreSQL resolves by failing one of the two.
+        if (moveEvents) events.push(...(await naming(events.map((e) => e.id))))
+        readRecord(source)
+        readRecord(destination)
+        const before = new Map([source, destination].map((state) => [state.id, state.published]))
+        const result = operation(source, destination)
+        for (const state of [source, destination]) {
+          // A merge unpublishes its source: the website's catalog follows, as after any change.
+          await syncCatalog(tx, state, before.get(state.id) ?? null)
           await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, state.id))
+        }
+        const moved: MovedEvent[] = []
+        for (const e of events) {
+          const { changed, invite } = moveEventAndInvitation(e, from, to)
+          if (!changed) continue
+          const waiting = e.status === "submitted" && !e.deletedAt
+          moved.push({ id: e.id, invite: invite && waiting, waiting })
+          await tx
+            .update(associationEvent)
+            .set({
+              associationId: e.associationId,
+              content: e.content,
+              collaborationDecisions: e.collaborationDecisions,
+              published: e.published,
+              // A page opened before the merge must reload before changing the event, or answering an invitation the
+              // merge may have changed (a co-organizer that became the organizer).
+              revision: e.revision + 1,
+              submittedRevision: e.status === "submitted" ? e.revision + 1 : e.submittedRevision,
+            })
+            .where(eq(associationEvent.id, e.id))
+        }
+        moveEvents?.(moved)
         return result
       })
     },
@@ -190,45 +291,7 @@ export function createAssociationStore(db: typeof DB): Store {
         const effects: ChangeEffects = { mail: [], recentRequests, recentInvitation }
         const result = operation(state, effects)
         const { mail } = effects
-        // Preserve the old numeric public IDs and API shape. Only an approved version is copied into the old catalog.
-        if (previouslyPublished && !state.published && state.legacyId !== null) {
-          // A legacy reader after an application rollback must also stop seeing hidden content.
-          await tx.delete(associations).where(eq(associations.id, state.legacyId))
-        }
-        if (state.published && state.published !== previouslyPublished) {
-          const p = state.published
-          const first = (platform: Profile["links"][number]["platform"]) =>
-            p.links.find((link) => link.platform === platform)?.url ?? null
-          const values = {
-            name: p.name,
-            descriptionIt: p.descriptionIt,
-            descriptionEn: p.descriptionEn,
-            logo: p.logo,
-            email: p.email || null,
-            website: first("website"),
-            facebook: first("facebook"),
-            instagram: first("instagram"),
-            tiktok: first("tiktok"),
-            x: first("x"),
-            youtube: first("youtube"),
-            telegram: first("telegram"),
-            linkedin: first("linkedin"),
-            spotify: first("spotify"),
-          }
-          if (state.legacyId !== null) {
-            await tx
-              .insert(associations)
-              .overridingSystemValue()
-              .values({ ...values, id: state.legacyId, createdBySub: state.creator })
-              .onConflictDoUpdate({ target: associations.id, set: values })
-          } else {
-            const [created] = await tx
-              .insert(associations)
-              .values({ ...values, createdBySub: state.creator })
-              .returning({ id: associations.id })
-            state.legacyId = created.id
-          }
-        }
+        await syncCatalog(tx, state, previouslyPublished)
         await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, id))
         if (mail.length) {
           try {
