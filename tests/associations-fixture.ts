@@ -104,7 +104,7 @@ export const collaborator: Viewer = {
   operator: false,
 }
 export const partner: Viewer = { sub: "partner", name: "Partner", email: "partner@example.org", operator: false }
-export const stranger: Viewer = { sub: "stranger", name: "Stranger", operator: false }
+export const stranger: Viewer = { sub: "stranger", name: "Stranger", email: "stranger@example.org", operator: false }
 const inAWeek = (hours = 0) => new Date(Date.now() + 7 * 86_400_000 + hours * 3_600_000).toISOString()
 export const content = (patch: Partial<EventContent> = {}): EventContent => ({
   title: "Serata giochi",
@@ -137,15 +137,16 @@ export function eventHarness() {
         [...rows.values()].filter(
           (e) =>
             visible(e) &&
-            (!associationId || e.associationId === associationId || e.content.coOrganizerIds.includes(associationId)) &&
+            (!associationId ||
+              e.associationId === associationId ||
+              e.content.coOrganizerIds.includes(associationId) ||
+              !!e.published?.content.coOrganizerIds.includes(associationId)) &&
             (!status || e.status === status)
         )
       ),
     upcoming: async () =>
       structuredClone(
-        [...rows.values()].filter(
-          (e) => visible(e) && ["approved", "cancelled"].includes(e.status) && Date.parse(e.content.startsAt ?? "") > 0
-        )
+        [...rows.values()].filter((e) => visible(e) && Date.parse(e.published?.content.startsAt ?? "") > 0)
       ),
     event: async (id) => structuredClone([...rows.values()].find((e) => e.id === id && visible(e)) ?? null),
     async create(id, associationId, actor, operation) {
@@ -159,14 +160,31 @@ export function eventHarness() {
       rows.set(e.id, structuredClone(e))
       return { id: e.id, replayed: false }
     },
-    async change(id, _actor, operation) {
+    async change(id, _actor, additionalAssociationIds, operation) {
       const e = structuredClone(rows.get(id))
       if (!e || e.deletedAt) throw new Error("not found")
-      mails.push(...operation(e, structuredClone(h.rows.get(e.associationId)!)))
+      const associations = new Map(
+        [
+          e.associationId,
+          ...e.content.coOrganizerIds,
+          ...(e.published?.content.coOrganizerIds ?? []),
+          ...additionalAssociationIds,
+        ].flatMap((associationId) => {
+          const association = h.rows.get(associationId)
+          return association ? [[associationId, structuredClone(association)]] : []
+        })
+      )
+      mails.push(...operation(e, associations))
       rows.set(id, e)
     },
   }
-  const events = createEventService(store, h.store, "https://admin.example.org", uploaded)
+  const events = createEventService(
+    store,
+    h.store,
+    "https://admin.example.org",
+    uploaded,
+    async (sub) => [owner, collaborator, partner, stranger].find((viewer) => viewer.sub === sub) ?? {}
+  )
   /** A registered association whose representatives are `owner` (responsible) and `collaborator`. */
   async function association() {
     const id = await h.registered()

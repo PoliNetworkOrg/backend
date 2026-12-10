@@ -1,67 +1,47 @@
-import {
-  Body,
-  Button,
-  Container,
-  Head,
-  Heading,
-  Html,
-  Preview,
-  pixelBasedPreset,
-  Section,
-  Tailwind,
-  Text,
-} from "@react-email/components"
-import { Footer } from "../components/footer"
-import { Logo } from "../components/logo"
+import { Fragment } from "react"
+import type { Mail } from "@/associations/service"
+import { EmailLayout, MailAction, MailText } from "../components/email-layout"
+import type { EmailHeaderKind } from "../headers"
 import type { EmailTemplate } from "../types"
 
-/** An association portal email: an invitation to represent an association, or news on a request. */
-export type AssociationUpdateProps = {
-  subject: string
-  /** Paragraphs, one per line. */
-  text: string
-  action?: { label: string; url: string }
+type Props = Pick<Mail, "subject" | "text" | "action" | "reviewDecision"> & { invitation?: boolean }
+
+const REVIEW_HEADER = {
+  approve: "association-request-approved",
+  changes: "association-request-changes",
+  reject: "association-request-rejected",
+} satisfies Record<NonNullable<Props["reviewDecision"]>, EmailHeaderKind>
+
+const AssociationUpdateEmail: EmailTemplate<Props> = ({ subject, text, action, reviewDecision, invitation }) => {
+  const kind = invitation
+    ? "association-invite"
+    : reviewDecision
+      ? REVIEW_HEADER[reviewDecision]
+      : "association-request-update"
+  const paragraphs = text.split("\n").filter((line) => line.trim())
+  return (
+    <EmailLayout kind={kind} preview={subject}>
+      {paragraphs.map((paragraph, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: The email is rendered once without state or reordering.
+        <Fragment key={index}>
+          <MailText>{paragraph}</MailText>
+        </Fragment>
+      ))}
+      {action && <MailAction href={action.url}>{action.label}</MailAction>}
+    </EmailLayout>
+  )
 }
 
-const AssociationUpdateEmail: EmailTemplate<AssociationUpdateProps> = ({ subject, text, action }) => (
-  <Html lang="it">
-    <Tailwind config={{ presets: [pixelBasedPreset] }}>
-      <Head />
-      <Preview>{subject}</Preview>
-      <Body className="m-0 bg-white p-0 font-sans text-base leading-normal">
-        <Logo />
-        <Container className="mx-auto bg-white px-5 max-w-[520px]">
-          <Heading className="m-0 text-center text-2xl font-bold leading-8">{subject}</Heading>
-          <Section className="py-6">
-            {text
-              .split("\n")
-              .filter((line) => line.trim())
-              .map((line) => (
-                <Text key={line}>{line}</Text>
-              ))}
-            {action && (
-              <Section className="py-2 text-center">
-                <Button
-                  href={action.url}
-                  className="rounded-full bg-[#49a0ff] px-6 py-3 text-base font-medium text-[#020617] no-underline"
-                >
-                  {action.label}
-                </Button>
-                <Text className="text-sm text-slate-500 break-all">{action.url}</Text>
-              </Section>
-            )}
-          </Section>
-        </Container>
-        <Footer>Notifica automatica del portale associazioni di PoliNetwork.</Footer>
-      </Body>
-    </Tailwind>
-  </Html>
-)
-
 AssociationUpdateEmail.PreviewProps = {
-  subject: "Invito — Associazione Esempio",
-  text: "Sei stato invitato come referente di Associazione Esempio.\nAccedi con il tuo account Google: PoliNetwork approverà poi il collegamento. L'invito scade fra 14 giorni.",
-  action: { label: "Accetta l'invito", url: "https://admin.polinetwork.org/associations/invite?token=example" },
+  invitation: true,
+  subject: "Invito a rappresentare Associazione Alfa",
+  text: [
+    "Giulia Bianchi ti invita a entrare nel portale come collaboratore di Associazione Alfa.",
+    "Se sei socio, accedi con il tuo account PoliNetwork. Puoi usare anche un account Google.",
+    "Dopo l’accettazione, il Direttivo verificherà il collegamento. Potrai gestire l’associazione una volta ricevuta l’approvazione.",
+    "L’invito si può usare una sola volta e scade il 23 dicembre 2026 alle 18:00 (ora italiana).",
+  ].join("\n"),
+  action: { label: "Accetta l’invito", url: "https://example.org/associations/invite?token=preview-only" },
 }
 
 export default AssociationUpdateEmail

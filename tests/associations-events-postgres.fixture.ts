@@ -32,9 +32,16 @@ try {
   await migrate(db, { migrationsFolder: "./drizzle" })
   const registry = createAssociationStore(db)
   const portal = createAssociationService(registry, "https://admin.example.org")
-  const events = createEventService(createEventStore(db), registry, "https://admin.example.org")
   const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
   const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
+  const partner: Viewer = { sub: "partner", name: "Partner", email: "partner@example.org", operator: false }
+  const events = createEventService(
+    createEventStore(db),
+    registry,
+    "https://admin.example.org",
+    undefined,
+    async (sub) => (sub === partner.sub ? partner : {})
+  )
   const profile = {
     name: "Alfa",
     acronym: "",
@@ -44,8 +51,8 @@ try {
     logo: null,
     links: [],
   }
-  async function association(name: string) {
-    const { id } = await portal.create(owner, {
+  async function association(name: string, responsible = owner) {
+    const { id } = await portal.create(responsible, {
       profile: { ...profile, name },
       explanation: "I represent it",
       submit: true,
@@ -65,7 +72,7 @@ try {
     const revision = async () => (await registry.get(id))!.revision
     const command = (v: Viewer, action: object) =>
       portal.command(v, { id, revision: 0, commandId: randomUUID(), ...action } as never)
-    await command(owner, {
+    await command(responsible, {
       revision: await revision(),
       action: "save",
       requestId: null,
@@ -73,12 +80,12 @@ try {
       explanation: "Profile",
     })
     const requestId = (await registry.get(id))!.requests.find((q) => q.kind === "content")!.id
-    await command(owner, { revision: await revision(), action: "submit", requestId })
+    await command(responsible, { revision: await revision(), action: "submit", requestId })
     await command(staff, { revision: await revision(), action: "review", requestId, decision: "approve", reason: "Ok" })
     return id
   }
   const alfa = await association("Alfa")
-  const beta = await association("Beta")
+  const beta = await association("Beta", partner)
   const start = new Date(Date.now() + 7 * 86_400_000).toISOString()
   const content: EventContent = {
     title: "Serata",
@@ -100,22 +107,38 @@ try {
     events.create(owner, { id, associationId: alfa, content: { ...content, title: "Altro" } }),
     /already saved/
   )
-  // Listed for the owner and for the co-organizer, through the jsonb containment query.
-  assert.deepEqual(
-    (await events.list(staff, beta)).map((e) => e.id),
-    [id]
-  )
+  // The partner gets access only after the owner has sent the invitation.
+  assert.deepEqual(await events.list(partner, beta), [])
   await events.command(owner, { id, revision: 0, action: "submit" })
-  await events.command(staff, { id, revision: 1, action: "approve", note: "Bene" })
+  const [invited] = await events.list(partner, beta)
+  assert.equal(invited?.id, id)
+  assert.equal(invited.coOrganizers[0].canRespond, true)
+  const sentInvites: string[] = []
+  const send = async (mail: { to: string; event?: { outcome: string } }) => {
+    if (mail.event?.outcome === "collaboration-invite") sentInvites.push(mail.to)
+  }
+  await drainAssociationMail(db, registry, send, events.resolveInvite)
+  assert.deepEqual(sentInvites, ["partner@example.org"])
+  await assert.rejects(events.command(staff, { id, revision: 1, action: "approve", note: "Bene" }), /must confirm/)
+  await events.command(partner, { id, revision: 1, action: "respondCollaboration", associationId: beta, accept: true })
+  assert.equal((await events.get(partner, id)).coOrganizers[0].decision, "confirmed")
+  await events.command(staff, { id, revision: 2, action: "approve", note: "Bene" })
   assert.deepEqual(
     (await events.upcoming()).map((e) => [e.id, e.status, e.coOrganizers.map((c) => c.name)]),
     [[id, "approved", ["Beta"]]]
   )
-  // PoliNetwork's approval reaches the author, queued as a jsonb object the outbox can read.
+  // PoliNetwork's approval and the confirmation reach the author, queued as jsonb objects the outbox can read. The
+  // invitation, already sent, no longer carries its notice.
   const mails = await sqlClient.unsafe(
     `SELECT mail->>'to' AS "to", mail->'event'->>'outcome' AS outcome FROM web_association_mail WHERE mail ? 'event'`
   )
-  assert.deepEqual([...mails], [{ to: "owner@example.org", outcome: "approved" }])
+  assert.deepEqual(
+    [...mails].sort((a, b) => a.outcome.localeCompare(b.outcome)),
+    [
+      { to: "owner@example.org", outcome: "approved" },
+      { to: "owner@example.org", outcome: "collaboration-confirmed" },
+    ]
+  )
   // Sent while the recipient still represents the association; a notice for someone who no longer does is dropped.
   const gone = randomUUID()
   await db.insert(associationMail).values({
@@ -140,7 +163,7 @@ try {
   await drainAssociationMail(db, registry, async (mail) => {
     if (mail.event) sent.push(mail.to)
   })
-  assert.deepEqual(sent, ["owner@example.org"])
+  assert.deepEqual(sent, ["owner@example.org", "owner@example.org"])
   // Closed notices keep neither the title, in their subject, nor the note.
   const [canceled] = await sqlClient.unsafe(
     `SELECT mail->>'text' AS text, mail->>'subject' AS subject FROM web_association_mail WHERE id = $1`,
@@ -157,13 +180,13 @@ try {
   )
   assert.deepEqual(
     transitions.map((t: { to_status: string }) => t.to_status),
-    ["draft", "submitted", "approved"]
+    ["draft", "submitted", null, "approved"]
   )
   await assert.rejects(sqlClient.unsafe(`UPDATE web_association_event_transition SET note = 'x'`), /append-only/)
   await assert.rejects(sqlClient.unsafe(`DELETE FROM web_association_event_transition`), /append-only/)
   await assert.rejects(sqlClient.unsafe(`TRUNCATE web_association_event_transition`), /append-only/)
   await assert.rejects(sqlClient.unsafe(`TRUNCATE web_association_registry CASCADE`), /append-only/)
-  await events.command(owner, { id, revision: 2, action: "cancel", note: "" })
+  await events.command(owner, { id, revision: 3, action: "cancel", note: "" })
   assert.equal((await events.upcoming())[0].status, "cancelled")
   // The author's account is merged into another one: the event follows.
   await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "owner", into: "owner2" }))
@@ -172,7 +195,7 @@ try {
   ])
   assert.deepEqual(author, { created_by: "owner2", submitted_by: "owner2" })
   const merged: Viewer = { ...owner, sub: "owner2" }
-  await events.command(merged, { id, revision: 3, action: "delete", note: "Doppione" })
+  await events.command(merged, { id, revision: 4, action: "delete", note: "Doppione" })
   assert.deepEqual(await events.upcoming(), [])
   assert.deepEqual(await events.list(merged, alfa), [])
   const [deletion] = await sqlClient.unsafe(
@@ -188,6 +211,53 @@ try {
     ),
     /web_association_event_transition_kind/
   )
+  // A delivered invitation keeps no trace of who it was for; an unsent one follows its recipient's account merge, and
+  // one whose address is unknown is retried rather than dropped.
+  const [delivered] = await sqlClient.unsafe(
+    `SELECT count(*)::int AS left FROM web_association_mail WHERE sent_at IS NOT NULL AND mail ? 'eventInvite'`
+  )
+  assert.equal(delivered.left, 0)
+  const second = randomUUID()
+  await events.create(merged, { id: second, associationId: alfa, content })
+  await events.command(merged, { id: second, revision: 0, action: "submit" })
+  await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "partner", into: "partner2" }))
+  const [queued] = await sqlClient.unsafe(
+    `SELECT mail->'eventInvite'->>'recipientSub' AS sub, attempts FROM web_association_mail
+     WHERE sent_at IS NULL AND mail->'eventInvite'->>'eventId' = $1`,
+    [second]
+  )
+  assert.deepEqual(queued, { sub: "partner2", attempts: 0 })
+  const resent: string[] = []
+  await drainAssociationMail(db, registry, async (mail) => void resent.push(mail.to), events.resolveInvite)
+  assert.deepEqual(resent, [])
+  const [retried] = await sqlClient.unsafe(
+    `SELECT sent_at, attempts FROM web_association_mail WHERE mail->'eventInvite'->>'eventId' = $1`,
+    [second]
+  )
+  assert.deepEqual([retried.sent_at, retried.attempts], [null, 1])
+  // A merge between the outbox claiming an invitation and resolving it: the claim is void, not a cancellation.
+  const third = randomUUID()
+  await events.create(merged, { id: third, associationId: alfa, content })
+  await events.command(merged, { id: third, revision: 0, action: "submit" })
+  let mergedDuringSend = false
+  await drainAssociationMail(
+    db,
+    registry,
+    async () => {},
+    async (invitation) => {
+      if (!mergedDuringSend) {
+        mergedDuringSend = true
+        await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "partner2", into: "partner3" }))
+      }
+      return events.resolveInvite(invitation)
+    }
+  )
+  const [requeued] = await sqlClient.unsafe(
+    `SELECT sent_at, mail->'eventInvite'->>'recipientSub' AS sub FROM web_association_mail
+     WHERE mail->'eventInvite'->>'eventId' = $1`,
+    [third]
+  )
+  assert.deepEqual([mergedDuringSend, requeued.sent_at, requeued.sub], [true, null, "partner3"])
   console.log(
     JSON.stringify({
       checked: [
@@ -198,6 +268,8 @@ try {
         "append-only",
         "merge",
         "deletion history",
+        "invitations after delivery, merge and a missing address",
+        "merge during delivery",
       ],
     })
   )

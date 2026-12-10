@@ -449,6 +449,13 @@
       "when": 1796768484726,
       "tag": "0063_association_events",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1796856851924,
+      "tag": "0064_association_event_collaborations",
+      "breakpoints": true
     }
   ]
 }

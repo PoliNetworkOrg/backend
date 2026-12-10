@@ -1,5 +1,5 @@
-import { eq, sql } from "drizzle-orm"
-import { associationEvent, associationRegistry } from "@/db/schema/web/association-portal"
+import { and, eq, isNull, sql } from "drizzle-orm"
+import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
 import { closePendingRepresentation, type Record } from "./service"
 
@@ -108,5 +108,16 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
   // Calendar events: the surviving account keeps authoring them and hears PoliNetwork's decisions.
   await tx.update(associationEvent).set({ createdBy: merge.into }).where(eq(associationEvent.createdBy, merge.from))
   await tx.update(associationEvent).set({ submittedBy: merge.into }).where(eq(associationEvent.submittedBy, merge.from))
+  // Unsent event mail names its recipient by account, checked (and, for an invitation, resolved) when it is sent. Moving
+  // `next_attempt` also ends a claim taken before the merge: the worker holding it would check the old account and
+  // cancel the mail, but can no longer close it, and the mail is claimed again for the surviving account.
+  for (const path of ["{eventInvite,recipientSub}", "{recipient,sub}"])
+    await tx
+      .update(associationMail)
+      .set({
+        mail: sql`jsonb_set(${associationMail.mail}, ${path}::text[], to_jsonb(${merge.into}::text))`,
+        nextAttempt: new Date(),
+      })
+      .where(and(isNull(associationMail.sentAt), sql`${associationMail.mail} #>> ${path}::text[] = ${merge.from}`))
   return changed.length
 }

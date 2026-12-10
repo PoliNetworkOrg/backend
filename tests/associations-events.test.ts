@@ -62,7 +62,7 @@ describe("Association calendar events", () => {
     ])
   })
 
-  it("sends a changed approved event back to PoliNetwork and off the website until approved again", async () => {
+  it("keeps the approved version on the website while a change goes back to PoliNetwork", async () => {
     const t = eventHarness()
     const associationId = await t.association()
     const id = await t.submitted(associationId)
@@ -72,9 +72,63 @@ describe("Association calendar events", () => {
     ).rejects.toMatchObject({ code: "FORBIDDEN" })
     await t.command(owner, id, { action: "save", content: content({ venue: "Aula Magna" }) })
     expect(t.rows.get(id)?.status).toBe("submitted")
-    expect(await t.events.upcoming()).toEqual([])
+    expect((await t.events.upcoming()).map((e) => [e.status, e.venue])).toEqual([["approved", "Aula B.2.1"]])
+    expect((await t.events.get(owner, id)).published?.content.venue).toBe("Aula B.2.1")
+    // Even a typo needs PoliNetwork's approval, and asking for changes leaves the approved version online.
+    await t.command(staff, id, { action: "changes", note: "Indica l’edificio" })
+    expect((await t.events.upcoming()).map((e) => e.venue)).toEqual(["Aula B.2.1"])
+    await t.command(owner, id, { action: "save", content: content({ venue: "Aula Magna, edificio 1" }) })
+    await t.command(owner, id, { action: "submit" })
     await t.command(staff, id, { action: "approve", note: "" })
-    expect((await t.events.upcoming())[0].venue).toBe("Aula Magna")
+    expect((await t.events.upcoming()).map((e) => e.venue)).toEqual(["Aula Magna, edificio 1"])
+  })
+
+  it("brings back the approved version when PoliNetwork refuses a change to a published event", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const id = await t.submitted(associationId)
+    await t.command(staff, id, { action: "approve", note: "" })
+    await t.command(owner, id, { action: "save", content: content({ title: "Serata giochi (spostata)" }) })
+    t.mails.length = 0
+    await t.command(staff, id, { action: "reject", note: "Il titolo non cambia" })
+    const e = await t.events.get(owner, id)
+    expect([e.status, e.content.title, e.transitions.at(-1)]).toMatchObject([
+      "approved",
+      "Serata giochi",
+      { kind: "restored", from: "submitted", to: "approved", note: "Il titolo non cambia" },
+    ])
+    expect(new Set(t.mails.map((m) => m.event?.outcome))).toEqual(new Set(["update-rejected"]))
+    expect((await t.events.upcoming()).map((e) => e.title)).toEqual(["Serata giochi"])
+  })
+
+  it("cancels the published version, dropping a change still under review", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const id = await t.submitted(associationId)
+    await t.command(staff, id, { action: "approve", note: "" })
+    await t.command(owner, id, { action: "save", content: content({ venue: "Aula Magna" }) })
+    expect((await t.events.get(owner, id)).canCancel).toBe(true)
+    await t.command(owner, id, { action: "cancel", note: "Aula non disponibile" })
+    expect(t.rows.get(id)).toMatchObject({ status: "cancelled", content: { venue: "Aula B.2.1" } })
+    expect((await t.events.upcoming()).map((e) => [e.status, e.venue])).toEqual([["cancelled", "Aula B.2.1"]])
+  })
+
+  it("lets a change to a running published event be sent again after it was withdrawn", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const id = await t.submitted(associationId)
+    await t.command(staff, id, { action: "approve", note: "" })
+    // It started an hour ago; it is not over.
+    const running = content({
+      startsAt: new Date(Date.now() - 3_600_000).toISOString(),
+      endsAt: new Date(Date.now() + 3_600_000).toISOString(),
+    })
+    t.rows.get(id)!.content = running
+    t.rows.get(id)!.published!.content = running
+    await t.command(owner, id, { action: "save", content: { ...running, venue: "Aula Magna" } })
+    await t.command(owner, id, { action: "withdraw" })
+    await t.command(owner, id, { action: "submit" })
+    expect(t.rows.get(id)?.status).toBe("submitted")
   })
 
   it("keeps a cancelled event on the website, marked as cancelled, and removes a deleted one everywhere", async () => {
@@ -103,25 +157,216 @@ describe("Association calendar events", () => {
     ])
   })
 
-  it("shows the event to co-organizers read-only and lists only published co-organizers on the website", async () => {
+  it("invites co-organizers on submission, lets only their active responsibles respond, and waits for every confirmation", async () => {
     const t = eventHarness()
     const associationId = await t.association()
     const partnerId = await t.association()
+    const secondId = await t.association()
     const partnerRecord = t.h.rows.get(partnerId)!
     partnerRecord.profile = { ...profile, name: "Partner association" }
     partnerRecord.published = partnerRecord.profile
-    partnerRecord.members.push({ sub: partner.sub, name: partner.name, role: "responsible", active: true })
-    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId] })
+    partnerRecord.members = [
+      { sub: partner.sub, name: partner.name, role: "responsible", active: true },
+      { sub: collaborator.sub, name: collaborator.name, role: "collaborator", active: true },
+    ]
+    t.h.rows.get(secondId)!.members = [{ sub: stranger.sub, name: stranger.name, role: "responsible", active: true }]
+    t.h.rows.get(secondId)!.published = null
+    const id = randomUUID()
+    await t.events.create(owner, { id, associationId, content: content({ coOrganizerIds: [partnerId, secondId] }) })
+    await expect(t.events.get(partner, id)).rejects.toMatchObject({ code: "NOT_FOUND" })
+    expect(t.mails).toEqual([])
+    await t.command(owner, id, { action: "submit" })
+    expect(t.mails.map((m) => [m.eventInvite?.recipientSub, m.event?.outcome, m.event?.coOrganizerName])).toEqual([
+      [partner.sub, "collaboration-invite", "Partner association"],
+      [stranger.sub, "collaboration-invite", "Association"],
+    ])
+    const invite = t.mails[0].eventInvite!
+    expect(await t.events.resolveInvite(invite)).toBe(partner.email)
     const seen = await t.events.get(partner, id)
     expect(seen).toMatchObject({ coOrganizer: true, canEdit: false, canDelete: false, canComment: false })
+    expect(seen.coOrganizers.map((co) => co.canRespond)).toEqual([true, false])
     expect((await t.events.list(partner, partnerId)).map((e) => e.id)).toEqual([id])
     await expect(t.command(partner, id, { action: "withdraw" })).rejects.toMatchObject({ code: "FORBIDDEN" })
-    await t.command(staff, id, { action: "approve", note: "" })
+    const response = (associationId: string, accept = true) => ({
+      action: "respondCollaboration" as const,
+      associationId,
+      accept,
+    })
+    await expect(t.command(collaborator, id, response(partnerId))).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(t.command(staff, id, response(partnerId))).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(t.command(partner, id, response(secondId))).rejects.toMatchObject({ code: "FORBIDDEN" })
+    const approve = () => t.command(staff, id, { action: "approve", note: "" })
+    await expect(approve()).rejects.toMatchObject({ code: "CONFLICT" })
+    await t.command(partner, id, response(partnerId))
+    expect(await t.events.resolveInvite(invite)).toBeNull()
+    expect(t.mails.at(-1)?.event?.outcome).toBe("collaboration-confirmed")
+    await expect(t.command(partner, id, response(partnerId))).rejects.toMatchObject({ code: "CONFLICT" })
+    await expect(approve()).rejects.toMatchObject({ code: "CONFLICT" })
+    expect(await t.events.upcoming()).toEqual([])
+    await t.command(stranger, id, response(secondId))
+    expect(await t.events.upcoming()).toEqual([])
+    await approve()
     expect((await t.events.upcoming())[0].coOrganizers).toEqual([
       { id: partnerRecord.legacyId, name: "Partner association" },
     ])
     partnerRecord.published = null
     expect((await t.events.upcoming())[0].coOrganizers).toEqual([])
+  })
+
+  it("blocks publication after a refusal and replaces confirmations when a new version is sent", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    t.h.rows.get(partnerId)!.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId] })
+    const firstInvite = t.mails[0].eventInvite!
+    const respond = (accept: boolean) =>
+      t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept })
+    const approve = () => t.command(staff, id, { action: "approve", note: "" })
+    await respond(false)
+    expect(t.mails.at(-1)?.event?.outcome).toBe("collaboration-declined")
+    expect((await t.events.get(owner, id)).coOrganizers[0].decision).toBe("declined")
+    await expect(approve()).rejects.toMatchObject({ code: "CONFLICT" })
+    await t.command(owner, id, { action: "withdraw" })
+    // Once invited, the partner keeps reading it while the owner prepares it again, but cannot answer.
+    expect((await t.events.get(partner, id)).coOrganizers[0]).toMatchObject({ decision: null, canRespond: false })
+    await t.command(owner, id, { action: "submit" })
+    expect(await t.events.resolveInvite(firstInvite)).toBeNull()
+    expect(await t.events.resolveInvite(t.mails.at(-1)!.eventInvite!)).toBe(partner.email)
+    await respond(true)
+    await approve()
+    await t.command(owner, id, {
+      action: "save",
+      content: content({ coOrganizerIds: [partnerId], venue: "Aula Magna" }),
+    })
+    // The approved version stays online, crediting the partner, while it confirms the new one.
+    expect((await t.events.upcoming()).map((e) => [e.venue, e.coOrganizers.map((c) => c.name)])).toEqual([
+      ["Aula B.2.1", [t.h.rows.get(partnerId)!.published!.name]],
+    ])
+    expect((await t.events.get(partner, id)).coOrganizers[0]).toMatchObject({ decision: null, canRespond: true })
+    await expect(approve()).rejects.toMatchObject({ code: "CONFLICT" })
+  })
+
+  it("shows a first draft only to the owner, and the event to co-organizers from its first submission on", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    t.h.rows.get(partnerId)!.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    const { id } = await t.events.create(owner, {
+      id: randomUUID(),
+      associationId,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    await expect(t.events.get(partner, id)).rejects.toMatchObject({ code: "NOT_FOUND" })
+    expect(await t.events.list(partner, partnerId)).toEqual([])
+    await t.command(owner, id, { action: "submit" })
+    await t.command(staff, id, { action: "changes", note: "Manca il link" })
+    const shared = await t.events.get(partner, id)
+    expect([shared.status, shared.coOrganizer, shared.canEdit, shared.coOrganizers[0].decision]).toEqual([
+      "changes_requested",
+      true,
+      false,
+      null,
+    ])
+    expect((await t.events.list(partner, partnerId)).map((e) => e.id)).toEqual([id])
+  })
+
+  it("lets PoliNetwork publish without every co-organizer's consent, explained, crediting only those who gave it", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    const silentId = await t.association()
+    t.h.rows.get(partnerId)!.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId, silentId] })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    await expect(t.command(staff, id, { action: "approve", note: "" })).rejects.toMatchObject({ code: "CONFLICT" })
+    await expect(t.command(staff, id, { action: "approve", note: "", overrideConsent: true })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    })
+    const outcome = await t.command(staff, id, {
+      action: "approve",
+      note: "Beta non risponde, sentita per telefono",
+      overrideConsent: true,
+    })
+    expect(outcome).toMatchObject({ from: "submitted", to: "approved", overrideConsent: true })
+    const [online] = await t.events.upcoming()
+    expect(online.coOrganizers.map((c) => c.name)).toEqual([t.h.rows.get(partnerId)!.published!.name])
+    expect((await t.events.get(owner, id)).published?.coOrganizers.map((c) => c.id)).toEqual([partnerId])
+  })
+
+  it("lets two co-organizers answer the same submission at once, but not one that changed since", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    const otherId = await t.association()
+    t.h.rows.get(partnerId)!.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    t.h.rows.get(otherId)!.members = [{ sub: stranger.sub, name: stranger.name, role: "responsible", active: true }]
+    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId, otherId] })
+    const seen = t.rows.get(id)!.revision
+    const answer = (v: typeof partner, coOrganizer: string, revision = seen) =>
+      t.events.command(v, { id, revision, action: "respondCollaboration", associationId: coOrganizer, accept: true })
+    await answer(partner, partnerId)
+    await answer(stranger, otherId)
+    await t.command(staff, id, { action: "approve", note: "" })
+    // The approval moved the event on: an answer from before it is refused.
+    await t.command(owner, id, { action: "save", content: content({ coOrganizerIds: [partnerId, otherId] }) })
+    const resubmitted = t.rows.get(id)!.revision
+    await answer(partner, partnerId, resubmitted)
+    await expect(answer(stranger, otherId, seen)).rejects.toMatchObject({ code: "CONFLICT" })
+  })
+
+  it("refuses an answer to an earlier submission, whatever order the clock gave the history", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    t.h.rows.get(partnerId)!.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId] })
+    for (const note of ["Uno", "Due"]) await t.command(staff, id, { action: "comment", note, internal: false })
+    const seen = t.rows.get(id)!.revision
+    await t.command(owner, id, { action: "withdraw" })
+    await t.command(owner, id, { action: "submit" })
+    // As if the clock had gone back: the comments on the first submission now sort last.
+    const e = t.rows.get(id)!
+    e.transitions.sort((a, b) => Number(a.kind === "comment") - Number(b.kind === "comment"))
+    await expect(
+      t.events.command(partner, {
+        id,
+        revision: seen,
+        action: "respondCollaboration",
+        associationId: partnerId,
+        accept: true,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" })
+    expect(t.rows.get(id)!.collaborationDecisions).toEqual({})
+  })
+
+  it("clears the answers when PoliNetwork asks for changes, and accepts co-organizers from before consent", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    t.h.rows.get(partnerId)!.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId] })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    await t.command(staff, id, { action: "changes", note: "Manca il link" })
+    expect(t.rows.get(id)?.collaborationDecisions).toEqual({})
+    // As migration 0064 leaves an event that was already waiting for PoliNetwork: no invitation was ever sent.
+    await t.command(owner, id, { action: "submit" })
+    t.rows.get(id)!.collaborationDecisions = { [partnerId]: "legacy" }
+    expect((await t.events.get(partner, id)).coOrganizers[0]).toMatchObject({ decision: "legacy", canRespond: false })
+    await t.command(staff, id, { action: "approve", note: "" })
+    expect((await t.events.upcoming())[0].coOrganizers).toHaveLength(1)
+  })
+
+  it("does not invite whoever sends the event, when they also lead the co-organizer", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    t.h.rows.get(partnerId)!.members = [
+      { sub: owner.sub, name: owner.name, role: "responsible", active: true },
+      { sub: partner.sub, name: partner.name, role: "responsible", active: true },
+    ]
+    await t.submitted(associationId, { coOrganizerIds: [partnerId] })
+    expect(t.mails.map((m) => m.eventInvite?.recipientSub)).toEqual([partner.sub])
   })
 
   it("accepts only other active associations as co-organizers", async () => {
@@ -172,6 +417,10 @@ describe("Association calendar events", () => {
     const id = await t.submitted(associationId, { coOrganizerIds: [partnerId] })
     expect(await t.events.get(staff, id)).toMatchObject({ coOrganizer: false, operator: true, canComment: true })
     await t.command(staff, id, { action: "comment", note: "Visto", internal: false })
+    // The partner's consent still comes from the partner, through another of its responsibles.
+    const partnerResponsible = { sub: "partner-responsible", name: "Partner", operator: false }
+    t.h.rows.get(partnerId)!.members.push({ ...partnerResponsible, role: "responsible", active: true })
+    await t.command(partnerResponsible, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
     await t.command(staff, id, { action: "approve", note: "" })
     expect(t.rows.get(id)?.status).toBe("approved")
   })

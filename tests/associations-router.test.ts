@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import type { Context } from "@/trpc"
-import { content, eventHarness, harness, owner, profile, staff } from "./associations-fixture"
+import { content, eventHarness, harness, owner, partner, profile, staff } from "./associations-fixture"
 
 const audited: Record<string, unknown>[] = []
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
@@ -200,5 +200,51 @@ describe("Association event API", () => {
     ])
     expect(JSON.stringify(audited)).not.toMatch(/\+39|Nota riservata/)
     await expect(router.createCaller(context()).queue({})).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
+
+  it("records a co-organizer's answer and a publication without every co-organizer's consent", async () => {
+    const { createAssociationEventRouter } = await import("@/associations/events-router")
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    const silentId = await t.association()
+    t.h.rows.get(partnerId)!.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId, silentId] })
+    const router = createAssociationEventRouter(t.events, async (sub) => ({ name: sub, email: `${sub}@example.org` }))
+    const responder = router.createCaller(
+      context([], { kind: "user", sub: partner.sub, client: "admin", telegramId: null })
+    )
+    const approver = router.createCaller(
+      context(["admin:access", "associations:review"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    audited.length = 0
+    const revision = t.rows.get(id)!.revision
+    await responder.command({ id, revision, action: "respondCollaboration", associationId: partnerId, accept: true })
+    await approver.command({
+      id,
+      revision: revision + 1,
+      action: "approve",
+      note: "Gamma non risponde",
+      overrideConsent: true,
+    })
+    await vi.waitFor(() => expect(audited).toHaveLength(2))
+    expect(audited.map((e) => [e.input, e.before, e.after])).toEqual([
+      [
+        { id, action: "respondCollaboration", associationId: partnerId, accept: true },
+        { associationId, status: "submitted", coOrganizer: partnerId, decision: null },
+        { associationId, status: "submitted", deleted: false, coOrganizer: partnerId, decision: "confirmed" },
+      ],
+      [
+        { id, action: "approve", overrideConsent: true },
+        { associationId, status: "submitted" },
+        { associationId, status: "approved", deleted: false, overrideConsent: true },
+      ],
+    ])
+    expect(JSON.stringify(audited)).not.toMatch(/Gamma non risponde/)
   })
 })

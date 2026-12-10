@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
-import { and, asc, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import {
   associationEvent,
@@ -22,10 +22,14 @@ const toEvent = (row: Row, transitions: TransitionRow[]): CalendarEvent => ({
   status: row.status,
   revision: row.revision,
   content: row.content,
+  collaborationDecisions: row.collaborationDecisions,
+  published: row.published ?? null,
   createdBy: row.createdBy,
   createdByName: row.createdByName,
   createdByEmail: row.createdByEmail,
   submittedBy: row.submittedBy,
+  submissionId: row.submissionId,
+  submittedRevision: row.submittedRevision,
   submittedByName: row.submittedByName,
   submittedByEmail: row.submittedByEmail,
   createdAt: row.createdAt.toISOString(),
@@ -123,22 +127,33 @@ export function createEventStore(db: typeof DB): EventStore {
           ? or(
               eq(associationEvent.associationId, associationId),
               // Built in SQL: a JSON parameter cast to jsonb arrives from Bun SQL as a jsonb string and matches nothing.
-              sql`${associationEvent.content}->'coOrganizerIds' @> jsonb_build_array(${associationId}::text)`
+              sql`${associationEvent.content}->'coOrganizerIds' @> jsonb_build_array(${associationId}::text)`,
+              sql`${associationEvent.published}->'content'->'coOrganizerIds' @> jsonb_build_array(${associationId}::text)`
             )
           : undefined,
         status ? eq(associationEvent.status, status) : undefined
       ),
-    // Not over yet: an event without an end counts as over a day after it starts. The public calendar shows no history,
+    // The published version, not over yet: one without an end counts as over a day after it starts. Its times are read
+    // from the published content, since the columns follow a change under review. The public calendar shows no history,
     // so it is not read.
-    upcoming: async () =>
-      (
-        await rows(
-          db,
-          inArray(associationEvent.status, ["approved", "cancelled"]),
-          // 24 elapsed hours, as approval counts them: '1 day' would follow the session's daylight saving changes.
-          sql`coalesce(${associationEvent.endsAt}, ${associationEvent.startsAt} + interval '24 hours') >= now()`
-        )
-      ).map((row) => toEvent(row, [])),
+    upcoming: async () => {
+      const startsAt = sql`(${associationEvent.published}->'content'->>'startsAt')::timestamptz`
+      const endsAt = sql`(${associationEvent.published}->'content'->>'endsAt')::timestamptz`
+      return (
+        await db
+          .select()
+          .from(associationEvent)
+          .where(
+            and(
+              isNull(associationEvent.deletedAt),
+              isNotNull(associationEvent.published),
+              // 24 elapsed hours, as approval counts them: '1 day' would follow the session's daylight saving changes.
+              sql`coalesce(${endsAt}, ${startsAt} + interval '24 hours') >= now()`
+            )
+          )
+          .orderBy(sql`${startsAt} ASC NULLS LAST`, asc(associationEvent.createdAt))
+      ).map((row) => toEvent(row, []))
+    },
     async event(id) {
       return (await select(eq(associationEvent.id, id)))[0] ?? null
     },
@@ -186,15 +201,9 @@ export function createEventStore(db: typeof DB): EventStore {
         return replay(await stored(), e)
       })
     },
-    async change(id, actor, operation) {
+    async change(id, actor, additionalAssociationIds, operation) {
       await db.transaction(async (tx) => {
         await requireLiveAssociationActor(tx, actor)
-        const [head] = await tx
-          .select({ associationId: associationEvent.associationId })
-          .from(associationEvent)
-          .where(and(eq(associationEvent.id, id), isNull(associationEvent.deletedAt)))
-        if (!head) throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" })
-        const owner = await lockOwner(tx, head.associationId)
         const [row] = await tx
           .select()
           .from(associationEvent)
@@ -207,7 +216,21 @@ export function createEventStore(db: typeof DB): EventStore {
           .where(eq(associationEventTransition.eventId, id))
           .orderBy(asc(associationEventTransition.at))
         const e = toEvent(row, stored)
-        const mail = operation(e, owner)
+        const ids = [
+          ...new Set([
+            e.associationId,
+            ...e.content.coOrganizerIds,
+            ...(e.published?.content.coOrganizerIds ?? []),
+            ...additionalAssociationIds,
+          ]),
+        ]
+        const associations = await tx
+          .select({ state: associationRegistry.state })
+          .from(associationRegistry)
+          .where(inArray(associationRegistry.id, ids))
+          .orderBy(asc(associationRegistry.id))
+          .for("share")
+        const mail = operation(e, new Map(associations.map(({ state }) => [state.id, state])))
         await tx.update(associationEvent).set(toRow(e)).where(eq(associationEvent.id, id))
         await insertTransitions(tx, e, stored.length)
         await queue(tx, mail)

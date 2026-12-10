@@ -1,3 +1,4 @@
+import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { describe, expect, it } from "vitest"
 import { commandSchema, profileSchema } from "@/associations/contract"
@@ -17,6 +18,17 @@ describe("Association registry and scoped review", () => {
     })
     await expect(h.service.get(outsider, id)).rejects.toMatchObject({ code: "NOT_FOUND" })
     expect((await h.service.list(outsider)).associations).toEqual([])
+  })
+  it("lists an association and its directory entry with the published logo only", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const row = h.rows.get(id)!
+    row.profile = { ...row.profile, logo: uploadedUrl("draft.png") }
+    const listed = async () => (await h.service.list(owner)).associations.find((a) => a.id === id)
+    expect((await listed())?.logo).toBeNull()
+    row.published = { ...row.profile, logo: uploadedUrl("published.png") }
+    expect((await listed())?.logo).toBe(uploadedUrl("published.png"))
+    expect((await h.service.directory()).find((a) => a.id === id)?.logo).toBe(uploadedUrl("published.png"))
   })
   it("registers an operator-created association without making the operator a representative", async () => {
     const h = harness()
@@ -65,6 +77,12 @@ describe("Association registry and scoped review", () => {
       explanation: "New colleague",
     })
     const q = h.rows.get(id)!.requests.at(-1)!
+    const invite = h.mails.at(-1)
+    assert.ok(invite)
+    expect(invite.subject).toBe(`Invito a rappresentare ${profile.name}`)
+    expect(invite.text).toContain(`come collaboratore di ${profile.name}`)
+    expect(invite.text).toContain("il Direttivo verificherà il collegamento")
+    expect(invite.text).toContain("ora italiana")
     await expect(
       h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "Not yet accepted" })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" })
@@ -95,6 +113,35 @@ describe("Association registry and scoped review", () => {
       })
     ).rejects.toMatchObject({ code: "FORBIDDEN" })
   })
+  it.each([
+    { decision: "approve", subject: "Richiesta approvata", next: "Ora puoi gestire l’associazione dal portale" },
+    { decision: "changes", subject: "Integrazioni richieste", next: "inviare le integrazioni" },
+    { decision: "reject", subject: "Richiesta respinta", next: "leggere la motivazione" },
+  ] as const)("links the $decision notification to the specific request", async ({ decision, subject, next }) => {
+    const h = harness()
+    const id = await h.registered()
+    const applicant = { ...outsider, email: "applicant@example.org" }
+    await h.command(applicant, id, { action: "access", explanation: "Sono referente." })
+    const request = h.rows.get(id)?.requests.at(-1)
+    assert.ok(request)
+    await h.command(staff, id, { action: "review", requestId: request.id, decision, reason: "Risposta privata" })
+
+    const mail = h.mails.at(-1)
+    assert.ok(mail)
+    expect(mail).toMatchObject({
+      to: applicant.email,
+      reviewDecision: decision,
+      subject: `${subject} — ${profile.name}`,
+      action: {
+        label: "Apri la richiesta",
+        url: `https://admin.example.org/dashboard/associations/${id}?tab=requests&request=${request.id}`,
+      },
+    })
+    expect(mail.text).toContain("richiesta di accesso come referente")
+    expect(mail.text).toContain(next)
+    expect(mail.text).not.toContain("Risposta privata")
+  })
+
   it("rejects expired and withdrawn invitations", async () => {
     const h = harness()
     const id = await h.registered()

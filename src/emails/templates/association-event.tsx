@@ -8,15 +8,27 @@ const HEADER = {
   approved: "association-event-approved",
   changes: "association-event-changes",
   rejected: "association-event-rejected",
+  "update-rejected": "association-event-update-rejected",
   comment: "association-event-comment",
   cancelled: "association-event-cancelled",
   deleted: "association-event-deleted",
+  "collaboration-invite": "association-request-update",
+  "collaboration-confirmed": "association-request-update",
+  "collaboration-declined": "association-request-update",
 } satisfies { [O in EventOutcome]: EmailHeaderKind }
 
-export const associationEventSubject = (notice: EventNotice) =>
-  `${EMAIL_HEADERS[HEADER[notice.outcome]]}: ${notice.title}`
+/** Subjects for outcomes that share another outcome's header. */
+const subjects: Partial<Record<EventOutcome, string>> = {
+  "update-rejected": "Modifiche respinte",
+  "collaboration-invite": "Invito a co-organizzare",
+  "collaboration-confirmed": "Collaborazione confermata",
+  "collaboration-declined": "Collaborazione rifiutata",
+}
 
-function Summary({ outcome, title, associationName }: EventNotice) {
+export const associationEventSubject = (notice: EventNotice) =>
+  `${subjects[notice.outcome] ?? EMAIL_HEADERS[HEADER[notice.outcome]]}: ${notice.title}`
+
+function Summary({ outcome, title, associationName, coOrganizerName }: EventNotice) {
   const event = (
     <>
       l’evento <strong>{title}</strong> di {associationName}
@@ -39,6 +51,13 @@ function Summary({ outcome, title, associationName }: EventNotice) {
       )
     case "rejected":
       return <>PoliNetwork ha respinto {event}.</>
+    case "update-rejected":
+      return (
+        <>
+          PoliNetwork ha respinto le modifiche all’evento <strong>{title}</strong> di {associationName}: resta valida la
+          versione approvata in precedenza.
+        </>
+      )
     case "comment":
       return <>PoliNetwork ha commentato {event}.</>
     case "cancelled":
@@ -50,6 +69,27 @@ function Summary({ outcome, title, associationName }: EventNotice) {
       )
     case "deleted":
       return <>PoliNetwork ha eliminato {event}: non è più nel portale né sul sito.</>
+    case "collaboration-invite":
+      return (
+        <>
+          <strong>{associationName}</strong> ha invitato <strong>{coOrganizerName}</strong> a co-organizzare l’evento{" "}
+          <strong>{title}</strong>. Apri l’evento per confermare o rifiutare la collaborazione. La tua associazione deve
+          confermare prima che PoliNetwork possa pubblicarlo.
+        </>
+      )
+    case "collaboration-confirmed":
+      return (
+        <>
+          <strong>{coOrganizerName}</strong> ha confermato la collaborazione per {event}.
+        </>
+      )
+    case "collaboration-declined":
+      return (
+        <>
+          <strong>{coOrganizerName}</strong> ha rifiutato la collaborazione per {event}. Puoi ritirare la proposta,
+          aggiornare i co-organizzatori e inviarla di nuovo.
+        </>
+      )
   }
 }
 
@@ -64,7 +104,11 @@ const AssociationEventEmail: EmailTemplate<EventNotice> = (props) => (
         “<Multiline>{props.note}</Multiline>”
       </MailText>
     )}
-    {props.url && <MailAction href={props.url}>Apri l’evento</MailAction>}
+    {props.url && (
+      <MailAction href={props.url}>
+        {props.outcome === "collaboration-invite" ? "Rispondi all’invito" : "Apri l’evento"}
+      </MailAction>
+    )}
   </EmailLayout>
 )
 AssociationEventEmail.PreviewProps = {

@@ -15,10 +15,16 @@ export const associationStore = createAssociationStore(DB)
 const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
 const isUpload = uploadedImages(env.AZURE_BLOB_STORAGE_ACCOUNT, env.AZURE_BLOB_STORAGE_CONTAINER)
 export const associationPortal = createAssociationService(associationStore, dashboardUrl, isUpload)
-export const associationEvents = createEventService(createEventStore(DB), associationStore, dashboardUrl, isUpload)
+export const associationEvents = createEventService(
+  createEventStore(DB),
+  associationStore,
+  dashboardUrl,
+  isUpload,
+  associationIdentity
+)
 
 export function deliverAssociationMail() {
-  return drainAssociationMail(DB, associationStore, sendAssociationEmail)
+  return drainAssociationMail(DB, associationStore, sendAssociationEmail, associationEvents.resolveInvite)
 }
 
 const IDENTITY_TTL_MS = 60_000

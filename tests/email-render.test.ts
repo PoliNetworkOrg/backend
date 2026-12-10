@@ -3,6 +3,8 @@ import { createElement } from "react"
 import { describe, expect, it } from "vitest"
 import { FEE_PREVIEW } from "@/emails/components/fee-payment"
 import { renderEmail } from "@/emails/render"
+import AssociationEvent, { associationEventSubject } from "@/emails/templates/association-event"
+import AssociationUpdate from "@/emails/templates/association-update"
 import FeeOpening from "@/emails/templates/fee-opening"
 import PeopleInvite from "@/emails/templates/people-invite"
 import SignedDocument from "@/emails/templates/signed-document"
@@ -27,6 +29,99 @@ describe("production email rendering", () => {
     expect(rendered.inlineImages.map((image) => image.cid)).toEqual([
       "polinetwork-header-people-invite@polinetwork.org",
     ])
+  })
+
+  it("renders a queued association invite with an inline header and the single-use link", async () => {
+    const link = "https://example.org/associations/invite?token=sample123"
+    const rendered = await renderEmail(
+      createElement(AssociationUpdate, {
+        invitation: true,
+        subject: "Invito a rappresentare Associazione Alfa",
+        text: "Ada <Rossi> ti invita come collaboratore.\nIl Direttivo verificherà il collegamento.",
+        action: { label: "Accetta l’invito", url: link },
+      })
+    )
+    const action = parse(rendered.html)
+      .querySelectorAll("a")
+      .find((a) => a.text === "Accetta l’invito")
+    expect(action?.getAttribute("href")).toBe(link)
+    expect(rendered.html).toContain("Ada &lt;Rossi&gt;")
+    expect(rendered.text).toContain(link)
+    expect(rendered.inlineImages.map((image) => image.cid)).toEqual([
+      "polinetwork-header-association-invite@polinetwork.org",
+    ])
+  })
+
+  it.each([
+    { reviewDecision: "approve", kind: "approved" },
+    { reviewDecision: "changes", kind: "changes" },
+    { reviewDecision: "reject", kind: "rejected" },
+    { reviewDecision: undefined, kind: "update" },
+  ] as const)("uses the correct association review header for $kind, including queued legacy mail", async ({
+    reviewDecision,
+    kind,
+  }) => {
+    const url = "https://example.org/dashboard/associations/alfa?tab=requests&request=registrazione"
+    const rendered = await renderEmail(
+      createElement(AssociationUpdate, {
+        reviewDecision,
+        subject: "Aggiornamento richiesta — Associazione Alfa",
+        text: "Il Direttivo ha esaminato la richiesta.",
+        action: { label: "Apri la richiesta", url },
+      })
+    )
+    const action = parse(rendered.html)
+      .querySelectorAll("a")
+      .find((a) => a.text === "Apri la richiesta")
+    expect(action?.getAttribute("href")).toBe(url)
+    expect(rendered.text).toContain(url)
+    expect(rendered.inlineImages.map((image) => image.cid)).toEqual([
+      `polinetwork-header-association-request-${kind}@polinetwork.org`,
+    ])
+  })
+
+  it("renders a co-organizer’s invitation with the PoliNetwork header and the response link", async () => {
+    const url = "https://admin.example.org/dashboard/associations/events/123"
+    const props = {
+      outcome: "collaboration-invite",
+      recipientName: "Ada",
+      associationName: "Alfa",
+      coOrganizerName: "Beta",
+      title: "Serata <insieme>",
+      note: "",
+      url,
+    } as const
+    const { html, text, inlineImages } = await renderEmail(createElement(AssociationEvent, props))
+    expect(associationEventSubject(props)).toBe("Invito a co-organizzare: Serata <insieme>")
+    const link = parse(html)
+      .querySelectorAll("a")
+      .find((a) => a.text === "Rispondi all’invito")
+    expect(link?.getAttribute("href")).toBe(url)
+    expect(html).toContain("Serata &lt;insieme&gt;")
+    expect(text).toContain("Beta")
+    expect(text).toContain(url)
+    expect(inlineImages.map(({ cid }) => cid)).toEqual([
+      "polinetwork-header-association-request-update@polinetwork.org",
+    ])
+  })
+
+  it("tells representatives that a refused change leaves the approved version in place", async () => {
+    const props = {
+      outcome: "update-rejected",
+      recipientName: "Ada",
+      associationName: "Alfa",
+      title: "Serata",
+      note: "Il titolo non cambia",
+      url: "https://admin.example.org/dashboard/associations/events/123",
+    } as const
+    const { text, inlineImages } = await renderEmail(createElement(AssociationEvent, props))
+    expect(associationEventSubject(props)).toBe("Modifiche respinte: Serata")
+    expect(text).toContain("resta valida la versione approvata")
+    expect(text).toContain("Il titolo non cambia")
+    expect(inlineImages.map(({ cid }) => cid)).toEqual([
+      "polinetwork-header-association-event-update-rejected@polinetwork.org",
+    ])
+    expect(text.startsWith("Modifiche respinte")).toBe(true)
   })
 
   it("uses recipient data and the current fee year with one matching inline PNG", async () => {

@@ -55,16 +55,28 @@ export function createAssociationEventRouter(
         return { id }
       }),
     command: user
-      .meta(audit.full({ fields: ["action", "id", "internal"], target }))
+      .meta(audit.full({ fields: ["action", "id", "internal", "associationId", "accept", "overrideConsent"], target }))
       .input(C.eventCommandSchema)
       .output(C.refSchema)
       .mutation(async ({ ctx, input }) => {
-        const { id, associationId, from, to, deleted } = await events.command(ctx.viewer, input)
-        // Statuses read and written under the event's lock; the association names whose event it is.
+        const { id, associationId, from, to, deleted, collaboration, overrideConsent } = await events.command(
+          ctx.viewer,
+          input
+        )
+        // Statuses read and written under the event's lock; `associationId` names whose event it is, `coOrganizer` the
+        // association that answered its invitation.
+        const answer = (decision: "before" | "after") =>
+          collaboration && { coOrganizer: collaboration.associationId, decision: collaboration[decision] }
         ctx.audit.set({
           target: { type: "web.association.event", id },
-          before: { associationId, status: from },
-          after: { associationId, status: to, deleted },
+          before: { associationId, status: from, ...answer("before") },
+          after: {
+            associationId,
+            status: to,
+            deleted,
+            ...answer("after"),
+            ...(overrideConsent && { overrideConsent }),
+          },
         })
         return { id }
       }),

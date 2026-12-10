@@ -20,6 +20,7 @@ const templates = [
   "request-update",
   "signed-document",
   "association-event",
+  "association-update",
 ]
 
 describe("email client presentation", () => {
