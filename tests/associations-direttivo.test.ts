@@ -129,6 +129,23 @@ describe("The Direttivo's direct changes to an association", () => {
     expect(h.rows.get(id)!.requests.at(-1)).toMatchObject({ kind: "access", status: "withdrawn" })
   })
 
+  it("closes an invitation not yet accepted by the address it adds, freeing its place", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const r = h.rows.get(id)!
+    for (let i = r.members.length; i < MAX_REPRESENTATIVES - 1; i++)
+      r.members.push({ sub: `member-${i}`, name: `Member ${i}`, role: "collaborator", active: true })
+    await h.command(owner, id, {
+      action: "invite",
+      email: "Partner@Example.org",
+      role: "collaborator",
+      explanation: "Nuovo collaboratore",
+    })
+    await h.command(staff, id, { action: "add", email: partner.email!, role: "collaborator", reason: "Verificato" })
+    expect(h.rows.get(id)!.members.filter((m) => m.active)).toHaveLength(MAX_REPRESENTATIVES)
+    expect(h.rows.get(id)!.requests.at(-1)).toMatchObject({ membershipSource: "invite", status: "withdrawn" })
+  })
+
   it("names the role it changes, and publishes no profile of a suspended association", async () => {
     const h = harness()
     const id = await h.registered()
@@ -212,6 +229,16 @@ describe("The Direttivo's direct changes to an association", () => {
     await expect(h.command(outsider, id, { action: "access", explanation: "Vorrei entrare" })).rejects.toMatchObject({
       code: "NOT_FOUND",
     })
+    // Not even with a revision from before the deletion.
+    await expect(
+      h.service.command(outsider, {
+        action: "access",
+        explanation: "Vorrei entrare",
+        id,
+        revision: h.rows.get(id)!.revision - 1,
+        commandId: randomUUID(),
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" })
 
     // Restored by mistake or not, the application comes back waiting for review, as it was.
     await h.command(staff, id, { action: "restore", reason: "Non era spam" })

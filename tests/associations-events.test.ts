@@ -835,6 +835,84 @@ describe("The Direttivo's own events", () => {
     expect((await t.events.upcoming()).map((e) => e.id)).toEqual([id])
   })
 
+  it("publishes a sent event that has started, until it is over", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    await t.command(director, id, { action: "submit" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: false })
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
+    t.rows.get(id)!.content = content({ coOrganizerIds: [partnerId], startsAt: ago(1), endsAt: ago(-2) })
+    await t.command(director, id, { action: "publish" })
+    expect(t.rows.get(id)?.status).toBe("approved")
+  })
+
+  it("asks again an association a published Direttivo's event names again after dropping it", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    await t.command(director, id, { action: "submit" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    await t.command(director, id, { action: "save", content: content() })
+    expect(t.rows.get(id)).toMatchObject({ status: "approved", collaborationDecisions: {} })
+    t.mails.length = 0
+    await t.command(director, id, { action: "save", content: content({ coOrganizerIds: [partnerId] }) })
+    expect(t.rows.get(id)?.status).toBe("submitted")
+    expect(t.mails.map((m) => [m.eventInvite?.associationId, m.event?.outcome])).toEqual([
+      [partnerId, "collaboration-invite"],
+    ])
+  })
+
+  it("publishes after a merge an event that waited only for an association deleted since", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const source = await t.association()
+    const gone = await t.association()
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId, source, gone] }),
+    })
+    await t.command(director, id, { action: "submit" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    await t.h.command(staff, gone, { action: "delete", reason: "Chiusa" })
+    await t.h.command(staff, source, { action: "merge", destinationId: partnerId, reason: "Doppione" })
+    expect(t.rows.get(id)).toMatchObject({ status: "approved", content: { coOrganizerIds: [partnerId] } })
+  })
+
+  it("refuses an answer from a page opened before a merge changed the event", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await withPartner(t)
+    const source = await t.association()
+    t.h.rows.get(source)!.members = [{ sub: stranger.sub, name: stranger.name, role: "responsible", active: true }]
+    const id = await t.submitted(associationId, { coOrganizerIds: [partnerId, source] })
+    const seen = t.rows.get(id)!.revision
+    await t.h.command(staff, source, { action: "merge", destinationId: partnerId, reason: "Doppione" })
+    await expect(
+      t.events.command(partner, {
+        id,
+        revision: seen,
+        action: "respondCollaboration",
+        associationId: partnerId,
+        accept: true,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" })
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    expect(t.rows.get(id)?.collaborationDecisions).toEqual({ [partnerId]: "confirmed" })
+  })
+
   it("finds the event a retried creation made, even if its organizer was suspended since", async () => {
     const t = eventHarness()
     const associationId = await t.association()

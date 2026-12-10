@@ -213,6 +213,7 @@ export function eventHarness() {
         const { changed, invite } = moveEventAndInvitation(e, from, to)
         if (!changed) continue
         e.revision++
+        if (e.status === "submitted") e.submittedRevision = e.revision
         const waiting = e.status === "submitted" && !e.deletedAt
         moved.push({ id: e.id, invite: invite && waiting, waiting })
       }

@@ -264,6 +264,30 @@ export function createEventService(
     return associations
   }
 
+  /**
+   * A deleted association is no one's co-organizer any more: it leaves the event when the event next changes, from the
+   * version being prepared and the published one (so that restoring that version after a refused change or a
+   * cancellation does not bring it back), so that a co-organizer no one can see blocks nothing. Returns the deleted IDs
+   * among `locked`.
+   */
+  function dropDeleted(e: CalendarEvent, locked: Map<string, Record>) {
+    const gone = new Set([...locked.values()].flatMap((r) => (r.deletedAt ? [r.id] : [])))
+    if (!gone.size) return gone
+    const keep = (ids: string[]) => ids.filter((id) => !gone.has(id))
+    e.content = { ...e.content, coOrganizerIds: keep(e.content.coOrganizerIds) }
+    for (const id of gone) delete e.collaborationDecisions[id]
+    if (e.published) {
+      const answers = { ...e.published.collaborationDecisions }
+      for (const id of gone) delete answers[id]
+      e.published = {
+        ...e.published,
+        content: { ...e.published.content, coOrganizerIds: keep(e.published.content.coOrganizerIds) },
+        collaborationDecisions: answers,
+      }
+    }
+    return gone
+  }
+
   function present(e: CalendarEvent, associations: Map<string, Record>, v: Viewer) {
     const owner = e.associationId ? associations.get(e.associationId) : null
     if (owner === undefined) return null
@@ -564,6 +588,7 @@ export function createEventService(
       for (const { id, invite: inviteDestination } of moved)
         await store
           .change(id, v.sub, [destinationId], (e, locked) => {
+            dropDeleted(e, locked)
             const associations = withoutDeleted(locked)
             const owner = e.associationId ? associations.get(e.associationId) : null
             if (owner === undefined || e.status !== "submitted" || !e.submissionId) return []
@@ -632,26 +657,9 @@ export function createEventService(
         overrideConsent?: boolean
       } = { associationId: null, from: "draft", to: "draft", deleted: false }
       await store.change(c.id, v.sub, c.action === "save" ? c.content.coOrganizerIds : [], (e, locked) => {
-        // A deleted association is no one's co-organizer any more: it leaves the event when it next changes, so that
-        // a co-organizer no one can see blocks neither saving nor sending.
-        const gone = new Set([...locked.values()].flatMap((r) => (r.deletedAt ? [r.id] : [])))
-        if (gone.size) {
-          const keep = (ids: string[]) => ids.filter((id) => !gone.has(id))
-          e.content = { ...e.content, coOrganizerIds: keep(e.content.coOrganizerIds) }
-          for (const id of gone) delete e.collaborationDecisions[id]
-          // From the published version too, so that restoring it after a refused change or a cancellation does not
-          // bring the association back.
-          if (e.published) {
-            const answers = { ...e.published.collaborationDecisions }
-            for (const id of gone) delete answers[id]
-            e.published = {
-              ...e.published,
-              content: { ...e.published.content, coOrganizerIds: keep(e.published.content.coOrganizerIds) },
-              collaborationDecisions: answers,
-            }
-          }
-          if (c.action === "save") c.content = { ...c.content, coOrganizerIds: keep(c.content.coOrganizerIds) }
-        }
+        const gone = dropDeleted(e, locked)
+        if (gone.size && c.action === "save")
+          c.content = { ...c.content, coOrganizerIds: c.content.coOrganizerIds.filter((id) => !gone.has(id)) }
         const associations = withoutDeleted(locked)
         const owner = e.associationId ? associations.get(e.associationId) : null
         if (owner === undefined) fail("NOT_FOUND", "Association not found")
@@ -785,6 +793,13 @@ export function createEventService(
             if (!view.canEdit) fail("FORBIDDEN", "You cannot edit this event")
             check(c.content, owner?.id ?? null, associations, false, isUpload, e.content.poster)
             e.content = c.content
+            // An association the Direttivo's event no longer names loses its answer: named again, it is asked again.
+            if (managed) {
+              const invited = new Set(invitedIds(e))
+              e.collaborationDecisions = Object.fromEntries(
+                Object.entries(e.collaborationDecisions).filter(([id]) => invited.has(id))
+              )
+            }
             // A change to a published event goes back to PoliNetwork; the approved version stays on the website until
             // the change is approved. It may be running already: a venue can still be corrected until it is over.
             // The Direttivo's own event is not reviewed: its change goes online at once, without asking again those that
@@ -842,7 +857,9 @@ export function createEventService(
             // `canPublish` also waits for the answers; `publishNow` says which one is missing.
             if (!managed || !v.operator || !["draft", "changes_requested", "submitted"].includes(e.status))
               fail("FORBIDDEN", "Only PoliNetwork publishes its own events directly")
-            publishNow(e.published ? "unfinished" : "upcoming")
+            // Once the invitations are out it may go online until it is over, as the last confirmation would publish it;
+            // straight from a draft it must not have started.
+            publishNow(e.published || e.status === "submitted" ? "unfinished" : "upcoming")
             break
           case "withdraw":
             if (!view.canWithdraw) fail("FORBIDDEN", "You cannot withdraw this event")

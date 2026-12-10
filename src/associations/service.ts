@@ -595,13 +595,13 @@ export function createAssociationService(
         c.id,
         (r, { mail, recentRequests, recentInvitation }) => {
           // Recheck authorization before idempotency: a former representative cannot reuse commands to read the record.
-          if (c.action !== "access" && !accessible(r, v)) fail("NOT_FOUND", "Association not found")
+          // Only approvers know that a deleted association exists, even through an old receipt or revision.
+          if ((c.action !== "access" || r.deletedAt) && !accessible(r, v)) fail("NOT_FOUND", "Association not found")
           const prior = replay(r, key, digest)
           if (prior) return prior
           if (r.revision !== c.revision) fail("CONFLICT", "The association changed. Reload before continuing.")
           if (r.deletedAt && c.action !== "restore" && c.action !== "note")
-            // Only approvers know that a deleted association exists.
-            v.operator ? fail("CONFLICT", "Restore the association first") : fail("NOT_FOUND", "Association not found")
+            fail("CONFLICT", "Restore the association first")
           if (requesting && recentRequests >= MAX_DAILY_REQUESTS)
             fail("TOO_MANY_REQUESTS", "Too many requests today. Contact PoliNetwork.")
           // `membership` changes the role of someone already active, so only access requests and invitations add one.
@@ -904,10 +904,14 @@ export function createAssociationService(
               former.role = c.role
               former.name = account.name
             } else r.members.push({ sub: account.sub, name: account.name, role: c.role, active: true })
+            // Their request or invitation closes, an invitation to this address too if not yet accepted.
+            const address = c.email.trim().toLowerCase()
             closePendingRepresentation(
               r,
               "Referente aggiunto dal Direttivo",
-              (q) => q.targetSub === account.sub && (q.kind === "access" || q.membershipSource === "invite")
+              (q) =>
+                (q.targetSub === account.sub && (q.kind === "access" || q.membershipSource === "invite")) ||
+                (q.membershipSource === "invite" && !q.accepted && q.email.trim().toLowerCase() === address)
             )
             // Counted once added: the request or invitation of theirs it closes frees its place.
             if (representatives(r) > MAX_REPRESENTATIVES)

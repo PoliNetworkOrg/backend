@@ -238,8 +238,10 @@ export function createAssociationStore(db: typeof DB): Store {
               content: e.content,
               collaborationDecisions: e.collaborationDecisions,
               published: e.published,
-              // A page opened before the merge must reload before changing the event.
+              // A page opened before the merge must reload before changing the event, or answering an invitation the
+              // merge may have changed (a co-organizer that became the organizer).
               revision: e.revision + 1,
+              submittedRevision: e.status === "submitted" ? e.revision + 1 : e.submittedRevision,
             })
             .where(eq(associationEvent.id, e.id))
         }
