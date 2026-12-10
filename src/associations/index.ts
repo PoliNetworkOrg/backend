@@ -14,7 +14,7 @@ import { uploadedImages } from "./uploads"
 export const associationStore = createAssociationStore(DB)
 const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
 const isUpload = uploadedImages(env.AZURE_BLOB_STORAGE_ACCOUNT, env.AZURE_BLOB_STORAGE_CONTAINER)
-export const associationPortal = createAssociationService(associationStore, dashboardUrl, isUpload)
+export const associationPortal = createAssociationService(associationStore, dashboardUrl, isUpload, associationAccount)
 export const associationEvents = createEventService(
   createEventStore(DB),
   associationStore,
@@ -55,6 +55,22 @@ export async function associationIdentity(sub: string) {
   }
   const account = identities?.get(sub)
   return { name: account?.name ?? sub, email: account?.email ?? undefined }
+}
+
+/**
+ * The account that uses an address in PoliNetwork Auth, for a representative the Direttivo adds directly. Read fresh, not
+ * from the identities cache: the person may have signed up a moment ago. Null when none, or more than one, does.
+ */
+async function associationAccount(email: string) {
+  const directory = idp?.directory
+  if (!directory) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "The account directory is unavailable" })
+  const accounts = await directory().catch((error: unknown) => {
+    logger.warn({ err: error }, "Association account directory unavailable")
+    throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "The account directory is unavailable" })
+  })
+  const address = email.trim().toLowerCase()
+  const matches = accounts.filter((account) => account.email?.toLowerCase() === address)
+  return matches.length === 1 ? { sub: matches[0].sub, name: matches[0].name, email: matches[0].email } : null
 }
 
 /** Logos and posters share one rolling window per account (the key keeps its first name), across every replica. */

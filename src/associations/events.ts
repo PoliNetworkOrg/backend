@@ -5,13 +5,52 @@ import type {
   EventCollaborationDecision,
   EventCommand,
   EventContent,
+  EventManager,
   EventStatus,
   EventTransition,
+  eventCreateAsPoliNetworkSchema,
   eventCreateSchema,
 } from "./contract"
 import type { Mail, Record, Viewer } from "./service"
 
 export type EventCollaborationDecisions = { [associationId: string]: EventCollaborationDecision | undefined }
+
+/**
+ * After a merge of associations: `from` becomes `into` wherever the event names it, as its owner, a co-organizer (once,
+ * and never its own owner) or an answer, in the version being prepared and in the published one. An answer `into`
+ * already gave stays. Returns whether anything changed.
+ */
+export function moveEventAssociation(
+  e: Pick<CalendarEvent, "associationId" | "content" | "collaborationDecisions" | "published">,
+  from: string,
+  into: string
+) {
+  let changed = false
+  if (e.associationId === from) {
+    e.associationId = into
+    changed = true
+  }
+  const ids = (list: string[]) => {
+    if (!list.includes(from) && !(e.associationId && list.includes(e.associationId))) return list
+    changed = true
+    return [...new Set(list.map((id) => (id === from ? into : id)))].filter((id) => id !== e.associationId)
+  }
+  const answers = (decisions: EventCollaborationDecisions) => {
+    if (!(from in decisions)) return decisions
+    changed = true
+    const { [from]: moved, ...rest } = decisions
+    return into in rest ? rest : { ...rest, [into]: moved }
+  }
+  e.content = { ...e.content, coOrganizerIds: ids(e.content.coOrganizerIds) }
+  e.collaborationDecisions = answers(e.collaborationDecisions)
+  if (e.published)
+    e.published = {
+      ...e.published,
+      content: { ...e.published.content, coOrganizerIds: ids(e.published.content.coOrganizerIds) },
+      collaborationDecisions: answers(e.published.collaborationDecisions),
+    }
+  return changed
+}
 /** The version on the website: PoliNetwork's last approval, with the co-organizers' answers at that time. */
 export type PublishedEvent = {
   content: EventContent
@@ -19,10 +58,15 @@ export type PublishedEvent = {
   approvedAt: string
 }
 
-/** An association's calendar event. Deleted events are kept, with `deletedAt`, but no one sees them any more. */
+/**
+ * A calendar event. Deleted events are kept, with `deletedAt`, but no one sees them any more. `associationId` is null
+ * for PoliNetwork's own event; `managedBy` says who prepares and sends it: the association's representatives, or the
+ * Direttivo, which then also asks the organizing association to confirm.
+ */
 export type CalendarEvent = {
   id: string
-  associationId: string
+  associationId: string | null
+  managedBy: EventManager
   status: EventStatus
   revision: number
   content: EventContent
@@ -61,9 +105,9 @@ export type EventStore = {
    */
   create(
     id: string,
-    associationId: string,
+    associationId: string | null,
     actor: string,
-    operation: (owner: Record, replay: boolean) => CalendarEvent
+    operation: (owner: Record | null, replay: boolean) => CalendarEvent
   ): Promise<{ id: string; replayed: boolean }>
   /** Locks the event and the associations involved, and queues the emails returned by the operation. */
   change(
@@ -84,6 +128,7 @@ export type EventOutcome =
   | "cancelled"
   | "deleted"
   | "collaboration-invite"
+  | "organizer-invite"
   | "collaboration-confirmed"
   | "collaboration-declined"
 export type EventInvite = { eventId: string; associationId: string; submissionId: string; recipientSub: string }
@@ -93,10 +138,15 @@ export type EventNotice = {
   recipientName: string
   associationName: string
   coOrganizerName?: string
+  /** Who sent the invitation, when not the organizing association: PoliNetwork, for the Direttivo's events. */
+  inviterName?: string
   title: string
   note: string
   url: string | null
 }
+
+/** How the website and the emails name the organizer of PoliNetwork's own events. */
+export const POLINETWORK = "PoliNetwork"
 
 function fail(code: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST", message: string): never {
   throw new TRPCError({ code, message })
@@ -107,15 +157,24 @@ export const represents = (r: Record, sub: string) =>
   r.status !== "archived" ? r.members.find((m) => m.sub === sub && m.active) : undefined
 const responsibleFor = (r: Record, sub: string) => r.status === "active" && represents(r, sub)?.role === "responsible"
 /** A confirmation, or a co-organizer added before they were asked. */
-const consents = (decision: EventCollaborationDecision | undefined) => decision === "confirmed" || decision === "legacy"
+const consents = (decision: EventCollaborationDecision | undefined) =>
+  decision === "confirmed" || decision === "legacy" || decision === "polinetwork"
+const byPoliNetwork = (e: CalendarEvent) => e.managedBy === "polinetwork"
 /**
- * Co-organizers see an event, read-only, once it has been sent to PoliNetwork: from then on in every status, including
- * a later draft or a change PoliNetwork asked for. A first draft stays the owner's.
+ * Invited associations see an event, read-only, once it has been sent: from then on in every status, including a later
+ * draft or a change PoliNetwork asked for. A first draft stays its author's. The Direttivo's event goes straight to
+ * `approved` when it has no one to ask, and is then shared with its organizer too.
  */
-const sharedWithCoOrganizers = (e: CalendarEvent) => e.transitions.some((t) => t.to === "submitted")
+const sharedWithCoOrganizers = (e: CalendarEvent) =>
+  e.transitions.some((t) => t.to === "submitted" || (byPoliNetwork(e) && t.to === "approved"))
+/** The associations whose confirmation publication waits for: the co-organizers, and the organizer of a Direttivo's event. */
+const invitedIds = (e: CalendarEvent) => [
+  ...(byPoliNetwork(e) && e.associationId ? [e.associationId] : []),
+  ...e.content.coOrganizerIds,
+]
 /** Invited to the version being prepared, or credited on the website's. */
 const coOrganizerIdsOf = (e: CalendarEvent) => [
-  ...new Set([...e.content.coOrganizerIds, ...(e.published?.content.coOrganizerIds ?? [])]),
+  ...new Set([...invitedIds(e), ...(e.published?.content.coOrganizerIds ?? [])]),
 ]
 /**
  * Whether `revision` was seen during the submission waiting for review. While it waits only comments and answers
@@ -136,7 +195,7 @@ const endOf = (c: EventContent) =>
  */
 function check(
   c: EventContent,
-  ownerId: string,
+  ownerId: string | null,
   associations: Map<string, Record>,
   complete: false | "upcoming" | "unfinished",
   isUpload: (url: string) => boolean,
@@ -175,12 +234,19 @@ export function createEventService(
   /** The account's current address, for invitations resolved when they are sent. */
   identity: (sub: string) => Promise<{ email?: string }> = async () => ({})
 ) {
-  const byId = async () => new Map((await registry.list()).map((r) => [r.id, r]))
+  // A deleted association is gone for its events too: they are hidden with it, and it is no one's co-organizer.
+  const byId = async () => new Map((await registry.list()).flatMap((r) => (r.deletedAt ? [] : [[r.id, r] as const])))
+  const withoutDeleted = (associations: Map<string, Record>) => {
+    for (const [id, r] of associations) if (r.deletedAt) associations.delete(id)
+    return associations
+  }
 
   function present(e: CalendarEvent, associations: Map<string, Record>, v: Viewer) {
-    const owner = associations.get(e.associationId)
-    if (!owner) return null
-    const member = represents(owner, v.sub)
+    const owner = e.associationId ? associations.get(e.associationId) : null
+    if (owner === undefined) return null
+    const managed = byPoliNetwork(e)
+    // The organizer of a Direttivo's event is invited to it, as a co-organizer is: it reads and answers, never edits.
+    const member = owner && !managed ? represents(owner, v.sub) : undefined
     // An operator acts as PoliNetwork even when they also represent a co-organizer.
     const coOrganizer =
       !member &&
@@ -191,13 +257,24 @@ export function createEventService(
         return !!r && !!represents(r, v.sub)
       })
     if (!v.operator && !member && !coOrganizer) return null
-    const writer = owner.status === "active" ? member : undefined
+    const writer = owner?.status === "active" ? member : undefined
     const responsible = writer?.role === "responsible"
     const open = e.status === "draft" || e.status === "changes_requested"
+    // The Direttivo prepares, sends and changes its own events as an association's responsible does.
+    const manager = managed && v.operator
+    const organizerDecision = managed && owner ? (e.collaborationDecisions[owner.id] ?? null) : null
     return {
       id: e.id,
       associationId: e.associationId,
-      associationName: owner.profile.name,
+      associationName: owner?.profile.name ?? POLINETWORK,
+      managedBy: e.managedBy,
+      organizerConsent:
+        managed && owner
+          ? {
+              decision: organizerDecision,
+              canRespond: e.status === "submitted" && !organizerDecision && responsibleFor(owner, v.sub),
+            }
+          : null,
       coOrganizers: e.content.coOrganizerIds.flatMap((id) => {
         const r = associations.get(id)
         if (!r) return []
@@ -225,9 +302,12 @@ export function createEventService(
       },
       coOrganizer,
       // A collaborator prepares drafts; changing an approved event sends it back to PoliNetwork, so only a responsible.
-      canEdit: (open && !!writer) || (e.status === "approved" && responsible),
-      canSubmit: open && responsible,
-      canWithdraw: e.status === "submitted" && responsible,
+      canEdit: managed
+        ? manager && (open || e.status === "approved")
+        : (open && !!writer) || (e.status === "approved" && responsible),
+      canSubmit: open && (managed ? manager : responsible),
+      canWithdraw: e.status === "submitted" && (managed ? manager : responsible),
+      canPublish: manager && (open || e.status === "submitted"),
       // Cancelling takes the published version off the calendar's list, marked as cancelled, even during a review.
       canCancel:
         (e.status === "approved" || (!!e.published && e.status !== "cancelled")) && (responsible || v.operator),
@@ -247,23 +327,25 @@ export function createEventService(
 
   function eventMail(
     e: CalendarEvent,
-    owner: Record,
+    owner: Record | null,
     recipient: Recipient,
     outcome: EventOutcome,
     note: string,
     coOrganizerName?: string
   ): Mail {
     const title = e.content.title || "Evento senza titolo"
+    const associationName = owner?.profile.name ?? POLINETWORK
     return {
       id: randomUUID(),
       to: recipient.email,
-      subject: `${title} — ${owner.profile.name}`,
+      subject: `${title} — ${associationName}`,
       text: "",
       event: {
         outcome,
         recipientName: recipient.name,
-        associationName: owner.profile.name,
+        associationName,
         coOrganizerName,
+        ...(byPoliNetwork(e) && owner && { inviterName: POLINETWORK }),
         title,
         note,
         url: outcome === "deleted" ? null : `${dashboardUrl}/dashboard/associations/events/${e.id}`,
@@ -271,10 +353,13 @@ export function createEventService(
     }
   }
 
-  /** Updates reach the author and submitter while they still represent the association. */
+  /**
+   * Updates reach the author and submitter while they still represent the association. Those of a Direttivo's event
+   * reach the members of the Direttivo who created and sent it.
+   */
   function notify(
     e: CalendarEvent,
-    owner: Record,
+    owner: Record | null,
     v: Viewer,
     outcome: EventOutcome,
     note: string,
@@ -284,6 +369,10 @@ export function createEventService(
     if (e.createdByEmail) recipients.set(e.createdBy, { name: e.createdByName, email: e.createdByEmail })
     if (e.submittedBy && e.submittedByEmail)
       recipients.set(e.submittedBy, { name: e.submittedByName, email: e.submittedByEmail })
+    if (byPoliNetwork(e) || !owner)
+      return [...recipients].flatMap(([sub, recipient]) =>
+        sub !== v.sub ? [eventMail(e, owner, recipient, outcome, note, coOrganizerName)] : []
+      )
     return [...recipients].flatMap(([sub, recipient]) =>
       sub !== v.sub && represents(owner, sub)
         ? [
@@ -297,15 +386,18 @@ export function createEventService(
     )
   }
 
-  /** One invitation per responsible of each co-organizer, except whoever sent it: they answer from the event's page. */
+  /**
+   * One invitation per responsible of each invited association, except whoever sent it: they answer from the event's
+   * page. The organizer of a Direttivo's event is asked to confirm it as theirs.
+   */
   function invite(
     e: CalendarEvent,
-    owner: Record,
+    owner: Record | null,
     associations: Map<string, Record>,
     submissionId: string,
     v: Viewer
   ): Mail[] {
-    return e.content.coOrganizerIds.flatMap((id) => {
+    return invitedIds(e).flatMap((id) => {
       const association = associations.get(id)
       if (!association) return []
       return association.members
@@ -315,7 +407,7 @@ export function createEventService(
             e,
             owner,
             { name: member.name, email: "" },
-            "collaboration-invite",
+            id === e.associationId ? "organizer-invite" : "collaboration-invite",
             "",
             association.profile.name
           ),
@@ -324,13 +416,58 @@ export function createEventService(
     })
   }
 
+  function draft(
+    v: Viewer,
+    id: string,
+    associationId: string | null,
+    managedBy: EventManager,
+    content: EventContent
+  ): CalendarEvent {
+    const now = new Date().toISOString()
+    return {
+      id,
+      associationId,
+      managedBy,
+      status: "draft",
+      revision: 0,
+      content,
+      collaborationDecisions: {},
+      published: null,
+      createdBy: v.sub,
+      createdByName: v.name,
+      createdByEmail: v.email ?? "",
+      submittedBy: null,
+      submissionId: null,
+      submittedRevision: null,
+      submittedByName: "",
+      submittedByEmail: "",
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+      transitions: [
+        {
+          id: randomUUID(),
+          kind: "transition",
+          from: null,
+          to: "draft",
+          at: now,
+          actorName: v.name,
+          note: "",
+          internal: false,
+        },
+      ],
+    }
+  }
+
   return {
     async list(v: Viewer, associationId: string) {
       const associations = await byId()
       const r = associations.get(associationId)
       if (!r || (!v.operator && !represents(r, v.sub))) fail("NOT_FOUND", "Association not found")
       return (await store.events({ associationId })).flatMap((e) =>
-        e.associationId === associationId || sharedWithCoOrganizers(e) ? (present(e, associations, v) ?? []) : []
+        (e.associationId === associationId && !byPoliNetwork(e)) || sharedWithCoOrganizers(e)
+          ? (present(e, associations, v) ?? [])
+          : []
       )
     },
     async queue(v: Viewer, status?: EventStatus) {
@@ -352,7 +489,7 @@ export function createEventService(
       ])
       if (
         e?.status !== "submitted" ||
-        !e.content.coOrganizerIds.includes(invitation.associationId) ||
+        !invitedIds(e).includes(invitation.associationId) ||
         e.collaborationDecisions[invitation.associationId] ||
         e.submissionId !== invitation.submissionId ||
         !association ||
@@ -371,42 +508,21 @@ export function createEventService(
     async create(v: Viewer, input: z.infer<typeof eventCreateSchema>) {
       const associations = await byId()
       return store.create(input.id, input.associationId, v.sub, (owner, replay) => {
-        if (owner.status !== "active" || !represents(owner, v.sub))
+        if (owner?.status !== "active" || !represents(owner, v.sub))
           fail("FORBIDDEN", "Only the representatives of an active association can propose an event")
         if (!replay) check(input.content, owner.id, associations, false, isUpload)
-        const now = new Date().toISOString()
-        return {
-          id: input.id,
-          associationId: owner.id,
-          status: "draft",
-          revision: 0,
-          content: input.content,
-          collaborationDecisions: {},
-          published: null,
-          createdBy: v.sub,
-          createdByName: v.name,
-          createdByEmail: v.email ?? "",
-          submittedBy: null,
-          submissionId: null,
-          submittedRevision: null,
-          submittedByName: "",
-          submittedByEmail: "",
-          createdAt: now,
-          updatedAt: now,
-          deletedAt: null,
-          transitions: [
-            {
-              id: randomUUID(),
-              kind: "transition",
-              from: null,
-              to: "draft",
-              at: now,
-              actorName: v.name,
-              note: "",
-              internal: false,
-            },
-          ],
-        }
+        return draft(v, input.id, owner.id, "association", input.content)
+      })
+    },
+    /** The Direttivo's own event, organized by PoliNetwork or by an active association that will be asked to confirm. */
+    async createAsPoliNetwork(v: Viewer, input: z.infer<typeof eventCreateAsPoliNetworkSchema>) {
+      if (!v.operator) fail("FORBIDDEN", "PoliNetwork approval is required")
+      const associations = await byId()
+      return store.create(input.id, input.associationId, v.sub, (owner, replay) => {
+        if (input.associationId && (owner?.status !== "active" || !owner.registered))
+          fail("BAD_REQUEST", "Choose an active association as the organizer")
+        if (!replay) check(input.content, input.associationId, associations, false, isUpload)
+        return draft(v, input.id, input.associationId, "polinetwork", input.content)
       })
     },
     /**
@@ -415,7 +531,7 @@ export function createEventService(
      */
     async command(v: Viewer, c: EventCommand) {
       let outcome: {
-        associationId: string
+        associationId: string | null
         from: EventStatus
         to: EventStatus
         deleted: boolean
@@ -425,10 +541,12 @@ export function createEventService(
           after: EventCollaborationDecision | null
         }
         overrideConsent?: boolean
-      } = { associationId: "", from: "draft", to: "draft", deleted: false }
-      await store.change(c.id, v.sub, c.action === "save" ? c.content.coOrganizerIds : [], (e, associations) => {
-        const owner = associations.get(e.associationId)
-        if (!owner) fail("NOT_FOUND", "Association not found")
+      } = { associationId: null, from: "draft", to: "draft", deleted: false }
+      await store.change(c.id, v.sub, c.action === "save" ? c.content.coOrganizerIds : [], (e, locked) => {
+        const associations = withoutDeleted(locked)
+        const owner = e.associationId ? associations.get(e.associationId) : null
+        if (owner === undefined) fail("NOT_FOUND", "Association not found")
+        const managed = byPoliNetwork(e)
         const view = present(e, associations, v)
         if (!view) fail("NOT_FOUND", "Event not found")
         if (view.coOrganizer && c.action !== "respondCollaboration" && !v.operator)
@@ -447,7 +565,8 @@ export function createEventService(
           to: EventStatus | null,
           note: string,
           internal = false,
-          kind?: "deleted" | "collaboration" | "restored"
+          kind?: "deleted" | "collaboration" | "restored",
+          actorName = v.name
         ) => {
           const id = randomUUID()
           e.transitions.push({
@@ -456,29 +575,70 @@ export function createEventService(
             from: to || kind === "deleted" ? e.status : null,
             to,
             at: now,
-            actorName: v.name,
+            actorName,
             note,
             internal,
           })
           if (to) e.status = to
           return id
         }
-        const submit = (complete: "upcoming" | "unfinished") => {
-          check(e.content, owner.id, associations, complete, isUpload, e.content.poster)
-          if (
-            e.content.coOrganizerIds.some(
-              (id) => !associations.get(id)?.members.some((m) => m.active && m.role === "responsible")
-            )
-          )
-            fail("BAD_REQUEST", "Each co-organizer needs an active responsible")
+        /** What the website shows from now on: the version being prepared, with the answers given to it. */
+        const publish = (note: string, actorName = v.name) => {
+          record("approved", note, false, undefined, actorName)
+          e.published = {
+            content: structuredClone(e.content),
+            collaborationDecisions: { ...e.collaborationDecisions },
+            approvedAt: now,
+          }
+        }
+        /** What both sending and publishing need: a complete event and, for the Direttivo's, an active organizer. */
+        const ready = (complete: "upcoming" | "unfinished") => {
+          check(e.content, owner?.id ?? null, associations, complete, isUpload, e.content.poster)
+          if (managed && owner && (owner.status !== "active" || !owner.registered))
+            fail("BAD_REQUEST", "The organizing association is no longer active")
           e.submittedBy = v.sub
           e.submittedByName = v.name
           e.submittedByEmail = v.email ?? ""
+        }
+        const submit = (complete: "upcoming" | "unfinished") => {
+          ready(complete)
+          if (
+            invitedIds(e).some((id) => !associations.get(id)?.members.some((m) => m.active && m.role === "responsible"))
+          )
+            fail(
+              "BAD_REQUEST",
+              managed && owner && !owner.members.some((m) => m.active && m.role === "responsible")
+                ? "The organizing association needs an active responsible"
+                : "Each co-organizer needs an active responsible"
+            )
           e.collaborationDecisions = {}
+          // The Direttivo's event with no association to ask goes straight to the website.
+          if (managed && !invitedIds(e).length) {
+            publish("")
+            return []
+          }
           e.submissionId = record("submitted", "")
           // The command's own revision, which `command` applies once the operation is done.
           e.submittedRevision = e.revision + 1
           return invite(e, owner, associations, e.submissionId, v)
+        }
+        /**
+         * The Direttivo publishes its own event at once, asking and emailing no one: the associations that have not
+         * answered are credited all the same; one that declined is not, and an organizer that declined stops it.
+         */
+        const publishNow = (complete: "upcoming" | "unfinished") => {
+          ready(complete)
+          if (endOf(e.content) < Date.now()) fail("CONFLICT", "The event is already over")
+          if (owner && e.collaborationDecisions[owner.id] === "declined")
+            fail("CONFLICT", "The organizing association declined the event")
+          const unanswered = invitedIds(e).filter((id) => !e.collaborationDecisions[id])
+          for (const id of unanswered) e.collaborationDecisions[id] = "polinetwork"
+          if (unanswered.length) overrideConsent = true
+          publish(
+            unanswered.length && e.status !== "approved"
+              ? "Pubblicato da PoliNetwork senza attendere la conferma delle associazioni."
+              : ""
+          )
         }
         /** Back to the version on the website: a refused change, or a cancellation during a review. */
         const restorePublished = () => {
@@ -494,11 +654,15 @@ export function createEventService(
         switch (c.action) {
           case "save":
             if (!view.canEdit) fail("FORBIDDEN", "You cannot edit this event")
-            check(c.content, owner.id, associations, false, isUpload, e.content.poster)
+            check(c.content, owner?.id ?? null, associations, false, isUpload, e.content.poster)
             e.content = c.content
             // A change to a published event goes back to PoliNetwork; the approved version stays on the website until
             // the change is approved. It may be running already: a venue can still be corrected until it is over.
-            if (e.status === "approved") mail = submit("unfinished")
+            // The Direttivo's own event is not reviewed: its change goes online at once, without asking anyone again.
+            if (e.status === "approved") {
+              if (managed) publishNow("unfinished")
+              else mail = submit("unfinished")
+            }
             break
           case "submit":
             if (!view.canSubmit) fail("FORBIDDEN", "Only a responsible can send the event to PoliNetwork")
@@ -507,11 +671,7 @@ export function createEventService(
             break
           case "respondCollaboration": {
             const association = associations.get(c.associationId)
-            if (
-              !association ||
-              !e.content.coOrganizerIds.includes(c.associationId) ||
-              !responsibleFor(association, v.sub)
-            )
+            if (!association || !invitedIds(e).includes(c.associationId) || !responsibleFor(association, v.sub))
               fail("FORBIDDEN", "Only a responsible of the invited association can respond")
             if (e.status !== "submitted" || e.collaborationDecisions[c.associationId])
               fail("CONFLICT", "The collaboration invitation is no longer open")
@@ -522,15 +682,35 @@ export function createEventService(
               after: e.collaborationDecisions[c.associationId] ?? null,
             }
             const name = association.profile.name
+            const organizer = managed && c.associationId === e.associationId
             record(
               null,
-              c.accept ? `${name} ha confermato la collaborazione.` : `${name} ha rifiutato la collaborazione.`,
+              organizer
+                ? c.accept
+                  ? `${name} ha confermato l’evento come organizzatrice.`
+                  : `${name} ha rifiutato l’evento come organizzatrice.`
+                : c.accept
+                  ? `${name} ha confermato la collaborazione.`
+                  : `${name} ha rifiutato la collaborazione.`,
               false,
               "collaboration"
             )
             mail = notify(e, owner, v, c.accept ? "collaboration-confirmed" : "collaboration-declined", "", name)
+            // The Direttivo already chose to publish its own event: the last confirmation publishes it, unless it is over
+            // or its organizer can no longer appear on the website.
+            if (
+              managed &&
+              invitedIds(e).every((id) => consents(e.collaborationDecisions[id])) &&
+              endOf(e.content) >= Date.now() &&
+              (!owner || owner.status === "active")
+            )
+              publish("Pubblicato dopo la conferma di tutte le associazioni.", POLINETWORK)
             break
           }
+          case "publish":
+            if (!view.canPublish) fail("FORBIDDEN", "Only PoliNetwork publishes its own events directly")
+            publishNow(e.published ? "unfinished" : "upcoming")
+            break
           case "withdraw":
             if (!view.canWithdraw) fail("FORBIDDEN", "You cannot withdraw this event")
             e.collaborationDecisions = {}
@@ -538,13 +718,16 @@ export function createEventService(
             break
           case "changes":
             decide()
+            if (managed)
+              fail("CONFLICT", "The Direttivo's own events are not reviewed: withdraw the event to change it")
             e.collaborationDecisions = {}
             record("changes_requested", c.note)
             mail = notify(e, owner, v, "changes", c.note)
             break
           case "approve":
             decide()
-            if (owner.status !== "active") fail("CONFLICT", "Reactivate the association before approving")
+            if (managed) fail("CONFLICT", "The Direttivo's own events are not reviewed: publish the event directly")
+            if (owner && owner.status !== "active") fail("CONFLICT", "Reactivate the association before approving")
             // It may have waited in the queue past its start: it can still go on the website until it is over.
             if (endOf(e.content) < Date.now()) fail("CONFLICT", "The event is already over")
             if (!e.content.coOrganizerIds.every((id) => consents(e.collaborationDecisions[id]))) {
@@ -554,16 +737,12 @@ export function createEventService(
                 fail("BAD_REQUEST", "Explain why the event is published without every co-organizer's confirmation")
               overrideConsent = true
             }
-            record("approved", c.note)
-            e.published = {
-              content: structuredClone(e.content),
-              collaborationDecisions: { ...e.collaborationDecisions },
-              approvedAt: now,
-            }
+            publish(c.note)
             mail = notify(e, owner, v, "approved", c.note)
             break
           case "reject":
             decide()
+            if (managed) fail("CONFLICT", "The Direttivo's own events are not reviewed: withdraw or delete the event")
             if (e.published) {
               // A change to a published event is refused: the approved version, still on the website, comes back.
               restorePublished()
@@ -579,25 +758,25 @@ export function createEventService(
             // What is cancelled is the version on the website; a change being prepared or reviewed is dropped.
             restorePublished()
             record("cancelled", c.note)
-            if (v.operator) mail = notify(e, owner, v, "cancelled", c.note)
+            if (v.operator && !managed) mail = notify(e, owner, v, "cancelled", c.note)
             break
           case "delete":
             if (!view.canDelete) fail("FORBIDDEN", "You cannot delete this event")
             // The history keeps who deleted it and why, though no one sees the event any more.
             record(null, c.note, false, "deleted")
             e.deletedAt = now
-            if (v.operator) mail = notify(e, owner, v, "deleted", c.note)
+            if (v.operator && !managed) mail = notify(e, owner, v, "deleted", c.note)
             break
           case "comment":
             if (!view.canComment) fail("FORBIDDEN", "You cannot comment on this event")
             record(null, c.note, v.operator && c.internal)
-            if (v.operator && !c.internal) mail = notify(e, owner, v, "comment", c.note)
+            if (v.operator && !c.internal && !managed) mail = notify(e, owner, v, "comment", c.note)
             break
         }
         e.revision++
         e.updatedAt = now
         outcome = {
-          associationId: owner.id,
+          associationId: owner?.id ?? null,
           from,
           to: e.status,
           deleted: !!e.deletedAt,
@@ -609,7 +788,8 @@ export function createEventService(
       return { id: c.id, ...outcome }
     },
     /**
-     * The website's calendar: the published version of each event of a published association, marked as cancelled once
+     * The website's calendar: the published version of each event of a published association, and of PoliNetwork's own
+     * events (`associationId: null`, named "PoliNetwork"), marked as cancelled once
      * cancelled, with the co-organizers that consented and are published too. A change under review does not show until
      * it is approved. Associations are named by their public numeric ID, as in `getAllAssociations`.
      */
@@ -621,16 +801,17 @@ export function createEventService(
         return r?.published && r.status !== "archived" && r.legacyId !== null ? { r, p: r.published } : null
       }
       return (await store.upcoming()).flatMap((e) => {
-        const owner = listed(e.associationId)
+        // PoliNetwork's own event has no association to be published.
+        const owner = e.associationId ? listed(e.associationId) : null
         const p = e.published
         const c = p?.content
-        if (!owner || !p || !c?.startsAt) return []
+        if ((e.associationId && !owner) || !p || !c?.startsAt) return []
         return [
           {
             id: e.id,
             status: e.status === "cancelled" ? ("cancelled" as const) : ("approved" as const),
-            associationId: owner.r.legacyId as number,
-            associationName: owner.p.name,
+            associationId: owner ? (owner.r.legacyId as number) : null,
+            associationName: owner?.p.name ?? POLINETWORK,
             coOrganizers: c.coOrganizerIds.flatMap((id) => {
               const co = listed(id)
               return co && consents(p.collaborationDecisions[id])

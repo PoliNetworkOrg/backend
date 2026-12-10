@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm"
 import { boolean, check, customType, index, integer, text, timestamp, uuid, varchar } from "drizzle-orm/pg-core"
-import type { EventContent, EventStatus, EventTransition } from "@/associations/contract"
+import type { EventContent, EventManager, EventStatus, EventTransition } from "@/associations/contract"
 import type { EventCollaborationDecisions, PublishedEvent } from "@/associations/events"
 import type { QueuedMail } from "@/associations/mail-secret"
 import type { Record } from "@/associations/service"
@@ -32,9 +32,10 @@ export const associationEvent = createTable.web(
   "association_event",
   {
     id: uuid().primaryKey(),
-    associationId: uuid("association_id")
-      .notNull()
-      .references(() => associationRegistry.id),
+    // Null for PoliNetwork's own event.
+    associationId: uuid("association_id").references(() => associationRegistry.id),
+    // Who prepares and sends it: the association's representatives, or PoliNetwork's Direttivo.
+    managedBy: varchar("managed_by", { length: 16 }).$type<EventManager>().notNull().default("association"),
     status: varchar({ length: 24 }).$type<EventStatus>().notNull(),
     revision: integer().notNull().default(0),
     content: jsonObject<EventContent>().notNull(),
@@ -64,6 +65,9 @@ export const associationEvent = createTable.web(
       "web_association_event_status",
       sql`${t.status} IN ('draft', 'submitted', 'changes_requested', 'approved', 'rejected', 'cancelled')`
     ),
+    check("web_association_event_managed_by", sql`${t.managedBy} IN ('association', 'polinetwork')`),
+    // Only the Direttivo prepares an event without an association.
+    check("web_association_event_owner", sql`${t.associationId} IS NOT NULL OR ${t.managedBy} = 'polinetwork'`),
     index("web_association_event_association_idx").on(t.associationId),
     index("web_association_event_calendar_idx").on(t.status, t.startsAt),
     // The events an association co-organizes (`content->'coOrganizerIds' @> ...`).

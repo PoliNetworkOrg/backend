@@ -54,6 +54,16 @@ export function createAssociationEventRouter(
         if (replayed) ctx.audit.skip()
         return { id }
       }),
+    /** The Direttivo's own event, organized by PoliNetwork (`associationId: null`) or by an association. */
+    createAsPoliNetwork: user
+      .meta(audit.full({ fields: ["id", "associationId"], target }))
+      .input(C.eventCreateAsPoliNetworkSchema)
+      .output(C.refSchema)
+      .mutation(async ({ ctx, input }) => {
+        const { id, replayed } = await events.createAsPoliNetwork(ctx.viewer, input)
+        if (replayed) ctx.audit.skip()
+        return { id }
+      }),
     command: user
       .meta(audit.full({ fields: ["action", "id", "internal", "associationId", "accept", "overrideConsent"], target }))
       .input(C.eventCommandSchema)
@@ -85,17 +95,20 @@ export function createAssociationEventRouter(
       .input(
         z
           .instanceof(FormData)
-          .transform((fd) => ({ associationId: fd.get("associationId"), file: fd.get("file") }))
+          // Without an association, a poster for one of the Direttivo's events.
+          .transform((fd) => ({ associationId: fd.get("associationId") || null, file: fd.get("file") }))
           .pipe(
             z.object({
-              associationId: z.uuid(),
+              associationId: z.uuid().nullable(),
               file: z.file().min(1).max(MAX_POSTER_BYTES).mime(["image/png", "image/jpeg"]),
             })
           )
       )
       .output(z.object({ url: C.httpUrl }))
       .mutation(async ({ ctx, input }) => {
-        if (!(await events.canPropose(ctx.viewer, input.associationId))) throw new TRPCError({ code: "FORBIDDEN" })
+        const allowed =
+          ctx.viewer.operator || (input.associationId && (await events.canPropose(ctx.viewer, input.associationId)))
+        if (!allowed) throw new TRPCError({ code: "FORBIDDEN" })
         if (!(await reserveUpload(ctx.viewer.sub)))
           throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many uploads. Try later." })
         const image = await normalizeImage(Buffer.from(await input.file.arrayBuffer()), input.file.type, POSTER)

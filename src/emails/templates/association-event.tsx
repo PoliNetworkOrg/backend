@@ -13,6 +13,7 @@ const HEADER = {
   cancelled: "association-event-cancelled",
   deleted: "association-event-deleted",
   "collaboration-invite": "association-request-update",
+  "organizer-invite": "association-request-update",
   "collaboration-confirmed": "association-request-update",
   "collaboration-declined": "association-request-update",
 } satisfies { [O in EventOutcome]: EmailHeaderKind }
@@ -21,6 +22,7 @@ const HEADER = {
 const subjects: Partial<Record<EventOutcome, string>> = {
   "update-rejected": "Modifiche respinte",
   "collaboration-invite": "Invito a co-organizzare",
+  "organizer-invite": "Conferma un evento della tua associazione",
   "collaboration-confirmed": "Collaborazione confermata",
   "collaboration-declined": "Collaborazione rifiutata",
 }
@@ -28,7 +30,7 @@ const subjects: Partial<Record<EventOutcome, string>> = {
 export const associationEventSubject = (notice: EventNotice) =>
   `${subjects[notice.outcome] ?? EMAIL_HEADERS[HEADER[notice.outcome]]}: ${notice.title}`
 
-function Summary({ outcome, title, associationName, coOrganizerName }: EventNotice) {
+function Summary({ outcome, title, associationName, coOrganizerName, inviterName }: EventNotice) {
   const event = (
     <>
       l’evento <strong>{title}</strong> di {associationName}
@@ -72,9 +74,19 @@ function Summary({ outcome, title, associationName, coOrganizerName }: EventNoti
     case "collaboration-invite":
       return (
         <>
-          <strong>{associationName}</strong> ha invitato <strong>{coOrganizerName}</strong> a co-organizzare l’evento{" "}
-          <strong>{title}</strong>. Apri l’evento per confermare o rifiutare la collaborazione. La tua associazione deve
-          confermare prima che PoliNetwork possa pubblicarlo.
+          <strong>{inviterName ?? associationName}</strong> ha invitato <strong>{coOrganizerName}</strong> a
+          co-organizzare l’evento <strong>{title}</strong>
+          {inviterName && inviterName !== associationName ? <> di {associationName}</> : null}. Apri l’evento per
+          confermare o rifiutare la collaborazione. La tua associazione deve confermare prima che l’evento sia
+          pubblicato.
+        </>
+      )
+    case "organizer-invite":
+      return (
+        <>
+          Il Direttivo di PoliNetwork ha preparato l’evento <strong>{title}</strong> indicando{" "}
+          <strong>{coOrganizerName}</strong> come associazione organizzatrice. Apri l’evento per confermarlo o
+          rifiutarlo: sarà pubblicato nel calendario del sito solo dopo la vostra conferma.
         </>
       )
     case "collaboration-confirmed":
@@ -106,7 +118,9 @@ const AssociationEventEmail: EmailTemplate<EventNotice> = (props) => (
     )}
     {props.url && (
       <MailAction href={props.url}>
-        {props.outcome === "collaboration-invite" ? "Rispondi all’invito" : "Apri l’evento"}
+        {props.outcome === "collaboration-invite" || props.outcome === "organizer-invite"
+          ? "Rispondi all’invito"
+          : "Apri l’evento"}
       </MailAction>
     )}
   </EmailLayout>

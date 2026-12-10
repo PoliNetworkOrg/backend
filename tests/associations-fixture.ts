@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { Command, EventCommand, EventContent, Profile } from "@/associations/contract"
-import { type CalendarEvent, createEventService, type EventStore } from "@/associations/events"
+import { type CalendarEvent, createEventService, type EventStore, moveEventAssociation } from "@/associations/events"
 import { createAssociationService, type Mail, type Record, type Store, type Viewer } from "@/associations/service"
 import { uploadedImages } from "@/associations/uploads"
 
@@ -75,7 +75,12 @@ export function harness() {
       return result
     },
   }
-  const service = createAssociationService(store, "https://admin.example.org", uploaded)
+  // The accounts PoliNetwork Auth knows, by address, for representatives the Direttivo adds directly.
+  const findAccount = async (email: string) => {
+    const account = [owner, collaborator, partner, stranger].find((v) => v.email === email.toLowerCase())
+    return account ? { sub: account.sub, name: account.name, email: account.email ?? null } : null
+  }
+  const service = createAssociationService(store, "https://admin.example.org", uploaded, findAccount)
   async function command(
     v: Viewer,
     id: string,
@@ -151,7 +156,7 @@ export function eventHarness() {
     event: async (id) => structuredClone([...rows.values()].find((e) => e.id === id && visible(e)) ?? null),
     async create(id, associationId, actor, operation) {
       const existing = rows.get(id)
-      const e = operation(structuredClone(h.rows.get(associationId)!), !!existing)
+      const e = operation(associationId ? structuredClone(h.rows.get(associationId)!) : null, !!existing)
       if (existing) {
         if (existing.createdBy !== actor || existing.deletedAt) throw new Error("conflict")
         if (JSON.stringify(existing.content) !== JSON.stringify(e.content)) throw new Error("conflict: other content")
@@ -165,7 +170,7 @@ export function eventHarness() {
       if (!e || e.deletedAt) throw new Error("not found")
       const associations = new Map(
         [
-          e.associationId,
+          ...(e.associationId ? [e.associationId] : []),
           ...e.content.coOrganizerIds,
           ...(e.published?.content.coOrganizerIds ?? []),
           ...additionalAssociationIds,
@@ -177,6 +182,13 @@ export function eventHarness() {
       mails.push(...operation(e, associations))
       rows.set(id, e)
     },
+  }
+  // A merge of associations moves their events, as the PostgreSQL store does in the same transaction.
+  const transfer = h.store.transfer
+  h.store.transfer = async (from, to, fn, actor, moveEvents) => {
+    const result = await transfer(from, to, fn, actor, moveEvents)
+    if (moveEvents) for (const e of rows.values()) if (moveEventAssociation(e, from, to)) e.revision++
+    return result
   }
   const events = createEventService(
     store,

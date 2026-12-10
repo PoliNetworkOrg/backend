@@ -19,6 +19,7 @@ type TransitionRow = typeof associationEventTransition.$inferSelect
 const toEvent = (row: Row, transitions: TransitionRow[]): CalendarEvent => ({
   id: row.id,
   associationId: row.associationId,
+  managedBy: row.managedBy,
   status: row.status,
   revision: row.revision,
   content: row.content,
@@ -160,13 +161,15 @@ export function createEventStore(db: typeof DB): EventStore {
     async create(id, associationId, actor, operation) {
       return db.transaction(async (tx) => {
         await requireLiveAssociationActor(tx, actor)
-        const owner = await lockOwner(tx, associationId)
+        // PoliNetwork's own event locks no association.
+        const owner = associationId ? await lockOwner(tx, associationId) : null
         const stored = async () =>
           (
             await tx
               .select({
                 associationId: associationEvent.associationId,
                 createdBy: associationEvent.createdBy,
+                managedBy: associationEvent.managedBy,
                 content: associationEvent.content,
                 deletedAt: associationEvent.deletedAt,
               })
@@ -174,7 +177,12 @@ export function createEventStore(db: typeof DB): EventStore {
               .where(eq(associationEvent.id, id))
           )[0]
         const replay = (existing: Awaited<ReturnType<typeof stored>>, e: CalendarEvent) => {
-          if (existing?.associationId !== associationId || existing.createdBy !== actor || existing.deletedAt)
+          if (
+            existing?.associationId !== associationId ||
+            existing.createdBy !== actor ||
+            existing.managedBy !== e.managedBy ||
+            existing.deletedAt
+          )
             throw new TRPCError({ code: "CONFLICT", message: "This event ID is already in use. Reload and try again." })
           // A retry that carries other content would lose it silently: the event was saved, but not with these changes.
           if (!isDeepStrictEqual(existing.content, e.content))
@@ -218,7 +226,7 @@ export function createEventStore(db: typeof DB): EventStore {
         const e = toEvent(row, stored)
         const ids = [
           ...new Set([
-            e.associationId,
+            ...(e.associationId ? [e.associationId] : []),
             ...e.content.coOrganizerIds,
             ...(e.published?.content.coOrganizerIds ?? []),
             ...additionalAssociationIds,
