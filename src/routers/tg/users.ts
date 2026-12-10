@@ -1,4 +1,4 @@
-import { count, eq, sql } from "drizzle-orm"
+import { count, eq, type SQL, sql } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
@@ -7,13 +7,56 @@ import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
 import { DecryptError } from "@/utils/cipher"
 import { upsertMultipleSetSql } from "@/utils/db"
-import { decryptUser, encryptUser, TgUserSchema, userCipher } from "@/utils/users"
+import {
+  decryptUser,
+  encryptUser,
+  normalizeTelegramUsername,
+  TgUserSchema,
+  userCipher,
+  usernameIndex,
+} from "@/utils/users"
 
 const s = SCHEMA.TG
-const upsertSet = upsertMultipleSetSql(s.users, ["firstName", "lastName", "username", "langCode", "isBot"])
+const upsertSet = upsertMultipleSetSql(s.users, [
+  "firstName",
+  "lastName",
+  "username",
+  "usernameIndex",
+  "langCode",
+  "isBot",
+])
 
 /** The calendar day a user was first stored, in the association's time zone ("2026-10-11"). */
 const creationDay = sql<string>`to_char(${s.users.createdAt} AT TIME ZONE 'Europe/Rome', 'YYYY-MM-DD')`
+
+/** How many rows sharing a username lookup are checked: more than one only after a username moved between accounts. */
+const USERNAME_CANDIDATES = 5
+
+/**
+ * The most recently updated user whose stored username, once decrypted, is `username`. Rows are first found by `where`
+ * (the blind index, or the legacy ciphertext), then checked against the decrypted value, so a stale or copied index
+ * never returns someone else. `decryptFailed` reports that a candidate could not be decrypted.
+ */
+async function findByUsername(username: string, where: SQL) {
+  const rows = await DB.select()
+    .from(s.users)
+    .where(where)
+    .orderBy(sql`${s.users.updatedAt} DESC NULLS LAST`, sql`${s.users.createdAt} DESC`)
+    .limit(USERNAME_CANDIDATES)
+
+  let decryptFailed = false
+  for (const row of rows) {
+    try {
+      const user = await decryptUser(row)
+      if (user.username === username) return { user, decryptFailed }
+    } catch (error) {
+      if (!(error instanceof DecryptError)) throw error
+      logger.error({ error, userId: row.userId }, "error while decrypting a telegram user from table tg.users")
+      decryptFailed = true
+    }
+  }
+  return { user: null, decryptFailed }
+}
 
 const CreationHistorySchema = z.union([
   z.object({
@@ -117,23 +160,22 @@ export default createTRPCRouter({
       ])
     )
     .query(async ({ input }) => {
+      const username = normalizeTelegramUsername(input.username)
+      if (!username) return { error: "NOT_FOUND" }
+
       try {
-        const encryptedUsername = userCipher.encrypt(input.username.toLowerCase().replace("@", ""))
-        const res = await DB.select().from(s.users).where(eq(s.users.username, encryptedUsername)).limit(1)
-        if (res.length === 0) return { error: "NOT_FOUND" }
-
-        const user = await decryptUser(res[0])
-
-        return {
-          user,
-          error: null,
+        let found = await findByUsername(username, eq(s.users.usernameIndex, usernameIndex(username)))
+        if (!found.user) {
+          // Rows written before the blind index existed have none until they are rewritten or re-encrypted
+          // (backend#136): find them by their deterministic legacy ciphertext.
+          const legacy = await findByUsername(username, eq(s.users.username, userCipher.legacyEncrypt(username)))
+          found = { user: legacy.user, decryptFailed: found.decryptFailed || legacy.decryptFailed }
         }
+
+        if (found.user) return { user: found.user, error: null }
+        return { error: found.decryptFailed ? "DECRYPT_ERROR" : "NOT_FOUND" }
       } catch (error) {
-        if (error instanceof DecryptError) {
-          logger.error(error, "error while decrypting a telegram user from table tg.users")
-          return { error: "DECRYPT_ERROR" }
-        }
-
+        logger.error(error, "error while looking up a telegram user by username")
         return { error: "INTERNAL_SERVER_ERROR" }
       }
     }),

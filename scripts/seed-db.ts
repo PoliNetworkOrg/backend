@@ -4,7 +4,7 @@ import type { PgInsertValue, PgTable } from "drizzle-orm/pg-core"
 import { DB, SCHEMA } from "@/db"
 import { ARRAY_AUDIT_TYPE, AUDIT_BASIS, AUDIT_REVIEW, AUDIT_TYPE } from "@/db/schema/tg/audit-log"
 import type { ProjectResourceKind } from "@/db/schema/web/projects"
-import { tgMessagesCipher } from "@/routers/tg/messages"
+import { messageContext, tgMessagesCipher } from "@/routers/tg/messages"
 import { defaultFreshmanCards } from "@/routers/web/freshman/seed"
 import { projectSlugFromTitle } from "@/utils/slug"
 import { encryptUser } from "@/utils/users"
@@ -177,12 +177,11 @@ async function seedTelegramActivity() {
     const messages = userIds.flatMap((authorId) =>
       Array.from({ length: MESSAGES_PER_USER }, () => {
         const chatId = randomItem(groupIds)
+        const ids = { chatId, messageId: nextMessageId(chatId), authorId }
         return {
-          chatId,
-          messageId: nextMessageId(chatId),
-          authorId,
+          ...ids,
           timestamp: daysAgo(180),
-          message: tgMessagesCipher.encrypt(randomItem(MESSAGE_TEMPLATES)),
+          message: tgMessagesCipher.encrypt(randomItem(MESSAGE_TEMPLATES), messageContext(ids)),
         }
       })
     )

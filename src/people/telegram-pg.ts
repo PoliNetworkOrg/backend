@@ -2,7 +2,7 @@ import { inArray } from "drizzle-orm"
 import type { DB } from "@/db"
 import { users } from "@/db/schema/tg/users"
 import { logger } from "@/logger"
-import { userCipher } from "@/utils/users"
+import { userCipher, userFieldContext } from "@/utils/users"
 
 /**
  * The current username of each of these Telegram users in `tg_users`, which the bot keeps up to date, by Telegram ID:
@@ -23,7 +23,7 @@ export function telegramUsernames(db: Pick<typeof DB, "select">) {
       rows.map(async (row) => {
         if (!row.username) return [String(row.id), null] as const
         try {
-          return [String(row.id), await userCipher.decrypt(row.username)] as const
+          return [String(row.id), await userCipher.decrypt(row.username, userFieldContext(row.id, "username"))] as const
         } catch (error) {
           logger.warn({ error, telegramId: row.id }, "[PEOPLE] cannot decrypt a Telegram username")
           return null
