@@ -1,7 +1,8 @@
-import { and, eq, exists, ilike, inArray, ne, not, notExists, or, type SQL, sql } from "drizzle-orm"
+import { and, eq, inArray, ne, sql } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
+import { searchContextSchema, searchGroups } from "@/groups/search"
 import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
 import { logger } from "@/logger"
@@ -10,8 +11,6 @@ import { createTRPCRouter, policy } from "@/trpc"
 import { lower } from "@/utils/db"
 
 const GROUPS = SCHEMA.TG.groups
-const LABELS = SCHEMA.COMMON.groupLabels
-const LABEL_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
 
 export default createTRPCRouter({
   // TODO: this is performance HEAVY, make it more safe eventually
@@ -27,6 +26,7 @@ export default createTRPCRouter({
     return results
   }),
 
+  /** The bot's `/search`. Ranked by `searchGroups` (README.md, "Groups"); `context` is never logged. */
   search: policy({ service: { scope: [SCOPE.tgRead, SCOPE.publicRead] }, ...dashboard("admin:access") })
     .input(
       z.object({
@@ -35,73 +35,30 @@ export default createTRPCRouter({
         requiredLabels: z.array(z.string()).optional(),
         excludedLabels: z.array(z.string()).optional(),
         showHidden: z.boolean().default(false),
+        context: searchContextSchema,
       })
     )
     .query(async ({ input, ctx }) => {
-      // TODO: implement some kind of recommender system to promote groups that are more relevant
-      // raw string search is weird, we should boost more used groups
-
-      const { query, limit, requiredLabels, excludedLabels } = input
-      const conditions: SQL[] = []
-
-      if (requiredLabels && requiredLabels.length > 0) {
-        conditions.push(
-          exists(
-            DB.select()
-              .from(LABEL_RELATIONS)
-              .innerJoin(LABELS, eq(LABEL_RELATIONS.labelId, LABELS.id))
-              .where(
-                and(
-                  eq(LABEL_RELATIONS.groupId, GROUPS.telegramId),
-                  or(...requiredLabels.map((label) => eq(LABELS.label, label)))
-                )
-              )
-          )
-        )
-      }
-
-      if (excludedLabels && excludedLabels.length > 0) {
-        conditions.push(
-          notExists(
-            DB.select()
-              .from(LABEL_RELATIONS)
-              .innerJoin(LABELS, eq(LABEL_RELATIONS.labelId, LABELS.id))
-              .where(
-                and(
-                  eq(LABEL_RELATIONS.groupId, GROUPS.telegramId),
-                  or(...excludedLabels.map((label) => eq(LABELS.label, label)))
-                )
-              )
-          )
-        )
-      }
-
-      if (query && query.length > 0) {
-        const likeQuery = query.split(" ").join("%")
-        const queryWhere = or(ilike(GROUPS.title, `%${likeQuery}%`), ilike(GROUPS.tag, `%${likeQuery}%`))
-        if (queryWhere) conditions.push(queryWhere) // or(...) returns undefined? idk
-      }
-
-      const showHidden = input.showHidden && seesHiddenGroups(ctx.actor)
-      if (showHidden === false) {
-        conditions.push(not(GROUPS.hide))
-      }
-
-      const results = await DB.select({
-        telegramId: GROUPS.telegramId,
-        title: GROUPS.title,
-        tag: GROUPS.tag,
-        link: GROUPS.link,
-        hide: GROUPS.hide,
+      const found = await searchGroups({
+        query: input.query,
+        limit: input.limit,
+        requiredLabels: input.requiredLabels,
+        excludedLabels: input.excludedLabels,
+        includeHidden: input.showHidden && seesHiddenGroups(ctx.actor),
+        platforms: ["tg"],
+        context: input.context,
       })
-        .from(GROUPS)
-        .where(and(...conditions))
-        .orderBy((t) => sql`${t.tag} ASC NULLS LAST`)
-        .limit(limit)
+      const groups = found.map((group) => ({
+        telegramId: group.id,
+        title: group.title,
+        tag: group.tag,
+        link: group.link,
+        hide: group.hide,
+      }))
 
       return {
-        groups: results,
-        count: results.length,
+        groups,
+        count: groups.length,
       }
     }),
 

@@ -122,5 +122,13 @@ test("group label searches join group ID and platform", async () => {
   const source = await readFile(new URL("../src/routers/groups/search.ts", import.meta.url), "utf8")
 
   expect(source).toMatch(/const samePlatform = sql`\$\{LABEL_RELATIONS\}\.type = \$\{GROUPS\}\.type`/)
-  expect((source.match(/samePlatform/g) ?? []).length).toBe(5)
+  // `getAll`; `search` uses the shared search below.
+  expect((source.match(/samePlatform/g) ?? []).length).toBe(2)
+
+  // Each platform's groups read their labels from their own relations table (tests/groups-search-postgres.fixture.ts
+  // checks it on groups with the same id).
+  const shared = await readFile(new URL("../src/groups/search.ts", import.meta.url), "utf8")
+  expect(shared).toMatch(/labelsOf\(TG_LABELS, sql`\$\{TG_GROUPS\.telegramId\}`\)/)
+  expect(shared).toMatch(/labelsOf\(WA_LABELS, sql`\$\{WA_GROUPS\.id\}`\)/)
+  expect((shared.match(/labelsOf\(/g) ?? []).length).toBe(2)
 })
