@@ -106,6 +106,8 @@ export function groupSearchQuery(search: GroupSearch): SQL {
         ? sql`(words ~ ${pattern} OR word_similarity(${token.word}, words) >= ${FUZZY_WORD})`
         : sql`words ~ ${pattern}`
     })
+  // A query of only punctuation or symbols ("?", "@") has no words to find: it finds nothing, not every group.
+  if (tokens.length === 0 && search.query?.trim()) matches.push(sql`false`)
   const normalQuery = tokens.map((token) => token.word).join(" ")
   const similarity = normalQuery ? sql`word_similarity(${normalQuery}, words)` : sql`0`
 

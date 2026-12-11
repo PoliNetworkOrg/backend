@@ -210,18 +210,47 @@ describe("order", () => {
         group("Basi di Dati - Sez. M-Z"),
         group("Sistemi Informativi e Basi di Dati"),
         group("Basi di Dati 2"),
-        group("Basi di dati", { type: "wa", labels: ["no-reco"] }),
+        group("Basi di dati", { type: "wa" }),
         group("Basi di Dati - Sez. A-L"),
         group("Basi di Dati", { type: "tg" }),
       ],
       "basi di dati"
     )
+    // The two duplicates tie, and ties go by title: lower case first.
     expect(order.slice(0, 4)).toEqual([
-      "Basi di Dati",
       "Basi di dati",
+      "Basi di Dati",
       "Basi di Dati - Sez. A-L",
       "Basi di Dati - Sez. M-Z",
     ])
+  })
+
+  it("pulls up neither a past cohort's section nor a no-reco duplicate next to the best group", () => {
+    const order = ranked(
+      [
+        group("Fisica - Sez. A 2026/2027"),
+        group("Fisica - Sez. B 2020/2021"),
+        group("Fisica Tecnica"),
+        group("Ingegneria Fisica 26/27", { labels: ["no-reco"] }),
+        group("Ingegneria Fisica 26/27"),
+      ],
+      "fisica"
+    )
+    expect(order).toEqual([
+      "Fisica - Sez. A 2026/2027",
+      "Ingegneria Fisica 26/27",
+      "Fisica Tecnica",
+      "Ingegneria Fisica 26/27",
+      "Fisica - Sez. B 2020/2021",
+    ])
+    const groups = [
+      group("Ingegneria Informatica 26/27"),
+      group("Ingegneria Informatica 26/27", { labels: ["no-reco"] }),
+      group("Informatica"),
+      group("Ingegneria Informatica"),
+    ]
+    const result = rankGroups(groups, "informatica", { academicYear: 2026 })
+    expect(result.map((g) => g.id)).toEqual([groups[0].id, groups[2].id, groups[3].id, groups[1].id])
   })
 
   it("names families by title without sections, keeping years and numbers", () => {
@@ -232,6 +261,11 @@ describe("order", () => {
     expect(familyKey("Analisi Matematica 1 - Sez. A-K")).toBe("analisi matematica 1")
     expect(familyKey("Fisica I")).toBe("fisica i")
     expect(familyKey("Informatica 24/25")).not.toBe(familyKey("Informatica 26/27"))
+    expect(familyKey("Fisica - Sez. B 2021/2022")).toBe("fisica 2021")
+    expect(familyKey("Fisica - Sez. A 2025/2026")).toBe("fisica 2025")
+    expect(familyKey("Informatica Gruppo 21/22")).not.toBe(familyKey("Informatica Gruppo 26/27"))
+    expect(familyKey("Analisi 1 Prof. Bianchi 20/21")).not.toBe(familyKey("Analisi 1 Prof. Rossi 24/25"))
+    expect(familyKey("Informatica A 2025-26")).toBe(familyKey("Informatica B 25/26"))
     expect(familyKey("Sezione")).toBe("sezione")
   })
 
