@@ -135,7 +135,7 @@ describe("Association registry and scoped review", () => {
     assert.ok(invite)
     expect(invite.subject).toBe(`Invito a rappresentare ${profile.name}`)
     expect(invite.text).toContain(`come collaboratore di ${profile.name}`)
-    expect(invite.text).toContain("il Direttivo verificherà il collegamento")
+    expect(invite.text).toContain("PoliNetwork verificherà il collegamento")
     expect(invite.text).toContain("ora italiana")
     await expect(
       h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "Not yet accepted" })

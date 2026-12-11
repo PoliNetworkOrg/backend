@@ -136,7 +136,7 @@ function reviewMailText(request: Request, associationName: string, decision: Rev
     return {
       subject,
       text: [
-        `Il Direttivo ti chiede di integrare ${description}.`,
+        `PoliNetwork ti chiede di integrare ${description}.`,
         "Apri la richiesta per leggere le indicazioni e inviare le integrazioni.",
       ].join("\n"),
     }
@@ -144,7 +144,7 @@ function reviewMailText(request: Request, associationName: string, decision: Rev
   if (decision === "reject") {
     return {
       subject,
-      text: [`Il Direttivo ha respinto ${description}.`, "Apri la richiesta per leggere la motivazione."].join("\n"),
+      text: [`PoliNetwork ha respinto ${description}.`, "Apri la richiesta per leggere la motivazione."].join("\n"),
     }
   }
   const next =
@@ -157,7 +157,7 @@ function reviewMailText(request: Request, associationName: string, decision: Rev
         : request.kind === "access" || request.membershipSource === "invite"
           ? "Ora puoi gestire l’associazione dal portale con l’account approvato."
           : "Puoi consultare l’elenco aggiornato dei referenti nel portale."
-  return { subject, text: [`Il Direttivo ha approvato ${description}.`, next].join("\n") }
+  return { subject, text: [`PoliNetwork ha approvato ${description}.`, next].join("\n") }
 }
 /** Access and representative requests an account may open per day, across associations. */
 export const MAX_DAILY_REQUESTS = 20
@@ -733,7 +733,7 @@ export function createAssociationService(
                 text: [
                   `${v.name} ti invita a entrare nel portale come ${role} di ${r.profile.name}.`,
                   "Se sei socio, accedi con il tuo account PoliNetwork. Puoi usare anche un account Google.",
-                  "Dopo l’accettazione, il Direttivo verificherà il collegamento. Potrai gestire l’associazione una volta ricevuta l’approvazione.",
+                  "Dopo l’accettazione, PoliNetwork verificherà il collegamento. Potrai gestire l’associazione una volta ricevuta l’approvazione.",
                   `L’invito si può usare una sola volta e scade il ${invitationDate.format(expiresAt)} (ora italiana).`,
                 ].join("\n"),
                 action: { label: "Accetta l’invito", url: `${dashboardUrl}/associations/invite?token=${token}` },
@@ -900,7 +900,7 @@ export function createAssociationService(
             // A pending change of their role is settled; a former responsible's proposals lose their proposer.
             closePendingRepresentation(
               r,
-              "Ruolo cambiato dal Direttivo",
+              "Ruolo cambiato da PoliNetwork",
               (q) => q.kind === "membership" && q.targetSub === member.sub && !q.remove
             )
             if (was === "responsible")
@@ -926,7 +926,7 @@ export function createAssociationService(
             const address = c.email.trim().toLowerCase()
             closePendingRepresentation(
               r,
-              "Referente aggiunto dal Direttivo",
+              "Referente aggiunto da PoliNetwork",
               (q) =>
                 (q.targetSub === account.sub && (q.kind === "access" || q.membershipSource === "invite")) ||
                 (q.membershipSource === "invite" && !q.accepted && q.email.trim().toLowerCase() === address)
@@ -944,7 +944,7 @@ export function createAssociationService(
                 to: account.email,
                 subject: `Ora rappresenti ${r.profile.name}`,
                 text: [
-                  `Il Direttivo di PoliNetwork ti ha aggiunto come ${roleName(c.role)} di ${r.profile.name}.`,
+                  `PoliNetwork ti ha aggiunto come ${roleName(c.role)} di ${r.profile.name}.`,
                   "Puoi già gestire l’associazione dal portale con questo account.",
                 ].join("\n"),
                 action: {

@@ -84,9 +84,9 @@ function Summary({ outcome, title, associationName, coOrganizerName, inviterName
     case "organizer-invite":
       return (
         <>
-          Il Direttivo di PoliNetwork ha preparato l’evento <strong>{title}</strong> indicando{" "}
-          <strong>{coOrganizerName}</strong> come associazione organizzatrice. Apri l’evento per confermarlo o
-          rifiutarlo: sarà pubblicato nel calendario del sito solo dopo la vostra conferma.
+          PoliNetwork ha preparato l’evento <strong>{title}</strong> indicando <strong>{coOrganizerName}</strong> come
+          associazione organizzatrice. Apri l’evento per confermarlo o rifiutarlo: sarà pubblicato nel calendario del
+          sito solo dopo la vostra conferma.
         </>
       )
     case "collaboration-confirmed":

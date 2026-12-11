@@ -119,7 +119,7 @@ describe("production email rendering", () => {
     } as const
     const rendered = await renderEmail(createElement(AssociationEvent, organizer))
     expect(associationEventSubject(organizer)).toBe("Conferma un evento della tua associazione: Festa di benvenuto")
-    expect(rendered.text).toContain("Il Direttivo di PoliNetwork ha preparato l’evento")
+    expect(rendered.text).toContain("PoliNetwork ha preparato l’evento")
     expect(
       parse(rendered.html)
         .querySelectorAll("a")
