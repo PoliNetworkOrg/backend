@@ -93,5 +93,7 @@ mark the courses it missed inactive. The site answers 500 now and then, so runni
   shows no details`. Run with `--cache` and open the pages in `.cache/` to see what changed, then fix the parsers in
   `src/polimi/manifesti.ts` and their tests (`tests/polimi-manifesti.test.ts`, with pages saved in
   `tests/fixtures/polimi/`). A re-run with `--cache` reads the same pages again without asking the site.
+- **The browser closed.** If Chromium crashes or is closed mid-run, the run stops at once with `The headless browser
+  closed before <url>`: run it again (with `--cache`, the pages already read aren't asked for again).
 - **Anything else** (a redirect, a `4xx`, a `200` with an empty body) shows as `<url>: HTTP <status>, ...` in the
   problems.

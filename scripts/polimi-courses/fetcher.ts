@@ -30,8 +30,17 @@ export type Transport = {
   close(): Promise<void>
 }
 
-export class WafChallengeError extends Error {
+/** A failure that another try, or the next page, won't fix: the run should stop instead of noting it and going on. */
+export class FatalFetchError extends Error {
+  override name = "FatalFetchError"
+}
+/** AWS WAF answered instead of the site. */
+export class WafChallengeError extends FatalFetchError {
   override name = "WafChallengeError"
+}
+/** The headless browser crashed or was closed: every later request would fail the same way. */
+export class BrowserClosedError extends FatalFetchError {
+  override name = "BrowserClosedError"
 }
 export class HttpError extends Error {
   override name = "HttpError"
@@ -75,7 +84,7 @@ export type FetcherOptions = {
   delayMs?: number
   /** Per request. */
   timeoutMs?: number
-  /** Tries for a 5xx or a network error, each one waiting longer. */
+  /** Tries for a 5xx or a network error, each one waiting longer. A {@link FatalFetchError} isn't tried again. */
   attempts?: number
   /** Keeps each page under this directory, so a re-run reads it from disk instead of the site. */
   cacheDir?: string
@@ -112,6 +121,7 @@ export function createFetcher(transport: Transport, options: FetcherOptions = {}
     let solved = false
     for (let attempt = 1; ; attempt++) {
       const response = await send(request, attempt > 1 ? delayMs * (attempt - 1) ** 2 : 0).catch((error: Error) => {
+        if (error instanceof FatalFetchError) throw error
         if (attempt >= attempts) throw new Error(`${request.url}: ${error.message}`)
         return null
       })
@@ -213,8 +223,18 @@ export async function browserTransport(userAgent = USER_AGENT): Promise<Transpor
   const context = await browser.newContext({ userAgent, locale: "it-IT" })
   return {
     async request({ method, url, form }, timeoutMs) {
-      const response = await context.request.fetch(url, { method, form, timeout: timeoutMs, failOnStatusCode: false })
-      return { status: response.status(), headers: response.headers(), body: await response.text() }
+      const closed = (cause: string) =>
+        new BrowserClosedError(`The headless browser closed before ${url} (${cause}): run the script again`)
+      if (!browser.isConnected()) throw closed("it was already closed")
+      try {
+        const response = await context.request.fetch(url, { method, form, timeout: timeoutMs, failOnStatusCode: false })
+        return { status: response.status(), headers: response.headers(), body: await response.text() }
+      } catch (error) {
+        // "Target page, context or browser has been closed": no other try would get through.
+        const message = (error as Error).message
+        if (!browser.isConnected() || /has been closed/.test(message)) throw closed(message)
+        throw error
+      }
     },
     async solveChallenge({ url }, timeoutMs) {
       const page = await context.newPage()

@@ -15,7 +15,7 @@ import {
   rankingsDataCodes,
   sortCourses,
 } from "../../src/polimi/manifesti"
-import { openFetcher, type PageFetcher, WafChallengeError } from "./fetcher"
+import { FatalFetchError, openFetcher, type PageFetcher } from "./fetcher"
 
 /**
  * Builds one academic year's course list from Politecnico's manifesti (see README.md):
@@ -96,7 +96,7 @@ async function crawl(fetcher: PageFetcher) {
   for (const course of listed.values()) {
     if (++done % 20 === 0) console.log(`Read ${done} of ${listed.size} course pages`)
     const html = await coursePage(fetcher, course.code, year).catch((error: Error) => {
-      if (error instanceof WafChallengeError) throw error
+      if (error instanceof FatalFetchError) throw error
       problems.push(`${course.code} ${course.name}: ${error.message}`)
       return null
     })
@@ -140,7 +140,7 @@ async function crawl(fetcher: PageFetcher) {
       try {
         html = await coursePage(fetcher, code, y)
       } catch (error) {
-        if (error instanceof WafChallengeError) throw error
+        if (error instanceof FatalFetchError) throw error
         problems.push(`${code}: couldn't read its ${y} page (${(error as Error).message})`)
         failed = true
         break
@@ -175,8 +175,9 @@ const fetcher = await openFetcher({
 })
 const crawled = await crawl(fetcher)
   .catch((error: Error) => {
-    if (!(error instanceof WafChallengeError)) throw error
-    // Not a markup change: the site didn't serve its pages at all. See "When it fails" in README.md.
+    if (!(error instanceof FatalFetchError)) throw error
+    // Not a markup change: the site didn't serve its pages at all (the WAF), or the browser is gone. See "When it
+    // fails" in README.md.
     console.error(`\n${error.message}\n\nDidn't write ${join(dataDir, fileName(year))}.`)
     process.exitCode = 1
     return null

@@ -3,8 +3,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
+  BrowserClosedError,
   classifyResponse,
   createFetcher,
+  FatalFetchError,
   HttpError,
   type PageRequest,
   type PageResponse,
@@ -155,6 +157,17 @@ describe("Polimi page fetcher", () => {
         .catch((e: Error) => e)
       expect((error as HttpError).status).toBe(500)
       expect(failing.requests).toHaveLength(4)
+    })
+
+    it("doesn't retry once the browser is closed, and fails so the run stops", async () => {
+      const closed = new BrowserClosedError("The headless browser closed before the page")
+      const { transport, requests } = fakeTransport([closed, page])
+      const error = await createFetcher(transport, noWait)
+        .get(COURSE_URL)
+        .catch((e: Error) => e)
+      expect(error).toBe(closed)
+      expect(error).toBeInstanceOf(FatalFetchError)
+      expect(requests).toHaveLength(1)
     })
 
     it("doesn't retry a 4xx", async () => {
