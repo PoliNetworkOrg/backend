@@ -478,7 +478,7 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
 - **Matching.** Every word of the query must be found, in any order, in the title, the `@tag` (`PoliInformatica_2526`
   reads as "poli informatica 2526") or the labels' words (`ingegneria-informatica`), ignoring case and accents. A word
   matches a whole word or the start of one; numbers and single letters only whole words, and `1`/`I` up to `5`/`V` are
-  the same. Stop words ("di", "e", "the"…) can be missing. A word of five letters or more is also found with a typo,
+  the same. Stop words ("di", "e", "the"…) can be missing; a query of only punctuation or symbols finds nothing. A word of five letters or more is also found with a typo,
   through `pg_trgm`'s `word_similarity` (at least 0.6). Migration `0066_groups_search` enables `pg_trgm` and `unaccent`
   and adds `f_unaccent(text)`, an IMMUTABLE wrapper of `unaccent` usable in indexes; at about 800 groups there's no
   index yet.
@@ -497,19 +497,22 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
     scale. A missing feature counts 0, so ranking works without any. None is connected yet (`noSignals`).
 - **Order.** Best first; ties by title, platform and id. Groups of one family are listed together where the best of
   them is: duplicates (equal normalised titles) and sections of one exam ("Basi di Dati - Sez. A-L", "… (Sezione
-  Cremona)", "Informatica B"). Years and numbers stay in the family name, so a past cohort is not pulled up next to
-  the current one, and "Analisi 2" is not "Analisi 1".
+  Cremona)", "Informatica B"). Years and numbers stay in the family name, even after a section marker ("Fisica - Sez.
+  B 2020/2021"), so a past cohort is not pulled up next to the current one, and "Analisi 2" is not "Analisi 1". Groups
+  labelled `no-reco` are clustered only among themselves, so a curated copy is never pulled up next to its original.
 - **Hidden groups** are never returned to the website or the bot; dashboard users get them with `showHidden`.
 
 `tests/groups-ranking.test.ts` covers the scoring, and `tests/groups-search-postgres.fixture.ts` runs golden queries
 on synthetic groups against PostgreSQL (`informatica` puts the current cohort first, `basi di dati` keeps its sections
-together, `analisi 1` excludes Analisi 2): run it after changing a weight.
+together even when a context boost scores them apart, `analisi 1` excludes Analisi 2, `fisica` keeps cross-platform
+duplicates together and a past cohort's section down): run it after changing a weight or the clustering.
 
 ### Reserved labels
 
-- `no-reco`: the group stays searchable but comes after the other results, and is left out of recommendation lists
-  (`collapseDuplicates`, for the recommendation surfaces to come). Use it for junk that shouldn't be hidden: test
-  groups, closed or superseded groups (`[Gruppo chiuso] …`, `… (duplicated)`, `[use the other group]`).
+- `no-reco`: the group stays searchable but is demoted (−50) and never pulled up next to a group with its title or
+  family, and is left out of recommendation lists (`collapseDuplicates`, for the recommendation surfaces to come). Use
+  it for junk that shouldn't be hidden: test groups, closed or superseded groups (`[Gruppo chiuso] …`,
+  `… (duplicated)`, `[use the other group]`).
 
 ## Acknowledgements
 

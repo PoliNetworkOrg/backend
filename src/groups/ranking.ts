@@ -3,7 +3,7 @@
  * and by the recommendation surfaces that will follow. README.md, "Groups", describes the rules.
  */
 
-/** A flat label: the group is left out of recommendations and comes last in search. */
+/** A flat label: the group is left out of recommendations and demoted in search. */
 export const NO_RECO_LABEL = "no-reco"
 
 /** Telegram and WhatsApp ids can be equal, so a group is named by both. */
@@ -341,19 +341,23 @@ const SECTION_LETTERS = /(?: (?![ivx]\b)[a-z]){1,2}$/
 
 /**
  * Groups of one course or exam that differ only by section: duplicates, and titles that differ after a section marker
- * or in a final letter. Years are kept, so a past cohort is not pulled up next to the current one.
+ * or in a final letter. Academic years are kept wherever the title writes them (even after a section marker), so a past
+ * cohort is not pulled up next to the current one.
  */
 export function familyKey(title: string): string {
-  const normal = duplicateKey(title)
-  const family = normal.replace(SECTION, "").trim().replace(SECTION_LETTERS, "").trim()
-  return family || normal
+  const normal = duplicateKey(withoutYears(title))
+  const family = normal.replace(SECTION, "").trim().replace(SECTION_LETTERS, "").trim() || normal
+  const years = [...new Set(titleAcademicYears(title))].sort((a, b) => a - b)
+  return [family, ...years].join(" ").trim()
 }
 
 export type Ranked<T> = T & { score: Score }
 
 /**
  * Scores the groups and orders them: best first, each family (see `familyKey`) listed together at the place of its best
- * group, and duplicates (see `duplicateKey`) next to each other within it. Ties go by title, then platform and id, so the order is stable.
+ * group, and duplicates (see `duplicateKey`) next to each other within it. Groups labelled `no-reco` are clustered only
+ * among themselves, so a curated copy is never pulled up next to the group it duplicates. Ties go by title, then
+ * platform and id, so the order is stable.
  */
 export function rankGroups<T extends RankableGroup>(
   groups: readonly T[],
@@ -373,7 +377,8 @@ export function rankGroups<T extends RankableGroup>(
       a.id - b.id
   )
   // Each family where its best group is, and inside it each set of duplicates where its best group is.
-  return clusterBy(scored, (group) => familyKey(group.title)).flatMap((family) =>
+  const curation = (group: T) => (isRecommendable(group) ? "" : `${NO_RECO_LABEL}:`)
+  return clusterBy(scored, (group) => curation(group) + familyKey(group.title)).flatMap((family) =>
     clusterBy(family, (group) => duplicateKey(group.title)).flat()
   )
 }
