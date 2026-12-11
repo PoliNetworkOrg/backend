@@ -76,6 +76,11 @@ export const env = createEnv({
      * Soci outbox sends up to 20 a minute from the same sender: keep the two together in mind when raising it.
      */
     PEOPLE_MAIL_PER_MINUTE: z.coerce.number().int().min(1).max(30).default(20),
+    /** The day (MM-DD, UTC) a new academic year starts for group search, which boosts the current cohort's groups. */
+    GROUPS_ACADEMIC_YEAR_SWITCH: z
+      .string()
+      .regex(/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, "a MM-DD date")
+      .default("08-01"),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()
