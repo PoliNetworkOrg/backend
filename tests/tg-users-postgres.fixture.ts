@@ -29,6 +29,7 @@ try {
   const { eq, sql } = await import("drizzle-orm")
   const { SCOPE } = await import("@/idp/policies")
   const { userCipher, userFieldContext, usernameIndex } = await import("@/utils/users")
+  const { isSealed } = await import("@/utils/cipher")
   const users = (await import("@/routers/tg/users")).default
   const s = SCHEMA.TG
 
@@ -83,8 +84,10 @@ try {
     error: null,
   })
   assert.equal(await indexOf(303), usernameIndex("luca_x"))
+  const [stored] = await DB.select().from(s.users).where(eq(s.users.userId, 303))
+  assert.ok(isSealed(stored?.firstName ?? "") && isSealed(stored?.username ?? ""), "the bot's upsert writes v2")
   assert.equal(await found("luca_x"), 303)
-  checked.push("the bot's upsert stores the blind index, and the lookup uses it")
+  checked.push("the bot's upsert stores v2 values and the blind index, and the lookup uses it")
 
   await bot.add({ users: [{ id: 303, firstName: "Luca", username: "luca_y", isBot: false }] })
   assert.equal(await found("luca_x"), "NOT_FOUND")
@@ -102,8 +105,9 @@ try {
     .set({ usernameIndex: usernameIndex("anna_now"), updatedAt: sql`now() + interval '1 day'` })
     .where(eq(s.users.userId, 404))
   assert.equal(await found("anna_now"), 202)
-  // Sara's own index is gone, but writes are still legacy until part 2 of backend#136: her legacy ciphertext finds her.
-  assert.equal(await found("sara_big"), 404)
+  // Sara's own index is gone, and her username is in v2, which the legacy fallback can't match: she is not found until
+  // the bot rewrites her row or the re-encryption job repairs the index (src/tg/reencrypt.ts), never as someone else.
+  assert.equal(await found("sara_big"), "NOT_FOUND")
   checked.push("a copied or stale blind index never returns someone else")
 
   // Telegram usernames can move to another account: the most recently updated owner wins.
@@ -117,7 +121,7 @@ try {
   assert.equal(await found(""), "NOT_FOUND")
   checked.push("an invalid username is not found")
 
-  // A row already in the v2 format, as part 2 of backend#136 will write them.
+  // A row in the v2 format written directly, with only a first name and a username.
   const seal = (value: string, column: "first_name" | "username") =>
     userCipher.seal(value, userFieldContext(707, column))
   await DB.insert(s.users).values({

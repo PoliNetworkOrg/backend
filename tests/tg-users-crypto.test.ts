@@ -61,6 +61,16 @@ describe("encryptUser and decryptUser", () => {
     })
 
     expect(inserted.usernameIndex).toBe(users.usernameIndex("anna_now"))
+    for (const value of [inserted.firstName, inserted.lastName, inserted.username]) {
+      expect(value).toMatch(/^v2\.k1\.[A-Za-z0-9_-]+$/)
+    }
+    // Each value is bound to its own row and column.
+    expect(() => users.userCipher.decrypt(inserted.firstName, users.userFieldContext(202, "last_name"))).toThrow(
+      "Unable to decrypt"
+    )
+    expect(() => users.userCipher.decrypt(inserted.firstName, users.userFieldContext(203, "first_name"))).toThrow(
+      "Unable to decrypt"
+    )
     expect(await users.decryptUser(row(inserted))).toEqual({
       id: 202,
       firstName: "Anna",
