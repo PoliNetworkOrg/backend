@@ -1,4 +1,4 @@
-import { count, eq, type SQL, sql } from "drizzle-orm"
+import { count, eq, sql } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
@@ -7,14 +7,7 @@ import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
 import { DecryptError } from "@/utils/cipher"
 import { upsertMultipleSetSql } from "@/utils/db"
-import {
-  decryptUser,
-  encryptUser,
-  normalizeTelegramUsername,
-  TgUserSchema,
-  userCipher,
-  usernameIndex,
-} from "@/utils/users"
+import { decryptUser, encryptUser, normalizeTelegramUsername, TgUserSchema, usernameIndex } from "@/utils/users"
 
 const s = SCHEMA.TG
 const upsertSet = upsertMultipleSetSql(s.users, [
@@ -33,14 +26,14 @@ const creationDay = sql<string>`to_char(${s.users.createdAt} AT TIME ZONE 'Europ
 const USERNAME_CANDIDATES = 5
 
 /**
- * The most recently updated user whose stored username, once decrypted, is `username`. Rows are first found by `where`
- * (the blind index, or the legacy ciphertext), then checked against the decrypted value, so a stale or copied index
- * never returns someone else. `decryptFailed` reports that a candidate could not be decrypted.
+ * The most recently updated user whose stored username, once decrypted, is `username` (normalized). Rows are first found
+ * by the blind index, then checked against the decrypted value, so a stale or copied index never returns someone else.
+ * `decryptFailed` reports that a candidate could not be decrypted.
  */
-async function findByUsername(username: string, where: SQL) {
+async function findByUsername(username: string) {
   const rows = await DB.select()
     .from(s.users)
-    .where(where)
+    .where(eq(s.users.usernameIndex, usernameIndex(username)))
     .orderBy(sql`${s.users.updatedAt} DESC NULLS LAST`, sql`${s.users.createdAt} DESC`)
     .limit(USERNAME_CANDIDATES)
 
@@ -164,14 +157,7 @@ export default createTRPCRouter({
       if (!username) return { error: "NOT_FOUND" }
 
       try {
-        let found = await findByUsername(username, eq(s.users.usernameIndex, usernameIndex(username)))
-        if (!found.user) {
-          // Rows written before the blind index existed have none until they are rewritten or re-encrypted
-          // (backend#136): find them by their deterministic legacy ciphertext.
-          const legacy = await findByUsername(username, eq(s.users.username, userCipher.legacyEncrypt(username)))
-          found = { user: legacy.user, decryptFailed: found.decryptFailed || legacy.decryptFailed }
-        }
-
+        const found = await findByUsername(username)
         if (found.user) return { user: found.user, error: null }
         return { error: found.decryptFailed ? "DECRYPT_ERROR" : "NOT_FOUND" }
       } catch (error) {

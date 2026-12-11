@@ -13,7 +13,6 @@ export function cron() {
     await cleanMessages()
     await cleanAuditLog()
     await cleanAuditEvents()
-    await reencryptTelegram()
     logger.info("[CRON] end")
   })
 
@@ -130,15 +129,5 @@ export async function cleanAuditEvents(now = new Date()) {
     logger.info(`[CRON] END(cleanAuditEvents) deleted ${deleted.length} audit event(s).`)
   } catch (err) {
     logger.error(err, "[CRON] cleanAuditEvents")
-  }
-}
-
-/** Converts the Telegram rows still in the legacy cipher format (backend#136), in every environment. */
-async function reencryptTelegram() {
-  try {
-    const { reencryptTelegramData } = await import("./tg/reencrypt")
-    await reencryptTelegramData(DB)
-  } catch (err) {
-    logger.error(err, "[CRON] reencryptTelegramData")
   }
 }
