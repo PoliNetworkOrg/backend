@@ -45,8 +45,8 @@ const IDENTITY_TTL_MS = 60_000
 const IDENTITY_MISS_RETRY_MS = 5_000
 type Identity = { name?: string | null; email?: string | null }
 let identities: Map<string, Identity> | undefined
-let refreshedAt = 0
 let refreshAfter = 0
+let refreshOnMissAfter = 0
 let refreshing: Promise<void> | undefined
 
 function refreshIdentities(directory: NonNullable<NonNullable<typeof idp>["directory"]>) {
@@ -54,32 +54,32 @@ function refreshIdentities(directory: NonNullable<NonNullable<typeof idp>["direc
     .then(
       (accounts) => {
         identities = new Map(accounts.map((account) => [account.sub, account]))
-        refreshedAt = Date.now()
-        refreshAfter = refreshedAt + IDENTITY_TTL_MS
+        const now = Date.now()
+        refreshAfter = now + IDENTITY_TTL_MS
+        refreshOnMissAfter = now + IDENTITY_MISS_RETRY_MS
       },
       () => {
         logger.warn("Association identity directory unavailable")
         refreshAfter = Date.now() + 10_000
+        refreshOnMissAfter = refreshAfter
       }
     )
     .finally(() => {
       refreshing = undefined
     })
-  return refreshing
 }
 
 /**
- * The name the portal records for an account, read from PoliNetwork Auth's directory. An account that signed up after the
- * last read rereads it, so that its first request is not recorded under its ID; one without a name shows its address.
+ * The name the portal records for an account, read from PoliNetwork Auth's directory. If the account is missing, refresh
+ * the directory once the retry window allows it. An account without a name shows its address.
  */
 export async function associationIdentity(sub: string) {
   const directory = idp?.directory
   if (!directory) return { name: sub, email: undefined }
-  if (Date.now() >= refreshAfter) {
-    const refresh = refreshIdentities(directory)
-    if (!identities) await refresh
-  }
-  if (!identities?.has(sub) && Date.now() - refreshedAt >= IDENTITY_MISS_RETRY_MS) await refreshIdentities(directory)
+  const missing = !identities?.has(sub)
+  const now = Date.now()
+  if (now >= refreshAfter || (missing && now >= refreshOnMissAfter)) refreshIdentities(directory)
+  if (missing && refreshing) await refreshing
   const account = identities?.get(sub)
   return { name: account?.name || account?.email || sub, email: account?.email ?? undefined }
 }
