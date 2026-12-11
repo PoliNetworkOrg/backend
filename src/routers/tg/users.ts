@@ -1,4 +1,4 @@
-import { count, eq, type SQL, sql } from "drizzle-orm"
+import { count, eq, sql } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
@@ -7,14 +7,7 @@ import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
 import { DecryptError } from "@/utils/cipher"
 import { upsertMultipleSetSql } from "@/utils/db"
-import {
-  decryptUser,
-  encryptUser,
-  normalizeTelegramUsername,
-  TgUserSchema,
-  userCipher,
-  usernameIndex,
-} from "@/utils/users"
+import { decryptUser, encryptUser, normalizeTelegramUsername, TgUserSchema, usernameIndex } from "@/utils/users"
 
 const s = SCHEMA.TG
 const upsertSet = upsertMultipleSetSql(s.users, [
@@ -33,14 +26,14 @@ const creationDay = sql<string>`to_char(${s.users.createdAt} AT TIME ZONE 'Europ
 const USERNAME_CANDIDATES = 5
 
 /**
- * The most recently updated user whose stored username, once decrypted, is `username`. Rows are first found by `where`
- * (the blind index, or the legacy ciphertext), then checked against the decrypted value, so a stale or copied index
- * never returns someone else. `decryptFailed` reports that a candidate could not be decrypted.
+ * The most recently updated user whose stored username, once decrypted, is `username` (normalized). Rows are first found
+ * by the blind index, then checked against the decrypted value, so a stale or copied index never returns someone else.
+ * `decryptFailed` reports that a candidate could not be decrypted.
  */
-async function findByUsername(username: string, where: SQL) {
+async function findByUsername(username: string) {
   const rows = await DB.select()
     .from(s.users)
-    .where(where)
+    .where(eq(s.users.usernameIndex, usernameIndex(username)))
     .orderBy(sql`${s.users.updatedAt} DESC NULLS LAST`, sql`${s.users.createdAt} DESC`)
     .limit(USERNAME_CANDIDATES)
 
@@ -164,16 +157,7 @@ export default createTRPCRouter({
       if (!username) return { error: "NOT_FOUND" }
 
       try {
-        // The newest holder of a username wins only among rows with an index: while an older release that writes none
-        // runs next to this one (a rolling deploy or a rollback), an indexed former holder hides a newer unindexed one.
-        let found = await findByUsername(username, eq(s.users.usernameIndex, usernameIndex(username)))
-        if (!found.user) {
-          // Rows written before the blind index existed have none until they are rewritten or re-encrypted
-          // (backend#136): find them by their deterministic legacy ciphertext.
-          const legacy = await findByUsername(username, eq(s.users.username, userCipher.legacyEncrypt(username)))
-          found = { user: legacy.user, decryptFailed: found.decryptFailed || legacy.decryptFailed }
-        }
-
+        const found = await findByUsername(username)
         if (found.user) return { user: found.user, error: null }
         return { error: found.decryptFailed ? "DECRYPT_ERROR" : "NOT_FOUND" }
       } catch (error) {
@@ -194,9 +178,7 @@ export default createTRPCRouter({
     )
     .mutation(async ({ input }) => {
       try {
-        // Rows are locked in user_id order, the order the re-encryption job converts them in, so the two don't deadlock.
-        // (Its deletion of undecryptable rows goes in another order: a rare deadlock there aborts one side, and the bot
-        // retries.)
+        // Rows are locked in user_id order, so two concurrent upserts of overlapping users can't deadlock.
         const users = (await Promise.all(input.users.map(encryptUser))).sort((a, b) => a.userId - b.userId)
 
         const res = await DB.insert(s.users)
