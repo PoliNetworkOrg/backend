@@ -68,6 +68,15 @@ describe("Association registry and scoped review", () => {
 
     await h.command(staff, id, { action: "review", requestId: registrationId, decision: "reject", reason: "Unknown" })
     expect(h.rows.get(id)!.requests.find((q) => q.id === content.id)?.status).toBe("withdrawn")
+    // The applicant still reads their closed profile, and why it closed.
+    expect((await h.service.get(owner, id)).requests).toContainEqual(
+      expect.objectContaining({
+        id: content.id,
+        kind: "content",
+        status: "withdrawn",
+        response: "Registrazione chiusa senza approvazione",
+      })
+    )
     expect((await h.service.get(owner, id)).canEdit).toBe(false)
     await expect(
       h.command(owner, id, { action: "save", requestId: null, profile, explanation: "Again" })

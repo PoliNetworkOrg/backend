@@ -361,9 +361,14 @@ const roleName = (role: Member["role"]) => (role === "responsible" ? "responsabi
 export function present(r: Record, v: Viewer) {
   if (!accessible(r, v)) fail("NOT_FOUND", "Association not found")
   const member = !!activeMember(r, v)
-  // A claimant sees their own application, never another claimant's evidence or the private working profile.
+  // A claimant sees their own application, never another claimant's evidence or the private working profile. The
+  // profile they prepared with a registration stays theirs to read once it closes with it, so they know why.
   const requests = r.requests.filter(
-    (q) => v.operator || (q.kind === "content" ? member || applicant(r, v) : q.by === v.sub || q.targetSub === v.sub)
+    (q) =>
+      v.operator ||
+      (q.kind === "content"
+        ? member || applicant(r, v) || (!r.registered && q.by === v.sub)
+        : q.by === v.sub || q.targetSub === v.sub)
   )
   return {
     ...summary(r, v),
