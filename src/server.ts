@@ -160,4 +160,14 @@ await Promise.race([
 
 cron()
 
+// Converts the Telegram rows still in the legacy cipher format (backend#136). Some minutes after boot, so the old pod
+// of a rolling update is gone first; the daily cron runs it again. Not awaited, and the timer never keeps the process
+// alive.
+const TG_REENCRYPT_DELAY_MS = 10 * 60 * 1000
+setTimeout(() => {
+  import("./tg/reencrypt")
+    .then(({ reencryptTelegramData }) => reencryptTelegramData(DB))
+    .catch((err) => logger.error({ err }, "[TG-REENCRYPT] cannot start"))
+}, TG_REENCRYPT_DELAY_MS).unref()
+
 startIdp().catch((err) => logger.error({ err }, "[IDP] start failed"))

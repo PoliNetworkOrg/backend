@@ -9,7 +9,13 @@ import { emptyState, type PeopleState, type PeopleStore, type UnitOfWork } from 
 type Transaction = Parameters<Parameters<(typeof DB)["transaction"]>[0]>[0]
 /** The database, or a transaction the People one runs inside (as a savepoint). */
 type Database = Pick<Transaction, "transaction" | "select">
-/** Serializes People writes: the register is small, and syncing with Auth writes across records. */
+/**
+ * Serializes People writes: the register is small, and syncing with Auth writes across records.
+ *
+ * Advisory locks of the backend's class 198074: 1 People (src/people/store-pg.ts), 2 account merges
+ * (src/idp/account-merge-lock.ts), 3 Telegram re-encryption (src/tg/reencrypt.ts). A new lock takes the next number
+ * and is added to this list in all three files.
+ */
 const lockPeople = (tx: Transaction) => tx.execute(sql`select pg_advisory_xact_lock(198074, 1)`)
 
 const iso = (value: Date | null) => value?.toISOString() ?? null

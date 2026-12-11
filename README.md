@@ -92,7 +92,17 @@ Changes made outside the backend's tRPC procedures are not in the log: directly 
 the e-signing agent endpoints (each request keeps its own history), the GitHub webhook (regulations publications and
 document creations completing when their pull request merges, which keep their emanation record and the document's
 `creation` state) and roles and permissions in the IdP. Account merges announced by the IdP are recorded explicitly, as
-`people.accountMerged` by the `polinetwork-auth` service.
+`people.accountMerged` by the `polinetwork-auth` service. The Telegram re-encryption job (`src/tg/reencrypt.ts`, after
+boot and in the daily cron) is not recorded either: it changes no plaintext, only how `tg_users` and `tg_messages`
+values are encrypted (and the letter case of usernames stored before April 2026), and deletes only rows that can't be
+decrypted (see [Telegram data encryption](#telegram-data-encryption)).
+
+## Telegram data encryption
+
+Telegram names, usernames and messages are encrypted field by field, in a format that binds each value to its row and
+a username blind index for lookups. [docs/telegram-encryption.md](docs/telegram-encryption.md) describes the format,
+the job that re-encrypts rows written in the legacy format and how to read its summary log line, and the rollout of
+backend#136.
 
 ## People
 
