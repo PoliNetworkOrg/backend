@@ -943,7 +943,8 @@ export function createEventService(
     },
     /**
      * The website's calendar uses the approved version, including during review of a change, and marks cancellations.
-     * An active organizer without a published profile appears by name only. Co-organizers must consent and be listed.
+     * An organizer without a published profile (never published, taken off the website, or suspended) appears by name
+     * only, until it is archived or deleted. Co-organizers must consent and be listed.
      */
     async upcoming() {
       const [events, published] = await Promise.all([store.upcoming(), registry.published()])
@@ -961,7 +962,7 @@ export function createEventService(
       await Promise.all(
         [...unlistedIds].map(async (id) => {
           const r = await registry.get(id)
-          if (r?.registered && !r.deletedAt && r.status === "active") namesWithoutProfile.set(id, r.profile.name)
+          if (r?.registered && !r.deletedAt && r.status !== "archived") namesWithoutProfile.set(id, r.profile.name)
         })
       )
       return events.flatMap((e) => {

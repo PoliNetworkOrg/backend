@@ -40,8 +40,8 @@ function Summary({ outcome, title, associationName, coOrganizerName, inviterName
     case "approved":
       return (
         <>
-          PoliNetwork ha approvato {event}. Gli eventi approvati di un’associazione attiva e registrata compaiono nel
-          calendario del sito fino alla loro conclusione, anche senza una scheda pubblica.
+          PoliNetwork ha approvato {event}. Gli eventi approvati compaiono nel calendario del sito fino alla loro
+          conclusione, anche se l’associazione non ha una scheda pubblica.
         </>
       )
     case "changes":

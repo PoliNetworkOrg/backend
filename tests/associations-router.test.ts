@@ -17,8 +17,9 @@ Object.assign(process.env, {
 })
 let makeRouter: typeof import("@/associations/router").createAssociationRouter
 let imageKind: typeof import("@/associations/router").imageKind
+let memorySupportContacts: typeof import("@/associations/router").memorySupportContacts
 beforeAll(async () => {
-  ;({ createAssociationRouter: makeRouter, imageKind } = await import("@/associations/router"))
+  ;({ createAssociationRouter: makeRouter, imageKind, memorySupportContacts } = await import("@/associations/router"))
 })
 function context(
   permissions: string[] = [],
@@ -64,6 +65,56 @@ describe("Association API policies", () => {
     expect((await router.createCaller(context(["admin:access"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access", "web:content:write"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access", "associations:review"])).list()).operator).toBe(true)
+  })
+  it("lets approvers set PoliNetwork's support contacts, which every account reads and an access request must name", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const router = makeRouter(h.service, undefined, undefined, memorySupportContacts())
+    const stranger = router.createCaller(
+      context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
+    )
+    expect(await stranger.supportContacts()).toEqual({ emails: [], whatsapp: [] })
+    const contacts = { emails: ["direttivo@example.org"], whatsapp: ["+39 300 000 0000"] }
+    await expect(stranger.setSupportContacts(contacts)).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(
+      router.createCaller(context(["associations:review"])).setSupportContacts(contacts)
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    const approver = router.createCaller(
+      context(["admin:access", "associations:review"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    audited.length = 0
+    expect(await approver.setSupportContacts(contacts)).toEqual(contacts)
+    await vi.waitFor(() => expect(audited).toHaveLength(1))
+    expect(audited[0]).toMatchObject({ action: "setSupportContacts", targetType: "web.association.settings" })
+    expect(await stranger.supportContacts()).toEqual(contacts)
+    // WhatsApp opens international numbers only, and each contact is listed once.
+    for (const invalid of [
+      { emails: [], whatsapp: ["300 000 0000"] },
+      { emails: ["a@example.org", "A@example.org"], whatsapp: [] },
+    ])
+      await expect(approver.setSupportContacts(invalid)).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    const access = (channel: "email" | "whatsapp", to: string) =>
+      stranger.command({
+        id,
+        revision: h.rows.get(id)!.revision,
+        commandId: randomUUID(),
+        action: "access",
+        explanation: "Sono il tesoriere.",
+        verification: { method: "message", channel, to },
+      })
+    await expect(access("email", "someone@example.org")).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    await expect(access("email", "+393000000000")).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    expect(await access("whatsapp", "+393000000000")).toEqual({ id })
+    expect((await stranger.get({ id })).requests[0]?.verification).toEqual({
+      method: "message",
+      channel: "whatsapp",
+      to: "+393000000000",
+    })
   })
   it("records a command once, not its retries, with the association as target and no free text", async () => {
     const h = harness()

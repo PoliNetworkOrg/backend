@@ -30,7 +30,7 @@ describe("Association calendar events", () => {
     expect((await t.events.upcoming()).map((e) => e.id)).toEqual([id])
   })
 
-  it("lists an approved event even when its active organizer has no public profile", async () => {
+  it("lists an approved event even when its organizer has no public profile or is suspended", async () => {
     const t = eventHarness()
     const associationId = await t.h.registered()
     const association = t.h.rows.get(associationId)!
@@ -46,6 +46,9 @@ describe("Association calendar events", () => {
     ])
     expect(await t.h.store.published()).toEqual([])
 
+    // A suspended association's own events stay listed too, until it is archived.
+    await t.h.command(staff, associationId, { action: "status", status: "suspended", hide: true, reason: "Check" })
+    expect((await t.events.upcoming()).map((e) => e.associationName)).toEqual([association.profile.name])
     await t.h.command(staff, associationId, { action: "status", status: "archived", hide: true, reason: "Closed" })
     expect(await t.events.upcoming()).toEqual([])
   })
