@@ -18,7 +18,8 @@ export const env = createEnv({
       .string()
       .regex(/^[A-Fa-f0-9]+$/, "The string must be a valid hex string")
       .min(64)
-      .max(1024),
+      .max(1024)
+      .refine((key) => key.length % 2 === 0, "The key must have an even number of hex digits"),
 
     // main postgres db
     DB_HOST: z.string().min(1),
