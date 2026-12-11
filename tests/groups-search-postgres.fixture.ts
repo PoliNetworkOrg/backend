@@ -29,6 +29,7 @@ try {
   // groups with sections, an English course, junk, duplicates across platforms, and a Telegram id equal to a WhatsApp one.
   const COURSE = "didattica.ing-ind-inf.lt.ingegneria-informatica"
   const CREMONA = "didattica.ing-ind-inf.lt.ingegneria-informatica-cremona"
+  const GESTIONALE = "didattica.ing-ind-inf.lt.ingegneria-gestionale"
   const labels = [
     `${COURSE}.26-27`,
     `${COURSE}.25-26`,
@@ -36,6 +37,7 @@ try {
     `${CREMONA}.26-27`,
     "didattica.ing-ind-inf.lm.computer-science-and-engineering.26-27",
     "didattica.ing-ind-inf.lt.ingegneria-matematica.26-27",
+    GESTIONALE,
     "leonardo",
     "cremona",
     "ita",
@@ -72,7 +74,12 @@ try {
     [-1034, "Analisi 2 [2025/2026]", null],
     [-1035, "Analisi e Geometria 1", null],
     [-1036, "Analisi Matematica 1 2021/22", null],
+    [-1037, "Ingegneria Informatica 2026/2027", null],
     [-1040, "Ingegneria Aerospaziale – Città Studi", null],
+    [-1050, "Fisica 26/27", null],
+    [-1051, "Fisica - Sez. B 26/27", null],
+    [-1052, "Fisica - Sez. A 2020/2021", null],
+    [-1053, "Fisica Tecnica", null],
     [-1041, "Gruppo Ufficiale", "PoliMeccanica"],
     [-1042, "Matricole 26/27", null],
     [1, "Overwatch [use the other group]", null],
@@ -89,6 +96,7 @@ try {
   const wa: [id: number, title: string][] = [
     [1, "Ingegneria Informatica 2026/2027"],
     [2, "Basi di Dati"],
+    [3, "Fisica 26/27"],
   ]
   for (const [id, title] of wa)
     await connection`INSERT INTO wa_groups (group_id, title, link) OVERRIDING SYSTEM VALUE
@@ -106,6 +114,14 @@ try {
   await label("tg", -1003, `${COURSE}.24-25`)
   await label("tg", -1006, `${CREMONA}.26-27`, "cremona")
   await label("tg", -1011, "no-reco")
+  // A no-reco copy with the same title as the top informatica group.
+  await label("tg", -1037, "no-reco")
+  // With the Gestionale course in the context these score apart from their family, so only the clustering keeps
+  // families and duplicates together.
+  await label("tg", -1021, GESTIONALE)
+  await label("tg", -1025, GESTIONALE)
+  await label("tg", -1051, GESTIONALE)
+  await label("wa", 3, GESTIONALE)
   await label("tg", -1014, "didattica.ing-ind-inf.lm.computer-science-and-engineering.26-27", "eng")
   await label("tg", -1042, "didattica.ing-ind-inf.lt.ingegneria-matematica.26-27")
   // The Telegram group with id 1 is junk; the WhatsApp group with the same id is not.
@@ -143,6 +159,12 @@ try {
     "the course group without a year comes before past cohorts"
   )
   assert.equal(informaticaTitles.at(-1), "Ingegneria Informatica (duplicated)", "no-reco comes last")
+  // A no-reco copy with the top group's title is demoted, not pulled up next to it.
+  const copy = informatica.findIndex((group) => key(group) === "tg:-1037")
+  assert.ok(
+    copy > 3 && informatica.slice(0, copy).every((group) => group.score.total >= informatica[copy].score.total),
+    `no-reco copy demoted: ${JSON.stringify(informatica.map((g) => [key(g), g.score.total]))}`
+  )
   assert.ok(!informaticaTitles.includes("Ingegneria Informatica 26/27 [OLD]"), "hidden groups are left out")
   assert.ok(!informaticaTitles.includes("Computer Science and Engineering 26/27"))
   checked.push("informatica: the current cohort's course groups first, past cohorts after, no-reco last")
@@ -156,6 +178,15 @@ try {
   assert.ok(basi.includes("Basi di Dati 2") && basi.includes("Sistemi Informativi e Basi di Dati"))
   assert.ok(!basi.includes("Big Data e Basi di Conoscenza"), "every word other than stop words is needed")
   assert.deepEqual((await titles("dati basi")).sort(), [...basi].sort())
+  // Sez. M-Z is boosted above the exact title and Sistemi Informativi in between: the family still stays together.
+  const gestionale = await titles("basi di dati", { context: { course: GESTIONALE } })
+  assert.deepEqual(gestionale.slice(0, 2), ["Basi di Dati - Sez. M-Z", "Basi di Dati"], JSON.stringify(gestionale))
+  assert.deepEqual(
+    gestionale.slice(2, 4).sort(),
+    ["Basi di Dati (Sezione Cremona)", "Basi di Dati - Sez. A-L"],
+    `the family stays together: ${JSON.stringify(gestionale)}`
+  )
+  assert.equal(gestionale[4], "Sistemi Informativi e Basi di Dati", JSON.stringify(gestionale))
   checked.push("basi di dati: the exact title, then its sections together, word order free")
 
   const analisi = await titles("analisi 1")
@@ -171,6 +202,13 @@ try {
   assert.deepEqual(await titles("analisi I"), analisi)
   checked.push("analisi 1: Analisi 1 and Analisi I, never Analisi 2")
 
+  // A past cohort's section isn't pulled up next to the current one; a duplicate across platforms is.
+  const fisica = await search("fisica", { context: { course: GESTIONALE } })
+  const fisicaScores = JSON.stringify(fisica.map((g) => [key(g), g.title, g.score.total]))
+  assert.deepEqual(fisica.slice(0, 3).map(key), ["wa:3", "tg:-1050", "tg:-1051"], fisicaScores)
+  assert.deepEqual(fisica.slice(-2).map(key), ["tg:-1053", "tg:-1052"], fisicaScores)
+  checked.push("fisica: duplicates together across platforms, a past cohort's section not pulled up")
+
   // Matching
   assert.deepEqual(await titles("citta studi"), ["Ingegneria Aerospaziale – Città Studi"])
   assert.deepEqual(await titles("CITTÀ"), ["Ingegneria Aerospaziale – Città Studi"])
@@ -180,6 +218,7 @@ try {
   assert.match((await titles("informatca"))[0], /Informatica.*26\/27$/, "a typo is forgiven")
   assert.deepEqual(await titles("informatica ingegneria").then((t) => t.slice(0, 3)), informaticaTitles.slice(0, 3))
   assert.deepEqual(await titles("zzzz"), [])
+  for (const symbols of ["???", "@", "-"]) assert.deepEqual(await titles(symbols), [], `nothing for ${symbols}`)
   checked.push("accents, the tag, labels, typos and word order")
 
   // Ids collide across platforms: each group keeps its own labels.
