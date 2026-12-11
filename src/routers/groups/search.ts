@@ -1,6 +1,7 @@
-import { and, asc, eq, exists, ilike, not, notExists, or, type SQL, sql } from "drizzle-orm"
+import { and, eq, not, sql } from "drizzle-orm"
 import { z } from "zod"
 import { DB, SCHEMA, VIEWS } from "@/db"
+import { searchContextSchema, searchGroups } from "@/groups/search"
 import { dashboard, publicData, seesHiddenGroups } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 
@@ -31,7 +32,10 @@ export const search = createTRPCRouter({
     return results
   }),
 
-  /** The website searches too; `showHidden` applies only to dashboard users. */
+  /**
+   * The website searches too; `showHidden` applies only to dashboard users. Ranked by `searchGroups` (README.md,
+   * "Groups"); `context` only reorders the results and is never logged.
+   */
   search: policy(publicData)
     .input(
       z.object({
@@ -40,80 +44,31 @@ export const search = createTRPCRouter({
         requiredLabels: z.array(z.string()).optional(),
         excludedLabels: z.array(z.string()).optional(),
         showHidden: z.boolean().default(false),
+        context: searchContextSchema,
       })
     )
     .query(async ({ input, ctx }) => {
-      // TODO: implement some kind of recommender system to promote groups that are more relevant
-      // raw string search is weird, we should boost more used groups
-
-      const { query, limit, requiredLabels, excludedLabels } = input
-      const conditions: SQL[] = []
-
-      if (requiredLabels && requiredLabels.length > 0) {
-        conditions.push(
-          exists(
-            DB.select()
-              .from(LABEL_RELATIONS)
-              .innerJoin(LABELS, eq(LABEL_RELATIONS.labelId, LABELS.id))
-              .where(
-                and(
-                  eq(LABEL_RELATIONS.groupId, GROUPS.id),
-                  samePlatform,
-                  or(...requiredLabels.map((label) => eq(LABELS.label, label)))
-                )
-              )
-          )
-        )
-      }
-
-      if (excludedLabels && excludedLabels.length > 0) {
-        conditions.push(
-          notExists(
-            DB.select()
-              .from(LABEL_RELATIONS)
-              .innerJoin(LABELS, eq(LABEL_RELATIONS.labelId, LABELS.id))
-              .where(
-                and(
-                  eq(LABEL_RELATIONS.groupId, GROUPS.id),
-                  samePlatform,
-                  or(...excludedLabels.map((label) => eq(LABELS.label, label)))
-                )
-              )
-          )
-        )
-      }
-
-      if (query && query.length > 0) {
-        const likeQuery = query.split(" ").join("%")
-        const queryWhere = or(ilike(GROUPS.title, `%${likeQuery}%`))
-        if (queryWhere) conditions.push(queryWhere) // or(...) returns undefined? idk
-      }
-
-      if (!input.showHidden || !seesHiddenGroups(ctx.actor)) {
-        conditions.push(not(GROUPS.hide))
-      }
-
-      const results = await DB.select({
-        telegramId: GROUPS.id,
-        title: GROUPS.title,
-        // see the `getAll` procedure above: `type` must be qualified to avoid ambiguity with
-        // `LABEL_RELATIONS.type`, since both are `sql`-defined view columns that lose their table info.
-        type: sql<"tg" | "wa">`${GROUPS}.type`,
-        link: GROUPS.link,
-        hide: GROUPS.hide,
-        labels: sql<string[]>`coalesce(array_agg(${LABELS.label}) filter (where ${LABELS.label} is not null), '{}')`,
+      const found = await searchGroups({
+        query: input.query,
+        limit: input.limit,
+        requiredLabels: input.requiredLabels,
+        excludedLabels: input.excludedLabels,
+        includeHidden: input.showHidden && seesHiddenGroups(ctx.actor),
+        platforms: ["tg", "wa"],
+        context: input.context,
       })
-        .from(GROUPS)
-        .leftJoin(LABEL_RELATIONS, and(eq(LABEL_RELATIONS.groupId, GROUPS.id), samePlatform))
-        .leftJoin(LABELS, eq(LABEL_RELATIONS.labelId, LABELS.id))
-        .where(and(...conditions))
-        .groupBy(GROUPS.id, GROUPS.title, sql`${GROUPS}.type`, GROUPS.link, GROUPS.hide)
-        .orderBy((t) => asc(t.type))
-        .limit(limit)
+      const groups = found.map((group) => ({
+        telegramId: group.id,
+        title: group.title,
+        type: group.type,
+        link: group.link,
+        hide: group.hide,
+        labels: group.labels,
+      }))
 
       return {
-        groups: results,
-        count: results.length,
+        groups,
+        count: groups.length,
       }
     }),
 
