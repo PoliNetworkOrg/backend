@@ -38,7 +38,7 @@ AssociationUpdateEmail.PreviewProps = {
   text: [
     "Giulia Bianchi ti invita a entrare nel portale come collaboratore di Associazione Alfa.",
     "Se sei socio, accedi con il tuo account PoliNetwork. Puoi usare anche un account Google.",
-    "Dopo l’accettazione, il Direttivo verificherà il collegamento. Potrai gestire l’associazione una volta ricevuta l’approvazione.",
+    "Dopo l’accettazione, PoliNetwork verificherà il collegamento. Potrai gestire l’associazione una volta ricevuta l’approvazione.",
     "L’invito si può usare una sola volta e scade il 23 dicembre 2026 alle 18:00 (ora italiana).",
   ].join("\n"),
   action: { label: "Accetta l’invito", url: "https://example.org/associations/invite?token=preview-only" },

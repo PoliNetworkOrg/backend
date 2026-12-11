@@ -19,6 +19,69 @@ describe("Association registry and scoped review", () => {
     await expect(h.service.get(outsider, id)).rejects.toMatchObject({ code: "NOT_FOUND" })
     expect((await h.service.list(outsider)).associations).toEqual([])
   })
+  it("lets an applicant send the public profile with the registration, publishable once it is approved", async () => {
+    const h = harness()
+    const registrationProfile = { ...profile, descriptionIt: "", descriptionEn: "" }
+    const { id } = await h.service.create(owner, {
+      profile: registrationProfile,
+      explanation: "I represent this association",
+      submit: true,
+      commandId: randomUUID(),
+    })
+    const registrationId = h.rows.get(id)!.requests[0].id
+    expect(await h.service.get(owner, id)).toMatchObject({ canEdit: true, canSubmit: true, canManage: false })
+    await expect(
+      h.command(outsider, id, { action: "save", requestId: null, profile, explanation: "Not mine" })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" })
+
+    await h.command(owner, id, { action: "save", requestId: null, profile, explanation: "Our public profile" })
+    const content = h.rows.get(id)!.requests.find((q) => q.kind === "content")!
+    // Two requests: the profile draft leaves the registration's data as sent.
+    expect(h.rows.get(id)!.profile).toEqual(registrationProfile)
+    await h.command(owner, id, { action: "submit", requestId: content.id })
+    expect((await h.service.get(owner, id)).requests.map((q) => [q.kind, q.status])).toEqual([
+      ["registration", "submitted"],
+      ["content", "submitted"],
+    ])
+    await expect(
+      h.command(staff, id, { action: "review", requestId: content.id, decision: "approve", reason: "Ok" })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+
+    await h.command(staff, id, { action: "review", requestId: registrationId, decision: "approve", reason: "Verified" })
+    expect(await h.service.directory()).toEqual([])
+    await h.command(staff, id, { action: "review", requestId: content.id, decision: "approve", reason: "Ok" })
+    expect(await h.service.directory()).toMatchObject([{ id, name: profile.name }])
+    expect(await h.service.get(owner, id)).toMatchObject({ publishedProfile: profile, role: "responsible" })
+  })
+  it("closes the public profile sent with a registration that is not approved", async () => {
+    const h = harness()
+    const { id } = await h.service.create(owner, {
+      profile,
+      explanation: "I represent this association",
+      submit: true,
+      commandId: randomUUID(),
+    })
+    const registrationId = h.rows.get(id)!.requests[0].id
+    await h.command(owner, id, { action: "save", requestId: null, profile, explanation: "Our public profile" })
+    const content = h.rows.get(id)!.requests.find((q) => q.kind === "content")!
+    await h.command(owner, id, { action: "submit", requestId: content.id })
+
+    await h.command(staff, id, { action: "review", requestId: registrationId, decision: "reject", reason: "Unknown" })
+    expect(h.rows.get(id)!.requests.find((q) => q.id === content.id)?.status).toBe("withdrawn")
+    // The applicant still reads their closed profile, and why it closed.
+    expect((await h.service.get(owner, id)).requests).toContainEqual(
+      expect.objectContaining({
+        id: content.id,
+        kind: "content",
+        status: "withdrawn",
+        response: "Registrazione chiusa senza approvazione",
+      })
+    )
+    expect((await h.service.get(owner, id)).canEdit).toBe(false)
+    await expect(
+      h.command(owner, id, { action: "save", requestId: null, profile, explanation: "Again" })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
   it("lists an association and its directory entry with the published logo only", async () => {
     const h = harness()
     const id = await h.registered()
@@ -81,7 +144,7 @@ describe("Association registry and scoped review", () => {
     assert.ok(invite)
     expect(invite.subject).toBe(`Invito a rappresentare ${profile.name}`)
     expect(invite.text).toContain(`come collaboratore di ${profile.name}`)
-    expect(invite.text).toContain("il Direttivo verificherà il collegamento")
+    expect(invite.text).toContain("PoliNetwork verificherà il collegamento")
     expect(invite.text).toContain("ora italiana")
     await expect(
       h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "Not yet accepted" })

@@ -942,35 +942,45 @@ export function createEventService(
       return { id: c.id, ...outcome }
     },
     /**
-     * The website's calendar: the published version of each event of a published association, and of PoliNetwork's own
-     * events (`associationId: null`, named "PoliNetwork"), marked as cancelled once
-     * cancelled, with the co-organizers that consented and are published too. A change under review does not show until
-     * it is approved. Associations are named by their public numeric ID, as in `getAllAssociations`.
+     * The website's calendar uses the approved version, including during review of a change, and marks cancellations.
+     * An active organizer without a published profile appears by name only. Co-organizers must consent and be listed.
      */
     async upcoming() {
-      // The published records, as `getAllAssociations` lists them, so both name an association the same way.
-      const associations = new Map((await registry.published()).map((r) => [r.id, r]))
+      const [events, published] = await Promise.all([store.upcoming(), registry.published()])
+      const associations = new Map(published.map((r) => [r.id, r]))
       const listed = (id: string) => {
         const r = associations.get(id)
-        return r?.published && r.status !== "archived" && r.legacyId !== null ? { r, p: r.published } : null
+        return r?.published && !r.deletedAt && r.status !== "archived" && r.legacyId !== null
+          ? { id: r.legacyId, name: r.published.name }
+          : null
       }
-      return (await store.upcoming()).flatMap((e) => {
-        // PoliNetwork's own event has no association to be published.
+      const unlistedIds = new Set(
+        events.flatMap((e) => (e.associationId && !listed(e.associationId) ? [e.associationId] : []))
+      )
+      const namesWithoutProfile = new Map<string, string>()
+      await Promise.all(
+        [...unlistedIds].map(async (id) => {
+          const r = await registry.get(id)
+          if (r?.registered && !r.deletedAt && r.status === "active") namesWithoutProfile.set(id, r.profile.name)
+        })
+      )
+      return events.flatMap((e) => {
         const owner = e.associationId ? listed(e.associationId) : null
+        const associationName = e.associationId
+          ? (owner?.name ?? namesWithoutProfile.get(e.associationId))
+          : POLINETWORK
         const p = e.published
         const c = p?.content
-        if ((e.associationId && !owner) || !p || !c?.startsAt) return []
+        if (!associationName || !p || !c?.startsAt) return []
         return [
           {
             id: e.id,
             status: e.status === "cancelled" ? ("cancelled" as const) : ("approved" as const),
-            associationId: owner ? (owner.r.legacyId as number) : null,
-            associationName: owner?.p.name ?? POLINETWORK,
+            associationId: owner?.id ?? null,
+            associationName,
             coOrganizers: c.coOrganizerIds.flatMap((id) => {
               const co = listed(id)
-              return co && consents(p.collaborationDecisions[id])
-                ? [{ id: co.r.legacyId as number, name: co.p.name }]
-                : []
+              return co && consents(p.collaborationDecisions[id]) ? [co] : []
             }),
             title: c.title,
             descriptionIt: c.descriptionIt,
