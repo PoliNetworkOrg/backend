@@ -461,6 +461,56 @@ Emails (`src/emails/templates`, preview with `bun run email`):
 Signatures are checked against the CIE certification authorities of the Ministero dell'Interno bundled in
 `src/esign/trust`. Tests: `bunx vitest run tests/esign-*.test.ts` (validated with poppler `pdfsig` when installed).
 
+## Groups
+
+Telegram groups are in `tg_groups` and WhatsApp groups in `wa_groups`; `groups_view` reads both. Their ids can be
+equal, so a group is named by its platform and id. Labels (`common_group_labels`) are shared by both platforms and
+linked to groups by `tg_group_label_relations` and `wa_group_label_relations`. Course labels are paths,
+`didattica.<school>.<level>.<course>`, and cohort labels add the academic year: `didattica.<school>.<level>.<course>.26-27`.
+Other labels are flat: a campus (`leonardo`), a language (`ita`, `eng`) or a reserved label below.
+
+### Search
+
+The website's `groups.search.search` (both platforms, with labels, at most 20 results) and the bot's
+`tg.groups.search` (Telegram only, with the `@tag`; the bot asks for 9) share one search, `searchGroups` in
+`src/groups/search.ts`. Their inputs and outputs are unchanged, plus an optional `context`.
+
+- **Matching.** Every word of the query must be found, in any order, in the title, the `@tag` (`PoliInformatica_2526`
+  reads as "poli informatica 2526") or the labels' words (`ingegneria-informatica`), ignoring case and accents. A word
+  matches a whole word or the start of one; numbers and single letters only whole words, and `1`/`I` up to `5`/`V` are
+  the same. Stop words ("di", "e", "the"…) can be missing. A word of five letters or more is also found with a typo,
+  through `pg_trgm`'s `word_similarity` (at least 0.6). Migration `0066_groups_search` enables `pg_trgm` and `unaccent`
+  and adds `f_unaccent(text)`, an IMMUTABLE wrapper of `unaccent` usable in indexes; at about 800 groups there's no
+  index yet.
+- **Ranking**, in `src/groups/ranking.ts`, as a sum of points (`WEIGHTS`):
+  - text: the title without years is the query (100), every word in the title (80, plus up to 18 for the words in
+    sequence, the title starting with the first word and whole words), every word found with some only in the tag or
+    labels (55 to 65), otherwise the trigram similarity (up to 50);
+  - academic year, read from titles (`24/25`, `2024/2025`, `2024-25`) and cohort labels (`.24-25`): the current
+    cohort +20, the next one +8, each year back −8 down to −40, groups without a year 0. The year changes on
+    `GROUPS_ACADEMIC_YEAR_SWITCH` (`MM-DD`, UTC, default `08-01`); see `currentAcademicYear`;
+  - `no-reco` −50;
+  - `context`: the course label or a prefix of it +20, the campus label +6, the language (`it`/`en`, from the labels
+    `ita`/`eng` or the title) +4. The context comes from the caller (the website reads it from the browser), only
+    reorders results, and is neither stored nor logged;
+  - signals: `GroupSignals` gives optional per-group features (members, activity, clicks), up to +5 each on a log
+    scale. A missing feature counts 0, so ranking works without any. None is connected yet (`noSignals`).
+- **Order.** Best first; ties by title, platform and id. Groups of one family are listed together where the best of
+  them is: duplicates (equal normalised titles) and sections of one exam ("Basi di Dati - Sez. A-L", "… (Sezione
+  Cremona)", "Informatica B"). Years and numbers stay in the family name, so a past cohort is not pulled up next to
+  the current one, and "Analisi 2" is not "Analisi 1".
+- **Hidden groups** are never returned to the website or the bot; dashboard users get them with `showHidden`.
+
+`tests/groups-ranking.test.ts` covers the scoring, and `tests/groups-search-postgres.fixture.ts` runs golden queries
+on synthetic groups against PostgreSQL (`informatica` puts the current cohort first, `basi di dati` keeps its sections
+together, `analisi 1` excludes Analisi 2): run it after changing a weight.
+
+### Reserved labels
+
+- `no-reco`: the group stays searchable but comes after the other results, and is left out of recommendation lists
+  (`collapseDuplicates`, for the recommendation surfaces to come). Use it for junk that shouldn't be hidden: test
+  groups, closed or superseded groups (`[Gruppo chiuso] …`, `… (duplicated)`, `[use the other group]`).
+
 ## Acknowledgements
 
 `web.acknowledgements` is the website's `/ringraziamenti` page: projects (a name, an optional link to a page of the
