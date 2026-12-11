@@ -1,4 +1,4 @@
-import { bigint, index, primaryKey, timestamp, varchar } from "drizzle-orm/pg-core"
+import { bigint, index, primaryKey, text, timestamp } from "drizzle-orm/pg-core"
 import { timeColumns } from "@/db/columns"
 import { createTable } from "../create-table"
 
@@ -13,7 +13,8 @@ export const messages = createTable.tg(
     }).notNull(),
     authorId: bigint("author_id", { mode: "number" }).notNull(),
     timestamp: timestamp("timestamp", { precision: 0, withTimezone: true }).notNull(), // the telegram message timestamp
-    message: varchar("message", { length: 8704 }).notNull(),
+    // Encrypted, so up to about 2 characters per UTF-8 byte of the text: no length limit fits every Telegram message.
+    message: text("message").notNull(),
     createdAt: timeColumns.createdAt,
   },
   (t) => [

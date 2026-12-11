@@ -81,22 +81,27 @@ export default createTRPCRouter({
   add: policy({ service: { scope: SCOPE.tgIngest } })
     .meta(audit.none("The bot's ingestion of group messages, not changes made by someone"))
     .input(z.object({ messages: z.array(message) }))
-    .output(z.object({ error: z.union([z.null(), z.enum(["ENCRYPT_ERROR"])]) }))
+    .output(z.object({ error: z.union([z.null(), z.enum(["ENCRYPT_ERROR", "INTERNAL_SERVER_ERROR"])]) }))
     .mutation(async ({ input }) => {
+      let encrypted: Message[]
       try {
-        const messages = input.messages.map(async (m) => ({
-          ...m,
-          message: tgMessagesCipher.encrypt(m.message),
-        }))
-        const awaitedMessages = await Promise.all(messages)
-        await DB.insert(s.messages).values(awaitedMessages).onConflictDoNothing()
-        return { error: null }
+        encrypted = input.messages.map((m) => ({ ...m, message: tgMessagesCipher.encrypt(m.message) }))
       } catch (err) {
         logger.error(
           err,
           `error while encrypting ${input.messages.length > 1 ? "some telegram messages" : "a telegam message"}`
         )
         return { error: "ENCRYPT_ERROR" }
+      }
+      try {
+        await DB.insert(s.messages).values(encrypted).onConflictDoNothing()
+        return { error: null }
+      } catch (err) {
+        logger.error(
+          err,
+          `error while storing ${encrypted.length > 1 ? "some telegram messages" : "a telegram message"}`
+        )
+        return { error: "INTERNAL_SERVER_ERROR" }
       }
     }),
 
