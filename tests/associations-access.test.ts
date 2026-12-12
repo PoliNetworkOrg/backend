@@ -1,0 +1,201 @@
+import { randomUUID } from "node:crypto"
+import { describe, expect, it } from "vitest"
+import type { Command } from "@/associations/contract"
+import { MAX_REPRESENTATIVES } from "@/associations/service"
+import { collaborator, harness, owner, partner, profile, staff, stranger } from "./associations-fixture"
+
+const askResponsible = {
+  action: "access",
+  explanation: "I run the association's socials",
+  verification: { method: "responsible" },
+} as const
+const tokenOf = (url: string) => url.match(/token=([\w-]+)/)![1]
+
+describe("Access confirmed by a responsible", () => {
+  it("asks every responsible, naming the association, and a confirmation gives access at once", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(stranger, id, askResponsible)
+    const q = h.rows.get(id)!.requests.at(-1)!
+    expect(h.mails.at(-1)).toMatchObject({
+      to: owner.email,
+      subject: `Conferma una richiesta per ${profile.name}`,
+      accessConfirmation: { associationId: id, requestId: q.id, sub: owner.sub },
+    })
+    expect(h.mails.at(-1)!.text).toContain(profile.name)
+    // The responsible reads who asks, never what they wrote to PoliNetwork.
+    expect((await h.service.get(owner, id)).requests.find((r) => r.id === q.id)).toMatchObject({
+      canConfirmAccess: true,
+      explanation: "",
+    })
+
+    await h.command(owner, id, { action: "confirmAccess", requestId: q.id, decision: "confirm" })
+    expect(h.rows.get(id)!.members).toContainEqual(expect.objectContaining({ sub: stranger.sub, active: true }))
+    expect(h.rows.get(id)!.requests.at(-1)).toMatchObject({
+      status: "approved",
+      responsibleResponse: "confirmed",
+      decidedBy: owner.name,
+    })
+    expect(h.mails.at(-1)).toMatchObject({
+      to: stranger.email,
+      subject: `Richiesta di accesso confermata — ${profile.name}`,
+    })
+    // Answered, the request stays in the responsible's list, without the confirmation.
+    const seen = (await h.service.get(owner, id)).requests.find((r) => r.id === q.id)
+    expect(seen).toMatchObject({ status: "approved", explanation: "" })
+    expect(seen?.canConfirmAccess).toBeUndefined()
+  })
+
+  it("a refusal rejects the request, tells the applicant, and no other responsible can confirm it", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(staff, id, { action: "add", email: partner.email!, role: "responsible", reason: "Second" })
+    await h.command(stranger, id, askResponsible)
+    const q = h.rows.get(id)!.requests.at(-1)!
+    expect(h.mails.slice(-2).map((m) => m.to)).toEqual([owner.email, partner.email])
+
+    await h.command(owner, id, { action: "confirmAccess", requestId: q.id, decision: "decline" })
+    expect(h.rows.get(id)!.requests.at(-1)).toMatchObject({
+      status: "rejected",
+      responsibleResponse: "declined",
+      response: "Un responsabile dell’associazione non ha confermato il tuo ruolo.",
+      decidedBy: owner.name,
+    })
+    expect(h.mails.at(-1)).toMatchObject({
+      to: stranger.email,
+      subject: `Richiesta di accesso non confermata — ${profile.name}`,
+    })
+    expect(h.rows.get(id)!.members.some((m) => m.sub === stranger.sub)).toBe(false)
+    await expect(
+      h.command(partner, id, { action: "confirmAccess", requestId: q.id, decision: "confirm" })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    // Everyone involved sees how it ended.
+    for (const viewer of [owner, partner, stranger])
+      expect((await h.service.get(viewer, id)).requests.find((r) => r.id === q.id)?.status).toBe("rejected")
+  })
+
+  it("writes to the responsibles once a day, even if the request is withdrawn and sent again", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(stranger, id, askResponsible)
+    const first = h.rows.get(id)!.requests.at(-1)!
+    await h.command(stranger, id, { action: "withdraw", requestId: first.id })
+    const sent = h.mails.length
+    await h.command(stranger, id, askResponsible)
+    expect(h.mails.length).toBe(sent)
+    expect((await h.service.get(owner, id)).requests.at(-1)).toMatchObject({ canConfirmAccess: true })
+  })
+})
+
+describe("A request no responsible can answer any more", () => {
+  it("goes to PoliNetwork", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(stranger, id, askResponsible)
+    const q = h.rows.get(id)!.requests.at(-1)!
+    const seen = async () => (await h.service.get(staff, id)).requests.find((r) => r.id === q.id)
+    expect((await seen())?.awaitingResponsible).toBe(true)
+    await h.command(staff, id, { action: "status", status: "suspended", hide: false, reason: "Check" })
+    expect((await seen())?.awaitingResponsible).toBeUndefined()
+    await h.command(staff, id, { action: "status", status: "active", hide: false, reason: "Ok" })
+    await h.command(owner, id, { action: "leave", reason: "Graduated" })
+    expect((await seen())?.awaitingResponsible).toBeUndefined()
+    // Nobody stored the flag: it is how the request reads now.
+    expect(h.rows.get(id)!.requests.at(-1)).not.toHaveProperty("awaitingResponsible")
+  })
+})
+
+describe("Invitations from a responsible", () => {
+  it("give access at once, with the invited role, to the invited account", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(owner, id, { action: "invite", role: "responsible", email: partner.email!, explanation: "Co-lead" })
+    const q = h.rows.get(id)!.requests.at(-1)!
+    // Until someone accepts, the request names no one's identity: the inviter's would sit beside the invitee's address.
+    expect(q.requesterIdentity).toBeUndefined()
+    const identity = { givenName: "Pat", familyName: "Partner", nameVerified: true }
+    const result = await h.service.accept({ ...partner, identity }, tokenOf(h.mails.at(-1)!.action!.url))
+    expect(result.after).toMatchObject({ status: "approved", sub: partner.sub, role: "responsible" })
+    expect(h.rows.get(id)!.members).toContainEqual(
+      expect.objectContaining({ sub: partner.sub, role: "responsible", active: true })
+    )
+    expect(h.rows.get(id)!.requests.at(-1)).toMatchObject({
+      status: "approved",
+      requesterIdentity: identity,
+      activatedByInvite: true,
+    })
+  })
+
+  it("wait for PoliNetwork when accepted by another account, or when the association is full", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(owner, id, { action: "invite", role: "collaborator", email: partner.email!, explanation: "x" })
+    await h.service.accept(collaborator, tokenOf(h.mails.at(-1)!.action!.url))
+    expect(h.rows.get(id)!.requests.at(-1)!.status).toBe("submitted")
+
+    const full = harness()
+    const other = await full.registered()
+    await full.command(owner, other, {
+      action: "invite",
+      role: "collaborator",
+      email: partner.email!,
+      explanation: "x",
+    })
+    const token = tokenOf(full.mails.at(-1)!.action!.url)
+    // Places filled after the invitation was sent.
+    const r = full.rows.get(other)!
+    for (let n = r.members.length; n < MAX_REPRESENTATIVES; n++)
+      r.members.push({ sub: `member-${n}`, name: `Member ${n}`, role: "collaborator", active: true })
+    const result = await full.service.accept(partner, token)
+    expect(result.after).toMatchObject({ status: "submitted", accepted: true })
+    expect(full.rows.get(other)!.members.some((m) => m.sub === partner.sub)).toBe(false)
+  })
+})
+
+describe("Access requests naming a PoliNetwork contact", () => {
+  it("refuse an unlisted contact, but a retry of a saved request answers as the first call did", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const command = {
+      action: "access",
+      explanation: "Wrote to you",
+      verification: { method: "message", channel: "email", to: "support@example.org" },
+      id,
+      revision: h.rows.get(id)!.revision,
+      commandId: randomUUID(),
+    } satisfies Command
+    await expect(h.service.command(stranger, command, { unlistedContact: true })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    })
+    const first = await h.service.command(stranger, command)
+    // The contact was removed since: the retry still returns the saved request.
+    expect(await h.service.command(stranger, command, { unlistedContact: true })).toEqual({
+      id: first.id,
+      replayed: true,
+    })
+  })
+})
+
+describe("A public profile sent with a registration", () => {
+  it("goes to PoliNetwork only with or after its registration, and closes with it in the history", async () => {
+    const h = harness()
+    const { id } = await h.service.create(owner, {
+      profile,
+      explanation: "Draft",
+      submit: false,
+      commandId: randomUUID(),
+    })
+    const registration = h.rows.get(id)!.requests[0]
+    await h.command(owner, id, { action: "save", requestId: null, profile, explanation: "Our profile" })
+    const content = h.rows.get(id)!.requests.find((q) => q.kind === "content")!
+    await expect(h.command(owner, id, { action: "submit", requestId: content.id })).rejects.toMatchObject({
+      code: "CONFLICT",
+    })
+    await h.command(owner, id, { action: "submit", requestId: registration.id })
+    await h.command(owner, id, { action: "submit", requestId: content.id })
+    await h.command(staff, id, { action: "review", requestId: registration.id, decision: "reject", reason: "No" })
+    expect(h.rows.get(id)!.events).toContainEqual(
+      expect.objectContaining({ action: "Public profile closed with the registration", requestId: content.id })
+    )
+  })
+})

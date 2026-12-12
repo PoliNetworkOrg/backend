@@ -5,7 +5,7 @@ import { logger } from "@/logger"
 import type { EventInvite } from "./events"
 import { represents } from "./events"
 import { openMail, type QueuedMail } from "./mail-secret"
-import type { Mail, Store } from "./service"
+import { canConfirmAccess, type Mail, type Store } from "./service"
 
 const LEASE_MS = 5 * 60_000
 const SEND_TIMEOUT_MS = 60_000
@@ -21,6 +21,7 @@ const scrub = (mail: QueuedMail, text: string) => ({
   // A calendar event's notice carries the note, the title and the recipient's name; its subject, the title too.
   ...(mail.event && { subject: "", event: undefined, recipient: undefined }),
   eventInvite: undefined,
+  accessConfirmation: undefined,
 })
 
 /** Claims count as attempts, even if a process crashes before it can record the result. */
@@ -99,6 +100,15 @@ export async function drainAssociationMail(
         const { associationId, sub } = row.mail.recipient
         const r = await store.get(associationId)
         if (!r || !represents(r, sub)) {
+          await close("Canceled")
+          continue
+        }
+      }
+      if (row.mail.accessConfirmation) {
+        const { associationId, requestId, sub } = row.mail.accessConfirmation
+        const r = await store.get(associationId)
+        const request = r?.requests.find((q) => q.id === requestId)
+        if (!r || !request || !canConfirmAccess(r, request, sub)) {
           await close("Canceled")
           continue
         }

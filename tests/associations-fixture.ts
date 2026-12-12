@@ -94,12 +94,17 @@ export function harness(
     const account = [owner, collaborator, partner, stranger].find((v) => v.email === email.toLowerCase())
     return account ? { sub: account.sub, name: account.name, email: account.email ?? null } : null
   }
+  // Their addresses, for the responsibles asked to confirm an access request.
+  const contact = async (sub: string) => ({
+    email: [owner, collaborator, partner, stranger].find((v) => v.sub === sub)?.email,
+  })
   const service = createAssociationService(
     store,
     "https://admin.example.org",
     uploaded,
     options.findAccount ?? findAccount,
-    options.afterMerge
+    options.afterMerge,
+    contact
   )
   async function command(
     v: Viewer,

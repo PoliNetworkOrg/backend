@@ -20,7 +20,14 @@ import { dbPersistence } from "./persistence"
 /** The projection this backend reads from the IdP (RFC v3 §5.2). */
 const PROJECTION = "backend"
 const signerDirectory = z.array(
-  z.object({ sub: z.string(), name: z.string(), nameVerified: z.boolean().optional(), email: z.string().nullable() })
+  z.object({
+    sub: z.string(),
+    name: z.string(),
+    givenName: z.string().optional(),
+    familyName: z.string().optional(),
+    nameVerified: z.boolean().optional(),
+    email: z.string().nullable(),
+  })
 )
 const boundRoles = z.array(
   z.object({
