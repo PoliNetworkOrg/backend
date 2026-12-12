@@ -55,7 +55,7 @@ export class HttpError extends Error {
 export type ResponseKind =
   /** A page. */
   | "page"
-  /** AWS WAF answered instead of the site: a challenge (202, empty), a CAPTCHA (405) or a block. */
+  /** AWS WAF answered instead of the site: a challenge (202), a CAPTCHA (405) or a block. */
   | "waf"
   /** The site answers 500 now and then: worth another try. */
   | "retry"
@@ -67,7 +67,8 @@ export const wafAction = (headers: Record<string, string>) =>
   Object.entries(headers).find(([name]) => name.toLowerCase() === "x-amzn-waf-action")?.[1]
 
 export function classifyResponse({ status, headers, body }: PageResponse): ResponseKind {
-  if (wafAction(headers) || (status === 202 && !body.trim())) return "waf"
+  // The site's own pages never answer 202: whatever its body, it's the challenge, even without the header.
+  if (wafAction(headers) || status === 202) return "waf"
   if (status >= 500) return "retry"
   if (status === 200 && body.trim()) return "page"
   return "error"
@@ -118,6 +119,8 @@ export function createFetcher(transport: Transport, options: FetcherOptions = {}
   }
 
   async function load(request: PageRequest): Promise<string> {
+    // Per page, not per run: the WAF's token expires (after 5 minutes by default), sooner than a whole crawl takes, so a
+    // later page may need the challenge passed again. Only a challenge right after passing it for this page stops.
     let solved = false
     for (let attempt = 1; ; attempt++) {
       const response = await send(request, attempt > 1 ? delayMs * (attempt - 1) ** 2 : 0).catch((error: Error) => {

@@ -60,6 +60,8 @@ describe("Polimi page fetcher", () => {
       // Without the header, a 202 with an empty body is still the challenge.
       expect(classifyResponse(status(202))).toBe("waf")
       expect(classifyResponse(status(202, "  \n"))).toBe("waf")
+      // The site's pages never answer 202, so one with a body (the challenge's own page) is the WAF too.
+      expect(classifyResponse(status(202, PAGE))).toBe("waf")
     })
 
     it("reads any x-amzn-waf-action as the WAF, whatever the status and the header's case", () => {
@@ -71,7 +73,6 @@ describe("Polimi page fetcher", () => {
       expect(classifyResponse(page)).toBe("page")
       expect(classifyResponse(status(200))).toBe("error")
       expect(classifyResponse(status(200, " \n "))).toBe("error")
-      expect(classifyResponse(status(202, PAGE))).toBe("error")
       expect(classifyResponse(status(204))).toBe("error")
       expect(classifyResponse(status(302))).toBe("error")
       expect(classifyResponse(status(404, PAGE))).toBe("error")

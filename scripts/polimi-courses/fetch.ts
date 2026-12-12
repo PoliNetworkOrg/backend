@@ -43,6 +43,11 @@ if (!Number.isInteger(year) || year < 2021 || year > 2100) {
   )
   process.exit(2)
 }
+if (values.plain && values.cache) {
+  // A cached page would answer without asking the site, and --plain is there to see whether the WAF still challenges it.
+  console.error("--plain checks whether a plain request still meets the WAF: run it without --cache")
+  process.exit(2)
+}
 const dataDir = join(import.meta.dir, "data")
 const fileName = (y: number) => `${y}-${String((y + 1) % 100).padStart(2, "0")}.json`
 

@@ -34,7 +34,7 @@ The manifesti sit behind an AWS WAF JavaScript challenge: a plain request for a 
 ([Playwright](https://playwright.dev), a dev dependency used only here), in `fetcher.ts`:
 
 - it passes the challenge once in a real page, then asks for each page through the same browser context, so the WAF's
-  cookie is reused and each page costs one request. The pages are the raw HTML the server sends, which the parsers in
+  cookie is reused and each page costs one request (when the cookie expires, the next page passes it again). The pages are the raw HTML the server sends, which the parsers in
   `src/polimi/manifesti.ts` read;
 - one request at a time, at least 5 seconds apart, as `robots.txt` asks (`Crawl-delay: 5`), with a User-Agent that
   names PoliNetwork and this directory;
@@ -58,7 +58,7 @@ Options:
   there on the next run, so a re-run after a failure or a parser fix doesn't ask the site again. Delete the directory
   for fresh pages: a cached page never expires.
 - `--plain` uses a plain `fetch` instead of the browser. It fails on the challenge, so it only tells whether the WAF is
-  still there.
+  still there, and can't be combined with `--cache`.
 
 ## Yearly update
 
@@ -86,7 +86,7 @@ mark the courses it missed inactive. The site answers 500 now and then, so runni
 - **The WAF.** The run stops at the first page the WAF answers instead of the site, with a message that starts with
   `AWS WAF challenge instead of <url>` and the answer (`HTTP 202, x-amzn-waf-action: challenge, empty body`, or a
   `captcha` or `block` action). The pages never reached the parsers, so nothing about the markup is known. If the
-  browser passed the challenge once and gets it again, or can't pass it, the WAF may want a CAPTCHA from this network
+  browser passes the challenge and gets it again for the same page, or can't pass it, the WAF may want a CAPTCHA from this network
   (it weighs the IP's reputation): try later, or from another network.
 - **A markup change.** The pages arrive (`HTTP 200` with a body) but the parsers find nothing in them:
   `The manifesti don't offer <year> for school <id>`, a school with 0 courses, or many courses `listed, but its page
