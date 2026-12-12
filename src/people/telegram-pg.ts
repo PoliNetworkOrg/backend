@@ -21,7 +21,7 @@ export function telegramUsernames(db: Pick<typeof DB, "select">) {
       .where(inArray(users.userId, numeric))
     const found = await Promise.all(
       rows.map(async (row) => {
-        if (!row.username) return [String(row.id), null] as const
+        if (row.username === null) return [String(row.id), null] as const
         try {
           return [String(row.id), await userCipher.decrypt(row.username, userFieldContext(row.id, "username"))] as const
         } catch (error) {
