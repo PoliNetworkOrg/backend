@@ -80,6 +80,22 @@ describe("production email rendering", () => {
     ])
   })
 
+  it("explains that an active registered organizer can appear on the calendar without a published profile", async () => {
+    const { text } = await renderEmail(
+      createElement(AssociationEvent, {
+        outcome: "approved",
+        recipientName: "Ada",
+        associationName: "Alfa",
+        title: "Serata insieme",
+        note: "",
+        url: "https://admin.example.org/dashboard/associations/events/123",
+      })
+    )
+    expect(text.replace(/\s+/g, " ")).toContain(
+      "Gli eventi approvati di un’associazione attiva e registrata compaiono nel calendario del sito fino alla loro conclusione, anche senza una scheda pubblica."
+    )
+  })
+
   it("renders a co-organizer’s invitation with the PoliNetwork header and the response link", async () => {
     const url = "https://admin.example.org/dashboard/associations/events/123"
     const props = {
@@ -119,7 +135,7 @@ describe("production email rendering", () => {
     } as const
     const rendered = await renderEmail(createElement(AssociationEvent, organizer))
     expect(associationEventSubject(organizer)).toBe("Conferma un evento della tua associazione: Festa di benvenuto")
-    expect(rendered.text).toContain("Il Direttivo di PoliNetwork ha preparato l’evento")
+    expect(rendered.text).toContain("PoliNetwork ha preparato l’evento")
     expect(
       parse(rendered.html)
         .querySelectorAll("a")

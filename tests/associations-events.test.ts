@@ -30,6 +30,26 @@ describe("Association calendar events", () => {
     expect((await t.events.upcoming()).map((e) => e.id)).toEqual([id])
   })
 
+  it("lists an approved event even when its active organizer has no public profile", async () => {
+    const t = eventHarness()
+    const associationId = await t.h.registered()
+    const association = t.h.rows.get(associationId)!
+    const id = randomUUID()
+    await t.events.create(owner, { id, associationId, content: content() })
+    await t.command(owner, id, { action: "submit" })
+    expect(await t.events.upcoming()).toEqual([])
+
+    await t.command(staff, id, { action: "approve", note: "" })
+
+    expect(await t.events.upcoming()).toMatchObject([
+      { id, status: "approved", associationId: null, associationName: association.profile.name },
+    ])
+    expect(await t.h.store.published()).toEqual([])
+
+    await t.h.command(staff, associationId, { action: "status", status: "archived", hide: true, reason: "Closed" })
+    expect(await t.events.upcoming()).toEqual([])
+  })
+
   it("returns the existing event when a creation is retried with the same ID", async () => {
     const t = eventHarness()
     const associationId = await t.association()
