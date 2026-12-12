@@ -12,7 +12,8 @@ import { env } from "@/env"
  * The legacy format `<iv>:<ciphertext>:<tag>` (lowercase hex) is AES-256-GCM under a PBKDF2-derived key. Since
  * April 2026 it was written with a fixed all-zero IV, which reuses the keystream for every value (backend#136); before
  * that, with a random IV, so `tg_users` rows of users the bot hasn't seen since still carry one. Both are still read,
- * so existing rows keep working until they are re-encrypted.
+ * until `src/tg/reencrypt.ts` has converted every existing row; nothing writes it anymore. See
+ * docs/telegram-encryption.md.
  */
 
 const ALGORITHM = "aes-256-gcm"
@@ -20,6 +21,7 @@ const KEY_SIZE = 32
 const NONCE_SIZE = 12
 const TAG_SIZE = 16
 const FORMAT = "v2"
+const PREFIX = `${FORMAT}.`
 const CURRENT_KID = "k1"
 const KIDS = [CURRENT_KID] as const
 
@@ -30,6 +32,14 @@ const BASE64URL = /^[A-Za-z0-9_-]+$/
 const MASTER_KEY = Buffer.from(env.ENCRYPTION_KEY, "hex")
 
 export class DecryptError extends Error {}
+
+/** Whether a stored value is in the v2 format, as opposed to the legacy one (including the legacy empty string). */
+export function isSealed(payload: string): boolean {
+  return payload.startsWith(PREFIX)
+}
+
+/** A `LIKE` pattern that matches the values {@link isSealed} accepts, to find the rows still in the legacy format. */
+export const SEALED_LIKE_PATTERN = `${PREFIX}%`
 
 /**
  * The row and column a value belongs to: the table first, then the values that identify the row, then the column
@@ -99,13 +109,11 @@ export class FieldCipher {
   }
 
   /**
-   * Encrypts a field for storage.
-   *
-   * Until every reader understands the v2 format (backend#136, part 2), this still writes the legacy format; `context`
-   * names the row and column already, so call sites don't change when writes switch to {@link seal}.
+   * Encrypts a field for storage, in the v2 format ({@link seal}). `context` names the row and column the value is
+   * written to, built from the same ids its readers pass to {@link decrypt}.
    */
-  encrypt(text: string, _context: CipherContext): string {
-    return this.legacyEncrypt(text)
+  encrypt(text: string, context: CipherContext): string {
+    return this.seal(text, context)
   }
 
   /** Encrypts a field in the v2 format, bound to `context`. The empty string is sealed like any other value. */
@@ -131,7 +139,7 @@ export class FieldCipher {
   decrypt(payload: string, context: CipherContext): string {
     // The legacy format stored the empty string as itself.
     if (payload === "") return ""
-    if (payload.startsWith(`${FORMAT}.`)) return this.open(payload, context)
+    if (isSealed(payload)) return this.open(payload, context)
     return this.legacyDecrypt(payload)
   }
 
@@ -161,8 +169,8 @@ export class FieldCipher {
   }
 
   /**
-   * The legacy zero-IV encryption. Only for finding rows written with it (the transitional username lookup): it reuses
-   * the keystream, so never use it to store anything new.
+   * The legacy zero-IV encryption. Only for finding rows written with it (the transitional username lookup) and for
+   * tests that seed such rows: it reuses the keystream, so never use it to store anything new.
    */
   legacyEncrypt(text: string): string {
     if (!this.legacyKey) throw new Error(`No legacy key for ${this.purpose}`)

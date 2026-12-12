@@ -6,6 +6,7 @@ let FieldCipher: CipherModule["FieldCipher"]
 let BlindIndex: CipherModule["BlindIndex"]
 let DecryptError: CipherModule["DecryptError"]
 let resetClaimedKeyLabels: CipherModule["resetClaimedKeyLabels"]
+let isSealed: CipherModule["isSealed"]
 
 const TEST_ENV: Record<string, string> = {
   NODE_ENV: "test",
@@ -33,7 +34,7 @@ const userContext = ["tg_users", 42, "first_name"] as const
 
 beforeAll(async () => {
   Object.assign(process.env, TEST_ENV)
-  ;({ FieldCipher, BlindIndex, DecryptError, resetClaimedKeyLabels } = await import("@/utils/cipher"))
+  ;({ FieldCipher, BlindIndex, DecryptError, resetClaimedKeyLabels, isSealed } = await import("@/utils/cipher"))
 })
 
 beforeEach(() => {
@@ -164,12 +165,25 @@ describe("FieldCipher legacy format", () => {
     expect(cipher.decrypt("", userContext)).toBe("")
   })
 
-  it("keeps writing the legacy format until every reader understands v2", () => {
+  it("no longer writes the legacy format: encrypt seals in v2, even with a legacy key", () => {
     const cipher = new FieldCipher("legacy-write", { legacySalt: "deterministic-salt" })
 
-    expect(cipher.encrypt("hello deterministic cipher", userContext)).toBe(LEGACY_PAYLOAD)
+    const encrypted = cipher.encrypt("hello deterministic cipher", userContext)
+    expect(encrypted).toMatch(V2_PAYLOAD)
+    expect(encrypted).not.toBe(cipher.encrypt("hello deterministic cipher", userContext))
+    expect(cipher.decrypt(encrypted, userContext)).toBe("hello deterministic cipher")
+    expect(() => cipher.decrypt(encrypted, ["tg_users", 43, "first_name"])).toThrow(DecryptError)
+    expect(cipher.encrypt("", userContext)).toMatch(V2_PAYLOAD)
+    expect(cipher.decrypt(cipher.encrypt("", userContext), userContext)).toBe("")
+    // Kept only to find and seed legacy rows until part 3 of backend#136.
     expect(cipher.legacyEncrypt("hello deterministic cipher")).toBe(LEGACY_PAYLOAD)
-    expect(cipher.encrypt("", userContext)).toBe("")
+  })
+
+  it("tells v2 payloads from legacy ones", () => {
+    expect(isSealed(new FieldCipher("is-sealed").encrypt("x", userContext))).toBe(true)
+    expect(isSealed(LEGACY_PAYLOAD)).toBe(false)
+    expect(isSealed(RANDOM_IV_LEGACY_PAYLOAD)).toBe(false)
+    expect(isSealed("")).toBe(false)
   })
 
   it("still decrypts legacy payloads written with a random IV before April 2026", () => {
