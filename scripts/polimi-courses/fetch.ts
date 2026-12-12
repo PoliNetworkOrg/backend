@@ -15,7 +15,7 @@ import {
   rankingsDataCodes,
   sortCourses,
 } from "../../src/polimi/manifesti"
-import { FatalFetchError, openFetcher, type PageFetcher } from "./fetcher"
+import { createFetcher, FatalFetchError, fetchTransport, openFetcher, type PageFetcher } from "./fetcher"
 
 /**
  * Builds one academic year's course list from Politecnico's manifesti (see README.md):
@@ -58,10 +58,10 @@ const schoolPage = (fetcher: PageFetcher, schoolId: string) =>
 const coursePage = (fetcher: PageFetcher, code: number, academicYear: number) =>
   fetcher.get(`${MANIFESTI_URL}?evn_default=EVENTO&aa=${academicYear}&k_corso_la=${code}`)
 
+/** From GitHub, not the manifesti: a plain fetch with no crawl delay, but a 5xx or a network error is tried again. */
 async function rankingsData(url: string) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-  if (!response.ok) throw new Error(`${response.status} from ${url}`)
-  return rankingsDataCodes(await response.json())
+  const body = await createFetcher(fetchTransport(), { delayMs: 1_000 }).get(url)
+  return rankingsDataCodes(JSON.parse(body))
 }
 
 /** The page's "Ordinamento 270/04" or "D.M. 1648-1649/23" in the select's terms ("270", "96/23"). */

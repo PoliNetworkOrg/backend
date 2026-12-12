@@ -136,6 +136,20 @@ describe("Polimi page fetcher", () => {
       expect((error as Error).message).toMatch(/AWS WAF challenge .* couldn't pass it \(Timeout 60000ms exceeded\)/)
     })
 
+    it("keeps the browser's closing apart from the WAF when it happens during the challenge", async () => {
+      const closed = new BrowserClosedError("The headless browser closed before the page")
+      const { transport } = fakeTransport([challenge], {
+        solve: () => {
+          throw closed
+        },
+      })
+      const error = await createFetcher(transport, noWait)
+        .get(COURSE_URL)
+        .catch((e: Error) => e)
+      expect(error).toBe(closed)
+      expect(error).not.toBeInstanceOf(WafChallengeError)
+    })
+
     it("fails a 200 without a body instead of returning an empty page", async () => {
       const { transport } = fakeTransport([status(200)])
       const error = await createFetcher(transport, noWait)

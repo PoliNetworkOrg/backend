@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 /**
@@ -144,6 +144,8 @@ export function createFetcher(transport: Transport, options: FetcherOptions = {}
         try {
           await transport.solveChallenge(request, 60_000)
         } catch (error) {
+          // The browser closing isn't the WAF's doing: keep its own error and advice.
+          if (error instanceof FatalFetchError) throw error
           throw new WafChallengeError(
             `AWS WAF challenge instead of ${request.url}, and the headless browser couldn't pass it ` +
               `(${(error as Error).message}). The WAF may ask this network for a CAPTCHA: try later, or from another network.`
@@ -170,7 +172,15 @@ export function createFetcher(transport: Transport, options: FetcherOptions = {}
     if (hit) return hit
     const body = await load(request)
     await mkdir(cacheDir, { recursive: true })
-    await writeFile(path, body)
+    // Written aside, then renamed: a write that fails halfway must not leave a partial page for the next run to read.
+    const partial = `${path}.${process.pid}.tmp`
+    try {
+      await writeFile(partial, body)
+      await rename(partial, path)
+    } catch (error) {
+      await rm(partial, { force: true })
+      throw error
+    }
     return body
   }
 
@@ -221,46 +231,57 @@ export async function browserTransport(userAgent = USER_AGENT): Promise<Transpor
   }
   for (const signal of Object.keys(signals) as (keyof typeof signals)[]) process.once(signal, onSignal)
   const context = await browser.newContext({ userAgent, locale: "it-IT" })
+  const closed = (url: string, cause: string) =>
+    new BrowserClosedError(`The headless browser closed before ${url} (${cause}): run the script again`)
+  /** Turns "Target page, context or browser has been closed" into a {@link BrowserClosedError}: no other try would get through. */
+  async function whileOpen<T>(url: string, run: () => Promise<T>): Promise<T> {
+    if (!browser.isConnected()) throw closed(url, "it was already closed")
+    try {
+      return await run()
+    } catch (error) {
+      const message = (error as Error).message
+      if (!browser.isConnected() || /has been closed/.test(message)) throw closed(url, message)
+      throw error
+    }
+  }
   return {
-    async request({ method, url, form }, timeoutMs) {
-      const closed = (cause: string) =>
-        new BrowserClosedError(`The headless browser closed before ${url} (${cause}): run the script again`)
-      if (!browser.isConnected()) throw closed("it was already closed")
-      try {
+    request: ({ method, url, form }, timeoutMs) =>
+      whileOpen(url, async () => {
         const response = await context.request.fetch(url, { method, form, timeout: timeoutMs, failOnStatusCode: false })
-        return { status: response.status(), headers: response.headers(), body: await response.text() }
-      } catch (error) {
-        // "Target page, context or browser has been closed": no other try would get through.
-        const message = (error as Error).message
-        if (!browser.isConnected() || /has been closed/.test(message)) throw closed(message)
-        throw error
-      }
-    },
-    async solveChallenge({ url }, timeoutMs) {
-      const page = await context.newPage()
-      try {
-        // Only the document and the challenge's own scripts: the site's images, styles and fonts aren't needed.
-        await page.route("**/*", (route) =>
-          ["image", "stylesheet", "font", "media"].includes(route.request().resourceType())
-            ? route.abort()
-            : route.continue()
-        )
-        // The challenge's script reloads the page once it has the token.
-        const passed = page.waitForResponse(
-          (response) =>
-            response.request().isNavigationRequest() &&
-            response.frame() === page.mainFrame() &&
-            response.status() !== 202 &&
-            !wafAction(response.headers()),
-          { timeout: timeoutMs }
-        )
-        passed.catch(() => {})
-        await page.goto(url, { timeout: timeoutMs })
-        await passed
-      } finally {
-        await page.close()
-      }
-    },
+        try {
+          return { status: response.status(), headers: response.headers(), body: await response.text() }
+        } finally {
+          // The context keeps every body until it closes, and it stays open for the whole run (for the WAF's cookie).
+          await response.dispose()
+        }
+      }),
+    solveChallenge: ({ url }, timeoutMs) =>
+      whileOpen(url, async () => {
+        const page = await context.newPage()
+        try {
+          // Only the document and the challenge's own scripts: the site's images, styles and fonts aren't needed.
+          await page.route("**/*", (route) =>
+            ["image", "stylesheet", "font", "media"].includes(route.request().resourceType())
+              ? route.abort()
+              : route.continue()
+          )
+          // The challenge's script reloads the page once it has the token.
+          const passed = page.waitForResponse(
+            (response) =>
+              response.request().isNavigationRequest() &&
+              response.frame() === page.mainFrame() &&
+              response.status() !== 202 &&
+              !wafAction(response.headers()),
+            { timeout: timeoutMs }
+          )
+          passed.catch(() => {})
+          await page.goto(url, { timeout: timeoutMs })
+          await passed
+        } finally {
+          // Once the browser is gone this throws too: keep the error that says why the challenge failed.
+          await page.close().catch(() => {})
+        }
+      }),
     async close() {
       for (const signal of Object.keys(signals)) process.off(signal, onSignal)
       await browser.close()
