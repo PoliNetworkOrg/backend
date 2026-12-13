@@ -24,7 +24,14 @@ vi.mock("@/db", () => ({ DB: { select: state.select }, SCHEMA: { TG: { users: st
 vi.mock("@/logger", () => ({ logger: { error: state.error } }))
 vi.mock("@/utils/db", () => ({ upsertMultipleSetSql: vi.fn() }))
 vi.mock("@/utils/cipher", () => ({ DecryptError: class DecryptError extends Error {} }))
-vi.mock("@/utils/users", () => ({ decryptUser: vi.fn(), encryptUser: vi.fn(), TgUserSchema: {}, userCipher: {} }))
+vi.mock("@/utils/users", () => ({
+  decryptUser: vi.fn(),
+  encryptUser: vi.fn(),
+  normalizeTelegramUsername: vi.fn(),
+  TgUserSchema: {},
+  userCipher: {},
+  usernameIndex: vi.fn(),
+}))
 vi.mock("@/idp/policies", () => ({
   botReadOrDashboard: vi.fn(),
   dashboard: (permission: string) => ({ user: { permission } }),

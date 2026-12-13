@@ -5,9 +5,14 @@ import { DB, SCHEMA } from "@/db"
 import { botReadOrDashboard, SCOPE } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
-import { Cipher, DecryptError } from "@/utils/cipher"
+import { type CipherContext, DecryptError, FieldCipher } from "@/utils/cipher"
 
-export const tgMessagesCipher = new Cipher("tg.messages")
+export const tgMessagesCipher = new FieldCipher("tg.messages", { legacySalt: "tg.messages" })
+
+/** The cipher context of a stored message: the ids of the row as stored, never as requested (`get` pads `chatId`). */
+export function messageContext(m: { chatId: number; messageId: number; authorId: number }): CipherContext {
+  return ["tg_messages", m.chatId, m.messageId, m.authorId]
+}
 
 const s = SCHEMA.TG
 const message = z.object({
@@ -58,7 +63,7 @@ export default createTRPCRouter({
       if (!res) return { message: null, error: "NOT_FOUND" }
 
       try {
-        const encryptedMessage = tgMessagesCipher.decrypt(res.message)
+        const encryptedMessage = tgMessagesCipher.decrypt(res.message, messageContext(res))
         const message: Message = {
           message: encryptedMessage,
           timestamp: res.timestamp,
@@ -86,7 +91,7 @@ export default createTRPCRouter({
       try {
         const messages = input.messages.map(async (m) => ({
           ...m,
-          message: tgMessagesCipher.encrypt(m.message),
+          message: tgMessagesCipher.encrypt(m.message, messageContext(m)),
         }))
         const awaitedMessages = await Promise.all(messages)
         await DB.insert(s.messages).values(awaitedMessages).onConflictDoNothing()
@@ -129,7 +134,7 @@ export default createTRPCRouter({
 
       try {
         const messages = res.map(({ messages: e, groups: group }) => {
-          const decryptedMessage = tgMessagesCipher.decrypt(e.message)
+          const decryptedMessage = tgMessagesCipher.decrypt(e.message, messageContext(e))
           const message: Message = {
             message: decryptedMessage,
             timestamp: e.timestamp,
