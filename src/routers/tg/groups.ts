@@ -13,6 +13,29 @@ const GROUPS = SCHEMA.TG.groups
 const LABELS = SCHEMA.COMMON.groupLabels
 const LABEL_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
 
+type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
+
+/**
+ * Moves what hangs off the groups `fromIds` to the group `toId`, when their chat migrated to a supergroup. Called
+ * before the old rows are deleted, which cascades: it reads their labels, and `write` puts them on `toId` once that
+ * row exists. Later per-group tables (exam links, suggestions, signals, join codes from #208, #212, #147) extend it.
+ */
+async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
+  const labels = await tx
+    .select({ labelId: LABEL_RELATIONS.labelId })
+    .from(LABEL_RELATIONS)
+    .where(inArray(LABEL_RELATIONS.groupId, fromIds))
+  const labelIds = [...new Set(labels.map((label) => label.labelId))]
+  const write = async () => {
+    if (labelIds.length === 0) return
+    await tx
+      .insert(LABEL_RELATIONS)
+      .values(labelIds.map((labelId) => ({ groupId: toId, labelId })))
+      .onConflictDoNothing()
+  }
+  return { labelIds, write }
+}
+
 export default createTRPCRouter({
   // TODO: this is performance HEAVY, make it more safe eventually
   // At the moment, this query is used by banall flowProducer in the telegram bot.
@@ -168,15 +191,25 @@ export default createTRPCRouter({
     .output(z.array(z.number()))
     .mutation(async ({ input, ctx }) => {
       // One transaction, so the recorded state before is the one the upsert replaced.
-      const { replaced, before, rows } = await DB.transaction(async (tx) => {
+      const { replaced, moved, before, rows } = await DB.transaction(async (tx) => {
+        // A chat that migrated to a supergroup comes back with a new id and the old link: the old row goes, and what
+        // hangs off it moves to the new one.
         const replaced = []
+        const moved = new Map<number, number[]>()
+        const writes = []
         for (const group of input) {
-          replaced.push(
-            ...(await tx
-              .delete(GROUPS)
-              .where(and(eq(GROUPS.link, group.link), ne(GROUPS.telegramId, group.telegramId)))
-              .returning())
-          )
+          // The link is unique, so at most one row.
+          const [old] = await tx
+            .select()
+            .from(GROUPS)
+            .where(and(eq(GROUPS.link, group.link), ne(GROUPS.telegramId, group.telegramId)))
+            .for("update")
+          if (!old) continue
+          const { labelIds, write } = await moveGroupRows(tx, [old.telegramId], group.telegramId)
+          await tx.delete(GROUPS).where(eq(GROUPS.telegramId, old.telegramId))
+          replaced.push({ ...old, labelIds })
+          moved.set(group.telegramId, labelIds)
+          writes.push(write)
         }
         const before = await tx
           .select()
@@ -201,7 +234,8 @@ export default createTRPCRouter({
             },
           })
           .returning()
-        return { replaced, before, rows }
+        for (const write of writes) await write()
+        return { replaced, moved, before, rows }
       })
       // The bot syncs groups often; only what it changes is recorded.
       const known = new Map(before.map((group) => [group.telegramId, group]))
@@ -220,7 +254,9 @@ export default createTRPCRouter({
             : // Several groups are named by their number, with the ids in the input.
               { type: "tg.group", id: null, label: `${input.length} groups` },
         before: [...replaced, ...changed.flatMap((row) => known.get(row.telegramId) ?? [])],
-        after: changed,
+        after: changed.map((row) =>
+          moved.has(row.telegramId) ? { ...row, labelIds: moved.get(row.telegramId) } : row
+        ),
       })
       return rows.map((r) => r.telegramId)
     }),
