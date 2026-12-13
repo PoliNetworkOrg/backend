@@ -164,6 +164,8 @@ export default createTRPCRouter({
       if (!username) return { error: "NOT_FOUND" }
 
       try {
+        // The newest holder of a username wins only among rows with an index: while an older release that writes none
+        // runs next to this one (a rolling deploy or a rollback), an indexed former holder hides a newer unindexed one.
         let found = await findByUsername(username, eq(s.users.usernameIndex, usernameIndex(username)))
         if (!found.user) {
           // Rows written before the blind index existed have none until they are rewritten or re-encrypted
