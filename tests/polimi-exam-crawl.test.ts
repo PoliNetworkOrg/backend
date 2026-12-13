@@ -538,6 +538,35 @@ describe("Polimi exam crawl", () => {
     expect(requests).toEqual([manifesto("1", 507, "OAI", "IT"), manifesto("1", 507, "OAI", "EN")])
   })
 
+  it("takes a manifesto page cut after a study year for a page problem, and asks for it again", async () => {
+    dir = await mkdtemp(join(tmpdir(), "polimi-exams-"))
+    const cacheDir = dir
+    const pages = site()
+    // Years 2 and 3 are missing, though the page's form offers them: a page cut short, even closed as a whole page.
+    const oai = fixture("2026-507-OAI-IT")
+    const year2 = oai.lastIndexOf("<TABLE", oai.indexOf("2<sup><small>o</small></sup>Anno"))
+    pages.set(manifesto("1", 507, "OAI", "IT"), `${oai.slice(0, year2)}</body></html>`)
+    const first = await crawlExams({
+      year: 2026,
+      courses: [icat],
+      fetcher: createFetcher(fakeSite(pages).transport, { ...noWait, cacheDir }),
+    })
+    expect(first.problems).toEqual(["507 OAI IT: OAI: the page lists years 1 of 1, 2, 3"])
+    expect(first.skipped).toEqual([])
+    expect(first.pages).toEqual([])
+    expect(first.rejected).toHaveLength(1)
+
+    const { transport, requests } = fakeSite()
+    const second = await crawlExams({
+      year: 2026,
+      courses: [icat],
+      fetcher: createFetcher(transport, { ...noWait, cacheDir }),
+    })
+    expect(second.problems).toEqual([])
+    expect(second.pages.map((p) => `${p.courseCode} ${p.track.trackCode}`)).toEqual(["507 OAI"])
+    expect(requests).toEqual([manifesto("1", 507, "OAI", "IT"), manifesto("1", 507, "OAI", "EN")])
+  })
+
   it("moves a wrong page out of the cache, so a re-run asks the site for it again", async () => {
     dir = await mkdtemp(join(tmpdir(), "polimi-exams-"))
     const cacheDir = dir
