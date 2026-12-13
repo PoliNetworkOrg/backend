@@ -597,6 +597,35 @@ describe("Politecnico exam catalogue file", () => {
     expect(() => examsMigrationSql(withCourse(2 ** 31))).toThrow()
   })
 
+  it("refuses CFU values the tables' real columns can't store", () => {
+    const { file } = year2026()
+    const valid = (changed: ExamFile) => examFileSchema.safeParse(changed).success
+    // The first row of a group, and of a track's year.
+    const withGroupCfu = (cfu: number) => ({
+      ...file,
+      groups: file.groups.map((g, i) =>
+        i === 0 ? { ...g, exams: g.exams.map((e, j) => (j ? e : { ...e, cfu })) } : g
+      ),
+    })
+    const withYearCfu = (cfu: number) => ({
+      ...file,
+      tracks: file.tracks.map((t, i) =>
+        i === 0
+          ? {
+              ...t,
+              years: t.years.map((y, j) => (j ? y : { ...y, exams: y.exams.map((e, k) => (k ? e : { ...e, cfu })) })),
+            }
+          : t
+      ),
+    })
+    for (const edit of [withGroupCfu, withYearCfu]) {
+      // Too large for a real, or so small it would be stored as 0.
+      for (const cfu of [1e100, 3.5e38, 1e-50, -1]) expect(valid(edit(cfu))).toBe(false)
+      for (const cfu of [0, 7.5, 12, 3.4028234e38, 1e-40]) expect(valid(edit(cfu))).toBe(true)
+    }
+    expect(() => examsMigrationSql(withGroupCfu(1e100))).toThrow()
+  })
+
   it("dedupes class sections that list the same rows in another order", () => {
     const c1 = italianOnly(manifesto("2026-1021-C1-IT"))
     const c2 = italianOnly(manifesto("2026-1021-C2-IT"))

@@ -405,9 +405,14 @@ export function mergeLanguages(it: Manifesto, en: Manifesto): MergedManifesto {
 // The normalised file: one per academic year, reviewed and loaded by a data migration, like the courses' file.
 
 const examCode = z.string().regex(/^\d{6}$/)
-// PostgreSQL's integer and smallint, so a hand-edited file the data migration can't load fails here.
+// PostgreSQL's integer, smallint and real, so a hand-edited file the data migration can't load fails here.
 const int4 = z.number().int().positive().max(2_147_483_647)
 const smallint = z.number().int().positive().max(32_767)
+// What a real column stores is Math.fround's value: one that rounds to Infinity or, but for 0, to 0 is out of range.
+const real = z
+  .number()
+  .nonnegative()
+  .refine((n) => n === 0 || (Number.isFinite(Math.fround(n)) && Math.fround(n) !== 0), "out of range for real")
 export const placementSchema = z.object({
   examCode,
   /** "Num Sez", when the page says. */
@@ -416,7 +421,7 @@ export const placementSchema = z.object({
   campus: z.string().nullable(),
   type: z.string().nullable(),
   semester: z.union([z.literal(1), z.literal(2)]).nullable(),
-  cfu: z.number().nonnegative(),
+  cfu: real,
 })
 export type Placement = z.infer<typeof placementSchema>
 export const yearPlacementSchema = placementSchema.extend({ optional: z.boolean() })
