@@ -511,8 +511,12 @@ duplicates together and a past cohort's section down): run it after changing a w
 
 - `no-reco`: the group stays searchable but is demoted (−50) and never pulled up next to a group with its title or
   family, and is left out of recommendation lists (`collapseDuplicates`, for the recommendation surfaces to come). Use
-  it for junk that shouldn't be hidden: test groups, closed or superseded groups (`[Gruppo chiuso] …`,
-  `… (duplicated)`, `[use the other group]`).
+  it for groups people may still look for but that shouldn't be suggested: cohorts older than their course, or an
+  old group that still has members after a new one replaced it.
+
+Junk is **hidden**, not labelled `no-reco`: test groups and closed, duplicated or superseded groups
+(`TEST …`, `[Gruppo chiuso] …`, `… (duplicated)`, `[use the other group]`). Hiding a group needs `tg:groups:manage`
+or `wa:groups:manage`.
 
 ## Acknowledgements
 
