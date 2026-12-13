@@ -172,8 +172,8 @@ Then it builds the year's file with `buildExamFile` and writes it to `data/exams
 It uses the same fetcher as `fetch.ts`, with its 5-second delay, which the script can't lower. Each page takes about
 6.2 s, so 2026/27 (IT and EN) takes about 1.5 h and 2024/25 about 1 h. It logs pages done out of the total and the time
 left. A page that can't be read or parsed is listed as a problem at the end, and the run goes on with the others. So is
-a course page with no course card (an error or maintenance page served as a `200`), and one that shows another course
-when the year offers the one asked for: only a course named with `--courses` that the year doesn't offer is skipped. If
+a course page with no course card (an error or maintenance page served as a `200`), a manifesto page with no study year
+table (cut short), and one that shows another course when the year offers the one asked for: only a course named with `--courses` that the year doesn't offer is skipped. If
 there is any problem, it writes nothing: a file missing some tracks would replace the year's rows with fewer. The WAF,
 the browser closing and markup changes show as they do for the courses (see "When it fails"): the parsers and their
 tests are in `src/polimi/exams.ts` and `tests/polimi-exams.test.ts`.
@@ -183,8 +183,8 @@ Options (`--help` lists them):
 - `--cache <dir>` keeps every page there and reads it from there next time, so a run that stops (the WAF, the browser
   closing, a problem) starts again where it left off. Use `scripts/polimi-courses/.cache` (git-ignored), the same
   directory as `fetch.ts --cache`: the course pages and course selects are the same requests. A full year takes a few
-  hundred MB. A page that came back wrong (no course card, another course, track or year, markup the parsers can't
-  read) is moved out of the cache into `<dir>/rejected/`, and the run says how many: the next run asks the site for
+  hundred MB. A page that came back wrong (no course card, no study year table, another course, track or year, markup
+  the parsers can't read) is moved out of the cache into `<dir>/rejected/`, and the run says how many: the next run asks the site for
   those pages again. If it was a parser that was wrong, not the pages, fix it and move them back
   (`mv <dir>/rejected/*.html <dir>/`) instead of asking the site again. Delete the whole directory only for a fresh
   copy of every page.

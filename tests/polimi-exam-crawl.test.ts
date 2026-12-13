@@ -510,6 +510,34 @@ describe("Polimi exam crawl", () => {
     expect(result.pages.map((p) => `${p.courseCode} ${p.track.trackCode}`)).toEqual(["1021 C1", "1021 C2"])
   })
 
+  it("takes a manifesto page that ends before its tables for a page problem, not a course the year doesn't offer", async () => {
+    dir = await mkdtemp(join(tmpdir(), "polimi-exams-"))
+    const cacheDir = dir
+    const pages = site()
+    // The course, track and language are there, the year tables aren't: a page cut short, worth asking for again.
+    const oai = fixture("2026-507-OAI-IT")
+    pages.set(manifesto("1", 507, "OAI", "IT"), oai.slice(0, oai.indexOf("TitleInfoCard")))
+    const first = await crawlExams({
+      year: 2026,
+      courses: [icat],
+      fetcher: createFetcher(fakeSite(pages).transport, { ...noWait, cacheDir }),
+    })
+    expect(first.problems).toEqual(["507 OAI IT: OAI: the page has no study year table"])
+    expect(first.skipped).toEqual([])
+    expect(first.pages).toEqual([])
+    expect(first.rejected).toHaveLength(1)
+
+    const { transport, requests } = fakeSite()
+    const second = await crawlExams({
+      year: 2026,
+      courses: [icat],
+      fetcher: createFetcher(transport, { ...noWait, cacheDir }),
+    })
+    expect(second.problems).toEqual([])
+    expect(second.pages.map((p) => `${p.courseCode} ${p.track.trackCode}`)).toEqual(["507 OAI"])
+    expect(requests).toEqual([manifesto("1", 507, "OAI", "IT"), manifesto("1", 507, "OAI", "EN")])
+  })
+
   it("moves a wrong page out of the cache, so a re-run asks the site for it again", async () => {
     dir = await mkdtemp(join(tmpdir(), "polimi-exams-"))
     const cacheDir = dir
@@ -528,6 +556,7 @@ describe("Polimi exam crawl", () => {
     expect(first.rejected).toHaveLength(2)
     for (const path of first.rejected) expect(existsSync(path)).toBe(true)
     expect(await readdir(join(cacheDir, "rejected"))).toHaveLength(2)
+    expect(first.skipped).toEqual([])
 
     const { transport, requests } = fakeSite()
     const second = await crawlExams({
