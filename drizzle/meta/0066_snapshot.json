@@ -1,5 +1,5 @@
 {
-  "id": "a5b51069-8dab-435a-b02c-d2709e61a289",
+  "id": "e1765a3e-eabc-4bd3-a42a-885226f6f9cd",
   "prevId": "6f6e5140-36d2-468c-b32f-d52b6156de5e",
   "version": "7",
   "dialect": "postgresql",
@@ -5728,6 +5728,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "username_index": {
+          "name": "username_index",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": false
+        },
         "is_bot": {
           "name": "is_bot",
           "type": "boolean",
@@ -5754,7 +5760,23 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "tg_users_username_index_idx": {
+          "name": "tg_users_username_index_idx",
+          "columns": [
+            {
+              "expression": "username_index",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -6992,43 +7014,6 @@
           ]
         }
       },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.web_association_settings": {
-      "name": "web_association_settings",
-      "schema": "",
-      "columns": {
-        "key": {
-          "name": "key",
-          "type": "varchar(64)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "value": {
-          "name": "value",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "updated_by": {
-          "name": "updated_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
