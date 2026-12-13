@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { describe, expect, it } from "vitest"
 import type { Command } from "@/associations/contract"
+import { mergeAccountInto } from "@/associations/merge"
 import { MAX_REPRESENTATIVES } from "@/associations/service"
 import { collaborator, harness, owner, partner, profile, staff, stranger } from "./associations-fixture"
 
@@ -115,16 +116,12 @@ describe("Access confirmed by a responsible", () => {
 })
 
 describe("The directory", () => {
-  it("offers a responsible's confirmation only where an active responsible has an address", async () => {
+  it("offers a responsible's confirmation, and leaves out a suspended association", async () => {
     const h = harness()
     const id = await h.registered()
     await h.command(staff, id, { action: "publish", profile, note: "" })
     expect(await h.service.directory()).toMatchObject([{ id, canAskResponsible: true }])
     expect(await h.service.lookup(id)).toEqual({ id, name: profile.name, revision: h.rows.get(id)!.revision })
-    // A responsible without an address in Auth cannot be asked.
-    h.rows.get(id)!.members[0].sub = "no-address"
-    expect((await h.service.directory())[0]).not.toHaveProperty("canAskResponsible")
-    h.rows.get(id)!.members[0].sub = owner.sub
     await h.command(staff, id, { action: "status", status: "suspended", hide: false, reason: "Check" })
     // A suspended association leaves the directory, and the lookup with it.
     expect(await h.service.directory()).toEqual([])
@@ -143,7 +140,7 @@ describe("A request no responsible can answer any more", () => {
     await h.command(staff, id, { action: "status", status: "suspended", hide: false, reason: "Check" })
     expect((await seen())?.awaitingResponsible).toBeUndefined()
     await h.command(staff, id, { action: "status", status: "active", hide: false, reason: "Ok" })
-    await h.command(owner, id, { action: "leave", reason: "Graduated" })
+    await h.command(staff, id, { action: "revoke", sub: owner.sub, reason: "Graduated" })
     expect((await seen())?.awaitingResponsible).toBeUndefined()
     // Nobody stored the flag: it is how the request reads now.
     expect(h.rows.get(id)!.requests.at(-1)).not.toHaveProperty("awaitingResponsible")
@@ -242,5 +239,99 @@ describe("A public profile sent with a registration", () => {
     expect(h.rows.get(id)!.events).toContainEqual(
       expect.objectContaining({ action: "Public profile closed with the registration", requestId: content.id })
     )
+  })
+})
+
+describe("Asking a responsible", () => {
+  it("is offered while the association has an active responsible", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const r = h.rows.get(id)!
+    r.published = r.profile
+    expect(await h.service.directory()).toMatchObject([{ id, canAskResponsible: true }])
+    await h.command(staff, id, { action: "revoke", sub: owner.sub, reason: "Removed" })
+    expect((await h.service.directory())[0]).not.toHaveProperty("canAskResponsible")
+  })
+})
+
+describe("Names", () => {
+  it("are read as the account has them now, keeping the stored one", async () => {
+    const names = new Map<string, string>()
+    const h = harness({ names })
+    const id = await h.registered()
+    await h.command(stranger, id, { action: "access", explanation: "I run the socials" })
+    names.set(stranger.sub, "Stella Stranger")
+    const q = (await h.service.get(staff, id)).requests.at(-1)!
+    expect([q.byName, q.targetName]).toEqual(["Stella Stranger", "Stella Stranger"])
+    expect(h.rows.get(id)!.requests.at(-1)!.byName).toBe(stranger.name)
+  })
+})
+
+describe("The last responsible", () => {
+  it("names another before leaving", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await expect(h.command(owner, id, { action: "leave", reason: "Graduated" })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "Name another responsible before leaving",
+    })
+    await h.command(staff, id, { action: "add", email: partner.email!, role: "responsible", reason: "Co-lead" })
+    await h.command(owner, id, { action: "leave", reason: "Graduated" })
+    expect(h.rows.get(id)!.members.find((m) => m.sub === owner.sub)).toMatchObject({
+      active: false,
+      endedAt: expect.any(String),
+    })
+  })
+})
+
+describe("Accepting an invitation again", () => {
+  it("answers the same to the account that accepted it, and to no one else", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(owner, id, { action: "invite", role: "collaborator", email: partner.email!, explanation: "x" })
+    const token = tokenOf(h.mails.at(-1)!.action!.url)
+    expect(await h.service.accept(partner, token)).toMatchObject({ id, replayed: false })
+    const revision = h.rows.get(id)!.revision
+    expect(await h.service.accept(partner, token)).toEqual({ id, replayed: true })
+    expect(h.rows.get(id)!.revision).toBe(revision)
+    await expect(h.service.accept(stranger, token)).rejects.toMatchObject({ code: "NOT_FOUND" })
+    await expect(h.service.invitation(token)).rejects.toMatchObject({ code: "NOT_FOUND" })
+  })
+})
+
+describe("Merging associations", () => {
+  it("leaves out someone the destination revoked: they can ask again", async () => {
+    const h = harness()
+    const source = await h.registered()
+    const destination = await h.registered()
+    await h.command(staff, source, { action: "add", email: partner.email!, role: "collaborator", reason: "Known" })
+    await h.command(staff, destination, { action: "add", email: partner.email!, role: "collaborator", reason: "Known" })
+    await h.command(staff, destination, { action: "revoke", sub: partner.sub, reason: "Removed" })
+    const result = await h.command(staff, source, { action: "merge", destinationId: destination, reason: "Doppione" })
+    expect(h.rows.get(destination)!.members.find((m) => m.sub === partner.sub)?.active).toBe(false)
+    expect(result.after).toMatchObject({ excludedRepresentatives: 1 })
+  })
+})
+
+describe("Merging accounts", () => {
+  it("keeps a request sent after the representation ended", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(staff, id, { action: "add", email: partner.email!, role: "collaborator", reason: "Known" })
+    await h.command(partner, id, { action: "leave", reason: "Pause" })
+    await h.command(partner, id, { action: "access", explanation: "Back again" })
+    const merge = { from: partner.sub, into: "partner-other" }
+    const record = structuredClone(h.rows.get(id)!)
+    const request = record.requests.at(-1)!
+    record.members.find((m) => m.sub === partner.sub)!.endedAt = new Date(
+      Date.parse(request.createdAt) - 1000
+    ).toISOString()
+    mergeAccountInto(record, merge)
+    expect(record.requests.at(-1)!.status).toBe("submitted")
+    // One that ended before its end was recorded closes them, as before.
+    const legacy = structuredClone(h.rows.get(id)!)
+    delete legacy.members.find((m) => m.sub === partner.sub)!.endedAt
+    mergeAccountInto(legacy, merge)
+    expect(legacy.requests.at(-1)!.status).toBe("withdrawn")
   })
 })

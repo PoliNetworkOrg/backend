@@ -722,6 +722,41 @@ describe("The Direttivo's own events", () => {
     expect([t.rows.get(id)?.status, (await t.events.upcoming())[0].venue, t.mails]).toEqual(["approved", "Aula A", []])
   })
 
+  it("lets the associations the Master Admin credited without an answer propose a change, and decline it later", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await withPartner(t)
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    await t.command(master, id, { action: "publish" })
+    expect(await t.events.get(partner, id)).toMatchObject({
+      canComment: true,
+      canEdit: false,
+      coOrganizers: [{ id: partnerId, decision: "polinetwork", canRespond: true }],
+    })
+    expect(await t.events.get(owner, id)).toMatchObject({
+      organizerConsent: { decision: "polinetwork", canRespond: true },
+    })
+    await t.command(partner, id, { action: "comment", note: "Possiamo iniziare alle 19?", internal: false })
+    expect(t.mails.map((m) => [m.to, m.event?.outcome, m.event?.coOrganizerName])).toEqual([
+      [director.email, "change-proposal", "Partner association"],
+      [master.email, "change-proposal", "Partner association"],
+    ])
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: false })
+    expect(t.rows.get(id)?.status).toBe("approved")
+    expect((await t.events.upcoming())[0].coOrganizers).toEqual([])
+    // An organizer that declines is no longer named: the event stays online as PoliNetwork's.
+    await t.command(owner, id, { action: "respondCollaboration", associationId, accept: false })
+    expect((await t.events.upcoming())[0]).toMatchObject({ associationId: null, associationName: "PoliNetwork" })
+    await expect(
+      t.command(owner, id, { action: "respondCollaboration", associationId, accept: true })
+    ).rejects.toMatchObject({ code: "CONFLICT" })
+  })
+
   it("asks an association a change of a published Direttivo's event newly names, keeping the version online", async () => {
     const t = eventHarness()
     const partnerId = await withPartner(t)
@@ -956,5 +991,40 @@ describe("The Direttivo's own events", () => {
     await expect(
       t.events.createAsPoliNetwork(director, { id: randomUUID(), associationId, content: content() })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+  })
+})
+
+describe("A published event", () => {
+  it("is deleted only by a responsible, even once a withdrawn change makes it a draft", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const id = randomUUID()
+    await t.events.create(collaborator, { id, associationId, content: content() })
+    await t.command(owner, id, { action: "submit" })
+    await t.command(staff, id, { action: "approve", note: "" })
+    await t.command(owner, id, { action: "save", content: content({ venue: "Aula A" }) })
+    await t.command(owner, id, { action: "withdraw" })
+    expect(t.rows.get(id)?.status).toBe("draft")
+    expect(await t.events.get(collaborator, id)).toMatchObject({ canDelete: false })
+    await expect(t.command(collaborator, id, { action: "delete", note: "" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    })
+  })
+})
+
+describe("An invitation to a suspended co-organizer", () => {
+  it("waits until the association is reactivated", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const partnerId = await t.association()
+    t.h.rows.get(partnerId)!.members = [{ sub: partner.sub, name: partner.name, role: "responsible", active: true }]
+    const id = randomUUID()
+    await t.events.create(owner, { id, associationId, content: content({ coOrganizerIds: [partnerId] }) })
+    await t.command(owner, id, { action: "submit" })
+    const invite = t.mails.find((m) => m.eventInvite)!.eventInvite!
+    t.h.rows.get(partnerId)!.status = "suspended"
+    expect(await t.events.resolveInvite(invite)).toEqual({ paused: true })
+    t.h.rows.get(partnerId)!.status = "active"
+    expect(await t.events.resolveInvite(invite)).toBe(partner.email)
   })
 })

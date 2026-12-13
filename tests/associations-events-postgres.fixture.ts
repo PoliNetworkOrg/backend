@@ -241,6 +241,24 @@ try {
     [second]
   )
   assert.deepEqual([retried.sent_at, retried.attempts], [null, 1])
+  // A responsible asked to confirm an access request is still asked after their accounts are merged.
+  const confirmation = randomUUID()
+  await db.insert(associationMail).values({
+    id: confirmation,
+    mail: {
+      id: confirmation,
+      to: "responsible@example.org",
+      subject: "Conferma",
+      text: "",
+      accessConfirmation: { associationId: alfa, requestId: randomUUID(), sub: "responsible-a" },
+    },
+  })
+  await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "responsible-a", into: "responsible-b" }))
+  const [confirming] = await sqlClient.unsafe(
+    `SELECT mail->'accessConfirmation'->>'sub' AS sub FROM web_association_mail WHERE id = $1`,
+    [confirmation]
+  )
+  assert.equal(confirming.sub, "responsible-b")
   // A merge between the outbox claiming an invitation and resolving it: the claim is void, not a cancellation.
   const third = randomUUID()
   await events.create(merged, { id: third, associationId: alfa, content })

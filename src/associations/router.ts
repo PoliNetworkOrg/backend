@@ -224,9 +224,11 @@ export function createAssociationRouter(
       .input(C.inviteSchema)
       .output(C.refSchema)
       .mutation(async ({ ctx, input }) => {
-        const { id, before, after } = await service.accept(ctx.viewer, input.token)
+        const { id, replayed, before, after } = await service.accept(ctx.viewer, input.token)
+        // A retry by the account that accepted changed nothing.
+        if (replayed) ctx.audit.skip()
         // Whether access began at once, and with which role.
-        ctx.audit.set({ before, after })
+        else ctx.audit.set({ before, after })
         return { id }
       }),
     /** Where applicants can write to PoliNetwork: every signed-in account reads them. */

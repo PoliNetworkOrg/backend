@@ -3,6 +3,7 @@ import { ACTOR_HEADER } from "@polinetwork/auth-kit"
 import { Hono } from "hono"
 import { logger as loggerMiddlware } from "hono/logger"
 import "./azure/blob"
+import { MAX_POSTER_BYTES } from "./associations/events-router"
 import { MAX_LOGO_BYTES } from "./associations/router"
 import { TRPC_PATH, WS_PATH } from "./constants"
 import { cron } from "./cron"
@@ -60,8 +61,14 @@ app.use(`${TRPC_PATH}/*`, async (c, next) => {
   } catch {
     return c.text("Invalid procedure path", 400)
   }
-  if (procedures.includes("associationPortal.uploadLogo")) {
-    const request = await limitRequestBody(c.req.raw, MAX_LOGO_BYTES + 32 * 1024)
+  // Uploads are read whole before their size and permission are checked: refuse a larger body before buffering it.
+  const uploadLimit = procedures.includes("associationPortal.uploadLogo")
+    ? MAX_LOGO_BYTES
+    : procedures.includes("associationEvents.uploadPoster")
+      ? MAX_POSTER_BYTES
+      : null
+  if (uploadLimit !== null) {
+    const request = await limitRequestBody(c.req.raw, uploadLimit + 32 * 1024)
     if (request instanceof Response) return request
     c.req.raw = request
   }

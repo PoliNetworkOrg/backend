@@ -31,7 +31,7 @@ export async function drainAssociationMail(
   db: typeof DB,
   store: Pick<Store, "byInvitation" | "get">,
   send: (mail: Mail, signal: AbortSignal) => Promise<unknown>,
-  resolveEventInvite?: (invitation: EventInvite) => Promise<string | null>
+  resolveEventInvite?: (invitation: EventInvite) => Promise<string | null | { paused: true }>
 ) {
   await db
     .delete(associationMail)
@@ -144,6 +144,14 @@ export async function drainAssociationMail(
       }
       const mail = openMail(row.mail)
       const to = mail.eventInvite ? await resolveEventInvite?.(mail.eventInvite) : mail.to
+      if (typeof to === "object" && to !== null) {
+        // The invited association is suspended: pause without consuming an attempt, as for its own invitations.
+        await db
+          .update(associationMail)
+          .set({ attempts: row.attempts - 1 })
+          .where(currentLease)
+        continue
+      }
       if (to == null) {
         await close("Canceled")
         continue

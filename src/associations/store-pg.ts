@@ -106,7 +106,7 @@ export function createAssociationStore(db: typeof DB): Store {
         .from(associationRegistry)
         // Built in SQL: a JSON text parameter cast to jsonb arrives from Bun SQL as a jsonb string and matches nothing.
         .where(
-          sql`${associationRegistry.state}->'invitations' @> jsonb_build_array(jsonb_build_object('hash', ${hash}::text))`
+          sql`${associationRegistry.state}->'invitations' @> jsonb_build_array(jsonb_build_object('hash', ${hash}::text)) OR ${associationRegistry.state}->'acceptedInvitations' @> jsonb_build_array(jsonb_build_object('hash', ${hash}::text))`
         )
       return row ? readRecord(row.state) : null
     },

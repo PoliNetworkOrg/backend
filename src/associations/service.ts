@@ -19,6 +19,8 @@ export type Viewer = {
   identity?: RequesterIdentity
 }
 export type Invitation = { requestId: string; hash: string; expiresAt: string }
+/** `endedAt`: when an inactive representation ended (left, revoked, archived), for those that ended after it was added. */
+export type StoredMember = Member & { endedAt?: string }
 export type Record = {
   id: string
   legacyId: number | null
@@ -28,7 +30,7 @@ export type Record = {
   status: "pending" | "active" | "suspended" | "archived"
   profile: Profile
   published: Profile | null
-  members: Member[]
+  members: StoredMember[]
   requests: Request[]
   events: Event[]
   invitations: Invitation[]
@@ -43,6 +45,8 @@ export type Record = {
   mergedInto?: string
   /** The requests of an unregistered application its deletion closed, with what they were, for `restore`. */
   deletionClosed?: { id: string; status: Request["status"]; response: string }[]
+  /** Invitations already accepted, until they would have expired: accepting again with that account answers the same. */
+  acceptedInvitations?: (Invitation & { sub: string })[]
 }
 /** An account PoliNetwork Auth knows, found by its address for a representative added without an invitation. */
 export type Account = { sub: string; name: string; email: string | null }
@@ -227,6 +231,12 @@ const representatives = (r: Record, now = new Date().toISOString()) =>
       !q.remove &&
       !memberOf(r, q.targetSub)
   ).length
+/** Ends an active representation, remembering when. */
+function end(member: StoredMember, at = new Date().toISOString()) {
+  if (!member.active) return
+  member.active = false
+  member.endedAt = at
+}
 /** Stop pending requests that would otherwise carry an ended representation forward. */
 export function closePendingRepresentation(r: Record, response: string, matches: (q: Request) => boolean) {
   const closed = new Set<string>()
@@ -357,7 +367,7 @@ function summary(r: Record, v: Viewer) {
  */
 function retire(r: Record, response: string, reason: string, mergedInto?: string) {
   const now = new Date().toISOString()
-  for (const member of r.members) member.active = false
+  for (const member of r.members) end(member, now)
   const closed: NonNullable<Record["deletionClosed"]> = []
   for (const q of r.requests) {
     if (!["draft", "submitted", "changes"].includes(q.status)) continue
@@ -464,8 +474,11 @@ export function createAssociationService(
    * logged there, never undoing the merge.
    */
   afterMerge: (v: Viewer, destinationId: string, events: MovedEvent[]) => Promise<void> = async () => {},
-  /** An account's address; with `wait: false`, only what is already known, without waiting for Auth. */
-  contact: (sub: string, options?: { wait?: boolean }) => Promise<{ email?: string }> = async () => ({})
+  /**
+   * An account's address and, if it has one, its name; with `wait: false`, only what is already known, without waiting
+   * for Auth.
+   */
+  contact: (sub: string, options?: { wait?: boolean }) => Promise<{ email?: string; name?: string }> = async () => ({})
 ) {
   /**
    * A logo is uploaded through the portal. One already in the record, such as a logo imported from the old website,
@@ -478,14 +491,43 @@ export function createAssociationService(
     const kept = r && [r.profile, r.published, ...open.map((q) => q.profile)].some((p) => p?.logo === profile.logo)
     if (!kept) fail("BAD_REQUEST", "Upload the logo through the portal")
   }
-  async function confirmationRecipients(r: Record, options?: { wait?: boolean }) {
+  async function confirmationRecipients(r: Record) {
     const responsibleMembers = r.members.filter((m) => isActiveResponsible(r, m.sub))
-    return Promise.all(responsibleMembers.map(async ({ sub }) => ({ sub, email: (await contact(sub, options)).email })))
+    return Promise.all(responsibleMembers.map(async ({ sub }) => ({ sub, email: (await contact(sub)).email })))
+  }
+
+  /**
+   * The record with its representatives' and applicants' names as Auth has them now, so that a name set after a request
+   * replaces the one it was sent with ("Account senza nome", say). From what is already known, never waiting for Auth;
+   * the stored name stays for an account Auth does not name.
+   */
+  async function withCurrentNames(records: Record[]) {
+    const subs = new Set(
+      records.flatMap((r) => [
+        ...r.members.map((m) => m.sub),
+        ...r.requests.flatMap((q) => (q.targetSub ? [q.by, q.targetSub] : [q.by])),
+      ])
+    )
+    const names = new Map(
+      (
+        await Promise.all([...subs].map(async (sub) => [sub, (await contact(sub, { wait: false })).name] as const))
+      ).flatMap(([sub, name]) => (name ? [[sub, name] as const] : []))
+    )
+    if (!names.size) return records
+    return records.map((r) => ({
+      ...r,
+      members: r.members.map((m) => ({ ...m, name: names.get(m.sub) ?? m.name })),
+      requests: r.requests.map((q) => ({
+        ...q,
+        byName: names.get(q.by) ?? q.byName,
+        targetName: (q.targetSub && names.get(q.targetSub)) ?? q.targetName,
+      })),
+    }))
   }
 
   return {
     async list(v: Viewer) {
-      const records = (await store.list()).filter((r) => accessible(r, v))
+      const records = await withCurrentNames((await store.list()).filter((r) => accessible(r, v)))
       return {
         operator: v.operator,
         associations: records.map((r) => summary(r, v)),
@@ -500,27 +542,26 @@ export function createAssociationService(
       return r?.status === "active" && r.published ? { id: r.id, name: r.published.name, revision: r.revision } : null
     },
     async directory() {
-      const records = (await store.published()).flatMap((r) =>
-        r.status === "active" && r.published ? [{ record: r, profile: r.published }] : []
-      )
-      return Promise.all(
-        records.map(async ({ record, profile }) => ({
-          id: record.id,
-          name: profile.name,
-          logo: profile.logo,
-          revision: record.revision,
-          // Read from what is known: the list of every association must not wait on Auth. Until the first directory read
-          // after a start, or while Auth is down, no association offers a responsible's confirmation.
-          ...((await confirmationRecipients(record, { wait: false })).some(({ email }) => email) && {
-            canAskResponsible: true,
-          }),
-        }))
+      return (await store.published()).flatMap((r) =>
+        r.status === "active" && r.published
+          ? [
+              {
+                id: r.id,
+                name: r.published.name,
+                logo: r.published.logo,
+                revision: r.revision,
+                // Every responsible has an address in Auth: the request checks it, when it is sent.
+                ...(r.members.some((m) => isActiveResponsible(r, m.sub)) && { canAskResponsible: true }),
+              },
+            ]
+          : []
       )
     },
     async get(v: Viewer, id: string) {
       const r = await store.get(id)
       if (!r) return fail("NOT_FOUND", "Association not found")
-      return present(r, v)
+      const [named] = await withCurrentNames([r])
+      return present(named, v)
     },
     async create(v: Viewer, input: z.infer<typeof createSchema>, onReplay?: () => void) {
       checkLogo(input.profile)
@@ -588,15 +629,18 @@ export function createAssociationService(
             if (source.deletedAt || !source.registered) fail("CONFLICT", "Only a registered association can be merged")
             if (destination.deletedAt || !destination.registered || destination.status === "archived")
               fail("CONFLICT", "Merge into a registered association that is not archived")
-            // Its representatives keep representing, there: the stronger role for someone already in both.
+            // Its representatives keep representing, there: the stronger role for someone already in both. Someone who
+            // left the destination or was revoked there stays out, as an account merge never undoes it: they can ask
+            // again.
             const moved = new Set<string>()
+            let excluded = 0
             for (const member of source.members.filter((m) => m.active)) {
               const there = destination.members.find((m) => m.sub === member.sub)
               if (there?.active) {
                 if (member.role === "responsible") there.role = "responsible"
               } else if (there) {
-                there.active = true
-                there.role = member.role
+                excluded++
+                continue
               } else destination.members.push({ ...member })
               moved.add(member.sub)
             }
@@ -616,12 +660,22 @@ export function createAssociationService(
             source.revision++
             destination.revision++
             event(source, v, "Association merged into another", `${destination.profile.name}. ${c.reason}`)
-            event(destination, v, "Association merged into this one", `${source.profile.name}. ${c.reason}`)
+            event(
+              destination,
+              v,
+              "Association merged into this one",
+              `${source.profile.name}. ${c.reason}${excluded ? ` (${excluded} referenti non riammessi: avevano lasciato l’associazione o erano stati revocati)` : ""}`
+            )
             return {
               id: destination.id,
               replayed: false,
               before: { deleted: false, mergedInto: null },
-              after: { deleted: true, mergedInto: destination.id, representatives: moved.size },
+              after: {
+                deleted: true,
+                mergedInto: destination.id,
+                representatives: moved.size,
+                ...(excluded && { excludedRepresentatives: excluded }),
+              },
             }
           },
           v.sub,
@@ -968,7 +1022,8 @@ export function createAssociationService(
                   fail("CONFLICT", `An association can have at most ${MAX_REPRESENTATIVES} representatives.`)
                 if (q.targetSub && target) {
                   target.role = q.role
-                  target.active = !q.remove
+                  if (q.remove) end(target)
+                  else target.active = true
                 } else if (q.targetSub)
                   r.members.push({ sub: q.targetSub, name: q.targetName ?? q.targetSub, role: q.role, active: true })
                 if (q.targetSub && q.remove) endRepresentation(r, q.targetSub, q.id)
@@ -1010,7 +1065,7 @@ export function createAssociationService(
               delete r.importedPublicationText
             }
             if (c.status === "archived") {
-              for (const member of r.members) member.active = false
+              for (const member of r.members) end(member)
               closePendingRepresentation(r, "Associazione archiviata", () => true)
               r.invitations = []
             }
@@ -1028,7 +1083,15 @@ export function createAssociationService(
             if (c.action === "revoke") operator(v)
             const member = r.members.find((m) => m.sub === (c.action === "leave" ? v.sub : c.sub) && m.active)
             if (!member) fail("NOT_FOUND", "Active representative not found")
-            member.active = false
+            // An association always has a responsible: the last one names another before leaving. Only the Direttivo
+            // can leave it without one, by revoking.
+            if (
+              c.action === "leave" &&
+              member.role === "responsible" &&
+              !r.members.some((m) => m.active && m.role === "responsible" && m.sub !== member.sub)
+            )
+              fail("CONFLICT", "Name another responsible before leaving")
+            end(member)
             endRepresentation(r, member.sub)
             event(r, v, c.action === "leave" ? "Representative left" : "Representative revoked", c.reason)
           } else if (c.action === "publish") {
@@ -1148,7 +1211,7 @@ export function createAssociationService(
         fail("NOT_FOUND", "Invitation expired or revoked")
       return { associationName: r.profile.name, role: q.role, expiresAt: i.expiresAt }
     },
-    async accept(v: Viewer, token: string): Promise<Pick<CommandResult, "id" | "before" | "after">> {
+    async accept(v: Viewer, token: string): Promise<Pick<CommandResult, "id" | "replayed" | "before" | "after">> {
       const digest = hash(token)
       const r = await store.byInvitation(digest)
       if (!r) fail("NOT_FOUND", "Invitation expired or revoked")
@@ -1167,6 +1230,11 @@ export function createAssociationService(
         (r) => {
           const i = r.invitations.find((i) => i.hash === digest)
           const q = r.requests.find((q) => q.id === i?.requestId)
+          // Accepted already by this account (a retry whose answer was lost): the same answer, changing nothing.
+          const accepted = r.acceptedInvitations?.find(
+            (a) => a.hash === digest && a.expiresAt > new Date().toISOString()
+          )
+          if (!i && accepted?.sub === v.sub) return { id: r.id, replayed: true }
           if (
             !i ||
             !q ||
@@ -1183,6 +1251,11 @@ export function createAssociationService(
           q.accepted = true
           q.updatedAt = new Date().toISOString()
           r.invitations = r.invitations.filter((candidate) => candidate !== i)
+          const now = new Date().toISOString()
+          r.acceptedInvitations = [
+            ...(r.acceptedInvitations ?? []).filter((a) => a.expiresAt > now),
+            { ...i, sub: v.sub },
+          ]
           r.revision++
           q.targetEmail = v.email ?? ""
           q.requesterIdentity = v.identity
@@ -1210,6 +1283,7 @@ export function createAssociationService(
           )
           return {
             id: r.id,
+            replayed: false,
             before: { requestId: q.id, accepted: false },
             after: {
               requestId: q.id,

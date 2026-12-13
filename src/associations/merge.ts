@@ -19,12 +19,22 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
   r.creator = swap(r.creator)
   const theirs = r.members.find((m) => m.sub === merge.from)
   const mine = r.members.find((m) => m.sub === merge.into)
-  const inactive = theirs?.active === false || mine?.active === false
+  const ended = [theirs, mine].filter((m) => m?.active === false)
+  const inactive = ended.length > 0
+  // Requests sent after the representation ended ask for it anew, as they would have from that account alone: they
+  // stay open. One ended before `endedAt` was recorded closes them all, as before.
+  const endedAt = ended.every((m) => m?.endedAt)
+    ? ended
+        .map((m) => m?.endedAt ?? "")
+        .sort()
+        .at(-1)
+    : undefined
   if (theirs) {
     changed = true
     if (!mine) theirs.sub = merge.into
     else {
       if (theirs.active && theirs.role === "responsible") mine.role = "responsible"
+      if (mine.active && !theirs.active) mine.endedAt = theirs.endedAt
       mine.active = mine.active && theirs.active
       r.members = r.members.filter((m) => m !== theirs)
     }
@@ -33,6 +43,7 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     q.by = swap(q.by)
     q.targetSub = swap(q.targetSub)
   }
+  for (const accepted of r.acceptedInvitations ?? []) accepted.sub = swap(accepted.sub)
   const receipts = new Map<string, Record["commands"][number]>()
   for (const entry of r.commands) {
     const key = typeof entry === "string" ? entry : entry.key
@@ -61,7 +72,9 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     closePendingRepresentation(
       r,
       "Rappresentanza terminata prima dell’unione",
-      (q) => q.targetSub === merge.into || (q.kind === "membership" && q.by === merge.into && !q.staffProposal)
+      (q) =>
+        (q.targetSub === merge.into || (q.kind === "membership" && q.by === merge.into && !q.staffProposal)) &&
+        (endedAt === undefined || q.createdAt <= endedAt)
     )
   else if (mine?.active || theirs?.active)
     closePendingRepresentation(
