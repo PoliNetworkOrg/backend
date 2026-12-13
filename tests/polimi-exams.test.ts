@@ -597,6 +597,37 @@ describe("Politecnico exam catalogue file", () => {
     expect(() => examsMigrationSql(withCourse(2 ** 31))).toThrow()
   })
 
+  it("refuses text with Drizzle's statement separator, which would cut a statement in two", () => {
+    const { file } = year2026()
+    const marker = "ANALISI --> statement-breakpoint 1"
+    const issues = (changed: ExamFile) => {
+      const result = examFileSchema.safeParse(changed)
+      return result.success ? [] : result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+    }
+    const renamed = (nameIt: string) => ({ ...file, exams: file.exams.map((e, i) => (i ? e : { ...e, nameIt })) })
+    const separator = 'contains "--> statement-breakpoint"'
+    expect(issues(renamed(marker))).toEqual([`exams.0.nameIt: ${separator}`])
+    const inGroup = {
+      ...file,
+      groups: file.groups.map((g, i) =>
+        i ? g : { ...g, groupCode: marker, exams: g.exams.map((e, j) => (j ? e : { ...e, campus: marker })) }
+      ),
+    }
+    expect(issues(inGroup)).toEqual([`groups.0.groupCode: ${separator}`, `groups.0.exams.0.campus: ${separator}`])
+    expect(() => examsMigrationSql(renamed(marker))).toThrow()
+    // Apostrophes are fine: every literal ends in the statement it starts in, split as Drizzle splits it.
+    const sql = examsMigrationSql(renamed("DELL'ANALISI MATEMATICA"))
+    expect(sql).toContain("'DELL''ANALISI MATEMATICA'")
+    for (const statement of sql.split("--> statement-breakpoint"))
+      expect(
+        statement
+          .split("\n")
+          .filter((line) => !line.startsWith("--"))
+          .join("\n")
+          .split("'").length % 2
+      ).toBe(1)
+  })
+
   it("refuses a table with more rows than its smallint position can number", () => {
     const { file } = year2026()
     const valid = (changed: ExamFile) => examFileSchema.safeParse(changed).success

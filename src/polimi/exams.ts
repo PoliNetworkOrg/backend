@@ -413,15 +413,20 @@ const real = z
   .number()
   .nonnegative()
   .refine((n) => n === 0 || (Number.isFinite(Math.fround(n)) && Math.fround(n) !== 0), "out of range for real")
+/** Drizzle splits a migration on this text wherever it appears, even inside a quoted literal. */
+const STATEMENT_BREAKPOINT = "--> statement-breakpoint"
+// Text the migration writes: with Drizzle's separator in it, the statement holding it would be cut in two.
+const text = z.string().refine((value) => !value.includes(STATEMENT_BREAKPOINT), `contains "${STATEMENT_BREAKPOINT}"`)
+const nonEmpty = text.min(1)
 /** A table's rows are stored by their index, in a smallint column: positions 0 through 32,767. */
 const MAX_ROWS = 32_768
 export const placementSchema = z.object({
   examCode,
   /** "Num Sez", when the page says. */
   sections: smallint.nullable(),
-  languages: z.array(z.string()),
-  campus: z.string().nullable(),
-  type: z.string().nullable(),
+  languages: z.array(text),
+  campus: text.nullable(),
+  type: text.nullable(),
   semester: z.union([z.literal(1), z.literal(2)]).nullable(),
   cfu: real,
 })
@@ -434,14 +439,14 @@ export const examFileSchema = z
     /** The first calendar year of the academic year, e.g. 2026 for 2026/2027. */
     academicYear: int4,
     /** Every exam the year's pages list, by code. */
-    exams: z.array(z.object({ examCode, nameIt: z.string().min(1), nameEn: z.string().min(1) })),
+    exams: z.array(z.object({ examCode, nameIt: nonEmpty, nameEn: nonEmpty })),
     tracks: z.array(
       z.object({
         courseCode: int4,
-        trackCode: z.string().min(1),
-        name: z.string().min(1),
+        trackCode: nonEmpty,
+        name: nonEmpty,
         /** Another track of the course that lists the same rows (Design's class sections C1, C2…): it stands for both. */
-        sameAs: z.string().min(1).nullable(),
+        sameAs: nonEmpty.nullable(),
         years: z.array(
           z.object({
             studyYear: z.number().int().min(1).max(6),
@@ -458,7 +463,7 @@ export const examFileSchema = z
       z.object({
         /** Polimi's `idGruppo`. A cross-programme group listed under several ids keeps the lowest. */
         groupId: int4,
-        groupCode: z.string().min(1),
+        groupCode: nonEmpty,
         /** Listed by many courses (TAB ENHANCE, SOFT SKILLS, DOT, TABELLA SWT - …), stored once. */
         crossProgramme: z.boolean(),
         /** Taught by another university (TAB ENHANCE's alliance). */
@@ -828,7 +833,7 @@ export function examsMigrationSql(input: ExamFile) {
   ]
   return [
     `-- Politecnico's exam catalogue for ${year}/${year + 1}, from scripts/polimi-courses/data.`,
-    statements.join("\n--> statement-breakpoint\n"),
+    statements.join(`\n${STATEMENT_BREAKPOINT}\n`),
     "",
   ].join("\n")
 }
