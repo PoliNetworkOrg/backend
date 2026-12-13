@@ -167,7 +167,7 @@ describe("Politecnico manifesto exams", () => {
     const dc = page("manifesto-2026-1036-DC-IT.html")
     const single = dc.replace(
       /<select name="k_indir"[\s\S]*?<\/select>/i,
-      'DC - Digital Construction<br/><input type="hidden" name="k_indir" value="DC">Sede: Milano Leonardo<br>',
+      'DC - Digital Construction<br/><input type="hidden" name="k_indir" value="DC">Sede: Milano Leonardo<br>'
     )
     expect(single).not.toContain('name="k_indir" style')
     expect(parseTrackOptions(single)).toEqual([{ trackCode: "DC", name: "Digital Construction" }])
