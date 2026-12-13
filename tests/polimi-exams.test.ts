@@ -254,6 +254,35 @@ describe("Politecnico manifesto exams", () => {
     expect(codes(parseManifesto(dc), "year:2")).toEqual([])
   })
 
+  it("refuses a page cut short after a year table or inside one, by the study years its search form offers", () => {
+    const it1 = page("manifesto-2026-531-IT1-IT.html")
+    const en = page("manifesto-2026-531-IT1-EN.html")
+    const dc = page("manifesto-2026-1036-DC-IT.html")
+    // Cut right before the title of the nth table, then closed as a whole page would be.
+    const cutBefore = (html: string, n: number) => {
+      let title = -1
+      for (let i = 0; i < n; i++) title = html.indexOf("TitleInfoCard", title + 1)
+      return `${html.slice(0, html.lastIndexOf("<TABLE", title))}</body></html>`
+    }
+    expect(() => parseManifesto(cutBefore(it1, 2))).toThrow(/IT1: the page lists years 1 of 1, 2, 3/)
+    expect(() => parseManifesto(cutBefore(en, 3))).toThrow(/IT1: the page lists years 1, 2 of 1, 2, 3/)
+    expect(() => parseManifesto(cutBefore(dc, 2))).toThrow(/DC: the page lists years 1 of 1, 2/)
+    // A year the select doesn't offer is a mismatch too.
+    expect(() => parseManifesto(it1.replace('<option value="3" >3</option>', ""))).toThrow(
+      /the page lists years 1, 2, 3 of 1, 2/
+    )
+    // Cut before the groups, or inside the last one after a whole row: every year is there, but the page doesn't end.
+    expect(() => parseManifesto(cutBefore(it1, 4).replace("</body></html>", ""))).toThrow(
+      /IT1: the page ends before <\/html>/
+    )
+    const lastRow = it1.lastIndexOf("<tr>")
+    expect(() => parseManifesto(`${it1.slice(0, lastRow)}</TBODY></TABLE>`)).toThrow(/ends before <\/html>/)
+    expect(codes(parseManifesto(`${it1.slice(0, lastRow)}</TBODY></TABLE></body></html>`), "group:TABA")).toEqual([
+      "085900",
+      "058081",
+    ])
+  })
+
   it("counts a separator beside a CFU Gruppo cell as one of the rows it spans", () => {
     const dc = page("manifesto-2026-1036-DC-IT.html")
     // Year 1 ends with 062369 and 064538 under one "9.0" total (rowspan 2): put a separator between them, so the total

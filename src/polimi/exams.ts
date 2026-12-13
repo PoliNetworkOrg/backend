@@ -140,7 +140,10 @@ const GROUP_REF = /^(?:Insegnamenti a scelta dal|Courses to be chosen from)\s+(?
 const DETAIL_LINK = 'a[href*="EVN_DETTAGLIO_RIGA_MANIFESTO"]'
 const FLAGS: Record<string, string> = { it: "it", gb: "en", en: "en", es: "es", de: "de", no: "no" }
 
-/** One track's manifesto page, in Italian or English. */
+/**
+ * One track's manifesto page, in Italian or English. A page that isn't whole is refused: its year tables must be the
+ * study years its search form offers, and it must end with `</html>`.
+ */
 export function parseManifesto(html: string): Manifesto {
   const root = parse(html)
   const selected = (name: string) => selectElement(html, name)?.querySelector("option[selected]")
@@ -187,6 +190,16 @@ export function parseManifesto(html: string): Manifesto {
   // Every track's page has a year table, even an empty one ("Nessun insegnamento…"): a page without one ended early.
   if (!sections.some((section) => section.kind === "year"))
     throw new Error(`${track.trackCode}: the page has no study year table`)
+  // The search form's "Anno Corso" select, above the tables, lists every study year of the track ("Tutti", 1, 2, 3):
+  // a page cut after a year table still has it, and would otherwise replace the later years with nothing.
+  const declared = (selectElement(html, "ac_ins")?.querySelectorAll("option") ?? [])
+    .map((option) => option.getAttribute("value"))
+    .filter((value) => value !== "0")
+  const listed = sections.flatMap((section) => (section.kind === "year" ? [String(section.studyYear)] : []))
+  if (!declared.length || declared.length !== listed.length || declared.some((year, i) => year !== listed[i]))
+    throw new Error(`${track.trackCode}: the page lists years ${listed.join(", ")} of ${declared.join(", ") || "none"}`)
+  // A page cut inside a table or before its groups: what's left of it parses, so it must end where pages end.
+  if (!/<\/html>\s*$/i.test(html)) throw new Error(`${track.trackCode}: the page ends before </html>`)
   const keys = sections.map(sectionKey)
   const repeated = keys.find((key, i) => keys.indexOf(key) !== i)
   if (repeated) throw new Error(`${track.trackCode}: section ${repeated} appears twice`)
