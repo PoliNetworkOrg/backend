@@ -527,7 +527,16 @@ describe("Politecnico exam catalogue file", () => {
   it("round-trips its schema", () => {
     const { file } = year2026()
     expect(examFileSchema.parse(JSON.parse(JSON.stringify(file)))).toEqual(file)
-    expect(() => examFileSchema.parse({ ...file, exams: [{ examCode: "12345", nameIt: "x", nameEn: "x" }] })).toThrow()
+    // An exam-only file, so nothing else in it is wrong: only the code's format.
+    const badCode = examFileSchema.safeParse({
+      ...file,
+      tracks: [],
+      groups: [],
+      exams: [{ examCode: "12345", nameIt: "x", nameEn: "x" }],
+    })
+    expect(badCode.success ? [] : badCode.error.issues.map((issue) => issue.path.join("."))).toEqual([
+      "exams.0.examCode",
+    ])
   })
 
   it("refuses a file the data migration couldn't load", () => {
