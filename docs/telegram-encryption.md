@@ -65,12 +65,20 @@ which this backend can't read once it is back.
 The backend now reads v2 only. A database backup taken before part 2's job reported `remaining=0` still holds legacy
 rows, which this backend can't read and which nothing converts any more:
 
-1. Restore it together with an image built from part 2 (backend#218), which can still read legacy rows and runs the
-   job about 10 minutes after it starts.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:7fbf580b51b55fe70adc85af3555ba0c4d538038142fa27d726203e96e7fd97f -->
+
+1. Restore the backup. Before starting an image built from part 2 (backend#218), confirm its `ENCRYPTION_KEY` matches
+   the key used when the backup was taken. The image can still read legacy rows and runs the job about 10 minutes after
+   it starts.
 2. Wait for the job's summary line to report `remaining=0` for both tables (`[TG-REENCRYPT] completed: … remaining=0;
-   tg_messages … remaining=0`). The job deletes rows it can't decrypt only within `max(10, 1 %)` of the rows scanned; a
-   wrong `ENCRYPTION_KEY` stops it without deleting anything.
-3. Then upgrade to the current image.
+   tg_messages … remaining=0`). If failures exceed `max(10, 1 %)` of the rows scanned in a table with undecryptable
+   legacy rows, the job stops without approving new deletions for that table. This limit does not verify the key: a wrong
+   key can cause deletions when failures are within the limit.
+3. Upgrade to the current image after both tables report `remaining=0`.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Restoring such a backup straight onto the current image leaves every legacy row unreadable: users and messages come back
 as decryption errors, and users can't be found by username until the bot rewrites them.
