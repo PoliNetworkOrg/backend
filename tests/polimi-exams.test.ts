@@ -372,6 +372,21 @@ describe("Politecnico manifesto exams", () => {
     ])
   })
 
+  it("validates the full exam CFU cell before classifying electives", () => {
+    const dc = page("manifesto-2026-1036-DC-IT.html")
+    const start = dc.indexOf(">062369</TD>")
+    const end = dc.indexOf("</tr>", start)
+    const row = dc.slice(start, end)
+    const withCfu = (cfu: string) => dc.replace(row, row.replace(">9.0</TD>", `>${cfu}</TD>`))
+    for (const cfu of ["0oops", "9.0[1.0]oops", "9.0[unknown]", "9.0[1.0"])
+      expect(() => parseManifesto(withCfu(cfu))).toThrow(/row 062369 has unreadable CFU "/)
+    const annotated = parseManifesto(withCfu("9.5[1.0]"))
+    expect(annotated.sections[0]?.rows.find((exam) => exam.examCode === "062369")).toMatchObject({
+      cfu: 9.5,
+      optional: true,
+    })
+  })
+
   it("stops a positive CFU Gruppo rowspan at the end of its row group", () => {
     const star = page("manifesto-2026-1021-star-IT.html")
     const year2 = (html: string) => parseManifesto(html).sections[1]?.rows.map((row) => [row.examCode, row.optional])
@@ -676,6 +691,35 @@ describe("Politecnico exam catalogue file", () => {
     expect(() => examsMigrationSql(changed)).toThrow("contains a NUL character")
     const renamed = { ...file, exams: file.exams.map((exam, i) => (i ? exam : { ...exam, nameIt })) }
     expect(examsMigrationSql(renamed)).toContain("'L''UNIVERSITÀ'")
+  })
+
+  it("refuses unpaired UTF-16 surrogates before writing migration SQL", () => {
+    const file: ExamFile = {
+      academicYear: 2026,
+      exams: [{ examCode: "062369", nameIt: "L'UNIVERSITÀ 😀", nameEn: "UNIVERSITY" }],
+      tracks: [],
+      groups: [],
+    }
+    const changed = {
+      ...file,
+      exams: file.exams.map((exam) => ({ ...exam, nameEn: "A\udc00B" })),
+      tracks: ["A\ud800B", "A\ud801B"].map((trackCode) => ({
+        courseCode: 1036,
+        trackCode,
+        name: "Digital Construction",
+        sameAs: null,
+        years: [],
+        groups: [],
+      })),
+    }
+    const result = examFileSchema.safeParse(changed)
+    expect(result.success ? [] : result.error.issues.map((issue) => issue.path.join("."))).toEqual([
+      "exams.0.nameEn",
+      "tracks.0.trackCode",
+      "tracks.1.trackCode",
+    ])
+    expect(() => examsMigrationSql(changed)).toThrow("contains an unpaired UTF-16 surrogate")
+    expect(examsMigrationSql(file)).toContain("'L''UNIVERSITÀ 😀'")
   })
 
   it("refuses a table with more rows than its smallint position can number", () => {

@@ -334,8 +334,10 @@ function parseTable(table: HTMLElement, where: string) {
       throw new Error(`${where}: row ${first} has an unreadable language "${clean(languageCell.text)}"`)
     const campus = clean(campusCell.text)
     const type = clean(typeCell.text)
-    const cfu = Number(clean(cfuCell.text).match(/^\d+(?:\.\d+)?/)?.[0] ?? Number.NaN)
-    if (Number.isNaN(cfu)) throw new Error(`${where}: row ${first} has unreadable CFU "${clean(cfuCell.text)}"`)
+    // The part in brackets, as in "10.0[1.0]", is the number of CFU taught with innovative methods.
+    const cfuText = clean(cfuCell.text)
+    const cfu = Number(/^(\d+(?:\.\d+)?)(?:\s*\[\s*\d+(?:\.\d+)?\s*\])?$/.exec(cfuText)?.[1])
+    if (!Number.isFinite(cfu)) throw new Error(`${where}: row ${first} has unreadable CFU "${cfuText}"`)
     const row: ManifestoRow = {
       examCode: first,
       name: clean(link.text),
@@ -436,6 +438,7 @@ const text = z
   .string()
   .refine((value) => !value.includes(STATEMENT_BREAKPOINT), `contains "${STATEMENT_BREAKPOINT}"`)
   .refine((value) => !value.includes("\0"), "contains a NUL character")
+  .refine((value) => value.isWellFormed(), "contains an unpaired UTF-16 surrogate")
 const nonEmpty = text.min(1)
 /** A table's rows are stored by their index, in a smallint column: positions 0 through 32,767. */
 const MAX_ROWS = 32_768
