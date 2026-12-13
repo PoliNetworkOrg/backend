@@ -92,7 +92,7 @@ describe("production email rendering", () => {
       })
     )
     expect(text.replace(/\s+/g, " ")).toContain(
-      "Gli eventi approvati compaiono nel calendario del sito fino alla loro conclusione, anche se l’associazione non ha una scheda pubblica."
+      "Gli eventi approvati compaiono nel calendario del sito fino alla loro conclusione, anche se l’associazione non ha una scheda pubblica, a meno che non venga archiviata o eliminata."
     )
   })
 
