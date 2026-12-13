@@ -74,16 +74,61 @@ describe("Access confirmed by a responsible", () => {
       expect((await h.service.get(viewer, id)).requests.find((r) => r.id === q.id)?.status).toBe("rejected")
   })
 
-  it("writes to the responsibles once a day, even if the request is withdrawn and sent again", async () => {
+  it("queues the responsibles' mail again for a request withdrawn and sent again: the outbox sends it once a day", async () => {
     const h = harness()
     const id = await h.registered()
     await h.command(stranger, id, askResponsible)
     const first = h.rows.get(id)!.requests.at(-1)!
     await h.command(stranger, id, { action: "withdraw", requestId: first.id })
-    const sent = h.mails.length
     await h.command(stranger, id, askResponsible)
-    expect(h.mails.length).toBe(sent)
+    const second = h.rows.get(id)!.requests.at(-1)!
+    // The first request's mail may have been cancelled before it went out: the outbox decides (see the PostgreSQL suite).
+    expect(h.mails.at(-1)?.accessConfirmation).toEqual({ associationId: id, requestId: second.id, sub: owner.sub })
     expect((await h.service.get(owner, id)).requests.at(-1)).toMatchObject({ canConfirmAccess: true })
+  })
+
+  it("never shows the responsible PoliNetwork's reasons, the history's details or another address", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(stranger, id, askResponsible)
+    const q = h.rows.get(id)!.requests.at(-1)!
+    h.rows.get(id)!.requests.at(-1)!.targetEmail = "other@example.org"
+    const reason = "Your ISEE doc shows X; send the student ID"
+    await h.command(staff, id, { action: "review", requestId: q.id, decision: "changes", reason })
+    const seen = await h.service.get(owner, id)
+    expect(seen.requests.find((r) => r.id === q.id)).toMatchObject({ response: "", targetEmail: "", explanation: "" })
+    expect(seen.events.filter((e) => e.requestId === q.id).map((e) => e.detail)).toEqual(["", ""])
+    expect(JSON.stringify(seen)).not.toContain("ISEE")
+    // The applicant and PoliNetwork still read the reason.
+    for (const viewer of [stranger, staff]) {
+      const theirs = await h.service.get(viewer, id)
+      expect(theirs.requests.find((r) => r.id === q.id)?.response).toBe(reason)
+      expect(theirs.events.find((e) => e.requestId === q.id && e.action === "Request changes")?.detail).toBe(reason)
+    }
+    // A responsible's own decision is theirs to read.
+    await h.command(stranger, id, { action: "submit", requestId: q.id })
+    await h.command(owner, id, { action: "confirmAccess", requestId: q.id, decision: "decline" })
+    expect((await h.service.get(owner, id)).requests.find((r) => r.id === q.id)?.response).toBe(
+      "Un responsabile dell’associazione non ha confermato il tuo ruolo."
+    )
+  })
+})
+
+describe("The directory", () => {
+  it("offers a responsible's confirmation only where an active responsible has an address", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(staff, id, { action: "publish", profile, note: "" })
+    expect(await h.service.directory()).toMatchObject([{ id, canAskResponsible: true }])
+    expect(await h.service.lookup(id)).toEqual({ id, name: profile.name, revision: h.rows.get(id)!.revision })
+    // A responsible without an address in Auth cannot be asked.
+    h.rows.get(id)!.members[0].sub = "no-address"
+    expect((await h.service.directory())[0]).not.toHaveProperty("canAskResponsible")
+    h.rows.get(id)!.members[0].sub = owner.sub
+    await h.command(staff, id, { action: "status", status: "suspended", hide: false, reason: "Check" })
+    // A suspended association leaves the directory, and the lookup with it.
+    expect(await h.service.directory()).toEqual([])
+    expect(await h.service.lookup(id)).toBeNull()
   })
 })
 

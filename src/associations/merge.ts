@@ -108,10 +108,11 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
   // Calendar events: the surviving account keeps authoring them and hears PoliNetwork's decisions.
   await tx.update(associationEvent).set({ createdBy: merge.into }).where(eq(associationEvent.createdBy, merge.from))
   await tx.update(associationEvent).set({ submittedBy: merge.into }).where(eq(associationEvent.submittedBy, merge.from))
-  // Unsent event mail names its recipient by account, checked (and, for an invitation, resolved) when it is sent. Moving
-  // `next_attempt` also ends a claim taken before the merge: the worker holding it would check the old account and
-  // cancel the mail, but can no longer close it, and the mail is claimed again for the surviving account.
-  for (const path of ["{eventInvite,recipientSub}", "{recipient,sub}"])
+  // Unsent event mail and access confirmations name their recipient by account, checked (and, for an invitation,
+  // resolved) when it is sent. Moving `next_attempt` also ends a claim taken before the merge: the worker holding it would
+  // check the old account and cancel the mail, but can no longer close it, and the mail is claimed again for the
+  // surviving account.
+  for (const path of ["{eventInvite,recipientSub}", "{recipient,sub}", "{accessConfirmation,sub}"])
     await tx
       .update(associationMail)
       .set({

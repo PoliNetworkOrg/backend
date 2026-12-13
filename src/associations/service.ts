@@ -404,6 +404,10 @@ export function present(r: Record, v: Viewer) {
         ? member || applicant(r, v) || (!r.registered && q.by === v.sub)
         : q.by === v.sub || q.targetSub === v.sub || askedToConfirm(r, q, v.sub))
   )
+  // Requests the viewer sees only because they are asked to confirm them.
+  const onlyToConfirm = new Set(
+    requests.filter((q) => !v.operator && q.by !== v.sub && askedToConfirm(r, q, v.sub)).map((q) => q.id)
+  )
   return {
     ...summary(r, v),
     revision: r.revision,
@@ -416,20 +420,30 @@ export function present(r: Record, v: Viewer) {
     requests: requests.map((stored) => {
       const q = awaitingResponsible(r, stored) ? { ...stored, awaitingResponsible: true } : stored
       const canConfirm = canConfirmAccess(r, q, v.sub)
-      // A responsible asked to confirm reads who is asking, never what they wrote to PoliNetwork.
-      if (!v.operator && q.by !== v.sub && askedToConfirm(r, q, v.sub))
-        return { ...q, explanation: "", reply: undefined, ...(canConfirm && { canConfirmAccess: true }) }
+      // A responsible asked to confirm reads who is asking, never what they wrote to PoliNetwork nor PoliNetwork's
+      // answers about it: only a responsible's own decision, and no address beyond the account's.
+      if (onlyToConfirm.has(q.id))
+        return {
+          ...q,
+          explanation: "",
+          reply: undefined,
+          response: q.responsibleResponse ? q.response : "",
+          targetEmail: "",
+          ...(canConfirm && { canConfirmAccess: true }),
+        }
       return {
         ...q,
         ...(q.reply && { explanation: `${q.explanation}\n\n${q.reply}` }),
         ...(canConfirm && { canConfirmAccess: true }),
       }
     }),
-    events: r.events.filter(
-      (e) =>
-        v.operator ||
-        (e.requestId ? requests.some((q) => q.id === e.requestId) : member && e.action !== "Internal note updated")
-    ),
+    events: r.events
+      .filter(
+        (e) =>
+          v.operator ||
+          (e.requestId ? requests.some((q) => q.id === e.requestId) : member && e.action !== "Internal note updated")
+      )
+      .map((e) => (e.requestId && onlyToConfirm.has(e.requestId) ? { ...e, detail: "" } : e)),
     notes: v.operator ? r.notes : null,
     canEdit: writable(r, v) || applicant(r, v),
     canSubmit: responsible(r, v) || applicant(r, v),
@@ -480,6 +494,11 @@ export function createAssociationService(
         ),
       }
     },
+    /** One association of the directory, without asking Auth whether a responsible can confirm access. */
+    async lookup(id: string) {
+      const r = (await store.published()).find((r) => r.id === id)
+      return r?.status === "active" && r.published ? { id: r.id, name: r.published.name, revision: r.revision } : null
+    },
     async directory() {
       const records = (await store.published()).flatMap((r) =>
         r.status === "active" && r.published ? [{ record: r, profile: r.published }] : []
@@ -490,7 +509,8 @@ export function createAssociationService(
           name: profile.name,
           logo: profile.logo,
           revision: record.revision,
-          // Read from what is known: the list of every association must not wait on Auth for each responsible.
+          // Read from what is known: the list of every association must not wait on Auth. Until the first directory read
+          // after a start, or while Auth is down, no association offers a responsible's confirmation.
           ...((await confirmationRecipients(record, { wait: false })).some(({ email }) => email) && {
             canAskResponsible: true,
           }),
@@ -783,17 +803,10 @@ export function createAssociationService(
             if (c.verification?.method === "responsible") {
               const notified = recipients.filter(({ sub, email }) => !!email && canConfirmAccess(r, q, sub))
               if (!notified.length) fail("CONFLICT", "No responsible is available for confirmation")
-              // Asked again within a day, after withdrawing: the responsibles were already written to, and the new
-              // request waits for them in the portal.
-              const since = new Date(Date.now() - 86_400_000).toISOString()
-              const askedToday = r.requests.some(
-                (p) =>
-                  p.kind === "access" &&
-                  p.by === v.sub &&
-                  p.verification?.method === "responsible" &&
-                  p.createdAt > since
-              )
-              for (const { sub, email } of askedToday ? [] : notified) {
+              // Asked again within a day, after withdrawing: the outbox writes to a responsible only if no mail about
+              // this applicant reached them in the last day (see `drainAssociationMail`), so a request withdrawn before
+              // its mail went out still gets one.
+              for (const { sub, email } of notified) {
                 if (!email) continue
                 mail.push({
                   id: randomUUID(),

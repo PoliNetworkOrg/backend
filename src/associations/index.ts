@@ -85,8 +85,8 @@ export async function associationIdentity(sub: string, { wait = true }: { wait?:
   const missing = !identities?.has(sub)
   const now = Date.now()
   if (now >= refreshAfter || (missing && now >= refreshOnMissAfter)) refreshIdentities(directory)
-  // Before the first read there is nothing to answer from: wait for it once.
-  if ((wait || !identities) && missing && refreshing) await refreshing
+  // Without waiting, a cold cache answers with the bare subject: the refresh started above fills it for later calls.
+  if (wait && missing && refreshing) await refreshing
   const account = identities?.get(sub)
   return {
     name: account?.name || (account ? "Account senza nome" : sub),

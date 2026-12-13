@@ -90,7 +90,19 @@ describe("Association API policies", () => {
     audited.length = 0
     expect(await approver.setSupportContacts(contacts)).toEqual(contacts)
     await vi.waitFor(() => expect(audited).toHaveLength(1))
-    expect(audited[0]).toMatchObject({ action: "setSupportContacts", targetType: "web.association.settings" })
+    // How many contacts, never the addresses and numbers themselves.
+    expect(audited[0]).toMatchObject({
+      action: "setSupportContacts",
+      targetType: "web.association.settings",
+      before: { emails: 0, whatsapp: 0 },
+      after: { emails: 1, whatsapp: 1 },
+    })
+    expect(JSON.stringify(audited[0])).not.toContain("direttivo@example.org")
+    expect(JSON.stringify(audited[0])).not.toContain("300 000")
+    // Saving the same contacts again changes nothing, and records nothing.
+    expect(await approver.setSupportContacts(contacts)).toEqual(contacts)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(audited).toHaveLength(1)
     expect(await stranger.supportContacts()).toEqual(contacts)
     // WhatsApp opens international numbers only, and each contact is listed once.
     for (const invalid of [
@@ -114,6 +126,27 @@ describe("Association API policies", () => {
       method: "message",
       channel: "whatsapp",
       to: "+393000000000",
+    })
+  })
+  it("stores the name's parts Auth knows for whoever asks for access", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const identity = { givenName: "Sara", familyName: "Rossi", nameVerified: true }
+    const router = makeRouter(h.service, async (sub) => ({ name: "Sara Rossi", email: `${sub}@example.org`, identity }))
+    await router
+      .createCaller(context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null }))
+      .command({
+        id,
+        revision: h.rows.get(id)!.revision,
+        commandId: randomUUID(),
+        action: "access",
+        explanation: "Sono il tesoriere.",
+      })
+    expect(h.rows.get(id)!.requests.at(-1)).toMatchObject({
+      kind: "access",
+      byName: "Sara Rossi",
+      email: "stranger@example.org",
+      requesterIdentity: identity,
     })
   })
   it("records a command once, not its retries, with the association as target and no free text", async () => {

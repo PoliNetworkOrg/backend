@@ -85,18 +85,23 @@ const savedTarget: AuditTargetOf = ({ data }) => ({ type: "web.association", id:
 type Identity = (sub: string) => Promise<{ name: string; email?: string; identity?: C.RequesterIdentity }>
 export type SupportContactStore = {
   get(): Promise<C.SupportContacts>
-  set(value: C.SupportContacts, actor: string): Promise<void>
+  /** Saves the contacts and returns the ones they replaced, read under the same lock. */
+  replace(value: C.SupportContacts, actor: string): Promise<{ before: C.SupportContacts; after: C.SupportContacts }>
 }
 /** In memory, for tests and previews. */
 export function memorySupportContacts(initial: C.SupportContacts = { emails: [], whatsapp: [] }): SupportContactStore {
   let value = initial
   return {
     get: async () => value,
-    set: async (next) => {
+    replace: async (next) => {
+      const before = value
       value = next
+      return { before, after: next }
     },
   }
 }
+/** The audit log keeps how many contacts there are, never the addresses and numbers. */
+const contactCounts = (c: C.SupportContacts) => ({ emails: c.emails.length, whatsapp: c.whatsapp.length })
 const sameNumber = (a: string, b: string) => a.replace(/\D/g, "") === b.replace(/\D/g, "")
 const settingsTarget: AuditTargetOf = () => ({ type: "web.association.settings", id: "supportContacts" })
 
@@ -227,21 +232,21 @@ export function createAssociationRouter(
     /** Where applicants can write to PoliNetwork: every signed-in account reads them. */
     supportContacts: signedIn.output(C.supportContactsSchema).query(() => contacts.get()),
     setSupportContacts: scoped
-      .meta(audit.full({ target: settingsTarget }))
+      .meta(audit.full({ fields: [], target: settingsTarget }))
       .input(C.supportContactsSchema)
       .output(C.supportContactsSchema)
       .mutation(async ({ ctx, input }) => {
         if (!ctx.viewer.operator) throw new TRPCError({ code: "FORBIDDEN" })
-        const before = await contacts.get()
-        await contacts.set(input, ctx.viewer.sub)
-        ctx.audit.set({ before, after: input })
-        return input
+        const { before, after } = await contacts.replace(input, ctx.viewer.sub)
+        if (JSON.stringify(before) === JSON.stringify(after)) ctx.audit.skip()
+        else ctx.audit.set({ before: contactCounts(before), after: contactCounts(after) })
+        return after
       }),
     lookup: signedIn
       .input(C.refSchema)
       .output(z.object({ id: z.uuid(), name: z.string(), revision: z.number() }))
       .query(async ({ input }) => {
-        const item = (await service.directory()).find((r) => r.id === input.id)
+        const item = await service.lookup(input.id)
         if (!item) throw new TRPCError({ code: "NOT_FOUND" })
         return item
       }),

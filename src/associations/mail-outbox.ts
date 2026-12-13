@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, lte } from "drizzle-orm"
+import { and, eq, gte, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { associationMail } from "@/db/schema/web/association-portal"
 import { logger } from "@/logger"
@@ -11,6 +11,7 @@ const LEASE_MS = 5 * 60_000
 const SEND_TIMEOUT_MS = 60_000
 const MAX_ATTEMPTS = 20
 const RETENTION_MS = 30 * 86_400_000
+const DAY_MS = 86_400_000
 
 const scrub = (mail: QueuedMail, text: string) => ({
   ...mail,
@@ -21,7 +22,7 @@ const scrub = (mail: QueuedMail, text: string) => ({
   // A calendar event's notice carries the note, the title and the recipient's name; its subject, the title too.
   ...(mail.event && { subject: "", event: undefined, recipient: undefined }),
   eventInvite: undefined,
-  accessConfirmation: undefined,
+  // Kept, ids only: a confirmation delivered in the last day spares the responsible another about the same applicant.
 })
 
 /** Claims count as attempts, even if a process crashes before it can record the result. */
@@ -109,6 +110,33 @@ export async function drainAssociationMail(
         const r = await store.get(associationId)
         const request = r?.requests.find((q) => q.id === requestId)
         if (!r || !request || !canConfirmAccess(r, request, sub)) {
+          await close("Canceled")
+          continue
+        }
+        // Once a day per applicant: a responsible who received one about this applicant's earlier request in the last day
+        // (withdrawn and sent again) finds the new one in the portal.
+        const earlier = r.requests.flatMap((q) =>
+          q.id !== requestId && q.kind === "access" && q.by === request.by && q.verification?.method === "responsible"
+            ? [q.id]
+            : []
+        )
+        const field = (name: string) => sql`${associationMail.mail} #>> ${`{accessConfirmation,${name}}`}::text[]`
+        const [notified] = earlier.length
+          ? await db
+              .select({ id: associationMail.id })
+              .from(associationMail)
+              .where(
+                and(
+                  gte(associationMail.sentAt, new Date(Date.now() - DAY_MS)),
+                  sql`${associationMail.mail}->>'text' = 'Delivered'`,
+                  sql`${field("associationId")} = ${associationId}`,
+                  sql`${field("sub")} = ${sub}`,
+                  inArray(field("requestId"), earlier)
+                )
+              )
+              .limit(1)
+          : []
+        if (notified) {
           await close("Canceled")
           continue
         }
