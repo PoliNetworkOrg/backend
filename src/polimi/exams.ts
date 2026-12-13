@@ -413,6 +413,8 @@ const real = z
   .number()
   .nonnegative()
   .refine((n) => n === 0 || (Number.isFinite(Math.fround(n)) && Math.fround(n) !== 0), "out of range for real")
+/** A table's rows are stored by their index, in a smallint column: positions 0 through 32,767. */
+const MAX_ROWS = 32_768
 export const placementSchema = z.object({
   examCode,
   /** "Num Sez", when the page says. */
@@ -443,7 +445,7 @@ export const examFileSchema = z
         years: z.array(
           z.object({
             studyYear: z.number().int().min(1).max(6),
-            exams: z.array(yearPlacementSchema),
+            exams: z.array(yearPlacementSchema).max(MAX_ROWS),
             /** The groups this year's table refers to, by `groupId`. */
             groups: z.array(int4),
           })
@@ -461,7 +463,7 @@ export const examFileSchema = z
         crossProgramme: z.boolean(),
         /** Taught by another university (TAB ENHANCE's alliance). */
         externalProvider: z.boolean(),
-        exams: z.array(placementSchema),
+        exams: z.array(placementSchema).max(MAX_ROWS),
       })
     ),
   })

@@ -597,6 +597,32 @@ describe("Politecnico exam catalogue file", () => {
     expect(() => examsMigrationSql(withCourse(2 ** 31))).toThrow()
   })
 
+  it("refuses a table with more rows than its smallint position can number", () => {
+    const { file } = year2026()
+    const valid = (changed: ExamFile) => examFileSchema.safeParse(changed).success
+    const withGroupRows = (n: number) => ({
+      ...file,
+      groups: file.groups.map((g, i) => (i === 0 ? { ...g, exams: Array.from({ length: n }, () => g.exams[0]) } : g)),
+    })
+    const withYearRows = (n: number) => ({
+      ...file,
+      tracks: file.tracks.map((t, i) =>
+        i === 0
+          ? {
+              ...t,
+              years: t.years.map((y, j) => (j ? y : { ...y, exams: Array.from({ length: n }, () => y.exams[0]) })),
+            }
+          : t
+      ),
+    })
+    // Positions 0 through 32,767.
+    expect(valid(withGroupRows(32_768))).toBe(true)
+    expect(valid(withYearRows(32_768))).toBe(true)
+    expect(valid(withGroupRows(32_769))).toBe(false)
+    expect(valid(withYearRows(32_769))).toBe(false)
+    expect(() => examsMigrationSql(withGroupRows(32_769))).toThrow()
+  })
+
   it("refuses CFU values the tables' real columns can't store", () => {
     const { file } = year2026()
     const valid = (changed: ExamFile) => examFileSchema.safeParse(changed).success
