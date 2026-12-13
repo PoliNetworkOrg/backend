@@ -340,8 +340,8 @@ export type MergedSection =
 export type MergedManifesto = Omit<Manifesto, "lang" | "sections"> & { sections: MergedSection[] }
 
 /**
- * The Italian page with the English page's names. Both list the same sections and rows in the same order; anything
- * else means one of them changed or failed to load, so it throws.
+ * The Italian page with the English page's names. Both list the same sections and rows, with the same codes, semesters,
+ * CFU and the rest, in the same order; anything else means one of them changed or failed to load, so it throws.
  */
 export function mergeLanguages(it: Manifesto, en: Manifesto): MergedManifesto {
   const page = `${it.academicYear} ${it.courseCode} ${it.track.trackCode}`
@@ -358,11 +358,12 @@ export function mergeLanguages(it: Manifesto, en: Manifesto): MergedManifesto {
     throw new Error(`${page}: the IT page has sections ${itKeys.join(", ")}, the EN page ${enKeys.join(", ")}`)
   const sections = it.sections.map((section, i): MergedSection => {
     const other = en.sections[i] as ManifestoSection
-    const codes = (s: ManifestoSection) => s.rows.map((row) => row.examCode).join(",")
+    // Everything but the name, row by row: the same in both languages.
+    const placements = (s: ManifestoSection) => s.rows.map(({ name: _, ...row }) => JSON.stringify(row)).join("\n")
     // The groups a year refers to, or the group's own id: the same `idGruppo` in both languages.
     const refs = (s: ManifestoSection) =>
       s.kind === "year" ? s.groups.map((g) => `${g.groupCode}#${g.groupId}`).join(",") : String(s.groupId)
-    if (codes(section) !== codes(other) || refs(section) !== refs(other))
+    if (placements(section) !== placements(other) || refs(section) !== refs(other))
       throw new Error(`${page}: ${sectionKey(section)} lists different exams or groups in IT and EN`)
     const rows = section.rows.map(({ name, ...row }, j) => ({
       ...row,

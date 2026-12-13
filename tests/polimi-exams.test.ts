@@ -321,6 +321,26 @@ describe("Politecnico manifesto exams", () => {
     }
     expect(() => mergeLanguages(it, otherGroupId)).toThrow(/group:TABA lists different exams or groups/)
   })
+
+  it("refuses to merge an exam's rows listed in another order, and names them by row when they match", () => {
+    // Year 2 lists PROVA FINALE 063764 once per semester: an EN page with the two rows swapped has the same codes.
+    const star = manifesto("2026-1036-star-IT")
+    const en = (swap: boolean): Manifesto => ({
+      ...star,
+      lang: "EN",
+      sections: star.sections.map((s, i) => {
+        if (i !== 1) return s
+        const rows = s.rows.map((row) => ({ ...row, name: `FINAL EXAM (${row.semester})` }))
+        return { ...s, rows: swap ? [...rows.slice(1, 2), ...rows.slice(0, 1), ...rows.slice(2)] : rows }
+      }),
+    })
+    expect(() => mergeLanguages(star, en(true))).toThrow(/year:2 lists different exams or groups/)
+    const merged = mergeLanguages(star, en(false))
+    expect(merged.sections[1]?.rows.slice(0, 2).map((row) => [row.semester, row.nameEn])).toEqual([
+      [1, "FINAL EXAM (1)"],
+      [2, "FINAL EXAM (2)"],
+    ])
+  })
 })
 
 describe("Politecnico exam catalogue file", () => {
