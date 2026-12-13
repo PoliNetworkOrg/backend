@@ -1,5 +1,6 @@
 import { createEnv } from "@t3-oss/env-core"
 import { z } from "zod"
+import { DEFAULT_YEAR_SWITCH, parseYearSwitch } from "@/groups/ranking"
 
 const PORT = 3000
 const NODE_ENV = z.enum(["development", "production", "test"])
@@ -76,6 +77,18 @@ export const env = createEnv({
      * Soci outbox sends up to 20 a minute from the same sender: keep the two together in mind when raising it.
      */
     PEOPLE_MAIL_PER_MINUTE: z.coerce.number().int().min(1).max(30).default(20),
+    /** The day (MM-DD, UTC) a new academic year starts for group search, which boosts the current cohort's groups. */
+    GROUPS_ACADEMIC_YEAR_SWITCH: z
+      .string()
+      .transform((value, ctx) => {
+        try {
+          return parseYearSwitch(value)
+        } catch {
+          ctx.addIssue({ code: "custom", message: "Expected a MM-DD date that occurs every year" })
+          return z.NEVER
+        }
+      })
+      .default(DEFAULT_YEAR_SWITCH),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()
