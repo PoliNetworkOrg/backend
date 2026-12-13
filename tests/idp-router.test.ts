@@ -24,6 +24,9 @@ const db = vi.hoisted(() => ({
   wheres: [] as unknown[],
   /** Whether an insert hits the idempotency key. */
   conflict: false,
+  /** Rows a raw query (`DB.execute`) returns, and the queries run. */
+  executeRows: [] as unknown[],
+  executed: [] as unknown[],
 }))
 
 // The real schema, without a connection: importing "@/db" would run migrations.
@@ -68,8 +71,12 @@ vi.mock("@/db", async () => {
     },
   })
   const transaction = async <T>(fn: (tx: unknown) => Promise<T>) => fn({ select, insert, delete: remove })
+  const execute = async (query: unknown) => {
+    db.executed.push(query)
+    return db.executeRows
+  }
   return {
-    DB: { select, insert, delete: remove, transaction },
+    DB: { select, insert, delete: remove, transaction, execute },
     SCHEMA: { COMMON: common.schema, TG: tg.schema, WA: wa.schema, WEB: web.schema },
     VIEWS: { GROUPS: views.views },
   }
@@ -266,15 +273,19 @@ describe("groups.search", () => {
       appRouter.createCaller({ auth: { kind: "token", actor: admin, scopes: new Set(["backend:admin"]) }, access })
         .groups.search,
   }
-  /** Whether the last query filtered out hidden groups. */
-  const hidesHidden = () => {
-    const condition = db.wheres.at(-1)
-    return condition !== undefined && /\bnot "\w+"\."hide"/.test(new PgDialect().sqlToQuery(condition as SQL).sql)
+  const lastQuery = () => {
+    const condition = db.executed.at(-1) ?? db.wheres.at(-1)
+    return condition === undefined ? "" : new PgDialect().sqlToQuery(condition as SQL).sql
   }
+  /** Which tables the last query filtered hidden groups out of. */
+  const hiddenFrom = () => [...lastQuery().matchAll(/\bnot "(\w+)"\."hide"/g)].map((match) => match[1]).sort()
+  const hidesHidden = () => hiddenFrom().length > 0
 
   beforeEach(() => {
     db.rows = {}
     db.wheres = []
+    db.executed = []
+    db.executeRows = []
   })
 
   it("opens both reads to the website's token", async () => {
@@ -286,7 +297,7 @@ describe("groups.search", () => {
     await callers.website().getAll()
     expect(hidesHidden()).toBe(true)
     await callers.website().search({ showHidden: true })
-    expect(hidesHidden()).toBe(true)
+    expect(hiddenFrom()).toEqual(["tg_groups", "wa_groups"])
   })
 
   it("still gives hidden groups to the dashboard", async () => {
@@ -296,7 +307,28 @@ describe("groups.search", () => {
     await caller.search({ showHidden: true })
     expect(hidesHidden()).toBe(false)
     await caller.search({})
-    expect(hidesHidden()).toBe(true)
+    expect(hiddenFrom()).toEqual(["tg_groups", "wa_groups"])
+  })
+
+  it("keeps the website's shape: both platforms, with their labels, whatever their ids", async () => {
+    db.executeRows = [
+      { id: "7", type: "tg", title: "Analisi 1", tag: "analisi1", link: "t", hide: false, labels: [], similarity: 1 },
+      { id: "7", type: "wa", title: "Analisi 1", tag: null, link: "w", hide: false, labels: ["ita"], similarity: 1 },
+    ]
+    const result = await callers.website().search({ query: "analisi 1", limit: 20 })
+    expect(result).toEqual({
+      groups: [
+        { telegramId: 7, title: "Analisi 1", type: "tg", link: "t", hide: false, labels: [] },
+        { telegramId: 7, title: "Analisi 1", type: "wa", link: "w", hide: false, labels: ["ita"] },
+      ],
+      count: 2,
+    })
+    await expect(callers.website().search({ limit: 21 })).rejects.toMatchObject({ code: "BAD_REQUEST" })
+  })
+
+  it("leaves the search context out of the query's text", async () => {
+    await callers.website().search({ query: "analisi", context: { course: "didattica.x.lt.secret-course" } })
+    expect(JSON.stringify(new PgDialect().sqlToQuery(db.executed.at(-1) as SQL))).not.toContain("secret-course")
   })
 
   it("refuses service tokens without backend:public:read", async () => {
@@ -304,6 +336,53 @@ describe("groups.search", () => {
       auth: { kind: "token", actor: { kind: "service", client: "telegram-bot" }, scopes: new Set(["backend:tg:read"]) },
     })
     await expect(bot.groups.search.getAll()).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
+})
+
+describe("tg.groups.search", () => {
+  const bot = () =>
+    appRouter.createCaller({
+      auth: { kind: "token", actor: { kind: "service", client: "telegram-bot" }, scopes: new Set(["backend:tg:read"]) },
+    }).tg.groups
+  const dashboard = () =>
+    appRouter.createCaller({
+      auth: {
+        kind: "token",
+        actor: { kind: "user", client: "admin-dashboard", sub: "usr_admin", telegramId: null },
+        scopes: new Set(["backend:admin"]),
+      },
+      access: {
+        has: () => true,
+        current: () => null,
+        subjectBySub: () => undefined,
+        subjectByTelegramId: () => undefined,
+        status: () => ({ lastSyncAt: 1, fresh: true, generation: 1, subjects: 1 }),
+      },
+    }).tg.groups
+  const lastQuery = () => new PgDialect().sqlToQuery(db.executed.at(-1) as SQL).sql
+
+  beforeEach(() => {
+    db.executed = []
+    db.executeRows = []
+  })
+
+  it("searches Telegram groups only, without hidden ones for the bot, and keeps the bot's shape", async () => {
+    db.executeRows = [
+      { id: "-100", type: "tg", title: "Fisica", tag: "PoliFisica", link: "t", hide: false, labels: [], similarity: 1 },
+    ]
+    await expect(bot().search({ query: "fisica", limit: 9, showHidden: true })).resolves.toEqual({
+      groups: [{ telegramId: -100, title: "Fisica", tag: "PoliFisica", link: "t", hide: false }],
+      count: 1,
+    })
+    expect(lastQuery()).toMatch(/\bnot "tg_groups"\."hide"/)
+    expect(lastQuery()).not.toContain("wa_groups")
+  })
+
+  it("gives hidden groups to the dashboard only when asked", async () => {
+    await dashboard().search({ query: "fisica", showHidden: true })
+    expect(lastQuery()).not.toMatch(/\bnot "tg_groups"\."hide"/)
+    await dashboard().search({ query: "fisica" })
+    expect(lastQuery()).toMatch(/\bnot "tg_groups"\."hide"/)
   })
 })
 
