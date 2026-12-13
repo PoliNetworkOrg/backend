@@ -267,12 +267,13 @@ function parseTable(table: HTMLElement, where: string) {
       const span = count === 0 ? rest : Math.min(count, rest)
       if (!Number.isInteger(span) || span < 1)
         throw new Error(`${where}: row ${first} has an unreadable CFU Gruppo rowspan "${rowspan}"`)
-      const total = Number(text.match(/^\d+(?:\.\d+)?/)?.[0] ?? Number.NaN)
+      const match = /^(\d+(?:\.\d+)?)(?:\s*\((Grp\.?\s*Opz\.?)\))?$/i.exec(text)
+      const total = Number(match?.[1])
       // Without its total a block of exams can't be told from a choice among them.
-      if (Number.isNaN(total)) throw new Error(`${where}: row ${first} has an unreadable CFU Gruppo "${text}"`)
+      if (!Number.isFinite(total)) throw new Error(`${where}: row ${first} has an unreadable CFU Gruppo "${text}"`)
       block = {
         total,
-        explicit: /grp\.?\s*opz/i.test(text),
+        explicit: Boolean(match?.[2]),
         rows: [],
         refs: 0,
         left: span,
@@ -415,8 +416,10 @@ const real = z
   .refine((n) => n === 0 || (Number.isFinite(Math.fround(n)) && Math.fround(n) !== 0), "out of range for real")
 /** Drizzle splits a migration on this text wherever it appears, even inside a quoted literal. */
 const STATEMENT_BREAKPOINT = "--> statement-breakpoint"
-// Text the migration writes: with Drizzle's separator in it, the statement holding it would be cut in two.
-const text = z.string().refine((value) => !value.includes(STATEMENT_BREAKPOINT), `contains "${STATEMENT_BREAKPOINT}"`)
+const text = z
+  .string()
+  .refine((value) => !value.includes(STATEMENT_BREAKPOINT), `contains "${STATEMENT_BREAKPOINT}"`)
+  .refine((value) => !value.includes("\0"), "contains a NUL character")
 const nonEmpty = text.min(1)
 /** A table's rows are stored by their index, in a smallint column: positions 0 through 32,767. */
 const MAX_ROWS = 32_768
@@ -475,7 +478,15 @@ export const examFileSchema = z
   // What the data migration's keys and foreign keys need, so a hand-edited file fails here and not halfway through it.
   .superRefine((file, ctx) => {
     const problem = (message: string) => ctx.addIssue({ code: "custom", message })
-    const repeated = (keys: string[]) => keys.filter((key, i) => keys.indexOf(key) !== i)
+    const repeated = (keys: string[]) => {
+      const seen = new Set<string>()
+      const duplicates: string[] = []
+      for (const key of keys) {
+        if (seen.has(key)) duplicates.push(key)
+        else seen.add(key)
+      }
+      return duplicates
+    }
     const exams = new Set(file.exams.map((exam) => exam.examCode))
     const groups = new Set(file.groups.map((group) => group.groupId))
     const tracks = new Map(file.tracks.map((track) => [`${track.courseCode} ${track.trackCode}`, track]))
@@ -545,6 +556,7 @@ const sameExams = (a: Placement[], b: Placement[]) => {
  * `warnings` lists what the reviewer should look at: names that differ, a group id listed with different exams,
  * cross-programme tables that differ, other groups listed by more than one course, and references to a group no page
  * lists (left out).
+ * A reference whose code disagrees with the group defined at its ID is rejected.
  */
 export function buildExamFile(academicYear: number, pages: MergedManifesto[]) {
   const warnings: string[] = []
@@ -559,8 +571,6 @@ export function buildExamFile(academicYear: number, pages: MergedManifesto[]) {
   for (const page of sorted) {
     if (page.academicYear !== academicYear)
       throw new Error(`${page.courseCode} ${page.track.trackCode} is from ${page.academicYear}, not ${academicYear}`)
-    if (tracks.some((t) => t.courseCode === page.courseCode && t.trackCode === page.track.trackCode))
-      throw new Error(`${page.courseCode} ${page.track.trackCode} appears twice`)
     for (const section of page.sections) {
       for (const row of section.rows) {
         const byName = names.get(row.examCode) ?? new Map()
@@ -583,19 +593,31 @@ export function buildExamFile(academicYear: number, pages: MergedManifesto[]) {
           )
       }
     }
-    const years = page.sections.flatMap((section) =>
-      section.kind === "year"
-        ? [
-            {
-              studyYear: section.studyYear,
-              exams: section.rows.map((row) => ({ ...placementOf(row), optional: row.optional })),
-              groups: section.groups.map((group) => group.groupId),
-            },
-          ]
-        : []
-    )
+  }
+
+  // With every group's definition collected, resolve references to groups listed on other pages too.
+  for (const page of sorted) {
+    if (tracks.some((t) => t.courseCode === page.courseCode && t.trackCode === page.track.trackCode))
+      throw new Error(`${page.courseCode} ${page.track.trackCode} appears twice`)
+    const years = page.sections.flatMap((section) => {
+      if (section.kind !== "year") return []
+      const groupIds = section.groups.map(({ groupCode, groupId }) => {
+        const known = groups.get(groupId)
+        if (known && known.groupCode !== groupCode)
+          throw new Error(
+            `${page.courseCode} ${page.track.trackCode} year ${section.studyYear} refers to group ${groupId} as "${groupCode}", but it is listed as "${known.groupCode}"`
+          )
+        return groupId
+      })
+      return [
+        {
+          studyYear: section.studyYear,
+          exams: section.rows.map((row) => ({ ...placementOf(row), optional: row.optional })),
+          groups: groupIds,
+        },
+      ]
+    })
     const pageGroups = page.sections.flatMap((section) => (section.kind === "group" ? [section.groupId] : []))
-    // A year table can refer to a group its page doesn't list; it's settled once every page is read.
     for (const year of years) for (const id of year.groups) if (!pageGroups.includes(id)) pageGroups.push(id)
     // Whether it's the same as another track is settled once cross-programme groups have one id each.
     tracks.push({

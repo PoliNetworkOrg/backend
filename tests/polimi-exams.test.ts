@@ -344,10 +344,10 @@ describe("Politecnico manifesto exams", () => {
     const cell = 'rowspan="2" class="ElementInfoCard2" style="text-align:center">'
     expect(dc.split(`${cell}9.0<`)).toHaveLength(2)
     const withTotal = (total: string) => dc.replace(`${cell}9.0<`, `${cell}${total}<`)
-    for (const total of ["unknown", "", "n.d. (Grp. Opz.)"])
+    for (const total of ["unknown", "", "n.d. (Grp. Opz.)", "18.0oops", "18.0.5", "18.0 (unknown)"])
       expect(() => parseManifesto(withTotal(total))).toThrow(/row 062369 has an unreadable CFU Gruppo "/)
-    // A number followed by an annotation is still read.
-    const annotated = parseManifesto(withTotal("9.0 (Grp. Opz.)"))
+    // The annotation marks a choice even when the total equals the sum of the exams' CFU.
+    const annotated = parseManifesto(withTotal("18.0 (Grp. Opz.)"))
     expect(annotated.sections[0]?.rows.filter((row) => row.optional).map((row) => row.examCode)).toEqual([
       "062369",
       "064538",
@@ -547,9 +547,12 @@ describe("Politecnico exam catalogue file", () => {
     }
     const withoutAnalisi = file.exams.filter((e) => e.examCode !== "082740")
     expect(problems({ ...file, exams: withoutAnalisi })).toEqual(["Track 531 IT1 year 1 lists unknown exam 082740"])
-    expect(problems({ ...file, exams: [...file.exams, file.exams[1] as ExamFile["exams"][number]] })).toEqual([
-      `Exam ${file.exams[1]?.examCode} is listed twice`,
-    ])
+    const [first, second] = file.exams
+    if (!first || !second) throw new Error("Expected at least two exams in the fixture")
+    const duplicates = [second, first, second]
+    expect(problems({ ...file, exams: [...file.exams, ...duplicates] })).toEqual(
+      duplicates.map((exam) => `Exam ${exam.examCode} is listed twice`)
+    )
     const withoutTaba = file.groups.filter((g) => g.groupCode !== "TABA")
     expect(problems({ ...file, groups: withoutTaba })).toEqual(["Track 531 IT1 lists unknown group 5653"])
     const edited = (change: (track: ExamFile["tracks"][number]) => ExamFile["tracks"][number]) => ({
@@ -635,6 +638,26 @@ describe("Politecnico exam catalogue file", () => {
           .join("\n")
           .split("'").length % 2
       ).toBe(1)
+  })
+
+  it("refuses NUL characters in text before writing migration SQL", () => {
+    const { file } = year2026()
+    const nameIt = "L'UNIVERSITÀ"
+    const changed = {
+      ...file,
+      exams: file.exams.map((exam, i) => (i ? exam : { ...exam, nameIt: `${nameIt}\0` })),
+      groups: file.groups.map((group, i) =>
+        i ? group : { ...group, exams: group.exams.map((exam, j) => (j ? exam : { ...exam, languages: ["i\0t"] })) }
+      ),
+    }
+    const result = examFileSchema.safeParse(changed)
+    expect(result.success ? [] : result.error.issues.map((issue) => issue.path.join("."))).toEqual([
+      "exams.0.nameIt",
+      "groups.0.exams.0.languages.0",
+    ])
+    expect(() => examsMigrationSql(changed)).toThrow("contains a NUL character")
+    const renamed = { ...file, exams: file.exams.map((exam, i) => (i ? exam : { ...exam, nameIt })) }
+    expect(examsMigrationSql(renamed)).toContain("'L''UNIVERSITÀ'")
   })
 
   it("refuses a table with more rows than its smallint position can number", () => {
@@ -729,6 +752,22 @@ describe("Politecnico exam catalogue file", () => {
     expect(listedNowhere.file.tracks[0]?.groups).toEqual([])
     expect(listedNowhere.file.tracks[0]?.years[1]?.groups).toEqual([])
     expect(listedNowhere.warnings).toEqual(["528 IT2 refers to group 5653, which no page lists: left out"])
+  })
+
+  it("refuses a year reference when the group ID belongs to a different code", () => {
+    const it1 = italianOnly(manifesto("2026-531-IT1-IT"))
+    const t2a = italianOnly(manifesto("2026-542-T2A-IT"))
+    const mismatched = {
+      ...it1,
+      sections: it1.sections.map((section) =>
+        section.kind === "year" && section.studyYear === 2
+          ? { ...section, groups: [{ groupCode: "TABA", groupId: 5683 }] }
+          : section
+      ),
+    }
+    expect(() => buildExamFile(2026, [mismatched, t2a])).toThrow(
+      '531 IT1 year 2 refers to group 5683 as "TABA", but it is listed as "TAB ENHANCE"'
+    )
   })
 
   it("keeps a cross-programme table once across ids when it's the same, and reports what differs", () => {
