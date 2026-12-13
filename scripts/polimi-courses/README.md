@@ -97,3 +97,56 @@ mark the courses it missed inactive. The site answers 500 now and then, so runni
   closed before <url>`: run it again (with `--cache`, the pages already read aren't asked for again).
 - **Anything else** (a redirect, a `4xx`, a `200` with an empty body) shows as `<url>: HTTP <status>, ...` in the
   problems.
+
+## Exam catalogue
+
+The same manifesti list each course's exams: one page per track
+(`ManifestoPublic.do?aa=<year>&k_cf=<school>&k_corso_la=<course>&k_indir=<track>&ac_ins=0&lang=IT|EN`), with the
+exams by study year and in elective groups. The parsers are in `src/polimi/exams.ts` (tests in
+`tests/polimi-exams.test.ts`, with trimmed pages from every school in `tests/fixtures/polimi/`). The crawl and the
+yearly runbook come with the import step.
+
+Like the courses, a year's catalogue is a reviewed JSON file (`examFileSchema`) that a data migration loads
+(`examsMigrationSql`). The migration replaces every row of its academic year and leaves the other years alone, so
+the last catalogue of the `270` courses (2024/25) and the current one (2026/27) are both kept.
+
+A year's file is far bigger than a course file. From the pages read so far, 400 to 650 track pages make 3 to 5 MB (40
+to 60 thousand lines) and a migration of 2 to 4 MB, in `INSERT`s of 500 rows; git stores each in under 0.5 MB.
+`formatExamFile` writes one exam and one row per line, so a changed row is one changed line in `git diff`
+(`JSON.stringify(file, null, 2)` would make 5 to 8.5 MB and 200 to 330 thousand lines). Biome leaves `data/exams/`
+alone: it would split the lines longer than 120 characters. A first import is too large to read line by line: review
+it through what the import prints (warnings, counts and the exams added, removed and renamed), and the later years
+through their `git diff`.
+
+The tables (`src/db/schema/polimi/index.ts`), all keyed by academic year:
+
+- `polimi_exams`: one row per exam code, with `name_it` and `name_en`. Per year, so a renamed exam keeps its old name
+  in the earlier years.
+- `polimi_tracks`: one row per course and track (`k_indir`), `***` (the undiversified track) included. `same_as`
+  points to a track of the same course that lists the same rows (Design's C1, C2…): read that track's rows.
+- `polimi_track_exams`: the rows of a track's year tables. `study_year`, `position`, `campus`, `semester`, `cfu`,
+  `languages`, `type`, `sections` (Num Sez) and `optional` (one of several alternatives under one "CFU Gruppo").
+- `polimi_exam_groups`: one row per elective group (Polimi's `idGruppo`), with `group_code` ("TABA", "TAB ENHANCE"),
+  `cross_programme` and `external_provider`.
+- `polimi_group_exams`: the rows of a group, with the same columns as a track's rows but no study year. A group is
+  stored once, whichever tracks list it.
+- `polimi_track_groups`: the groups a track lists. `study_years` are the years whose tables say "Insegnamenti a scelta
+  dal Gruppo X" (empty when none does).
+
+A course's exams by study year are its tracks' `polimi_track_exams`; its electives are the `polimi_group_exams` of its
+`polimi_track_groups`, leaving out the cross-programme ones.
+
+Things to know:
+
+- **Codes.** `exam_code` is text: six digits with a leading zero. Name it `exam_code`/`examCode` (and `course_code`,
+  `track_code`), never `code`: the audit log hides fields named `code`.
+- **Cross-programme groups** (TAB ENHANCE, SOFT SKILLS, DOT, TABELLA SWT - …) are listed by many courses. They are
+  stored once and flagged, so recommendations can keep them out of a course's own electives; TAB ENHANCE is also
+  `external_provider` (taught by another university of the alliance), which recommendations leave out entirely.
+- **The undiversified track.** AUIC and Design manifesti offer a track `***` that the course page's track list leaves
+  out, and their later years and electives can be listed only there ("Nessun insegnamento … Offerta non
+  diversificata"). `offersUndiversifiedTrack` tells from a track's page whether to read it too.
+- **Duplicates are real.** The same code can be listed twice in a table (once per semester), in a year table and in a
+  group, and AUIC gives each section of a lab its own code under the same name.
+- Tables that point to an exam (the planned group links) store its `exam_code` without a foreign key, so a year can be
+  replaced.

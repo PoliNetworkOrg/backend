@@ -1,0 +1,516 @@
+import { readFileSync } from "node:fs"
+import { describe, expect, it } from "vitest"
+import {
+  buildExamFile,
+  diffExamFiles,
+  type ExamFile,
+  examFileSchema,
+  examsMigrationSql,
+  formatExamFile,
+  type Manifesto,
+  type MergedManifesto,
+  manifestoUrl,
+  mergeLanguages,
+  offersUndiversifiedTrack,
+  parseManifesto,
+  parseTrackList,
+  parseTrackOptions,
+  sectionKey,
+} from "@/polimi/exams"
+
+const page = (name: string) => readFileSync(new URL(`./fixtures/polimi/${name}`, import.meta.url), "utf8")
+const manifesto = (name: string) => parseManifesto(page(`manifesto-${name}.html`))
+const keys = (m: Manifesto | MergedManifesto) => m.sections.map(sectionKey)
+const codes = (m: Manifesto | MergedManifesto, key: string) =>
+  m.sections.find((s) => sectionKey(s) === key)?.rows.map((row) => row.examCode)
+/** A page read only in Italian, for the builder: its names stand for the English ones. */
+const italianOnly = (m: Manifesto) => mergeLanguages(m, { ...m, lang: "EN" })
+
+describe("Politecnico manifesto exams", () => {
+  it("reads a 3I bachelor track: year tables, a group and the rows' fields", () => {
+    const m = manifesto("2026-531-IT1-IT")
+    expect(m).toMatchObject({
+      academicYear: 2026,
+      courseCode: 531,
+      track: { trackCode: "IT1", name: "Ingegneria Informatica e Comunicazioni" },
+      lang: "IT",
+    })
+    expect(keys(m)).toEqual(["year:1", "year:2", "year:3", "group:TABA"])
+    expect(m.sections[0]?.rows[0]).toEqual({
+      examCode: "082740",
+      name: "ANALISI MATEMATICA 1",
+      sections: null,
+      languages: ["it"],
+      campus: "MI",
+      type: "M",
+      semester: 1,
+      cfu: 10,
+      optional: false,
+    })
+    const year2 = m.sections[1]
+    expect(year2?.kind === "year" && year2.groups).toEqual([{ groupCode: "TABA", groupId: 5653 }])
+    // "10.0[1.0]": the innovative-teaching CFU in brackets aren't extra CFU.
+    expect(year2?.rows.find((row) => row.examCode === "052425")?.cfu).toBe(10)
+    // A block of 10 CFU over LOGICA E ALGEBRA, the TABA group and ELETTROMAGNETISMO: a choice. So is a pair of
+    // sequences (course + its final project) under one 11-CFU total; a lone row isn't.
+    const optional = Object.fromEntries(year2?.rows.map((row) => [row.examCode, row.optional]) ?? [])
+    expect(optional).toMatchObject({ "052425": false, "085903": true, "093506": true, "099322": true, "054440": true })
+    expect(optional["085905"]).toBe(false)
+    // "Offerta definita sul Piano di Studio…": no rows of its own.
+    expect(codes(m, "year:3")).toEqual([])
+    expect(codes(m, "group:TABA")).toEqual(["085900", "058081", "058083"])
+    expect(m.sections[3]?.rows.every((row) => !row.optional)).toBe(true)
+  })
+
+  it("reads a 3I master track with cross-programme groups, notes kept out of the names", () => {
+    const m = manifesto("2026-542-T2A-IT")
+    // The interdisciplinary programmes' card isn't a section.
+    expect(keys(m)).toEqual([
+      "year:1",
+      "year:2",
+      "group:AUT",
+      "group:DOT",
+      "group:SOFT SKILLS",
+      "group:TAB ENHANCE",
+      "group:TABELLA SWT - INF",
+      "group:TABELLA SWT - INTER",
+    ])
+    const year1 = m.sections[0]
+    expect(year1?.kind === "year" && year1.groups.map((g) => `${g.groupCode}#${g.groupId}`)).toEqual([
+      "AUT#5596",
+      "DOT#5604",
+      "TAB ENHANCE#5683",
+      "SOFT SKILLS#5605",
+      "TABELLA SWT - INF#5758",
+    ])
+    // Group references alone in their block don't make the year's own exams optional.
+    expect(year1?.rows.every((row) => !row.optional)).toBe(true)
+    const enhance = m.sections.find((s) => s.kind === "group" && s.groupCode === "TAB ENHANCE")
+    expect(enhance).toMatchObject({ kind: "group", groupId: 5683 })
+    expect(enhance?.rows[0]).toEqual({
+      examCode: "059911",
+      // The page adds "Insegnamento offerto da un Ateneo dell'alleanza Enhance" in the same cell.
+      name: "ADVANCED ALGORITHMICS",
+      sections: null,
+      languages: ["en"],
+      campus: null,
+      type: "M",
+      semester: 1,
+      cfu: 9,
+      optional: false,
+    })
+    // "Insegnamento a numero chiuso" too.
+    expect(m.sections.find((s) => sectionKey(s) === "group:SOFT SKILLS")?.rows[2]?.name).toBe(
+      "CREATIVITY, SCIENCE AND INNOVATION"
+    )
+    // No language flag, no campus.
+    expect(m.sections[1]?.rows[0]).toMatchObject({ examCode: "089254", languages: [], campus: null, type: "V" })
+  })
+
+  it("reads AUIC's lab sections, their Num Sez and the optional blocks", () => {
+    const m = manifesto("2026-1031-MIA-IT")
+    expect(keys(m)).toEqual(["year:1", "year:2", "year:3"])
+    const rows = m.sections.flatMap((s) => s.rows)
+    expect(rows.find((row) => row.examCode === "055540")).toMatchObject({
+      name: "LABORATORIO DI PROGETTAZIONE ARCHITETTONICA 2",
+      sections: 15,
+      // "Annuale"
+      semester: null,
+      type: "L",
+      optional: false,
+    })
+    expect(rows.find((row) => row.examCode === "099386")?.sections).toBe(14)
+    // "12.0 (Grp. Opz.)" over three sections of one lab, each with its own code.
+    const labs = rows.filter((row) => row.name === "LABORATORIO DI CONSERVAZIONE DELL'EDILIZIA STORICA")
+    expect(labs.map((row) => [row.examCode, row.optional, row.sections])).toEqual([
+      ["052928", true, null],
+      ["052931", true, null],
+      ["052934", true, null],
+    ])
+    expect(codes(m, "year:2")).toEqual(["055540", "063394", "063395", "063396"])
+    expect(offersUndiversifiedTrack(page("manifesto-2026-1031-MIA-IT.html"))).toBe(true)
+  })
+
+  it("reads Design's class sections and its undiversified track", () => {
+    const c1 = manifesto("2026-1021-C1-IT")
+    const c2 = manifesto("2026-1021-C2-IT")
+    expect(c1.track).toEqual({ trackCode: "C1", name: "Design della comunicazione 1" })
+    expect(c2.track.trackCode).toBe("C2")
+    expect(c2.sections).toEqual(c1.sections)
+    expect(codes(c1, "year:1")).toEqual(["062177", "062183"])
+
+    const star = manifesto("2026-1021-star-IT")
+    expect(star.track).toEqual({ trackCode: "***", name: "Non diversificato" })
+    expect(codes(star, "year:1")).toEqual([])
+    expect(star.sections[1]?.rows.map((row) => [row.examCode, row.optional])).toEqual([
+      ["064439", true],
+      ["064438", true],
+      ["064437", true],
+    ])
+    expect(star.sections[2]?.rows.at(-1)).toMatchObject({ examCode: "052821", optional: false, campus: "BV" })
+  })
+
+  it("finds the undiversified track a course page leaves out", () => {
+    const tracks = parseTrackList(page("tracks-1036-2026.html"))
+    expect(tracks.map((t) => t.trackCode)).toEqual(["DC", "ICD", "IEF", "PMD", "STM"])
+    expect(tracks[0]).toEqual({ trackCode: "DC", name: "Digital Construction" })
+
+    const dc = page("manifesto-2026-1036-DC-IT.html")
+    expect(parseTrackOptions(dc)[0]).toEqual({ trackCode: "***", name: "Non diversificato" })
+    expect(offersUndiversifiedTrack(dc)).toBe(true)
+    // "Nessun insegnamento … per il contesto selezionato", with a link to the undiversified offer.
+    expect(codes(parseManifesto(dc), "year:2")).toEqual([])
+    expect(offersUndiversifiedTrack(page("manifesto-2026-531-IT1-IT.html"))).toBe(false)
+
+    // The same code twice in a year table, once per semester, under one "CFU Gruppo" total each (12.0 over the two
+    // PROVA FINALE rows, 6.0 over the two TIROCINIO rows): every student takes both exams, in either semester, so
+    // neither is a choice.
+    const star = manifesto("2026-1036-star-IT")
+    expect(star.sections[1]?.rows.map((row) => [row.examCode, row.semester, row.cfu, row.optional])).toEqual([
+      ["063764", 1, 12, false],
+      ["063764", 2, 12, false],
+      ["063765", 1, 6, false],
+      ["063765", 2, 6, false],
+    ])
+    expect(manifestoUrl({ academicYear: 2026, school: "222", courseCode: 1036, trackCode: "***", lang: "EN" })).toBe(
+      "https://onlineservices.polimi.it/manifesti/manifesti/controller/ManifestoPublic.do?aa=2026&k_cf=222&k_corso_la=1036&k_indir=***&ac_ins=0&lang=EN"
+    )
+  })
+
+  it("reads an ICAT track", () => {
+    const m = manifesto("2026-507-OAI-IT")
+    expect(m).toMatchObject({ courseCode: 507, track: { trackCode: "OAI", name: "Percorso in italiano" } })
+    expect(keys(m)).toEqual(["year:1", "year:2", "year:3"])
+    expect(m.sections.map((s) => s.rows.length)).toEqual([2, 2, 7])
+    expect(m.sections[2]?.rows.find((row) => row.examCode === "064241")).toMatchObject({
+      name: "PROVA FINALE (CIV-ICAR/09)",
+      type: "V",
+      cfu: 2,
+      semester: 2,
+    })
+  })
+
+  it("keeps the note out of a name whose link is nested in a sequence", () => {
+    // <a ...><a ...>NAME</a><div class="cls_note">NOTE</div></a>: the outer link's text carries the note.
+    const rows = manifesto("2026-507-OAI-IT").sections[2]?.rows ?? []
+    expect(rows.find((row) => row.examCode === "054258")).toMatchObject({ name: "PROVA FINALE (CIV-ICAR/02)", cfu: 1 })
+    expect(rows.find((row) => row.examCode === "052336")).toMatchObject({ name: "COSTRUZIONI IDRAULICHE" })
+  })
+
+  it("reads a 270 course's page, without the SSD SM 639/24 column", () => {
+    const m = manifesto("2024-358-I3I-IT")
+    expect(m).toMatchObject({ academicYear: 2024, courseCode: 358, track: { trackCode: "I3I", name: "Informatica" } })
+    expect(keys(m)).toEqual([
+      "year:1",
+      "year:2",
+      "year:3",
+      "group:TABAUT",
+      "group:TABINF",
+      "group:TABING",
+      "group:TABREC",
+      "group:TABTLC",
+    ])
+    const year3 = m.sections[2]
+    // A course and its final project in sequence, under one total of their CFU: not a choice.
+    expect(year3?.rows.map((row) => [row.examCode, row.cfu, row.optional])).toEqual([
+      ["085746", 10, false],
+      ["085877", 5, false],
+      ["054441", 1, false],
+    ])
+    expect(year3?.kind === "year" && year3.groups.map((g) => g.groupCode)).toEqual([
+      "TABREC",
+      "TABAUT",
+      "TABINF",
+      "TABING",
+      "TABTLC",
+    ])
+    // Two internships with the same name and their own codes.
+    expect(m.sections[4]?.rows.map((row) => [row.examCode, row.name, row.cfu])).toEqual([
+      ["086369", "TIROCINIO (ING. INFORMATICA)", 10],
+      ["097654", "TIROCINIO (ING. INFORMATICA)", 5],
+    ])
+  })
+
+  it("refuses a page that isn't a track's manifesto", () => {
+    expect(() => parseManifesto("<html><body>Nothing here</body></html>")).toThrow(/isn't a track's manifesto/)
+    expect(() => parseTrackOptions("<html></html>")).toThrow(/no track select/)
+  })
+
+  it("merges the Italian and English pages by section and code", () => {
+    const merged = mergeLanguages(manifesto("2026-531-IT1-IT"), manifesto("2026-531-IT1-EN"))
+    expect(merged.sections[0]?.rows[0]).toMatchObject({
+      examCode: "082740",
+      nameIt: "ANALISI MATEMATICA 1",
+      nameEn: "MATHEMATICAL ANALYSIS 1",
+    })
+    expect(merged.sections[1]?.rows.find((row) => row.examCode === "054440")).toMatchObject({
+      nameIt: "PROVA FINALE (PROGETTO DI SEGNALI PER LE COMUNICAZIONI)",
+      nameEn: "FINAL EXAMINATION",
+    })
+    expect(keys(merged)).toEqual(["year:1", "year:2", "year:3", "group:TABA"])
+    const master = mergeLanguages(manifesto("2026-542-T2A-IT"), manifesto("2026-542-T2A-EN"))
+    expect(master.sections[1]?.rows[0]).toMatchObject({ nameIt: "PROVA FINALE (INF)", nameEn: "FINAL EXAMINATION" })
+  })
+
+  it("refuses to merge pages that list different things", () => {
+    const it = manifesto("2026-531-IT1-IT")
+    const en = manifesto("2026-531-IT1-EN")
+    expect(() => mergeLanguages(en, it)).toThrow(/expected an IT and an EN page/)
+    expect(() => mergeLanguages(it, { ...en, track: { trackCode: "I3I", name: "Informatica" } })).toThrow(
+      /the EN page is 2026 531 I3I/
+    )
+    const fewer = { ...en, sections: en.sections.slice(0, 3) }
+    expect(() => mergeLanguages(it, fewer)).toThrow(/sections year:1, year:2, year:3, group:TABA/)
+    const reordered = {
+      ...en,
+      sections: en.sections.map((s, i) => (i === 0 ? { ...s, rows: [...s.rows].reverse() } : s)),
+    }
+    expect(() => mergeLanguages(it, reordered)).toThrow(/year:1 lists different exams or groups/)
+    const otherGroupId = {
+      ...en,
+      sections: en.sections.map((s) => (s.kind === "group" ? { ...s, groupId: s.groupId + 1 } : s)),
+    }
+    expect(() => mergeLanguages(it, otherGroupId)).toThrow(/group:TABA lists different exams or groups/)
+  })
+})
+
+describe("Politecnico exam catalogue file", () => {
+  const year2026 = () =>
+    buildExamFile(2026, [
+      mergeLanguages(manifesto("2026-531-IT1-IT"), manifesto("2026-531-IT1-EN")),
+      mergeLanguages(manifesto("2026-542-T2A-IT"), manifesto("2026-542-T2A-EN")),
+      italianOnly(manifesto("2026-542-T2I-IT")),
+      italianOnly(manifesto("2026-1031-MIA-IT")),
+      italianOnly(manifesto("2026-1021-C2-IT")),
+      italianOnly(manifesto("2026-1021-C1-IT")),
+      italianOnly(manifesto("2026-1021-star-IT")),
+      italianOnly(manifesto("2026-1036-DC-IT")),
+      italianOnly(manifesto("2026-1036-star-IT")),
+      italianOnly(manifesto("2026-507-OAI-IT")),
+    ])
+
+  it("builds a year's file: exams once, identical tracks pointing to the first, groups once", () => {
+    const { file, warnings } = year2026()
+    expect(warnings.filter((w) => w.startsWith("Group") || w.startsWith("Cross"))).toEqual([])
+    expect(file.tracks.map((t) => `${t.courseCode} ${t.trackCode}`)).toEqual([
+      "507 OAI",
+      "531 IT1",
+      "542 T2A",
+      "542 T2I",
+      "1021 ***",
+      "1021 C1",
+      "1021 C2",
+      "1031 MIA",
+      "1036 ***",
+      "1036 DC",
+    ])
+    const track = (course: number, code: string) =>
+      file.tracks.find((t) => t.courseCode === course && t.trackCode === code)
+    expect(track(1021, "C2")).toMatchObject({ sameAs: "C1", years: [], groups: [] })
+    expect(track(1021, "C1")?.sameAs).toBeNull()
+    expect(track(1021, "C1")?.years.map((y) => y.exams.length)).toEqual([2, 2, 2])
+
+    // Each exam once, in code order, even when listed twice in a table or in several tracks.
+    const examCodes = file.exams.map((e) => e.examCode)
+    expect(examCodes).toEqual([...new Set(examCodes)].sort())
+    expect(file.exams.find((e) => e.examCode === "082740")).toEqual({
+      examCode: "082740",
+      nameIt: "ANALISI MATEMATICA 1",
+      nameEn: "MATHEMATICAL ANALYSIS 1",
+    })
+    expect(track(1036, "***")?.years[1]?.exams.map((e) => e.examCode)).toEqual(["063764", "063764", "063765", "063765"])
+
+    // TAB ENHANCE, SOFT SKILLS and DOT are listed by two tracks and stored once, flagged.
+    const groups = Object.fromEntries(file.groups.map((g) => [g.groupCode, g]))
+    expect(file.groups.filter((g) => g.groupCode === "TAB ENHANCE")).toHaveLength(1)
+    expect(groups["TAB ENHANCE"]).toMatchObject({ groupId: 5683, crossProgramme: true, externalProvider: true })
+    expect(groups["SOFT SKILLS"]).toMatchObject({ crossProgramme: true, externalProvider: false })
+    expect(groups.DOT?.crossProgramme).toBe(true)
+    expect(groups["TABELLA SWT - INTER"]?.crossProgramme).toBe(true)
+    expect(groups.TABA).toMatchObject({ groupId: 5653, crossProgramme: false, externalProvider: false })
+    expect(groups.TABA?.exams.map((e) => e.examCode)).toEqual(["085900", "058081", "058083"])
+    expect(track(542, "T2A")?.groups).toContain(5683)
+    expect(track(542, "T2I")?.groups).toEqual([5604, 5605, 5683])
+    expect(track(542, "T2I")?.years[1]?.groups).toEqual([5604, 5605, 5683])
+    // Listed by the page, referred to by no year table.
+    expect(track(542, "T2A")?.groups).toContain(5759)
+    expect(track(542, "T2A")?.years.some((y) => y.groups.includes(5759))).toBe(false)
+  })
+
+  it("round-trips its schema", () => {
+    const { file } = year2026()
+    expect(examFileSchema.parse(JSON.parse(JSON.stringify(file)))).toEqual(file)
+    expect(() => examFileSchema.parse({ ...file, exams: [{ examCode: "12345", nameIt: "x", nameEn: "x" }] })).toThrow()
+  })
+
+  it("refuses a file the data migration couldn't load", () => {
+    const { file } = year2026()
+    const problems = (changed: ExamFile) => {
+      const result = examFileSchema.safeParse(changed)
+      return result.success ? [] : result.error.issues.map((issue) => issue.message)
+    }
+    const withoutAnalisi = file.exams.filter((e) => e.examCode !== "082740")
+    expect(problems({ ...file, exams: withoutAnalisi })).toEqual(["Track 531 IT1 year 1 lists unknown exam 082740"])
+    expect(problems({ ...file, exams: [...file.exams, file.exams[1] as ExamFile["exams"][number]] })).toEqual([
+      `Exam ${file.exams[1]?.examCode} is listed twice`,
+    ])
+    const withoutTaba = file.groups.filter((g) => g.groupCode !== "TABA")
+    expect(problems({ ...file, groups: withoutTaba })).toEqual(["Track 531 IT1 lists unknown group 5653"])
+    const edited = (change: (track: ExamFile["tracks"][number]) => ExamFile["tracks"][number]) => ({
+      ...file,
+      tracks: file.tracks.map((t) => (t.courseCode === 1021 && t.trackCode === "C2" ? change(t) : t)),
+    })
+    expect(problems(edited((t) => ({ ...t, sameAs: "C3" })))).toEqual([
+      "Track 1021 C2 is the same as C3, which isn't a track of its own",
+    ])
+    expect(problems(edited((t) => ({ ...t, groups: [5653] })))).toEqual([
+      "Track 1021 C2 is the same as another and has rows",
+    ])
+    const enhanceOwn = file.groups.map((g) => (g.groupCode === "TAB ENHANCE" ? { ...g, crossProgramme: false } : g))
+    expect(problems({ ...file, groups: enhanceOwn })).toEqual([
+      "Group 5683 is taught by another university but isn't cross-programme",
+    ])
+    const it1 = file.tracks.find((t) => t.trackCode === "IT1")
+    const strayRef = {
+      ...file,
+      tracks: file.tracks.map((t) => (t === it1 ? { ...t, groups: [] } : t)),
+    }
+    expect(problems(strayRef)).toEqual(["Track 531 IT1 year 2 refers to group 5653, not listed"])
+  })
+
+  it("dedupes class sections that list the same rows in another order", () => {
+    const c1 = italianOnly(manifesto("2026-1021-C1-IT"))
+    const c2 = italianOnly(manifesto("2026-1021-C2-IT"))
+    const reversed = { ...c2, sections: c2.sections.map((s) => ({ ...s, rows: [...s.rows].reverse() })) }
+    const { file } = buildExamFile(2026, [c1, reversed])
+    expect(file.tracks.map((t) => [t.trackCode, t.sameAs])).toEqual([
+      ["C1", null],
+      ["C2", "C1"],
+    ])
+    // A row that differs keeps the track apart.
+    const changed = {
+      ...c2,
+      sections: c2.sections.map((s, i) =>
+        i === 0 ? { ...s, rows: s.rows.map((r) => ({ ...r, cfu: r.cfu + 1 })) } : s
+      ),
+    }
+    expect(buildExamFile(2026, [c1, changed]).file.tracks.map((t) => t.sameAs)).toEqual([null, null])
+  })
+
+  it("settles a year's reference to a group its own page doesn't list", () => {
+    const taba = italianOnly(manifesto("2026-531-IT1-IT"))
+    // Another course's track, whose page lists only the year tables.
+    const yearsOnly = {
+      ...taba,
+      courseCode: 528,
+      track: { trackCode: "IT2", name: "IT2" },
+      sections: taba.sections.filter((s) => s.kind === "year"),
+    }
+    const listedElsewhere = buildExamFile(2026, [taba, yearsOnly])
+    const it2 = listedElsewhere.file.tracks.find((t) => t.trackCode === "IT2")
+    expect(it2).toMatchObject({ courseCode: 528, sameAs: null, groups: [5653] })
+    expect(it2?.years[1]?.groups).toEqual([5653])
+    expect(listedElsewhere.warnings).toEqual(["Group 5653 (TABA) is listed by courses 528, 531"])
+    const listedNowhere = buildExamFile(2026, [yearsOnly])
+    expect(listedNowhere.file.tracks[0]?.groups).toEqual([])
+    expect(listedNowhere.file.tracks[0]?.years[1]?.groups).toEqual([])
+    expect(listedNowhere.warnings).toEqual(["528 IT2 refers to group 5653, which no page lists: left out"])
+  })
+
+  it("keeps a cross-programme table once across ids when it's the same, and reports what differs", () => {
+    const base = italianOnly(manifesto("2026-542-T2I-IT"))
+    const withIds = (m: MergedManifesto, course: number, track: string, ids: Record<string, number>) => ({
+      ...m,
+      courseCode: course,
+      track: { trackCode: track, name: track },
+      sections: m.sections.map((s) =>
+        s.kind === "group"
+          ? { ...s, groupId: ids[s.groupCode] ?? s.groupId }
+          : { ...s, groups: s.groups.map((g) => ({ ...g, groupId: ids[g.groupCode] ?? g.groupId })) }
+      ),
+    })
+    const other = withIds(base, 999, "X1", { "TAB ENHANCE": 9000, "SOFT SKILLS": 9001 })
+    const changed = {
+      ...other,
+      sections: other.sections.map((s) =>
+        s.kind === "group" && s.groupCode === "SOFT SKILLS" ? { ...s, rows: s.rows.slice(1) } : s
+      ),
+    }
+    const { file, warnings } = buildExamFile(2026, [base, changed])
+    expect(file.groups.filter((g) => g.groupCode === "TAB ENHANCE").map((g) => g.groupId)).toEqual([5683])
+    expect(file.tracks[1]?.groups).toEqual([5604, 9001, 5683])
+    expect(file.groups.filter((g) => g.groupCode === "SOFT SKILLS").map((g) => g.groupId)).toEqual([5605, 9001])
+    expect(warnings).toContain("Cross-programme group SOFT SKILLS has different tables: 5605, 9001")
+    // DOT kept its id in both: a group another course lists too is only a warning when it isn't cross-programme.
+    expect(warnings.some((w) => w.includes("listed by courses"))).toBe(false)
+    const taba = italianOnly(manifesto("2026-531-IT1-IT"))
+    const shared = buildExamFile(2026, [taba, { ...taba, courseCode: 528 }])
+    expect(shared.warnings).toContain("Group 5653 (TABA) is listed by courses 528, 531")
+  })
+
+  it("refuses pages from another year or the same track twice", () => {
+    const page2024 = italianOnly(manifesto("2024-358-I3I-IT"))
+    expect(() => buildExamFile(2026, [page2024])).toThrow(/is from 2024, not 2026/)
+    expect(() => buildExamFile(2024, [page2024, page2024])).toThrow(/358 I3I appears twice/)
+    expect(buildExamFile(2024, [page2024]).file.groups.map((g) => g.groupCode)).toEqual([
+      "TABREC",
+      "TABAUT",
+      "TABINF",
+      "TABING",
+      "TABTLC",
+    ])
+  })
+
+  it("reports new, renamed and removed exams by code", () => {
+    const exam = (examCode: string, nameIt: string, nameEn = nameIt) => ({ examCode, nameIt, nameEn })
+    const file = (exams: ExamFile["exams"]): ExamFile => ({ academicYear: 2026, exams, tracks: [], groups: [] })
+    const diff = diffExamFiles(
+      file([exam("000001", "INDUSTRY 4.0"), exam("000002", "GONE"), exam("000003", "SAME")]),
+      file([exam("000001", "INDUSTRY 5.0"), exam("000003", "SAME"), exam("000004", "NEW")])
+    )
+    expect(diff.added.map((e) => e.examCode)).toEqual(["000004"])
+    expect(diff.removed.map((e) => e.examCode)).toEqual(["000002"])
+    expect(diff.renamed).toEqual([{ before: exam("000001", "INDUSTRY 4.0"), after: exam("000001", "INDUSTRY 5.0") }])
+    expect(diffExamFiles(null, file([exam("000001", "A")])).added).toHaveLength(1)
+  })
+
+  it("writes the file one exam and one row per line", () => {
+    const { file } = year2026()
+    const text = formatExamFile(file)
+    expect(examFileSchema.parse(JSON.parse(text))).toEqual(file)
+    const lines = text.split("\n")
+    expect(lines).toContain(
+      '    {"examCode":"082740","nameIt":"ANALISI MATEMATICA 1","nameEn":"MATHEMATICAL ANALYSIS 1"},'
+    )
+    expect(lines).toContain(
+      '            {"examCode":"063764","sections":null,"languages":[],"campus":null,"type":"V","semester":1,"cfu":12,"optional":false},'
+    )
+    // A group's rows and a track's lists of ids too; a copy of another track is one line.
+    expect(lines.filter((line) => line.includes('{"examCode":"085900","sections":'))).toHaveLength(1)
+    expect(lines).toContain(`      "groups": [${file.tracks[1]?.groups.join(",")}]`)
+    expect(lines.filter((line) => line.includes('"sameAs":"C1"'))).toEqual([
+      '    {"courseCode":1021,"trackCode":"C2","name":"Design della comunicazione 2","sameAs":"C1","years":[],"groups":[]},',
+    ])
+    // Under a third of the lines `JSON.stringify(file, null, 2)` takes (a sixth on full pages, with more rows).
+    expect(lines.length * 3).toBeLessThan(JSON.stringify(file, null, 2).split("\n").length)
+    expect(text.endsWith("}\n")).toBe(true)
+  })
+
+  it("writes a migration that replaces one academic year's rows", () => {
+    const { file } = year2026()
+    const sql = examsMigrationSql(file)
+    const statements = sql.split("--> statement-breakpoint")
+    expect(statements[0]).toContain('DELETE FROM "polimi_track_groups" WHERE "academic_year" = 2026;')
+    expect(sql.match(/DELETE FROM/g)).toHaveLength(6)
+    expect(sql).not.toMatch(/academic_year" (<>|!=|<|>)/)
+    expect(sql).toContain("(2026, '052928', 'LABORATORIO DI CONSERVAZIONE DELL''EDILIZIA STORICA', ")
+    // C2 points to C1, so it comes after it.
+    const tracks = statements.find((s) => s.includes('INSERT INTO "polimi_tracks"')) ?? ""
+    expect(tracks.indexOf("'C1'")).toBeLessThan(tracks.indexOf("'C2', 'Design della comunicazione 2', 'C1'"))
+    expect(sql).toContain("(2026, 5683, 'TAB ENHANCE', true, true)")
+    expect(sql).toContain("(2026, 1036, '***', 2, 1, '063764', NULL, array[]::text[], NULL, 'V', 2, 12, false)")
+    expect(sql).toContain("(2026, 542, 'T2I', 5683, array[2]::integer[])")
+    expect(sql).toContain("(2026, 542, 'T2A', 5759, array[]::integer[])")
+    expect(examsMigrationSql({ academicYear: 2025, exams: [], tracks: [], groups: [] })).not.toContain("INSERT")
+  })
+})

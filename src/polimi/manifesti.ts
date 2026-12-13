@@ -59,7 +59,8 @@ export const courseFileSchema = z.object({
 })
 export type CourseFile = z.infer<typeof courseFileSchema>
 
-const clean = (text: string) =>
+/** A cell's text on one line, without the page's non-breaking spaces. */
+export const clean = (text: string) =>
   text
     .replace(/&nbsp;| /g, " ")
     .replace(/\s+/g, " ")
@@ -182,9 +183,9 @@ export function sortCourses(courses: CourseEntry[]) {
   )
 }
 
-const literal = (value: string) => `'${value.replaceAll("'", "''")}'`
-const textArray = (values: string[]) => `array[${values.map(literal).join(", ")}]::text[]`
-const intArray = (values: number[]) => `array[${values.join(", ")}]::integer[]`
+export const literal = (value: string) => `'${value.replaceAll("'", "''")}'`
+export const textArray = (values: string[]) => `array[${values.map(literal).join(", ")}]::text[]`
+export const intArray = (values: number[]) => `array[${values.join(", ")}]::integer[]`
 
 /**
  * The data migration for one year's file: inserts or updates every course by code, and marks inactive the ones the file
