@@ -378,10 +378,13 @@ export function mergeLanguages(it: Manifesto, en: Manifesto): MergedManifesto {
 // The normalised file: one per academic year, reviewed and loaded by a data migration, like the courses' file.
 
 const examCode = z.string().regex(/^\d{6}$/)
+// PostgreSQL's integer and smallint, so a hand-edited file the data migration can't load fails here.
+const int4 = z.number().int().positive().max(2_147_483_647)
+const smallint = z.number().int().positive().max(32_767)
 export const placementSchema = z.object({
   examCode,
   /** "Num Sez", when the page says. */
-  sections: z.number().int().positive().nullable(),
+  sections: smallint.nullable(),
   languages: z.array(z.string()),
   campus: z.string().nullable(),
   type: z.string().nullable(),
@@ -395,12 +398,12 @@ export type YearPlacement = z.infer<typeof yearPlacementSchema>
 export const examFileSchema = z
   .object({
     /** The first calendar year of the academic year, e.g. 2026 for 2026/2027. */
-    academicYear: z.number().int(),
+    academicYear: int4,
     /** Every exam the year's pages list, by code. */
     exams: z.array(z.object({ examCode, nameIt: z.string().min(1), nameEn: z.string().min(1) })),
     tracks: z.array(
       z.object({
-        courseCode: z.number().int().positive(),
+        courseCode: int4,
         trackCode: z.string().min(1),
         name: z.string().min(1),
         /** Another track of the course that lists the same rows (Design's class sections C1, C2…): it stands for both. */
@@ -410,17 +413,17 @@ export const examFileSchema = z
             studyYear: z.number().int().min(1).max(6),
             exams: z.array(yearPlacementSchema),
             /** The groups this year's table refers to, by `groupId`. */
-            groups: z.array(z.number().int().positive()),
+            groups: z.array(int4),
           })
         ),
         /** Every group the page lists, whether or not a year table refers to it. */
-        groups: z.array(z.number().int().positive()),
+        groups: z.array(int4),
       })
     ),
     groups: z.array(
       z.object({
         /** Polimi's `idGruppo`. A cross-programme group listed under several ids keeps the lowest. */
-        groupId: z.number().int().positive(),
+        groupId: int4,
         groupCode: z.string().min(1),
         /** Listed by many courses (TAB ENHANCE, SOFT SKILLS, DOT, TABELLA SWT - …), stored once. */
         crossProgramme: z.boolean(),
@@ -698,7 +701,9 @@ function inserts(table: string, columns: string[], rows: string[][]) {
  * The data migration for one year's file: replaces every row of that academic year, leaving other years alone, so
  * running it again changes nothing.
  */
-export function examsMigrationSql(file: ExamFile) {
+export function examsMigrationSql(input: ExamFile) {
+  // An unchecked file isn't turned into SQL: it would fail halfway through the migration.
+  const file = examFileSchema.parse(input)
   const year = file.academicYear
   const placement = (p: Placement) => [
     literal(p.examCode),

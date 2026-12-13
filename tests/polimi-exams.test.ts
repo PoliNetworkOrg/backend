@@ -447,6 +447,38 @@ describe("Politecnico exam catalogue file", () => {
     expect(problems(strayRef)).toEqual(["Track 531 IT1 year 2 refers to group 5653, not listed"])
   })
 
+  it("refuses numbers too large for the tables' integer and smallint columns", () => {
+    const { file } = year2026()
+    const valid = (changed: ExamFile) => examFileSchema.safeParse(changed).success
+    const withCourse = (courseCode: number) => ({
+      ...file,
+      tracks: file.tracks.map((t, i) => (i === 0 ? { ...t, courseCode } : t)),
+    })
+    const withSections = (sections: number | null) => ({
+      ...file,
+      groups: file.groups.map((g, i) => (i === 0 ? { ...g, exams: g.exams.map((e) => ({ ...e, sections })) } : g)),
+    })
+    const taba = file.groups.find((g) => g.groupCode === "TABA")?.groupId
+    const withTabaId = (groupId: number) => ({
+      ...file,
+      groups: file.groups.map((g) => (g.groupId === taba ? { ...g, groupId } : g)),
+      tracks: file.tracks.map((t) => ({
+        ...t,
+        groups: t.groups.map((id) => (id === taba ? groupId : id)),
+        years: t.years.map((y) => ({ ...y, groups: y.groups.map((id) => (id === taba ? groupId : id)) })),
+      })),
+    })
+    expect(valid(withCourse(2 ** 31))).toBe(false)
+    expect(valid(withSections(32_768))).toBe(false)
+    expect(valid(withTabaId(2 ** 31))).toBe(false)
+    expect(valid(withCourse(2 ** 31 - 1))).toBe(true)
+    expect(valid(withSections(32_767))).toBe(true)
+    expect(valid(withSections(null))).toBe(true)
+    expect(valid(withTabaId(2 ** 31 - 1))).toBe(true)
+    // The SQL is written only from a file the schema accepts.
+    expect(() => examsMigrationSql(withCourse(2 ** 31))).toThrow()
+  })
+
   it("dedupes class sections that list the same rows in another order", () => {
     const c1 = italianOnly(manifesto("2026-1021-C1-IT"))
     const c2 = italianOnly(manifesto("2026-1021-C2-IT"))
