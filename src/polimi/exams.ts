@@ -558,21 +558,14 @@ export function buildExamFile(academicYear: number, pages: MergedManifesto[]) {
     const pageGroups = page.sections.flatMap((section) => (section.kind === "group" ? [section.groupId] : []))
     // A year table can refer to a group its page doesn't list; it's settled once every page is read.
     for (const year of years) for (const id of year.groups) if (!pageGroups.includes(id)) pageGroups.push(id)
-    // Design's class sections list the same rows, each in its own order.
-    const sorted = (values: unknown[]) => values.map((value) => JSON.stringify(value)).sort()
-    const content = JSON.stringify([
-      years.map((year) => [year.studyYear, sorted(year.exams), sorted(year.groups)]),
-      sorted(pageGroups),
-    ])
-    const sameAs = contents.get(`${page.courseCode}\n${content}`) ?? null
-    if (!sameAs) contents.set(`${page.courseCode}\n${content}`, page.track.trackCode)
+    // Whether it's the same as another track is settled once cross-programme groups have one id each.
     tracks.push({
       courseCode: page.courseCode,
       trackCode: page.track.trackCode,
       name: page.track.name,
-      sameAs,
-      years: sameAs ? [] : years,
-      groups: sameAs ? [] : pageGroups,
+      sameAs: null,
+      years,
+      groups: pageGroups,
     })
   }
 
@@ -595,6 +588,23 @@ export function buildExamFile(academicYear: number, pages: MergedManifesto[]) {
     if (kept.length > 1) warnings.push(`Cross-programme group ${code} has different tables: ${kept.join(", ")}`)
   }
   const idOf = (id: number) => canonical.get(id) ?? id
+  // Design's class sections list the same rows, each in its own order; so can tracks that list a cross-programme
+  // group under different ids. Tracks are sorted, so the first of the course's alike tracks is the one kept.
+  const canonicalIds = (ids: number[]) => [...new Set(ids.map(idOf))]
+  const sortedJson = (values: unknown[]) => values.map((value) => JSON.stringify(value)).sort()
+  for (const track of tracks) {
+    track.groups = canonicalIds(track.groups)
+    for (const year of track.years) year.groups = canonicalIds(year.groups)
+    const content = `${track.courseCode}\n${JSON.stringify([
+      track.years.map((year) => [year.studyYear, sortedJson(year.exams), sortedJson(year.groups)]),
+      sortedJson(track.groups),
+    ])}`
+    track.sameAs = contents.get(content) ?? null
+    if (track.sameAs) {
+      track.years = []
+      track.groups = []
+    } else contents.set(content, track.trackCode)
+  }
   for (const track of tracks) {
     // A group no page lists has no exams to point to: dropped, for the reviewer to look at.
     const missing = track.groups.filter((id) => !groups.has(idOf(id)))

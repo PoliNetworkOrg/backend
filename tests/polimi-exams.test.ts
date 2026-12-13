@@ -25,6 +25,17 @@ const codes = (m: Manifesto | MergedManifesto, key: string) =>
   m.sections.find((s) => sectionKey(s) === key)?.rows.map((row) => row.examCode)
 /** A page read only in Italian, for the builder: its names stand for the English ones. */
 const italianOnly = (m: Manifesto) => mergeLanguages(m, { ...m, lang: "EN" })
+/** The page as another course's or track's, with some of its groups under other ids. */
+const withIds = (m: MergedManifesto, course: number, track: string, ids: Record<string, number>) => ({
+  ...m,
+  courseCode: course,
+  track: { trackCode: track, name: track },
+  sections: m.sections.map((s) =>
+    s.kind === "group"
+      ? { ...s, groupId: ids[s.groupCode] ?? s.groupId }
+      : { ...s, groups: s.groups.map((g) => ({ ...g, groupId: ids[g.groupCode] ?? g.groupId })) }
+  ),
+})
 
 describe("Politecnico manifesto exams", () => {
   it("reads a 3I bachelor track: year tables, a group and the rows' fields", () => {
@@ -520,16 +531,6 @@ describe("Politecnico exam catalogue file", () => {
 
   it("keeps a cross-programme table once across ids when it's the same, and reports what differs", () => {
     const base = italianOnly(manifesto("2026-542-T2I-IT"))
-    const withIds = (m: MergedManifesto, course: number, track: string, ids: Record<string, number>) => ({
-      ...m,
-      courseCode: course,
-      track: { trackCode: track, name: track },
-      sections: m.sections.map((s) =>
-        s.kind === "group"
-          ? { ...s, groupId: ids[s.groupCode] ?? s.groupId }
-          : { ...s, groups: s.groups.map((g) => ({ ...g, groupId: ids[g.groupCode] ?? g.groupId })) }
-      ),
-    })
     const other = withIds(base, 999, "X1", { "TAB ENHANCE": 9000, "SOFT SKILLS": 9001 })
     const changed = {
       ...other,
@@ -547,6 +548,28 @@ describe("Politecnico exam catalogue file", () => {
     const taba = italianOnly(manifesto("2026-531-IT1-IT"))
     const shared = buildExamFile(2026, [taba, { ...taba, courseCode: 528 }])
     expect(shared.warnings).toContain("Group 5653 (TABA) is listed by courses 528, 531")
+  })
+
+  it("finds a track the same as another once their cross-programme groups have one id", () => {
+    const base = italianOnly(manifesto("2026-542-T2I-IT"))
+    const alias = withIds(base, 542, "X1", { "TAB ENHANCE": 9000 })
+    const { file, warnings } = buildExamFile(2026, [base, alias])
+    expect(file.tracks.map((t) => [t.trackCode, t.sameAs, t.years.length, t.groups.length])).toEqual([
+      ["T2I", null, 2, 3],
+      ["X1", "T2I", 0, 0],
+    ])
+    expect(file.groups.filter((g) => g.groupCode === "TAB ENHANCE").map((g) => g.groupId)).toEqual([5683])
+    expect(warnings).toEqual([])
+    // A different table keeps its own id, and the track its own rows.
+    const enhance = alias.sections.findIndex((s) => s.kind === "group" && s.groupCode === "TAB ENHANCE")
+    const changed = {
+      ...alias,
+      sections: alias.sections.map((s, i) => (i === enhance ? { ...s, rows: s.rows.slice(1) } : s)),
+    }
+    const apart = buildExamFile(2026, [base, changed])
+    expect(apart.file.tracks[1]).toMatchObject({ trackCode: "X1", sameAs: null })
+    expect(apart.file.tracks[1]?.groups).toContain(9000)
+    expect(apart.warnings).toContain("Cross-programme group TAB ENHANCE has different tables: 5683, 9000")
   })
 
   it("refuses pages from another year or the same track twice", () => {
