@@ -757,6 +757,60 @@ describe("The Direttivo's own events", () => {
     ).rejects.toMatchObject({ code: "CONFLICT" })
   })
 
+  it("lets an association credited without an answer decline the version online after a change drops it or is withdrawn", async () => {
+    const t = eventHarness()
+    const partnerId = await withPartner(t)
+    const third = await t.association()
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    await t.command(master, id, { action: "publish" })
+    // The Direttivo replaces the partner with another association: the website still credits the partner meanwhile.
+    await t.command(director, id, { action: "save", content: content({ coOrganizerIds: [third] }) })
+    expect(t.rows.get(id)?.status).toBe("submitted")
+    expect((await t.events.get(partner, id)).coOrganizers).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: partnerId, decision: "polinetwork", canRespond: true })])
+    )
+    await t.command(partner, id, { action: "respondCollaboration", associationId: partnerId, accept: false })
+    expect((await t.events.upcoming())[0].coOrganizers).toEqual([])
+    // The version being prepared does not name it again.
+    expect(t.rows.get(id)?.collaborationDecisions).not.toHaveProperty(partnerId)
+
+    // Withdrawn, the change keeps the website's version, and its credit can still be answered.
+    const second = randomUUID()
+    await t.events.createAsPoliNetwork(director, {
+      id: second,
+      associationId: null,
+      content: content({ coOrganizerIds: [partnerId] }),
+    })
+    await t.command(master, second, { action: "publish" })
+    await t.command(director, second, { action: "save", content: content({ coOrganizerIds: [partnerId, third] }) })
+    await t.command(director, second, { action: "withdraw" })
+    expect(t.rows.get(second)?.status).toBe("draft")
+    expect(await t.events.get(partner, second)).toMatchObject({
+      coOrganizers: expect.arrayContaining([
+        expect.objectContaining({ id: partnerId, decision: "polinetwork", canRespond: true }),
+      ]),
+    })
+    await t.command(partner, second, { action: "respondCollaboration", associationId: partnerId, accept: true })
+    expect(t.rows.get(second)?.published?.collaborationDecisions[partnerId]).toBe("confirmed")
+  })
+
+  it("takes a Direttivo's event off the website when the organizer that declined it is archived", async () => {
+    const t = eventHarness()
+    const associationId = await t.association()
+    const id = randomUUID()
+    await t.events.createAsPoliNetwork(director, { id, associationId, content: content() })
+    await t.command(master, id, { action: "publish" })
+    await t.command(owner, id, { action: "respondCollaboration", associationId, accept: false })
+    expect((await t.events.upcoming())[0]).toMatchObject({ associationName: "PoliNetwork" })
+    t.h.rows.get(associationId)!.status = "archived"
+    expect(await t.events.upcoming()).toEqual([])
+  })
+
   it("asks an association a change of a published Direttivo's event newly names, keeping the version online", async () => {
     const t = eventHarness()
     const partnerId = await withPartner(t)

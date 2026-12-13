@@ -34,7 +34,11 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     if (!mine) theirs.sub = merge.into
     else {
       if (theirs.active && theirs.role === "responsible") mine.role = "responsible"
-      if (mine.active && !theirs.active) mine.endedAt = theirs.endedAt
+      // The merged representation ended when the later of the two did, unknown if either end was not recorded.
+      if (inactive) {
+        if (endedAt) mine.endedAt = endedAt
+        else delete mine.endedAt
+      }
       mine.active = mine.active && theirs.active
       r.members = r.members.filter((m) => m !== theirs)
     }

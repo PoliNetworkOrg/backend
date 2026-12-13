@@ -188,6 +188,14 @@ const byPoliNetwork = (e: Pick<CalendarEvent, "managedBy">) => e.managedBy === "
 const canAnswer = (e: Pick<CalendarEvent, "status">, decision: EventCollaborationDecision | null | undefined) =>
   e.status !== "cancelled" && (decision === "polinetwork" || (e.status === "submitted" && !decision))
 /**
+ * Credited on the website by the Master Admin's bypass without having answered: it can confirm or decline that version
+ * until the event is cancelled, whatever the version being prepared says (withdrawn, or no longer naming it).
+ */
+const creditedWithoutAnswer = (e: CalendarEvent, id: string) =>
+  e.status !== "cancelled" &&
+  e.published?.collaborationDecisions[id] === "polinetwork" &&
+  (id === e.associationId || e.published.content.coOrganizerIds.includes(id))
+/**
  * Invited associations see an event, read-only, once it has been sent: from then on in every status, including a later
  * draft or a change PoliNetwork asked for. A first draft stays its author's. The Direttivo's event goes straight to
  * `approved` when it has no one to ask, and is then shared with its organizer too.
@@ -316,7 +324,12 @@ export function createEventService(
     const open = e.status === "draft" || e.status === "changes_requested"
     // The Direttivo prepares, sends and changes its own events as an association's responsible does.
     const manager = managed && v.operator
-    const organizerDecision = managed && owner ? (e.collaborationDecisions[owner.id] ?? null) : null
+    /** The answer the viewer sees: the version being prepared's, or the website's bypass while it still stands. */
+    const decisionOf = (id: string) =>
+      e.collaborationDecisions[id] ?? (creditedWithoutAnswer(e, id) ? ("polinetwork" as const) : null)
+    const answerableBy = (r: Record, decision: EventCollaborationDecision | null) =>
+      (canAnswer(e, decision) || creditedWithoutAnswer(e, r.id)) && responsibleFor(r, v.sub)
+    const organizerDecision = managed && owner ? decisionOf(owner.id) : null
     return {
       id: e.id,
       associationId: e.associationId,
@@ -326,21 +339,21 @@ export function createEventService(
         managed && owner
           ? {
               decision: organizerDecision,
-              canRespond: canAnswer(e, organizerDecision) && responsibleFor(owner, v.sub),
+              canRespond: answerableBy(owner, organizerDecision),
             }
           : null,
-      coOrganizers: e.content.coOrganizerIds.flatMap((id) => {
+      // Those the version being prepared names, then those the website still credits without their answer, who can
+      // still answer it.
+      coOrganizers: [
+        ...new Set([
+          ...e.content.coOrganizerIds,
+          ...(e.published?.content.coOrganizerIds.filter((id) => creditedWithoutAnswer(e, id)) ?? []),
+        ]),
+      ].flatMap((id) => {
         const r = associations.get(id)
         if (!r) return []
-        const decision = e.collaborationDecisions[id] ?? null
-        return [
-          {
-            id,
-            name: r.profile.name,
-            decision,
-            canRespond: canAnswer(e, decision) && responsibleFor(r, v.sub),
-          },
-        ]
+        const decision = decisionOf(id)
+        return [{ id, name: r.profile.name, decision, canRespond: answerableBy(r, decision) }]
       }),
       status: e.status,
       revision: e.revision,
@@ -845,25 +858,22 @@ export function createEventService(
             break
           case "respondCollaboration": {
             const association = associations.get(c.associationId)
-            if (!association || !invitedIds(e).includes(c.associationId) || !responsibleFor(association, v.sub))
+            const invited = invitedIds(e).includes(c.associationId)
+            const credited = creditedWithoutAnswer(e, c.associationId)
+            if (!association || !(invited || credited) || !responsibleFor(association, v.sub))
               fail("FORBIDDEN", "Only a responsible of the invited association can respond")
-            const before = e.collaborationDecisions[c.associationId] ?? null
-            if (!canAnswer(e, before)) fail("CONFLICT", "The collaboration invitation is no longer open")
-            e.collaborationDecisions[c.associationId] = c.accept ? "confirmed" : "declined"
+            const before = e.collaborationDecisions[c.associationId] ?? (credited ? "polinetwork" : null)
+            if (!credited && !canAnswer(e, before)) fail("CONFLICT", "The collaboration invitation is no longer open")
+            const decision = c.accept ? "confirmed" : "declined"
+            // The version being prepared records it only if it still names the association.
+            if (invited) e.collaborationDecisions[c.associationId] = decision
             // Published without its answer: the website follows it at once, crediting it or no longer naming it.
-            if (e.published?.collaborationDecisions[c.associationId] === "polinetwork")
+            if (credited && e.published)
               e.published = {
                 ...e.published,
-                collaborationDecisions: {
-                  ...e.published.collaborationDecisions,
-                  [c.associationId]: e.collaborationDecisions[c.associationId],
-                },
+                collaborationDecisions: { ...e.published.collaborationDecisions, [c.associationId]: decision },
               }
-            collaboration = {
-              associationId: c.associationId,
-              before,
-              after: e.collaborationDecisions[c.associationId] ?? null,
-            }
+            collaboration = { associationId: c.associationId, before, after: decision }
             const name = association.profile.name
             const organizer = managed && c.associationId === e.associationId
             record(
@@ -1008,15 +1018,17 @@ export function createEventService(
       )
       return events.flatMap((e) => {
         const p = e.published
-        // The organizer of a Direttivo's event that declined it once it was online is no longer named: PoliNetwork is.
-        const organizerId =
-          e.associationId && !(byPoliNetwork(e) && p?.collaborationDecisions[e.associationId] === "declined")
-            ? e.associationId
-            : null
-        const owner = organizerId ? listed(organizerId) : null
-        const associationName = organizerId ? (owner?.name ?? namesWithoutProfile.get(organizerId)) : POLINETWORK
         const c = p?.content
-        if (!associationName || !p || !c?.startsAt) return []
+        // An organizer archived or deleted takes its events off the website, even one it declined.
+        const organizerName = e.associationId
+          ? (listed(e.associationId)?.name ?? namesWithoutProfile.get(e.associationId))
+          : POLINETWORK
+        if (!organizerName || !p || !c?.startsAt) return []
+        // The organizer of a Direttivo's event that declined it once it was online is no longer named: PoliNetwork is.
+        const declined =
+          byPoliNetwork(e) && !!e.associationId && p.collaborationDecisions[e.associationId] === "declined"
+        const owner = e.associationId && !declined ? listed(e.associationId) : null
+        const associationName = declined ? POLINETWORK : organizerName
         return [
           {
             id: e.id,

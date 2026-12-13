@@ -334,4 +334,25 @@ describe("Merging accounts", () => {
     mergeAccountInto(legacy, merge)
     expect(legacy.requests.at(-1)!.status).toBe("withdrawn")
   })
+
+  it("keeps the later end when both accounts' representations had ended", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(staff, id, { action: "add", email: partner.email!, role: "collaborator", reason: "Known" })
+    await h.command(partner, id, { action: "leave", reason: "Pause" })
+    const record = structuredClone(h.rows.get(id)!)
+    const later = record.members.find((m) => m.sub === partner.sub)!.endedAt!
+    const earlier = new Date(Date.parse(later) - 60_000).toISOString()
+    record.members.push({
+      sub: "partner-other",
+      name: partner.name,
+      role: "collaborator",
+      active: false,
+      endedAt: earlier,
+    })
+    mergeAccountInto(record, { from: partner.sub, into: "partner-other" })
+    expect(record.members.filter((m) => m.sub === "partner-other")).toEqual([
+      expect.objectContaining({ active: false, endedAt: later }),
+    ])
+  })
 })
