@@ -194,7 +194,10 @@ export default createTRPCRouter({
     )
     .mutation(async ({ input }) => {
       try {
-        const users = await Promise.all(input.users.map(encryptUser))
+        // Rows are locked in user_id order, the order the re-encryption job converts them in, so the two don't deadlock.
+        // (Its deletion of undecryptable rows goes in another order: a rare deadlock there aborts one side, and the bot
+        // retries.)
+        const users = (await Promise.all(input.users.map(encryptUser))).sort((a, b) => a.userId - b.userId)
 
         const res = await DB.insert(s.users)
           .values(users)
