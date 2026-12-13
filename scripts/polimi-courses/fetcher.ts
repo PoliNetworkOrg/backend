@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 /**
  * Fetches Politecnico's public pages one at a time, politely, for the scripts that import from them (see README.md).
@@ -41,6 +41,10 @@ export class WafChallengeError extends FatalFetchError {
 /** The headless browser crashed or was closed: every later request would fail the same way. */
 export class BrowserClosedError extends FatalFetchError {
   override name = "BrowserClosedError"
+}
+/** A page asked of a cache-only fetcher (`cacheOnly`) that the cache doesn't have. */
+export class NotCachedError extends Error {
+  override name = "NotCachedError"
 }
 export class HttpError extends Error {
   override name = "HttpError"
@@ -87,8 +91,15 @@ export type FetcherOptions = {
   timeoutMs?: number
   /** Tries for a 5xx or a network error, each one waiting longer. A {@link FatalFetchError} isn't tried again. */
   attempts?: number
-  /** Keeps each page under this directory, so a re-run reads it from disk instead of the site. */
+  /**
+   * Keeps each page under this directory, so a re-run reads it from disk instead of the site. Every `200` with a body is
+   * kept: the caller {@link PageFetcher.reject}s one that turns out to be wrong.
+   */
   cacheDir?: string
+  /** Reads pages from `cacheDir` only: one it doesn't have fails with a {@link NotCachedError}, and the site is never asked. */
+  cacheOnly?: boolean
+  /** Called for each page asked of the site, once whatever its retries; not for pages read from the cache. */
+  onRequest?: (request: PageRequest) => void
   log?: (message: string) => void
   sleep?: (ms: number) => Promise<void>
 }
@@ -96,6 +107,13 @@ export type FetcherOptions = {
 export type PageFetcher = {
   get(url: string): Promise<string>
   post(url: string, form: Record<string, string>): Promise<string>
+  /**
+   * Moves a page that turned out to be wrong (an error page served as a 200, another course or track) out of the cache,
+   * into its `rejected/` directory, so the next request asks the site for it again. Returns where it went, or null when
+   * the page wasn't cached (no cache, or rejected already). Moved, not deleted: if the parser was wrong rather than the
+   * page, it can go back once the parser is fixed.
+   */
+  reject(url: string, form?: Record<string, string>): Promise<string | null>
   close(): Promise<void>
 }
 
@@ -103,7 +121,8 @@ const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(reso
 
 /** The fetcher's rules (delay, retries, WAF detection, cache) over any transport. */
 export function createFetcher(transport: Transport, options: FetcherOptions = {}): PageFetcher {
-  const { delayMs = CRAWL_DELAY_MS, timeoutMs = 30_000, attempts = 4, cacheDir, log = () => {} } = options
+  const { delayMs = CRAWL_DELAY_MS, timeoutMs = 30_000, attempts = 4, cacheDir, cacheOnly, log = () => {} } = options
+  if (cacheOnly && !cacheDir) throw new Error("A cache-only fetcher needs a cache directory")
   const sleep = options.sleep ?? realSleep
   let lastRequestEnd = Number.NEGATIVE_INFINITY
   // One request at a time, even if callers don't wait for each other.
@@ -119,6 +138,7 @@ export function createFetcher(transport: Transport, options: FetcherOptions = {}
   }
 
   async function load(request: PageRequest): Promise<string> {
+    options.onRequest?.(request)
     // Per page, not per run: the WAF's token expires (after 5 minutes by default), sooner than a whole crawl takes, so a
     // later page may need the challenge passed again. Only a challenge right after passing it for this page stops.
     let solved = false
@@ -165,14 +185,17 @@ export function createFetcher(transport: Transport, options: FetcherOptions = {}
     }
   }
 
+  const cacheFile = (request: PageRequest) =>
+    `${createHash("sha256")
+      .update(`${request.method} ${request.url} ${new URLSearchParams(request.form).toString()}`)
+      .digest("hex")}.html`
+
   async function cached(request: PageRequest) {
     if (!cacheDir) return load(request)
-    const key = createHash("sha256")
-      .update(`${request.method} ${request.url} ${new URLSearchParams(request.form).toString()}`)
-      .digest("hex")
-    const path = join(cacheDir, `${key}.html`)
+    const path = join(cacheDir, cacheFile(request))
     const hit = await readFile(path, "utf8").catch(() => null)
     if (hit) return hit
+    if (cacheOnly) throw new NotCachedError(`${request.url}: not in the cache`)
     const body = await load(request)
     await mkdir(cacheDir, { recursive: true })
     // Written aside, then renamed: a write that fails halfway must not leave a partial page for the next run to read.
@@ -187,15 +210,31 @@ export function createFetcher(transport: Transport, options: FetcherOptions = {}
     return body
   }
 
-  function enqueue(request: PageRequest) {
-    const result = queue.then(() => cached(request))
+  async function reject(request: PageRequest) {
+    if (!cacheDir) return null
+    const name = cacheFile(request)
+    const rejected = join(cacheDir, "rejected", name)
+    await mkdir(dirname(rejected), { recursive: true })
+    return rename(join(cacheDir, name), rejected).then(
+      () => rejected,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null
+        throw error
+      }
+    )
+  }
+
+  /** One at a time, in order: a page is rejected only after it has been written. */
+  function enqueue<T>(run: () => Promise<T>) {
+    const result = queue.then(run)
     queue = result.catch(() => {})
     return result
   }
 
   return {
-    get: (url) => enqueue({ method: "GET", url }),
-    post: (url, form) => enqueue({ method: "POST", url, form }),
+    get: (url) => enqueue(() => cached({ method: "GET", url })),
+    post: (url, form) => enqueue(() => cached({ method: "POST", url, form })),
+    reject: (url, form) => enqueue(() => reject(form ? { method: "POST", url, form } : { method: "GET", url })),
     close: () => transport.close(),
   }
 }
@@ -292,8 +331,9 @@ export async function browserTransport(userAgent = USER_AGENT): Promise<Transpor
   }
 }
 
-/** The headless browser by default; `plain: true` for a plain fetch. */
+/** The headless browser by default; `plain: true` for a plain fetch. A cache-only fetcher never starts the browser. */
 export async function openFetcher(options: FetcherOptions & { plain?: boolean; userAgent?: string } = {}) {
-  const transport = options.plain ? fetchTransport(options.userAgent) : await browserTransport(options.userAgent)
+  const transport =
+    options.plain || options.cacheOnly ? fetchTransport(options.userAgent) : await browserTransport(options.userAgent)
   return createFetcher(transport, options)
 }

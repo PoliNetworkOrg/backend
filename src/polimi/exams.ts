@@ -460,6 +460,11 @@ export const examFileSchema = z
   .object({
     /** The first calendar year of the academic year, e.g. 2026 for 2026/2027. */
     academicYear: int4,
+    /**
+     * Set on a file that holds only some of the year's courses (`exams.ts --school`, `--courses`, `--regulation`): which
+     * ones. The data migration replaces every row of the year, so it refuses such a file.
+     */
+    partial: z.string().min(1).optional(),
     /** Every exam the year's pages list, by code. */
     exams: z.array(z.object({ examCode, nameIt: nonEmpty, nameEn: nonEmpty })),
     tracks: z.array(
@@ -740,7 +745,10 @@ function layout(value: unknown, indent: string): string {
   const inner = `${indent}  `
   const lines = Array.isArray(value)
     ? value.map((item) => inner + layout(item, inner))
-    : Object.entries(value as object).map(([key, item]) => `${inner}${JSON.stringify(key)}: ${layout(item, inner)}`)
+    : Object.entries(value as object)
+        // As JSON.stringify does: an optional field left undefined (`partial`) isn't written.
+        .filter(([, item]) => item !== undefined)
+        .map(([key, item]) => `${inner}${JSON.stringify(key)}: ${layout(item, inner)}`)
   const [open, close] = Array.isArray(value) ? ["[", "]"] : ["{", "}"]
   return `${open}\n${lines.join(",\n")}\n${indent}${close}`
 }
@@ -795,6 +803,11 @@ export function examsMigrationSql(input: ExamFile) {
   // An unchecked file isn't turned into SQL: it would fail halfway through the migration.
   const file = examFileSchema.parse(input)
   const year = file.academicYear
+  if (file.partial)
+    throw new Error(
+      `The ${year}/${year + 1} file holds only part of the year (${file.partial}): its migration would delete the ` +
+        "rest of the year's rows"
+    )
   const placement = (p: Placement) => [
     literal(p.examCode),
     nullable(p.sections),
@@ -873,7 +886,7 @@ export function examsMigrationSql(input: ExamFile) {
     ),
   ]
   return [
-    `-- Politecnico's exam catalogue for ${year}/${year + 1}, from scripts/polimi-courses/data.`,
+    `-- Politecnico's exam catalogue for ${year}/${year + 1}, from scripts/polimi-courses/data/exams.`,
     statements.join(`\n${STATEMENT_BREAKPOINT}\n`),
     "",
   ].join("\n")

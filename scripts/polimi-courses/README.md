@@ -103,8 +103,9 @@ mark the courses it missed inactive. The site answers 500 now and then, so runni
 The same manifesti list each course's exams: one page per track
 (`ManifestoPublic.do?aa=<year>&k_cf=<school>&k_corso_la=<course>&k_indir=<track>&ac_ins=0&lang=IT|EN`), with the
 exams by study year and in elective groups. The parsers are in `src/polimi/exams.ts` (tests in
-`tests/polimi-exams.test.ts`, with trimmed pages from every school in `tests/fixtures/polimi/`). The crawl and the
-yearly runbook come with the import step.
+`tests/polimi-exams.test.ts`, with trimmed pages from every school in `tests/fixtures/polimi/`). `exams.ts` crawls them
+(the crawl itself is in `exam-crawl.ts`, tested with a fake site in `tests/polimi-exam-crawl.test.ts`); see "Yearly
+exam update" below.
 
 Like the courses, a year's catalogue is a reviewed JSON file (`examFileSchema`) that a data migration loads
 (`examsMigrationSql`). The migration replaces every row of its academic year and leaves the other years alone, so
@@ -150,3 +151,100 @@ Things to know:
   group, and AUIC gives each section of a lab its own code under the same name.
 - Tables that point to an exam (the planned group links) store its `exam_code` without a foreign key, so a year can be
   replaced.
+
+### Yearly exam update
+
+Run it after the course step (`fetch.ts`), once Polimi has published the next academic year's manifesti: they come out
+in spring (the 2027/28 ones in spring 2027), and course pages need the new catalogue by September. `exams.ts` takes the
+courses the year offers: from the year's course file, `data/<yyyy-yy>.json` (its active courses), or, for a year with
+no course file of its own (2024/25), from that year's course list, the four schools' course selects in the manifesti
+(four pages, the ones `fetch.ts` reads). For each course it reads:
+
+1. the course page, for its track list;
+2. each track's manifesto in Italian, then in English;
+3. the undiversified track `***` too, when the course's manifesto offers it;
+4. only the Italian page of a track that lists the same exams as an earlier track of its course (Design's class
+   sections), with that track's English names: the file points the copy to it (`sameAs`).
+
+Then it builds the year's file with `buildExamFile` and writes it to `data/exams/<yyyy-yy>.json`. The file goes in
+`data/exams/`, not `data/`: `fetch.ts` reads every `data/<yyyy-yy>.json` as a course file.
+
+It uses the same fetcher as `fetch.ts`, with its 5-second delay, which the script can't lower. Each page takes about
+6.2 s, so 2026/27 (IT and EN) takes about 1.5 h and 2024/25 about 1 h. It logs pages done out of the total and the time
+left. A page that can't be read or parsed is listed as a problem at the end, and the run goes on with the others. So is
+a course page with no course card (an error or maintenance page served as a `200`), and one that shows another course
+when the year offers the one asked for: only a course named with `--courses` that the year doesn't offer is skipped. If
+there is any problem, it writes nothing: a file missing some tracks would replace the year's rows with fewer. The WAF,
+the browser closing and markup changes show as they do for the courses (see "When it fails"): the parsers and their
+tests are in `src/polimi/exams.ts` and `tests/polimi-exams.test.ts`.
+
+Options (`--help` lists them):
+
+- `--cache <dir>` keeps every page there and reads it from there next time, so a run that stops (the WAF, the browser
+  closing, a problem) starts again where it left off. Use `scripts/polimi-courses/.cache` (git-ignored), the same
+  directory as `fetch.ts --cache`: the course pages and course selects are the same requests. A full year takes a few
+  hundred MB. A page that came back wrong (no course card, another course, track or year, markup the parsers can't
+  read) is moved out of the cache into `<dir>/rejected/`, and the run says how many: the next run asks the site for
+  those pages again. If it was a parser that was wrong, not the pages, fix it and move them back
+  (`mv <dir>/rejected/*.html <dir>/`) instead of asking the site again. Delete the whole directory only for a fresh
+  copy of every page.
+- `--school auic,design,icat,3i`, `--courses 531,358` and `--regulation 96/23|270` choose part of the year, for
+  example to split a long crawl into runs of under 2 hours. A run that reads fewer courses than the year offers is a
+  part, whichever option narrowed it: it writes nothing but `--out` (never a file in `data/exams/`), shows no diff, and
+  the file it writes says `"partial"` with what it holds. `sql.ts` refuses such a file, since its migration would
+  delete the year's other rows. Give a part `--cache`, so that a last run puts the parts together.
+- `--offline` reads every page from `--cache` and asks the site for none. It lists any page the cache doesn't have.
+  This is how the parts become one file: after the last part, run the command again with `--offline` and without
+  `--school`, `--courses` and `--regulation`.
+- `--out <file>` writes the file somewhere else, for example a test run.
+
+```sh
+C=scripts/polimi-courses/.cache
+
+# 1. 2026/27: every course the year offers. 3I has about 60% of the pages; split further with --courses if a run's
+#    time left goes past 2 hours.
+bun scripts/polimi-courses/exams.ts --year 2026 --cache $C --school 3i                # about 55 min
+bun scripts/polimi-courses/exams.ts --year 2026 --cache $C --school auic,design,icat  # about 35 min
+bun scripts/polimi-courses/exams.ts --year 2026 --cache $C --offline                  # seconds: data/exams/2026-27.json
+
+# 2. 2024/25, the last full catalogue of the 270 courses, which groups made years ago still match. It has no course
+#    file of its own: each run reads the 2024/25 course list first, and takes every course it offers (all 270).
+bun scripts/polimi-courses/exams.ts --year 2024 --cache $C --school 3i                # about 35 min
+bun scripts/polimi-courses/exams.ts --year 2024 --cache $C --school auic,design,icat  # about 25 min
+bun scripts/polimi-courses/exams.ts --year 2024 --cache $C --offline                  # data/exams/2024-25.json
+```
+
+The 2024/25 course list may offer courses the newest course file doesn't have: `fetch.ts` knows the courses a year no
+longer offers only from rankings-data and the previous course file, and some are in neither (3I's 422, Ingegneria della
+Prevenzione e della Sicurezza nell'Industria di Processo). The run lists them (`In the 2024/2025 course list, not in the
+course file`) and reads their exams all the same; `polimi_courses` has no row for them.
+
+The 2024/25 file is imported once. After that, each spring only needs the new year's run (step 1 with the new year).
+
+**Review.** The run prints:
+
+- what to check (`To review:`): an exam with different names on different pages, a group listed with different
+  exams, a cross-programme table that differs between courses, a group listed by several courses, or a year that
+  refers to a group no page lists;
+- the counts: exams, tracks (and how many are copies), groups (and how many are cross-programme);
+- the diff with the file it is compared with: the year's own file when a run replaces it, or else the newest earlier
+  year in `data/exams/` with courses of every regulation the new file has. 2026/27 isn't compared with 2024/25, which
+  holds only `270` courses: the first 2026/27 run has nothing to compare with, and 2027/28 compares with 2026/27. `+`
+  is a new exam code, `-` an exam no longer listed, and `~` an exam renamed (`before -> after`, IT / EN).
+
+From one year to the next, expect a few dozen added and removed exams and some renames. A whole course's exams among the
+`-` lines means its pages were missed or its markup changed: look at its pages in the cache. Then skim the file's
+`git diff`.
+
+**Load it.** Write one migration per year file, as for the courses:
+
+```sh
+bunx drizzle-kit generate --custom --name polimi_exams_2026_27   # needs the usual DB_* and ENCRYPTION_KEY env
+bun scripts/polimi-courses/sql.ts scripts/polimi-courses/data/exams/2026-27.json drizzle/00xx_polimi_exams_2026_27.sql
+bunx drizzle-kit generate --custom --name polimi_exams_2024_25
+bun scripts/polimi-courses/sql.ts scripts/polimi-courses/data/exams/2024-25.json drizzle/00xx_polimi_exams_2024_25.sql
+```
+
+`sql.ts` tells an exam file from a course file by its contents, and refuses a partial exam file. Each migration replaces only its own academic year's
+rows, so the order of the two doesn't matter, and the 2024/25 rows stay when 2027/28 arrives. Open a pull request with
+the year's file and its migration.
