@@ -117,6 +117,11 @@ the same format when you start the stand-in. It checks no client credentials and
 Change the database only through migrations (`db:generate`, then `db:migrate`). `db:push` changes the schema without
 recording a migration, so a later `db:migrate` fails on changes that already exist.
 
+A database skips any migration whose journal `when` is not later than the last one it applied. If a rebase changes your
+migration's number, delete it (`.sql`, snapshot and journal entry) and generate it again to get a fresh `when`. Keep
+any SQL you wrote by hand and copy it back: a custom migration starts empty. `tests/drizzle-journal.test.ts` fails when
+the journal is out of order.
+
 ## PostgreSQL integration tests
 
 `bun run test` without the test port variables runs without Docker or Auth. The
