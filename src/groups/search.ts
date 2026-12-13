@@ -8,6 +8,7 @@ import {
   type GroupSignals,
   groupKey,
   noSignals,
+  type QueryToken,
   queryTokens,
   type RankableGroup,
   type Ranked,
@@ -55,13 +56,8 @@ const FUZZY_WORD = 0.6
 /** Shorter words must be found as written: at four letters "dati" would be "data". */
 const FUZZY_MIN_LENGTH = 5
 
-/** Use the same PostgreSQL folding for query terms and catalogue text, including ligatures expanded by unaccent. */
-const searchWords = (value: SQL) =>
-  sql`trim(regexp_replace(lower(f_unaccent(normalize(${value}, NFKD))), '[^[:alnum:]]+', ' ', 'g'))`
-
-const searchableWords = searchWords(sql`
-  title || ' ' || regexp_replace(coalesce(tag, ''), '([[:lower:]])([[:upper:]])', ${"\\1 \\2"}, 'g')
-  || ' ' || array_to_string(labels, ' ')`)
+const foldSearchText = (value: SQL) => sql`lower(f_unaccent(normalize(${value}, NFKD)))`
+const searchWords = (value: SQL) => sql`trim(regexp_replace(${value}, '[^[:alnum:]]+', ' ', 'g'))`
 
 const textArray = (values: readonly string[]) =>
   sql`ARRAY[${sql.join(
@@ -70,7 +66,7 @@ const textArray = (values: readonly string[]) =>
   )}]::text[]`
 
 /** The query: every group of the platforms, with its labels, that passes the filters and contains every query word. */
-export function groupSearchQuery(search: GroupSearch): SQL {
+function groupSearchQuery(search: GroupSearch, tokens: readonly QueryToken[]): SQL {
   const labelsOf = (relations: typeof TG_LABELS | typeof WA_LABELS, groupId: SQL) =>
     sql`coalesce((
       SELECT array_agg(${LABELS.label}::text ORDER BY ${LABELS.label})
@@ -94,33 +90,36 @@ export function groupSearchQuery(search: GroupSearch): SQL {
   if (search.requiredLabels?.length) filters.push(sql`labels && ${textArray(search.requiredLabels)}`)
   if (search.excludedLabels?.length) filters.push(sql`NOT (labels && ${textArray(search.excludedLabels)})`)
 
-  const tokens = queryTokens(search.query ?? "")
   const matches = tokens
     .filter((token) => token.required)
     .map((token) => {
-      // Only letters, digits and spaces enter the regex alternatives. An empty fold cannot match.
-      const alternatives = sql.join(
-        token.exact.map((word) => sql`nullif(${searchWords(sql`${word}`)}, '')`),
-        sql` || '|' || `
-      )
       // Postgres' `\m` and `\M` are the start and end of a word.
-      const pattern = sql`(${"\\m("} || ${alternatives} || ${token.prefix ? ")" : ")\\M"})`
+      const pattern = `\\m(${token.exact.join("|")})${token.prefix ? "" : "\\M"}`
       const fuzzy = token.prefix && token.word.length >= FUZZY_MIN_LENGTH
       return fuzzy
-        ? sql`(words ~ ${pattern} OR word_similarity(${searchWords(sql`${token.word}`)}, words) >= ${FUZZY_WORD})`
+        ? sql`(words ~ ${pattern} OR word_similarity(${token.word}, words) >= ${FUZZY_WORD})`
         : sql`words ~ ${pattern}`
     })
   // A query of only punctuation or symbols ("?", "@") has no words to find: it finds nothing, not every group.
   if (tokens.length === 0 && search.query?.trim()) matches.push(sql`false`)
   const normalQuery = tokens.map((token) => token.word).join(" ")
-  const similarity = normalQuery ? sql`word_similarity(${searchWords(sql`${normalQuery}`)}, words)` : sql`0`
+  const similarity = normalQuery ? sql`word_similarity(${normalQuery}, words)` : sql`0`
+  const searchTitle = normalQuery ? foldSearchText(sql`title`) : sql`NULL::text`
+  const searchOthers = normalQuery
+    ? foldSearchText(sql`regexp_replace(coalesce(tag, ''), '([[:lower:]])([[:upper:]])', ${"\\1 \\2"}, 'g')
+        || ' ' || array_to_string(labels, ' ')`)
+    : sql`NULL::text`
 
   return sql`WITH found AS (${sql.join(branches, sql` UNION ALL `)}),
-    searchable AS (
-      SELECT *, ${searchableWords} AS words FROM found
+    folded AS (
+      SELECT *, ${searchTitle} AS search_title, ${searchOthers} AS search_others FROM found
       ${filters.length ? sql`WHERE ${sql.join(filters, sql` AND `)}` : sql``}
+    ),
+    searchable AS (
+      SELECT *, ${searchWords(sql`search_title || ' ' || search_others`)} AS words FROM folded
     )
-    SELECT id, type, title, tag, link, hide, labels, (${similarity})::float8 AS similarity
+    SELECT id, type, title, tag, link, hide, labels, (${similarity})::float8 AS similarity,
+      search_title, string_to_array(${searchWords(sql`search_others`)}, ' ') AS search_other_words
     FROM searchable
     ${matches.length ? sql`WHERE ${sql.join(matches, sql` AND `)}` : sql``}`
 }
@@ -134,6 +133,8 @@ type Row = {
   hide: boolean
   labels: string[] | null
   similarity: number | string
+  search_title: string | null
+  search_other_words: string[] | null
 }
 
 /**
@@ -145,7 +146,16 @@ export async function searchGroups(
   options: GroupSearchOptions = {}
 ): Promise<Ranked<FoundGroup>[]> {
   const db = options.db ?? DB
-  const rows = (await db.execute(groupSearchQuery(search))) as unknown as Row[]
+  let query = search.query ?? ""
+  let tokens = queryTokens(query)
+  // Fold before tokenizing so expanded ligatures have the same aliases, prefixes and scores as their ASCII spellings.
+  if (tokens.length > 0 && /[^\p{ASCII}]/u.test(query)) {
+    const foldedQuery = sql`SELECT ${searchWords(foldSearchText(sql`${query}`))} AS query`
+    const [folded] = (await db.execute(foldedQuery)) as unknown as [{ query: string }]
+    query = folded.query
+    tokens = queryTokens(query)
+  }
+  const rows = (await db.execute(groupSearchQuery(search, tokens))) as unknown as Row[]
   const groups: FoundGroup[] = rows.map((row) => ({
     id: Number(row.id),
     type: row.type,
@@ -155,9 +165,13 @@ export async function searchGroups(
     hide: row.hide,
     labels: row.labels ?? [],
     similarity: Number(row.similarity),
+    searchText:
+      row.search_title != null && row.search_other_words != null
+        ? { title: row.search_title, otherWords: row.search_other_words }
+        : undefined,
   }))
   const features = await (options.signals ?? noSignals).features(groups.map(groupKey))
-  return rankGroups(groups, search.query, {
+  return rankGroups(groups, query, {
     academicYear: currentAcademicYear(options.now, env.GROUPS_ACADEMIC_YEAR_SWITCH),
     context: search.context,
     features,

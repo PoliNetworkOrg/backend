@@ -21,6 +21,8 @@ export type RankableGroup = {
   labels: string[]
   /** pg_trgm's `word_similarity` of the query in the group's words, from 0 to 1; 0 without a query. */
   similarity: number
+  /** The textual fields as PostgreSQL matched them, when the group comes from a search. */
+  searchText?: { title: string; otherWords: string[] }
 }
 
 /**
@@ -250,8 +252,9 @@ export type Score = { total: number; text: number; year: number; curation: numbe
 /** How relevant a group's words are to the query's tokens, from 0 to 100; 0 without tokens. */
 export function textScore(group: RankableGroup, tokens: readonly QueryToken[]): number {
   if (tokens.length === 0) return 0
-  const title = words(group.title)
-  const bare = words(withoutYears(group.title))
+  const searchTitle = group.searchText?.title ?? group.title
+  const title = words(searchTitle)
+  const bare = words(withoutYears(searchTitle))
   if (bare.length === tokens.length && tokens.every((token, i) => token.exact.includes(bare[i])))
     return WEIGHTS.exactTitle
 
@@ -266,7 +269,7 @@ export function textScore(group: RankableGroup, tokens: readonly QueryToken[]): 
       WEIGHTS.wholeWords * whole
     )
   }
-  const others = [...tagWords(group.tag), ...labelWords(group.labels)]
+  const others = group.searchText?.otherWords ?? [...tagWords(group.tag), ...labelWords(group.labels)]
   if (required.every((token, i) => inTitle[i] > 0 || tokenMatch(token, others) > 0)) {
     const share = inTitle.filter((match) => match > 0).length / required.length
     return WEIGHTS.allWords + WEIGHTS.inTitle * share
@@ -400,11 +403,13 @@ function clusterBy<T>(list: readonly T[], key: (item: T) => string): T[][] {
 
 /** For recommendation lists: one group per duplicate title, the best-scoring one, and none labelled `no-reco`. */
 export function collapseDuplicates<T extends Ranked<RankableGroup>>(ranked: readonly T[]): T[] {
-  const seen = new Set<string>()
-  return ranked.filter((group) => {
+  const bestByTitle = new Map<string, number>()
+  ranked.forEach((group, index) => {
+    if (!isRecommendable(group)) return
     const key = duplicateKey(group.title)
-    if (!isRecommendable(group) || seen.has(key)) return false
-    seen.add(key)
-    return true
+    const best = bestByTitle.get(key)
+    if (best === undefined || group.score.total > ranked[best].score.total) bestByTitle.set(key, index)
   })
+  const selected = new Set(bestByTitle.values())
+  return ranked.filter((_, index) => selected.has(index))
 }

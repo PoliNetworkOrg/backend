@@ -320,4 +320,18 @@ describe("order", () => {
     )
     expect(collapseDuplicates(list).map((g) => [g.title, g.type])).toEqual([["Fisica 26/27", "tg"]])
   })
+
+  it("keeps the best duplicate even when family ordering puts another copy first", () => {
+    const nextCohort = "didattica.x.lt.informatica.27-28"
+    const boostedSection = group("Informatica A", { labels: [nextCohort, "leonardo", "ita"] })
+    const firstCopy = group("Informatica", { labels: [nextCohort] })
+    const bestCopy = group("Informatica", { type: "wa", labels: ["leonardo", "ita"] })
+    const tiedCopy = group("Informatica", { type: "wa", labels: ["leonardo", "ita"] })
+    const ranked = rankGroups([boostedSection, firstCopy, bestCopy, tiedCopy], undefined, {
+      academicYear: 2026,
+      context: { campus: "leonardo", language: "it" },
+    })
+    expect(ranked.map((g) => g.id)).toEqual([boostedSection.id, firstCopy.id, bestCopy.id, tiedCopy.id])
+    expect(collapseDuplicates(ranked).map((g) => g.id)).toEqual([boostedSection.id, bestCopy.id])
+  })
 })

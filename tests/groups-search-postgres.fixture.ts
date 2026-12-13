@@ -78,6 +78,8 @@ try {
     [-1040, "Ingegneria Aerospaziale – Città Studi", null],
     [-1043, "Lab Süd – Prof. Groß", null],
     [-1044, "Studio Ægis", null],
+    [-1045, "Aegis laboratorio", null],
+    [-1046, "Tutorato C", null],
     [-1050, "Fisica 26/27", null],
     [-1051, "Fisica - Sez. B 26/27", null],
     [-1052, "Fisica - Sez. A 2020/2021", null],
@@ -216,14 +218,24 @@ try {
   assert.deepEqual(await titles("CITTÀ"), ["Ingegneria Aerospaziale – Città Studi"])
   for (const spelling of ["Groß", "gross", "Süd", "sud"])
     assert.deepEqual(await titles(spelling), ["Lab Süd – Prof. Groß"], spelling)
-  for (const spelling of ["Ægis", "aegis"]) assert.deepEqual(await titles(spelling), ["Studio Ægis"], spelling)
+  for (const spelling of ["Ægis", "aegis"]) {
+    const matches = await search(spelling, { limit: 2 })
+    assert.deepEqual(
+      matches.map((group) => [group.title, group.score.text]),
+      [
+        ["Aegis laboratorio", 88],
+        ["Studio Ægis", 85],
+      ],
+      spelling
+    )
+  }
   assert.deepEqual(await titles("meccanica"), ["Gruppo Ufficiale"], "the tag's words count")
   assert.deepEqual(await titles("ingegneria matematica"), ["Matricole 26/27"], "the label's words count")
   assert.deepEqual(await titles("cse"), ["Computer Science and Engineering 26/27"])
   assert.match((await titles("informatca"))[0], /Informatica.*26\/27$/, "a typo is forgiven")
   assert.deepEqual(await titles("informatica ingegneria").then((t) => t.slice(0, 3)), informaticaTitles.slice(0, 3))
   assert.deepEqual(await titles("zzzz"), [])
-  for (const symbols of ["???", "@", "-"]) assert.deepEqual(await titles(symbols), [], `nothing for ${symbols}`)
+  for (const symbols of ["???", "@", "-", "©"]) assert.deepEqual(await titles(symbols), [], `nothing for ${symbols}`)
   checked.push("accents, the tag, labels, typos and word order")
 
   // Ids collide across platforms: each group keeps its own labels.
