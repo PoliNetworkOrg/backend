@@ -184,6 +184,9 @@ export function parseManifesto(html: string): Manifesto {
       sections.push({ kind: "group", groupCode, groupId, rows: rows.map((row) => ({ ...row, optional: false })) })
     }
   }
+  // Every track's page has a year table, even an empty one ("Nessun insegnamento…"): a page without one ended early.
+  if (!sections.some((section) => section.kind === "year"))
+    throw new Error(`${track.trackCode}: the page has no study year table`)
   const keys = sections.map(sectionKey)
   const repeated = keys.find((key, i) => keys.indexOf(key) !== i)
   if (repeated) throw new Error(`${track.trackCode}: section ${repeated} appears twice`)

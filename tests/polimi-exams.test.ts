@@ -236,6 +236,13 @@ describe("Politecnico manifesto exams", () => {
     expect(() => parseTrackOptions("<html></html>")).toThrow(/no track select/)
   })
 
+  it("refuses a page that ends before its tables, and keeps an empty year table", () => {
+    const dc = page("manifesto-2026-1036-DC-IT.html")
+    // Cut right after the search form: the course, the track and the language are there, the tables aren't.
+    expect(() => parseManifesto(dc.slice(0, dc.indexOf("TitleInfoCard")))).toThrow(/no study year table/)
+    expect(codes(parseManifesto(dc), "year:2")).toEqual([])
+  })
+
   it("merges the Italian and English pages by section and code", () => {
     const merged = mergeLanguages(manifesto("2026-531-IT1-IT"), manifesto("2026-531-IT1-EN"))
     expect(merged.sections[0]?.rows[0]).toMatchObject({
