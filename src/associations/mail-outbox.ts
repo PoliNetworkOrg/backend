@@ -22,7 +22,8 @@ const scrub = (mail: QueuedMail, text: string) => ({
   // A calendar event's notice carries the note, the title and the recipient's name; its subject, the title too.
   ...(mail.event && { subject: "", event: undefined, recipient: undefined }),
   eventInvite: undefined,
-  // Kept, ids only: a confirmation delivered in the last day spares the responsible another about the same applicant.
+  // Kept, ids only: a confirmation delivered in the last day spares the responsible (or the account they merge into)
+  // another about the same applicant.
 })
 
 /** Claims count as attempts, even if a process crashes before it can record the result. */

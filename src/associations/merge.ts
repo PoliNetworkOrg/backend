@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm"
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm"
 import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
 import { closePendingRepresentation, type Record } from "./service"
@@ -120,5 +120,16 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
         nextAttempt: new Date(),
       })
       .where(and(isNull(associationMail.sentAt), sql`${associationMail.mail} #>> ${path}::text[] = ${merge.from}`))
+  // A delivered confirmation still spares the surviving account another about the same applicant that day (see
+  // `drainAssociationMail`). Only its subject moves: the mail stays closed.
+  await tx
+    .update(associationMail)
+    .set({ mail: sql`jsonb_set(${associationMail.mail}, '{accessConfirmation,sub}', to_jsonb(${merge.into}::text))` })
+    .where(
+      and(
+        isNotNull(associationMail.sentAt),
+        sql`${associationMail.mail} #>> '{accessConfirmation,sub}' = ${merge.from}`
+      )
+    )
   return changed.length
 }

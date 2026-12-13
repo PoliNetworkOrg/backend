@@ -444,6 +444,26 @@ try {
   assert.equal(moved?.sub, "club-owner2")
   assert.deepEqual(await drainClub(), [["club-owner@example.org", beforeMerge]])
   assert.deepEqual(await closedAs(beforeMerge), ["Delivered"])
+  // A delivered confirmation follows the merge too: the surviving account isn't asked again about the same applicant.
+  addresses.set("club-owner3", "club-owner3@example.org")
+  const heard = await askClub(applicant(6))
+  assert.deepEqual(await drainClub(), [["club-owner2@example.org", heard]])
+  const sentAt = async (requestId: string) =>
+    await fixtureClient.unsafe(
+      `SELECT sent_at, mail->'accessConfirmation'->>'sub' AS sub FROM web_association_mail
+       WHERE mail->'accessConfirmation'->>'requestId' = $1 ORDER BY id`,
+      [requestId]
+    )
+  const [beforeHeardMerge] = await sentAt(heard)
+  await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "club-owner2", into: "club-owner3" }))
+  const [afterHeardMerge] = await sentAt(heard)
+  assert.equal(afterHeardMerge?.sub, "club-owner3")
+  assert.deepEqual(afterHeardMerge?.sent_at, beforeHeardMerge?.sent_at)
+  assert.deepEqual(await closedAs(heard), ["Delivered"])
+  await clubCommand(applicant(6), { action: "withdraw", requestId: heard })
+  const again = await askClub(applicant(6))
+  assert.deepEqual(await drainClub(), [])
+  assert.deepEqual(await closedAs(again), ["Canceled"])
   console.log(
     JSON.stringify({
       checked: [
