@@ -243,6 +243,25 @@ describe("Politecnico manifesto exams", () => {
     expect(codes(parseManifesto(dc), "year:2")).toEqual([])
   })
 
+  it("counts a separator beside a CFU Gruppo cell as one of the rows it spans", () => {
+    const dc = page("manifesto-2026-1036-DC-IT.html")
+    // Year 1 ends with 062369 and 064538 under one "9.0" total (rowspan 2): put a separator between them, so the total
+    // spans three rows, and an exam with its own total after them.
+    const start = dc.indexOf('<tr><TD width="5%" class="ElementInfoCard1" style="text-align:center">064538')
+    const second = dc.slice(start, dc.indexOf("</tr>", start) + "</tr>".length)
+    const next = second.replaceAll("064538", "099999").replace(/<\/tr>$/, "<TD>9.0</TD></tr>")
+    const html = dc
+      .replace('rowspan="2"', 'rowspan="3"')
+      .replace(second, `<TR><TD colspan=12></TD></TR>${second}${next}`)
+    expect(parseManifesto(html).sections[0]?.rows.map((row) => [row.examCode, row.optional])).toEqual([
+      ["064539", false],
+      ["062365", false],
+      ["062369", true],
+      ["064538", true],
+      ["099999", false],
+    ])
+  })
+
   it("merges the Italian and English pages by section and code", () => {
     const merged = mergeLanguages(manifesto("2026-531-IT1-IT"), manifesto("2026-531-IT1-EN"))
     expect(merged.sections[0]?.rows[0]).toMatchObject({

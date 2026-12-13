@@ -218,6 +218,8 @@ function parseTable(table: HTMLElement, where: string) {
     if (!isExam && !(first === "--" && refCell)) {
       // Separators, "Nessun insegnamento…", the "Offerta non diversificata" link: one cell across the table.
       if (cells.length > 2) throw new Error(`${where}: unreadable row "${clean(tr.text).slice(0, 80)}"`)
+      // A separator beside a "CFU Gruppo" cell still takes one of the rows it spans.
+      if (block?.left) block.left--
       continue
     }
     const nameCell = isExam
