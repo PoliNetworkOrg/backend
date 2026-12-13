@@ -335,8 +335,15 @@ function parseTable(table: HTMLElement, where: string) {
   }
   for (const b of blocks) {
     // One exam listed once per semester or section (1036's PROVA FINALE in both semesters under one 12 CFU total) is
-    // one exam to take, not a choice: count each code once.
-    const cfuByCode = new Map(b.rows.map((row) => [row.examCode, row.cfu]))
+    // one exam to take, not a choice: count each code once. Listed with different CFU it isn't one exam, and which
+    // row came last would decide the choice: the page changed.
+    const cfuByCode = new Map<string, number>()
+    for (const row of b.rows) {
+      const cfu = cfuByCode.get(row.examCode)
+      if (cfu !== undefined && cfu !== row.cfu)
+        throw new Error(`${where}: ${row.examCode} has ${cfu} and ${row.cfu} CFU under one CFU Gruppo total`)
+      cfuByCode.set(row.examCode, row.cfu)
+    }
     const sum = [...cfuByCode.values()].reduce((total, cfu) => total + cfu, 0)
     const choice = b.explicit || b.refs > 0 || b.total < sum - 1e-9
     if (choice && cfuByCode.size + b.refs > 1) for (const row of b.rows) row.optional = true

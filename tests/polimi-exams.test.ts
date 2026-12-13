@@ -183,6 +183,15 @@ describe("Politecnico manifesto exams", () => {
       ["063765", 1, 6, false],
       ["063765", 2, 6, false],
     ])
+    // Listed with different CFU under one total it isn't one exam: which row came last would decide the choice.
+    const starPage = page("manifesto-2026-1036-star-IT.html")
+    for (const semester of ["1", "2"]) {
+      const cfu = new RegExp(`(${semester}° sem</TD><TD[^>]*>)12\\.0<`)
+      expect(starPage).toMatch(cfu)
+      expect(() => parseManifesto(starPage.replace(cfu, "$16.0<"))).toThrow(
+        /063764 has (6 and 12|12 and 6) CFU under one CFU Gruppo total/
+      )
+    }
     expect(manifestoUrl({ academicYear: 2026, school: "222", courseCode: 1036, trackCode: "***", lang: "EN" })).toBe(
       "https://onlineservices.polimi.it/manifesti/manifesti/controller/ManifestoPublic.do?aa=2026&k_cf=222&k_corso_la=1036&k_indir=***&ac_ins=0&lang=EN"
     )
