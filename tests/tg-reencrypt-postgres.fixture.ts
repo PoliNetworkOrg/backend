@@ -58,17 +58,9 @@ try {
   /**
    * Runs `run` on a fresh, migrated database with its own pool, closed when it returns. Three connections are enough:
    * the job's transaction, a write from another connection (the bot) or a held lock, and the job's final count.
-   * `settings` are set on the database before the pool connects.
    */
-  const scenario = async (
-    name: string,
-    run: (db: Database) => Promise<void>,
-    settings: Record<string, string> = {}
-  ) => {
+  const scenario = async (name: string, run: (db: Database) => Promise<void>) => {
     const database = await createDatabase(name)
-    for (const [setting, value] of Object.entries(settings)) {
-      await admin.unsafe(`ALTER DATABASE ${database} SET ${setting} = '${value}'`)
-    }
     const db = drizzle({
       connection: {
         database,
@@ -380,7 +372,7 @@ try {
       },
     })
     assert.equal(summary.status, "completed")
-    assert.deepEqual(counts(summary.tg_users), { ...empty, converted: 6, deleted: 1, skipped: 1, failed: 3 })
+    assert.deepEqual(counts(summary.tg_users), { ...empty, converted: 7, deleted: 1, skipped: 1, failed: 3 })
     assert.deepEqual(counts(summary.tg_messages), { ...empty, converted: 1, deleted: 1, failed: 1 })
     assert.deepEqual(
       (await usersOf(db)).map((u) => u.userId),
@@ -394,6 +386,36 @@ try {
     checked.push(
       "deletes the legacy rows that can't be decrypted, unless rewritten since, and keeps unreadable v2 ones"
     )
+  })
+
+  await scenario("unreadable_mixed", async (db) => {
+    const unreadableFirstName = userCipher.seal("Altrove", userFieldContext(99, "first_name"))
+    const unreadableUsername = userCipher.seal("altrove", userFieldContext(99, "username"))
+    const oldIndex = usernameIndex("prima")
+    await db.insert(s.users).values([
+      { userId: 1, firstName: unreadableFirstName, lastName: legacyUser("Rossi"), isBot: false },
+      {
+        userId: 2,
+        firstName: legacyUser("Giulia"),
+        username: unreadableUsername,
+        usernameIndex: oldIndex,
+        isBot: false,
+      },
+    ])
+
+    const summary = await reencryptTelegramData(db)
+    assert.equal(summary.status, "completed")
+    assert.deepEqual(counts(summary.tg_users), { ...empty, converted: 2, failed: 2 })
+    const [first, second] = await usersOf(db)
+    assert.ok(first?.lastName && second)
+    assert.equal(first.firstName, unreadableFirstName)
+    assert.ok(isSealed(first.lastName))
+    assert.equal(userCipher.decrypt(first.lastName, userFieldContext(1, "last_name")), "Rossi")
+    assert.ok(isSealed(second.firstName))
+    assert.equal(userCipher.decrypt(second.firstName, userFieldContext(2, "first_name")), "Giulia")
+    assert.equal(second.username, unreadableUsername)
+    assert.equal(second.usernameIndex, oldIndex)
+    checked.push("converts readable fields next to unreadable v2 fields, preserving an unreadable username's index")
   })
 
   // --- Too many rows that can't be decrypted (a wrong key?): nothing is deleted, and the run stops.
@@ -480,68 +502,111 @@ try {
 
   // --- A query fails mid-batch (here a lock timeout, as a deadlock with the bot or a closing pool would): the run
   // stops, and its logs name the table, the row and the error code, never a value the query carried.
-  await scenario(
-    "query_error",
-    async (db) => {
-      await db.insert(s.users).values([
-        { userId: 1, firstName: legacyUser("Uno"), username: legacyUser("uno_user"), isBot: false },
-        { userId: 2, firstName: legacyUser("Due"), username: randomIv("tg.users", "Due_User"), isBot: false },
-        { userId: 3, firstName: corrupt(legacyUser("Tre")), isBot: false },
-      ])
-      const stored = await usersOf(db)
-      const values = stored.flatMap((u) => [u.firstName, u.username, u.usernameIndex]).filter((v) => v !== null)
+  await scenario("query_error", async (db) => {
+    await db.insert(s.users).values([
+      { userId: 1, firstName: legacyUser("Uno"), username: legacyUser("uno_user"), isBot: false },
+      { userId: 2, firstName: legacyUser("Due"), username: randomIv("tg.users", "Due_User"), isBot: false },
+      { userId: 3, firstName: corrupt(legacyUser("Tre")), isBot: false },
+    ])
+    const stored = await usersOf(db)
+    const values = stored.flatMap((u) => [u.firstName, u.username, u.usernameIndex]).filter((v) => v !== null)
 
-      /** Runs the job while another connection holds a row lock on `userId`, and returns its logs. */
-      const blockedBy = async (userId: number) => {
-        const holder = await db.$client.reserve()
-        let summary: Awaited<ReturnType<typeof reencryptTelegramData>> | undefined
-        try {
-          await holder`begin`
-          await holder`select 1 from tg_users where user_id = ${userId} for update`
-          const logs = await captureLogs(async () => {
-            summary = await reencryptTelegramData(db)
-          })
-          await holder`rollback`
-          return { summary: summary ?? assert.fail(), logs }
-        } finally {
-          holder.release()
-        }
+    /** Runs the job while another connection holds a row lock on `userId`, and returns its logs. */
+    const blockedBy = async (userId: number) => {
+      const holder = await db.$client.reserve()
+      let summary: Awaited<ReturnType<typeof reencryptTelegramData>> | undefined
+      try {
+        await holder`begin`
+        await holder`select 1 from tg_users where user_id = ${userId} for update`
+        const logs = await captureLogs(async () => {
+          summary = await reencryptTelegramData(db)
+        })
+        await holder`rollback`
+        return { summary: summary ?? assert.fail(), logs }
+      } finally {
+        holder.release()
       }
-      const assertNoValues = (logs: Record<string, unknown>[]) => {
-        const text = logs.map((line) => JSON.stringify(line)).join("\n")
-        for (const value of values) assert.ok(!text.includes(value), "a stored value is in the logs")
-        assert.doesNotMatch(text, /v2\.k1\.|[0-9a-f]{24}:|params|failed query|update |delete from/i)
-      }
-      /** The error line: where the run stopped, and the error's name and codes. */
-      const stopped = (logs: Record<string, unknown>[]) => {
-        const line = logs.find((l) => String(l.msg).startsWith("[TG-REENCRYPT] stopped by an error"))
-        const { query, name, code, errno } = (line?.error ?? {}) as Record<string, unknown>
-        return { table: line?.table, id: line?.id, error: { query, name, code, errno } }
-      }
-      const lockTimeout = { query: true, name: "PostgresError", code: "ERR_POSTGRES_SERVER_ERROR", errno: "55P03" }
+    }
+    const assertNoValues = (logs: Record<string, unknown>[]) => {
+      const text = logs.map((line) => JSON.stringify(line)).join("\n")
+      for (const value of values) assert.ok(!text.includes(value), "a stored value is in the logs")
+      assert.doesNotMatch(text, /v2\.k1\.|[0-9a-f]{24}:|params|failed query|update |delete from/i)
+    }
+    /** The error line: where the run stopped, and the error's name and codes. */
+    const stopped = (logs: Record<string, unknown>[]) => {
+      const line = logs.find((l) => String(l.msg).startsWith("[TG-REENCRYPT] stopped by an error"))
+      const { query, name, code, errno } = (line?.error ?? {}) as Record<string, unknown>
+      return { table: line?.table, id: line?.id, error: { query, name, code, errno } }
+    }
+    const lockTimeout = { query: true, name: "PostgresError", code: "ERR_POSTGRES_SERVER_ERROR", errno: "55P03" }
 
-      // The compare-and-set update of user 2 waits for the lock, then times out: the batch rolls back.
-      const update = await blockedBy(2)
-      assert.equal(update.summary.status, "aborted")
-      assert.deepEqual(counts(update.summary.tg_users), { ...empty, remaining: 3 })
-      assertNoValues(update.logs)
-      assert.deepEqual(stopped(update.logs), { table: "tg_users", id: "2", error: lockTimeout })
-      assert.deepEqual(await usersOf(db), stored)
+    // The compare-and-set update of user 2 waits for the lock, then times out: the batch rolls back.
+    const update = await blockedBy(2)
+    assert.equal(update.summary.status, "aborted")
+    assert.deepEqual(counts(update.summary.tg_users), { ...empty, remaining: 3 })
+    assertNoValues(update.logs)
+    assert.deepEqual(stopped(update.logs), { table: "tg_users", id: "2", error: lockTimeout })
+    assert.deepEqual(await usersOf(db), stored)
 
-      // The batch converts users 1 and 2, then the delete of the undecryptable user 3 times out.
-      const remove = await blockedBy(3)
-      assert.equal(remove.summary.status, "aborted")
-      assert.deepEqual(counts(remove.summary.tg_users), { ...empty, converted: 2, failed: 1, remaining: 1 })
-      assertNoValues(remove.logs)
-      assert.deepEqual(stopped(remove.logs), { table: "tg_users", id: "3", error: lockTimeout })
+    // The batch converts users 1 and 2, then the delete of the undecryptable user 3 times out.
+    const remove = await blockedBy(3)
+    assert.equal(remove.summary.status, "aborted")
+    assert.deepEqual(counts(remove.summary.tg_users), { ...empty, converted: 2, failed: 1, remaining: 1 })
+    assertNoValues(remove.logs)
+    assert.deepEqual(stopped(remove.logs), { table: "tg_users", id: "3", error: lockTimeout })
 
-      const done = await reencryptTelegramData(db)
-      assert.equal(done.status, "completed")
-      assert.deepEqual(counts(done.tg_users), { ...empty, deleted: 1, failed: 1 })
-      checked.push("logs no value carried by a query that fails, on update and on delete")
-    },
-    { lock_timeout: "200ms" }
-  )
+    const done = await reencryptTelegramData(db)
+    assert.equal(done.status, "completed")
+    assert.deepEqual(counts(done.tg_users), { ...empty, deleted: 1, failed: 1 })
+    checked.push("logs no value carried by a query that fails, on update and on delete")
+  })
+
+  await scenario("delete_retry", async (db) => {
+    const chatId = -1001
+    const authorId = 1
+    const corruptMessage = corrupt(legacyMessage("illeggibile"))
+    const readableMessage = legacyMessage("leggibile")
+    await db.insert(s.messages).values(
+      Array.from({ length: 1200 }, (_, i) => ({
+        chatId,
+        messageId: i + 1,
+        authorId,
+        timestamp: lastWeek,
+        message: i < 12 ? corruptMessage : readableMessage,
+      }))
+    )
+
+    const holder = await db.$client.reserve()
+    try {
+      await holder`begin`
+      await holder`select 1 from tg_messages where chat_id = ${chatId} and message_id = 1 for update`
+      const first = await reencryptTelegramData(db)
+      assert.equal(first.status, "aborted")
+      assert.deepEqual(counts(first.tg_messages), { ...empty, converted: 1188, failed: 12, remaining: 12 })
+      await holder`rollback`
+    } finally {
+      holder.release()
+    }
+    assert.equal((await db.select().from(s.reencryptDeleteApprovals)).length, 12)
+
+    // Eleven unchanged candidates still exceed the fresh scan's threshold of ten. The
+    // metadata edit invalidates the twelfth approval even though its ciphertext is the same.
+    await db.update(s.messages).set({ authorId: 2 }).where(eq(s.messages.messageId, 12))
+    const retry = await reencryptTelegramData(db)
+    assert.equal(retry.status, "completed")
+    assert.deepEqual(counts(retry.tg_messages), { ...empty, deleted: 11, failed: 12, skipped: 1, remaining: 1 })
+    const rows = await messagesOf(db)
+    assert.equal(rows.length, 1189)
+    assert.equal(rows[0]?.messageId, 12)
+    assert.equal(rows[0]?.message, corruptMessage)
+    assert.equal(rows[0]?.authorId, 2)
+    assert.deepEqual(await db.select().from(s.reencryptDeleteApprovals), [])
+
+    const later = await reencryptTelegramData(db)
+    assert.equal(later.status, "completed")
+    assert.deepEqual(counts(later.tg_messages), { ...empty, deleted: 1, failed: 1 })
+    checked.push("retries approved deletions after a lock timeout and skips a changed row")
+  })
 
   console.log(JSON.stringify({ checked }))
 } finally {

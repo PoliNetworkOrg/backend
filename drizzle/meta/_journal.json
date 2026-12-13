@@ -470,6 +470,13 @@
       "when": 1796940911690,
       "tag": "0066_tg_users_username_index",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797142796709,
+      "tag": "0067_tg_reencrypt_delete_approvals",
+      "breakpoints": true
     }
   ]
 }

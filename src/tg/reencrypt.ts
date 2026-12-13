@@ -1,8 +1,11 @@
-import { and, asc, count, DrizzleQueryError, eq, gt, isNotNull, or, sql } from "drizzle-orm"
+import { createHmac } from "node:crypto"
+import { and, asc, count, DrizzleQueryError, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm"
 import type { PgColumn } from "drizzle-orm/pg-core"
 import type { DB } from "@/db"
 import { messages } from "@/db/schema/tg/messages"
+import { reencryptDeleteApprovals } from "@/db/schema/tg/reencrypt-delete-approvals"
 import { users } from "@/db/schema/tg/users"
+import { env } from "@/env"
 import { logger } from "@/logger"
 import { type CipherContext, DecryptError, type FieldCipher, isSealed, SEALED_LIKE_PATTERN } from "@/utils/cipher"
 import { messageContext, tgMessagesCipher } from "@/utils/messages"
@@ -33,7 +36,9 @@ type TableName = "tg_users" | "tg_messages"
  * (src/idp/account-merge-lock.ts), 3 Telegram re-encryption (src/tg/reencrypt.ts). A new lock takes the next number
  * and is added to this list in all three files.
  */
-const tryLock = async (tx: Transaction) => {
+const beginBatch = async (tx: Transaction) => {
+  // The advisory try-lock returns immediately. Row locks can still be held by writers outside this job.
+  await tx.execute(sql`set local lock_timeout = '1s'`)
   const [row] = await tx.execute<{ locked: boolean }>(sql`select pg_try_advisory_xact_lock(198074, 3) as locked`)
   return row?.locked === true
 }
@@ -76,24 +81,22 @@ export interface ReencryptOptions {
 /** A sealed value that doesn't decrypt back to its plaintext: stop before writing anything wrong. */
 class MismatchError extends Error {}
 
-/** What a row needs: nothing, a write with these values, or nothing it can get because a value doesn't decrypt. */
+/** A failed v2 field can coexist with verified conversions for other fields in the same row. */
 type Plan<Set> =
   | { kind: "current" }
   | { kind: "update"; set: Set }
   /** A value that isn't in v2 doesn't decrypt: the row can never be read. */
   | { kind: "undecryptable" }
   /** A v2 value doesn't decrypt: perhaps written with a newer key. Kept. */
-  | { kind: "unreadable" }
+  | { kind: "unreadable"; set: Set | null }
 
-interface TableJob<Row, Set, Key> {
+interface TableJob<Row, Set> {
   name: TableName
   /** The next batch of rows to look at, after `after` in key order. */
   fetch(tx: Transaction, after: Row | null, limit: number): Promise<Row[]>
-  /** The primary key of the row. */
-  key(row: Row): Key
-  /** The row with this primary key, if it still exists. */
-  load(tx: Transaction, key: Key): Promise<Row | undefined>
-  /** Identifies the row in logs and hooks. Never a value. */
+  /** The row with this id, if it still exists. */
+  load(tx: Transaction, id: string): Promise<Row | undefined>
+  /** Identifies the row in logs, hooks and deletion approvals. Never an encrypted value. */
   id(row: Row): string
   plan(row: Row): Plan<Set>
   /** Writes `set` if the row still holds what was read: `false` if it changed. */
@@ -130,7 +133,7 @@ function tryDecrypt(cipher: FieldCipher, value: string, context: CipherContext):
 type UserRow = Pick<
   typeof users.$inferSelect,
   "userId" | "firstName" | "lastName" | "username" | "usernameIndex" | "updatedAt"
->
+> & { version: string }
 type UserSet = Partial<Pick<UserRow, "firstName" | "lastName" | "username" | "usernameIndex">>
 
 const USER_COLUMNS = [
@@ -139,10 +142,15 @@ const USER_COLUMNS = [
   ["username", "username"],
 ] as const
 
-/** The row still holds every encrypted value and the index that were read. */
+// PostgreSQL changes xmin on every write. Include it so deletion approvals apply only to the same row revision.
+const userVersion = sql<string>`${users}.xmin::text`
+const messageVersion = sql<string>`${messages}.xmin::text`
+
+/** The row still holds the same revision, encrypted values and index. */
 const userUnchanged = (row: UserRow) =>
   and(
     eq(users.userId, row.userId),
+    eq(userVersion, row.version),
     unchanged(users.firstName, row.firstName),
     unchanged(users.lastName, row.lastName),
     unchanged(users.username, row.username),
@@ -156,12 +164,18 @@ const userColumns = {
   username: users.username,
   usernameIndex: users.usernameIndex,
   updatedAt: users.updatedAt,
+  version: userVersion,
 }
 
-const usersJob: TableJob<UserRow, UserSet, number> = {
+const usersJob: TableJob<UserRow, UserSet> = {
   name: "tg_users",
-  key: (row) => row.userId,
-  load: async (tx, userId) => (await tx.select(userColumns).from(users).where(eq(users.userId, userId)))[0],
+  load: async (tx, id) =>
+    (
+      await tx
+        .select(userColumns)
+        .from(users)
+        .where(eq(users.userId, Number(id)))
+    )[0],
   fetch: (tx, after, limit) =>
     tx
       .select(userColumns)
@@ -184,15 +198,18 @@ const usersJob: TableJob<UserRow, UserSet, number> = {
   plan(row) {
     const set: UserSet = {}
     let username: string | null = null
+    let usernameReadable = true
     let undecryptable = false
+    let unreadable = false
     for (const [key, column] of USER_COLUMNS) {
       const value = row[key]
       if (value === null) continue
       const context = userFieldContext(row.userId, column)
       const result = tryDecrypt(userCipher, value, context)
       if (!result.ok) {
-        if (result.sealed) return { kind: "unreadable" }
-        undecryptable = true
+        if (result.sealed) unreadable = true
+        else undecryptable = true
+        if (key === "username") usernameReadable = false
         continue
       }
       if (key === "username") {
@@ -210,11 +227,15 @@ const usersJob: TableJob<UserRow, UserSet, number> = {
       if (key === "firstName") set.firstName = reseal(userCipher, result.plain, context)
       else set.lastName = result.plain === "" ? null : reseal(userCipher, result.plain, context)
     }
-    if (undecryptable) return { kind: "undecryptable" }
+    if (undecryptable && !unreadable) return { kind: "undecryptable" }
 
-    const index = username ? usernameIndex(username) : null
-    if (index !== row.usernameIndex) set.usernameIndex = index
-    return Object.keys(set).length > 0 ? { kind: "update", set } : { kind: "current" }
+    if (usernameReadable) {
+      const index = username ? usernameIndex(username) : null
+      if (index !== row.usernameIndex) set.usernameIndex = index
+    }
+    const changes = Object.keys(set).length > 0 ? set : null
+    if (unreadable) return { kind: "unreadable", set: changes }
+    return changes ? { kind: "update", set: changes } : { kind: "current" }
   },
   async update(tx, row, set) {
     const updated = await tx
@@ -238,28 +259,37 @@ const usersJob: TableJob<UserRow, UserSet, number> = {
   },
 }
 
-type MessageRow = Pick<typeof messages.$inferSelect, "chatId" | "messageId" | "authorId" | "message">
+type MessageRow = Pick<typeof messages.$inferSelect, "chatId" | "messageId" | "authorId" | "message"> & {
+  version: string
+}
 
 const messageUnchanged = (row: MessageRow) =>
-  and(eq(messages.chatId, row.chatId), eq(messages.messageId, row.messageId), eq(messages.message, row.message))
+  and(
+    eq(messages.chatId, row.chatId),
+    eq(messages.messageId, row.messageId),
+    eq(messageVersion, row.version),
+    eq(messages.message, row.message)
+  )
 
 const messageColumns = {
   chatId: messages.chatId,
   messageId: messages.messageId,
   authorId: messages.authorId,
   message: messages.message,
+  version: messageVersion,
 }
 
-const messagesJob: TableJob<MessageRow, { message: string }, Pick<MessageRow, "chatId" | "messageId">> = {
+const messagesJob: TableJob<MessageRow, { message: string }> = {
   name: "tg_messages",
-  key: ({ chatId, messageId }) => ({ chatId, messageId }),
-  load: async (tx, key) =>
-    (
-      await tx
-        .select(messageColumns)
-        .from(messages)
-        .where(and(eq(messages.chatId, key.chatId), eq(messages.messageId, key.messageId)))
-    )[0],
+  async load(tx, id) {
+    const [chatId, messageId] = id.split(":").map(Number)
+    if (chatId === undefined || messageId === undefined) return undefined
+    const [row] = await tx
+      .select(messageColumns)
+      .from(messages)
+      .where(and(eq(messages.chatId, chatId), eq(messages.messageId, messageId)))
+    return row
+  },
   fetch: (tx, after, limit) =>
     tx
       .select(messageColumns)
@@ -277,7 +307,7 @@ const messagesJob: TableJob<MessageRow, { message: string }, Pick<MessageRow, "c
   plan(row) {
     const context = messageContext(row)
     const result = tryDecrypt(tgMessagesCipher, row.message, context)
-    if (!result.ok) return { kind: result.sealed ? "unreadable" : "undecryptable" }
+    if (!result.ok) return result.sealed ? { kind: "unreadable", set: null } : { kind: "undecryptable" }
     return { kind: "update", set: { message: reseal(tgMessagesCipher, result.plain, context) } }
   },
   async update(tx, row, set) {
@@ -343,9 +373,95 @@ export function loggableError(error: unknown) {
   return fields
 }
 
-async function runTable<Row, Set, Key>(
+type DeleteApproval = Pick<typeof reencryptDeleteApprovals.$inferInsert, "rowId" | "fingerprint">
+
+// Tie an approval to this key and exact row revision without keeping another copy of a legacy ciphertext.
+function rowFingerprint(table: TableName, row: unknown): string {
+  return createHmac("sha256", Buffer.from(env.ENCRYPTION_KEY, "hex"))
+    .update(JSON.stringify(["tg-reencrypt-delete", table, row]))
+    .digest("hex")
+}
+
+async function saveDeleteApprovals(tx: Transaction, tableName: TableName, approvals: DeleteApproval[]) {
+  for (let start = 0; start < approvals.length; start += BATCH_SIZE) {
+    await tx
+      .insert(reencryptDeleteApprovals)
+      .values(approvals.slice(start, start + BATCH_SIZE).map((approval) => ({ tableName, ...approval })))
+      .onConflictDoNothing()
+  }
+}
+
+async function deleteApprovedRows<Row, Changes>(
   db: Database,
-  job: TableJob<Row, Set, Key>,
+  job: TableJob<Row, Changes>,
+  summary: TableSummary,
+  batchSize: number,
+  position: Position,
+  skippedOnRetry?: Set<string>
+): Promise<"done" | "locked"> {
+  const table = eq(reencryptDeleteApprovals.tableName, job.name)
+  const deleted: string[] = []
+  try {
+    for (;;) {
+      const batch = await db.transaction(async (tx) => {
+        if (!(await beginBatch(tx))) return null
+        const approvals = await tx
+          .select()
+          .from(reencryptDeleteApprovals)
+          .where(table)
+          .orderBy(asc(reencryptDeleteApprovals.fingerprint))
+          .limit(batchSize)
+        const removed: string[] = []
+        const skipped: string[] = []
+        for (const { rowId, fingerprint } of approvals) {
+          position.id = rowId
+          const row = await job.load(tx, rowId)
+          if (row && rowFingerprint(job.name, row) === fingerprint && job.plan(row).kind === "undecryptable") {
+            if (await job.remove(tx, row)) {
+              removed.push(rowId)
+              continue
+            }
+          }
+          skipped.push(rowId)
+        }
+        position.id = null
+        // Consume approvals with the deletions. A failed batch leaves both available for the next run.
+        if (approvals.length > 0) {
+          await tx.delete(reencryptDeleteApprovals).where(
+            and(
+              table,
+              inArray(
+                reencryptDeleteApprovals.fingerprint,
+                approvals.map(({ fingerprint }) => fingerprint)
+              )
+            )
+          )
+        }
+        return { removed, skipped, processed: approvals.length }
+      })
+      if (!batch) return "locked"
+      deleted.push(...batch.removed)
+      summary.deleted += batch.removed.length
+      summary.skipped += batch.skipped.length
+      if (skippedOnRetry) {
+        summary.failed += batch.removed.length
+        for (const id of batch.skipped) skippedOnRetry.add(id)
+      }
+      if (batch.processed < batchSize) return "done"
+    }
+  } finally {
+    if (deleted.length > 0) {
+      logger.warn(
+        { table: job.name, count: deleted.length, ids: loggedIds(deleted) },
+        "[TG-REENCRYPT] deleted rows that cannot be decrypted"
+      )
+    }
+  }
+}
+
+async function runTable<Row, Changes>(
+  db: Database,
+  job: TableJob<Row, Changes>,
   summary: TableSummary,
   options: ReencryptOptions,
   position: Position
@@ -353,28 +469,53 @@ async function runTable<Row, Set, Key>(
   position.table = job.name
   position.id = null
   const batchSize = options.batchSize ?? BATCH_SIZE
-  // Only the keys, and only the ids of the rest: with a wrong key, every row of the table ends up here.
-  const undecryptable: { key: Key; id: string }[] = []
+  const skippedOnRetry = new Set<string>()
+  if ((await deleteApprovedRows(db, job, summary, batchSize, position, skippedOnRetry)) === "locked") return "locked"
+  const resumedFailures = summary.failed
+  const undecryptable: DeleteApproval[] = []
   const unreadable: string[] = []
   let after: Row | null = null
 
   for (;;) {
     const batch = await db.transaction(async (tx) => {
-      if (!(await tryLock(tx))) return null
+      if (!(await beginBatch(tx))) return null
       const rows = await job.fetch(tx, after, batchSize)
-      const counts = { converted: 0, skipped: 0, undecryptable: [] as typeof undecryptable, unreadable: [] as string[] }
+      const counts = {
+        converted: 0,
+        skipped: 0,
+        failed: 0,
+        undecryptable: [] as DeleteApproval[],
+        unreadable: [] as string[],
+      }
       for (const row of rows) {
+        const id = job.id(row)
         const plan = job.plan(row)
-        if (plan.kind === "undecryptable") counts.undecryptable.push({ key: job.key(row), id: job.id(row) })
-        else if (plan.kind === "unreadable") counts.unreadable.push(job.id(row))
-        else if (plan.kind === "update") {
-          position.id = job.id(row)
-          await options.beforeWrite?.(job.name, job.id(row))
+        if (plan.kind === "undecryptable") {
+          counts.failed++
+          // A changed row needs a later run's safety check before it can be approved again.
+          if (!skippedOnRetry.has(id)) {
+            counts.undecryptable.push({ rowId: id, fingerprint: rowFingerprint(job.name, row) })
+          }
+          continue
+        }
+        if (plan.kind === "unreadable") {
+          counts.failed++
+          counts.unreadable.push(id)
+        }
+        if ((plan.kind === "update" || plan.kind === "unreadable") && plan.set) {
+          position.id = id
+          await options.beforeWrite?.(job.name, id)
           if (await job.update(tx, row, plan.set)) counts.converted++
           else counts.skipped++
         }
       }
       position.id = null
+      const scanned = summary.scanned + rows.length
+      const failed = summary.failed - resumedFailures + counts.failed
+      // Commit the decision with the final scan batch, before any approved deletion can start.
+      if (rows.length < batchSize && withinSafetyLimit(failed, scanned)) {
+        await saveDeleteApprovals(tx, job.name, [...undecryptable, ...counts.undecryptable])
+      }
       return { rows, counts }
     })
     if (!batch) return "locked"
@@ -382,7 +523,7 @@ async function runTable<Row, Set, Key>(
     summary.scanned += batch.rows.length
     summary.converted += batch.counts.converted
     summary.skipped += batch.counts.skipped
-    summary.failed += batch.counts.undecryptable.length + batch.counts.unreadable.length
+    summary.failed += batch.counts.failed
     undecryptable.push(...batch.counts.undecryptable)
     unreadable.push(...batch.counts.unreadable)
     // The cursor moves past every row read, converted or not, so each run ends.
@@ -399,44 +540,16 @@ async function runTable<Row, Set, Key>(
   }
   if (undecryptable.length === 0) return "done"
 
-  const ids = undecryptable.map(({ id }) => id)
-  if (!withinSafetyLimit(summary.failed, summary.scanned)) {
+  const failed = summary.failed - resumedFailures
+  if (!withinSafetyLimit(failed, summary.scanned)) {
     logger.error(
-      { table: job.name, failed: summary.failed, scanned: summary.scanned, ids: loggedIds(ids) },
-      "[TG-REENCRYPT] too many rows cannot be decrypted, is ENCRYPTION_KEY right? Nothing deleted, stopping"
+      { table: job.name, failed, scanned: summary.scanned, ids: loggedIds(undecryptable.map(({ rowId }) => rowId)) },
+      "[TG-REENCRYPT] too many rows cannot be decrypted, is ENCRYPTION_KEY right? No new deletions approved, stopping"
     )
     return "aborted"
   }
 
-  const deleted: string[] = []
-  for (let start = 0; start < undecryptable.length; start += batchSize) {
-    const chunk = undecryptable.slice(start, start + batchSize)
-    const result = await db.transaction(async (tx) => {
-      if (!(await tryLock(tx))) return null
-      const removed: string[] = []
-      let skipped = 0
-      for (const { key, id } of chunk) {
-        position.id = id
-        // Read again under the lock: a row the bot rewrote since the scan is no longer one to delete.
-        const row = await job.load(tx, key)
-        if (row && job.plan(row).kind === "undecryptable" && (await job.remove(tx, row))) removed.push(id)
-        else skipped++
-      }
-      position.id = null
-      return { removed, skipped }
-    })
-    if (!result) return "locked"
-    deleted.push(...result.removed)
-    summary.deleted += result.removed.length
-    summary.skipped += result.skipped
-  }
-  if (deleted.length > 0) {
-    logger.warn(
-      { table: job.name, count: deleted.length, ids: loggedIds(deleted) },
-      "[TG-REENCRYPT] deleted rows that cannot be decrypted"
-    )
-  }
-  return "done"
+  return deleteApprovedRows(db, job, summary, batchSize, position)
 }
 
 const describe = (name: TableName, s: TableSummary) =>
@@ -445,6 +558,7 @@ const describe = (name: TableName, s: TableSummary) =>
 
 /** Converts every Telegram row still in the legacy format, and logs one summary line. Never throws. */
 export async function reencryptTelegramData(db: Database, options: ReencryptOptions = {}): Promise<ReencryptSummary> {
+  const startedAt = new Date().toISOString()
   const summary: ReencryptSummary = { status: "completed", tg_users: emptySummary(), tg_messages: emptySummary() }
   const position: Position = { table: null, id: null }
   const tables = [
@@ -468,7 +582,7 @@ export async function reencryptTelegramData(db: Database, options: ReencryptOpti
     )
   }
 
-  const counted: Pick<TableJob<unknown, unknown, unknown>, "name" | "remaining">[] = [usersJob, messagesJob]
+  const counted: Pick<TableJob<unknown, unknown>, "name" | "remaining">[] = [usersJob, messagesJob]
   for (const job of counted) {
     try {
       summary[job.name].remaining = await job.remaining(db)
@@ -478,7 +592,8 @@ export async function reencryptTelegramData(db: Database, options: ReencryptOpti
   }
 
   const line = `[TG-REENCRYPT] ${summary.status}: ${describe("tg_users", summary.tg_users)}; ${describe("tg_messages", summary.tg_messages)}`
-  if (summary.status === "aborted") logger.error(summary, line)
-  else logger.info(summary, line)
+  const details = { startedAt, ...summary }
+  if (summary.status === "aborted") logger.error(details, line)
+  else logger.info(details, line)
   return summary
 }

@@ -36,24 +36,32 @@ nothing writes it.
 
 ## The re-encryption job
 
-`src/tg/reencrypt.ts` converts the existing rows. It runs about 10 minutes after the backend starts (so the old pod of a
-rolling update is gone) and in the daily cron (04:23 server time), in every environment. It is idempotent.
+`src/tg/reencrypt.ts` converts the existing rows. It runs about 10 minutes after the backend starts and in the daily
+cron (04:23 server time), in every environment. It is idempotent.
 
 - It reads `tg_users` in batches of 500 by `user_id`: rows with a value not in v2, and every row with a username or a
   username index, whose index it recomputes (this repairs indexes left stale by old pods). Then `tg_messages` by
   primary key: rows whose message is not in v2, `''` included.
-- Each value is decrypted, sealed in v2 and decrypted again; a mismatch aborts the run. The row is written only if it
-  still holds what was read (compare-and-set); otherwise it is counted as skipped. `updated_at` is kept as it was.
+- For each conversion, the job decrypts the value, seals it in v2 and decrypts it again. A mismatch aborts the run.
+  The row is written only if it still matches what was read (compare-and-set), otherwise it is counted as skipped.
+  `updated_at` is kept as it was.
 - The plaintext stays the same, except for usernames: they are stored normalized, as `encryptUser` has stored them
   since April 2026. Rows written before kept the capitals Telegram sent, and the lookup by username never found them;
   the job lowercases them, and stores NULL for a value that isn't a valid username.
-- Each batch runs in a transaction holding `pg_try_advisory_xact_lock(198074, 3)`. If another instance holds it, the
-  run stops.
-- A row whose legacy value can't be decrypted can never be read, so it is deleted, but only if the rows that fail in
-  that table are at most `max(10, 1 %)` of the rows scanned. Above that (a wrong `ENCRYPTION_KEY`?) nothing is deleted,
-  an error is logged and the run stops. A v2 value that doesn't decrypt is logged and never deleted: it may come from a
-  newer key. Logs carry ids, never values: a database error is logged by its codes (`errno`, `routine`) with the table
-  and the row id, never with its message or the query's parameters, which hold the old and new ciphertexts.
+- Each batch runs in a transaction with a one-second lock timeout. If another instance holds the advisory lock
+  (`pg_try_advisory_xact_lock(198074, 3)`), the run stops immediately.
+- A row with an unreadable legacy value is eligible for deletion only if the failed rows in that table are at most
+  `max(10, 1 % of rows scanned)`. Above that threshold, the job logs an error and stops approving deletions. The final
+  scan batch saves approvals in `tg_reencrypt_delete_approvals` as keyed fingerprints of the approved row revisions.
+  The next run can finish approved deletions after a failure. Each delete rechecks the fingerprint, decryption failure
+  and row revision before removing the row and its approval in the same transaction. If a row changed before a retry,
+  any new deletion approval for that row waits for a later run.
+- If an unreadable v2 value is encountered in a scanned row, the job logs the row id, preserves the value and converts
+  any readable legacy fields alongside it. An unreadable username keeps its existing index. The job skips v2 messages
+  and users whose names are all v2 or null and whose username and index are both null. A zero `failed` count covers
+  only scanned rows.
+- Database errors are logged by their codes (`errno`, `routine`), table and row id. Query text, parameters and
+  ciphertexts stay out of the logs.
 
 Every run logs one summary line:
 
@@ -72,9 +80,10 @@ Every run logs one summary line:
 1. Part 1 (backend#217) reads v2 and fills the blind index. Writes stay legacy.
 2. Part 2 (backend#218) writes v2 and adds the job. Merge it only once part 1's image runs in production: every push
    to `main` cancels the image build in progress, and an old pod that can't read v2 would fail on the new rows.
-3. Part 3 (backend#219) removes the legacy format and this job. Start it when the summary line reports `remaining=0`
-   for both `tg_users` and `tg_messages`, and soon: until then a forged legacy value would be converted into a valid v2
-   one.
+3. Part 3 (backend#219) removes the legacy format and this job. Wait for a `completed` summary reporting `remaining=0`
+   for both tables from a run whose logged `startedAt` follows the shutdown of the last part 1 pod. A run during the
+   rollout can count before that pod writes its last legacy row. Start part 3 soon after this gate passes to close the
+   remaining window for forged legacy values. Drop `tg_reencrypt_delete_approvals` after the last part 2 pod stops.
 
 ## Maintainer follow-up
 
