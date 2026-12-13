@@ -262,6 +262,29 @@ describe("Politecnico manifesto exams", () => {
     ])
   })
 
+  it('reads a CFU Gruppo rowspan="0" to the end of its row group, and refuses one it can\'t read', () => {
+    const star = page("manifesto-2026-1021-star-IT.html")
+    const year2 = (html: string) => parseManifesto(html).sections[1]?.rows.map((row) => [row.examCode, row.optional])
+    // Year 2's "12.0 (Grp. Opz.)" over its three rows.
+    const spanned = (rowspan: string) => star.replace('rowspan="3"', `rowspan="${rowspan}"`)
+    expect(year2(spanned("0"))).toEqual([
+      ["064439", true],
+      ["064438", true],
+      ["064437", true],
+    ])
+    expect(parseManifesto(spanned("0")).sections[2]).toEqual(manifesto("2026-1021-star-IT").sections[2])
+    // Not past its tbody: a block of one exam isn't a choice.
+    const third = spanned("0").indexOf('<tr><TD width="5%" class="ElementInfoCard2" style="text-align:center">064437')
+    const split = `${spanned("0").slice(0, third)}</TBODY><TBODY>${spanned("0").slice(third)}`
+    expect(year2(split)).toEqual([
+      ["064439", true],
+      ["064438", true],
+      ["064437", false],
+    ])
+    for (const rowspan of ["abc", "-1"])
+      expect(() => parseManifesto(spanned(rowspan))).toThrow(/unreadable CFU Gruppo rowspan/)
+  })
+
   it("merges the Italian and English pages by section and code", () => {
     const merged = mergeLanguages(manifesto("2026-531-IT1-IT"), manifesto("2026-531-IT1-EN"))
     expect(merged.sections[0]?.rows[0]).toMatchObject({
