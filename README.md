@@ -479,7 +479,7 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
   reads as "poli informatica 2526") or the labels' words (`ingegneria-informatica`), ignoring case and accents. A word
   matches a whole word or the start of one; numbers and single letters only whole words, and `1`/`I` up to `5`/`V` are
   the same. Stop words ("di", "e", "the"…) can be missing; a query of only punctuation or symbols finds nothing. A word of five letters or more is also found with a typo,
-  through `pg_trgm`'s `word_similarity` (at least 0.6). Migration `0066_groups_search` enables `pg_trgm` and `unaccent`
+  through `pg_trgm`'s `word_similarity` (at least 0.6). Migration `0067_groups_search` enables `pg_trgm` and `unaccent`
   and adds `f_unaccent(text)`, an IMMUTABLE wrapper of `unaccent` usable in indexes; at about 800 groups there's no
   index yet.
 - **Ranking**, in `src/groups/ranking.ts`, as a sum of points (`WEIGHTS`):
