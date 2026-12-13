@@ -1,7 +1,8 @@
-import { and, eq, exists, ilike, inArray, ne, not, notExists, or, type SQL, sql } from "drizzle-orm"
+import { and, eq, inArray, ne, sql } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
+import { searchContextSchema, searchGroups } from "@/groups/search"
 import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
 import { logger } from "@/logger"
@@ -10,8 +11,30 @@ import { createTRPCRouter, policy } from "@/trpc"
 import { lower } from "@/utils/db"
 
 const GROUPS = SCHEMA.TG.groups
-const LABELS = SCHEMA.COMMON.groupLabels
 const LABEL_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
+
+type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
+
+/**
+ * Moves what hangs off the groups `fromIds` to the group `toId`, when their chat migrated to a supergroup. Called
+ * before the old rows are deleted, which cascades: it reads their labels, and `write` puts them on `toId` once that
+ * row exists. Later per-group tables (exam links, suggestions, signals, join codes from #208, #212, #147) extend it.
+ */
+async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
+  const labels = await tx
+    .select({ labelId: LABEL_RELATIONS.labelId })
+    .from(LABEL_RELATIONS)
+    .where(inArray(LABEL_RELATIONS.groupId, fromIds))
+  const labelIds = [...new Set(labels.map((label) => label.labelId))]
+  const write = async () => {
+    if (labelIds.length === 0) return
+    await tx
+      .insert(LABEL_RELATIONS)
+      .values(labelIds.map((labelId) => ({ groupId: toId, labelId })))
+      .onConflictDoNothing()
+  }
+  return { labelIds, write }
+}
 
 export default createTRPCRouter({
   // TODO: this is performance HEAVY, make it more safe eventually
@@ -27,6 +50,7 @@ export default createTRPCRouter({
     return results
   }),
 
+  /** The bot's `/search`. Ranked by `searchGroups` (README.md, "Groups"); `context` is never logged. */
   search: policy({ service: { scope: [SCOPE.tgRead, SCOPE.publicRead] }, ...dashboard("admin:access") })
     .input(
       z.object({
@@ -35,73 +59,30 @@ export default createTRPCRouter({
         requiredLabels: z.array(z.string()).optional(),
         excludedLabels: z.array(z.string()).optional(),
         showHidden: z.boolean().default(false),
+        context: searchContextSchema,
       })
     )
     .query(async ({ input, ctx }) => {
-      // TODO: implement some kind of recommender system to promote groups that are more relevant
-      // raw string search is weird, we should boost more used groups
-
-      const { query, limit, requiredLabels, excludedLabels } = input
-      const conditions: SQL[] = []
-
-      if (requiredLabels && requiredLabels.length > 0) {
-        conditions.push(
-          exists(
-            DB.select()
-              .from(LABEL_RELATIONS)
-              .innerJoin(LABELS, eq(LABEL_RELATIONS.labelId, LABELS.id))
-              .where(
-                and(
-                  eq(LABEL_RELATIONS.groupId, GROUPS.telegramId),
-                  or(...requiredLabels.map((label) => eq(LABELS.label, label)))
-                )
-              )
-          )
-        )
-      }
-
-      if (excludedLabels && excludedLabels.length > 0) {
-        conditions.push(
-          notExists(
-            DB.select()
-              .from(LABEL_RELATIONS)
-              .innerJoin(LABELS, eq(LABEL_RELATIONS.labelId, LABELS.id))
-              .where(
-                and(
-                  eq(LABEL_RELATIONS.groupId, GROUPS.telegramId),
-                  or(...excludedLabels.map((label) => eq(LABELS.label, label)))
-                )
-              )
-          )
-        )
-      }
-
-      if (query && query.length > 0) {
-        const likeQuery = query.split(" ").join("%")
-        const queryWhere = or(ilike(GROUPS.title, `%${likeQuery}%`), ilike(GROUPS.tag, `%${likeQuery}%`))
-        if (queryWhere) conditions.push(queryWhere) // or(...) returns undefined? idk
-      }
-
-      const showHidden = input.showHidden && seesHiddenGroups(ctx.actor)
-      if (showHidden === false) {
-        conditions.push(not(GROUPS.hide))
-      }
-
-      const results = await DB.select({
-        telegramId: GROUPS.telegramId,
-        title: GROUPS.title,
-        tag: GROUPS.tag,
-        link: GROUPS.link,
-        hide: GROUPS.hide,
+      const found = await searchGroups({
+        query: input.query,
+        limit: input.limit,
+        requiredLabels: input.requiredLabels,
+        excludedLabels: input.excludedLabels,
+        includeHidden: input.showHidden && seesHiddenGroups(ctx.actor),
+        platforms: ["tg"],
+        context: input.context,
       })
-        .from(GROUPS)
-        .where(and(...conditions))
-        .orderBy((t) => sql`${t.tag} ASC NULLS LAST`)
-        .limit(limit)
+      const groups = found.map((group) => ({
+        telegramId: group.id,
+        title: group.title,
+        tag: group.tag,
+        link: group.link,
+        hide: group.hide,
+      }))
 
       return {
-        groups: results,
-        count: results.length,
+        groups,
+        count: groups.length,
       }
     }),
 
@@ -168,15 +149,25 @@ export default createTRPCRouter({
     .output(z.array(z.number()))
     .mutation(async ({ input, ctx }) => {
       // One transaction, so the recorded state before is the one the upsert replaced.
-      const { replaced, before, rows } = await DB.transaction(async (tx) => {
+      const { replaced, moved, before, rows } = await DB.transaction(async (tx) => {
+        // A chat that migrated to a supergroup comes back with a new id and the old link: the old row goes, and what
+        // hangs off it moves to the new one.
         const replaced = []
+        const moved = new Map<number, number[]>()
+        const writes = []
         for (const group of input) {
-          replaced.push(
-            ...(await tx
-              .delete(GROUPS)
-              .where(and(eq(GROUPS.link, group.link), ne(GROUPS.telegramId, group.telegramId)))
-              .returning())
-          )
+          // The link is unique, so at most one row.
+          const [old] = await tx
+            .select()
+            .from(GROUPS)
+            .where(and(eq(GROUPS.link, group.link), ne(GROUPS.telegramId, group.telegramId)))
+            .for("update")
+          if (!old) continue
+          const { labelIds, write } = await moveGroupRows(tx, [old.telegramId], group.telegramId)
+          await tx.delete(GROUPS).where(eq(GROUPS.telegramId, old.telegramId))
+          replaced.push({ ...old, labelIds })
+          moved.set(group.telegramId, labelIds)
+          writes.push(write)
         }
         const before = await tx
           .select()
@@ -201,7 +192,8 @@ export default createTRPCRouter({
             },
           })
           .returning()
-        return { replaced, before, rows }
+        for (const write of writes) await write()
+        return { replaced, moved, before, rows }
       })
       // The bot syncs groups often; only what it changes is recorded.
       const known = new Map(before.map((group) => [group.telegramId, group]))
@@ -220,7 +212,9 @@ export default createTRPCRouter({
             : // Several groups are named by their number, with the ids in the input.
               { type: "tg.group", id: null, label: `${input.length} groups` },
         before: [...replaced, ...changed.flatMap((row) => known.get(row.telegramId) ?? [])],
-        after: changed,
+        after: changed.map((row) =>
+          moved.has(row.telegramId) ? { ...row, labelIds: moved.get(row.telegramId) } : row
+        ),
       })
       return rows.map((r) => r.telegramId)
     }),

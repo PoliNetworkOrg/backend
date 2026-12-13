@@ -88,16 +88,18 @@ export function cron() {
   })
 }
 
-async function cleanMessages() {
+export async function cleanMessages(now = new Date()) {
   // do not run this cronjob unless in production
   if (env.NODE_ENV !== "production") return
 
   logger.info(`[CRON] START(cleanMessages) retention days = ${MESSAGES_RETENTION_DAYS}`)
 
-  const daysAgo = new Date()
+  const daysAgo = new Date(now)
   daysAgo.setDate(daysAgo.getDate() - MESSAGES_RETENTION_DAYS)
   try {
-    const deleted = await DB.delete(SCHEMA.TG.messages).where(lt(SCHEMA.TG.messages.timestamp, daysAgo)).returning()
+    const deleted = await DB.delete(SCHEMA.TG.messages)
+      .where(lt(SCHEMA.TG.messages.timestamp, daysAgo))
+      .returning({ messageId: SCHEMA.TG.messages.messageId })
     logger.info(`[CRON] END(cleanMessages) deleted ${deleted.length} message(s).`)
   } catch (err) {
     logger.error(err, "[CRON] cleanMessages")
