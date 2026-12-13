@@ -1,3 +1,4 @@
+import { createCipheriv } from "node:crypto"
 import { PgVarchar } from "drizzle-orm/pg-core"
 import { beforeAll, beforeEach, describe, expect, it } from "vitest"
 
@@ -6,7 +7,9 @@ let FieldCipher: CipherModule["FieldCipher"]
 let BlindIndex: CipherModule["BlindIndex"]
 let DecryptError: CipherModule["DecryptError"]
 let resetClaimedKeyLabels: CipherModule["resetClaimedKeyLabels"]
-let isSealed: CipherModule["isSealed"]
+let subkey: CipherModule["subkey"]
+let sealBody: CipherModule["sealBody"]
+let openBody: CipherModule["openBody"]
 
 const TEST_ENV: Record<string, string> = {
   NODE_ENV: "test",
@@ -22,7 +25,10 @@ const TEST_ENV: Record<string, string> = {
   AZURE_EMAIL_SENDER: "noreply@example.com",
 }
 
-/** "hello deterministic cipher" in the legacy zero-IV format, under the PBKDF2 key salted with "deterministic-salt". */
+/**
+ * "hello deterministic cipher" in the legacy zero-IV format, under the PBKDF2 key salted with "deterministic-salt", as
+ * the backend read it before backend#219 removed the format.
+ */
 const LEGACY_PAYLOAD =
   "000000000000000000000000:092f3bf7c5a35fdd138797a99288c13436fd3bc2ef2e8a56e788:67e19f6b04eadf1f3dc0ee7c39221318"
 /** "written with a random IV" in the legacy format as written before April 2026, under the same key. */
@@ -34,7 +40,9 @@ const userContext = ["tg_users", 42, "first_name"] as const
 
 beforeAll(async () => {
   Object.assign(process.env, TEST_ENV)
-  ;({ FieldCipher, BlindIndex, DecryptError, resetClaimedKeyLabels, isSealed } = await import("@/utils/cipher"))
+  ;({ FieldCipher, BlindIndex, DecryptError, resetClaimedKeyLabels, subkey, sealBody, openBody } = await import(
+    "@/utils/cipher"
+  ))
 })
 
 beforeEach(() => {
@@ -156,71 +164,59 @@ describe("FieldCipher v2 format", () => {
   })
 })
 
-describe("FieldCipher legacy format", () => {
-  it("still decrypts zero-IV payloads written before v2, whatever the context", () => {
-    const cipher = new FieldCipher("legacy-read", { legacySalt: "deterministic-salt" })
-
-    expect(cipher.decrypt(LEGACY_PAYLOAD, userContext)).toBe("hello deterministic cipher")
-    expect(cipher.decrypt(LEGACY_PAYLOAD, ["tg_users", 1, "username"])).toBe("hello deterministic cipher")
-    expect(cipher.decrypt("", userContext)).toBe("")
-  })
-
-  it("no longer writes the legacy format: encrypt seals in v2, even with a legacy key", () => {
-    const cipher = new FieldCipher("legacy-write", { legacySalt: "deterministic-salt" })
-
-    const encrypted = cipher.encrypt("hello deterministic cipher", userContext)
-    expect(encrypted).toMatch(V2_PAYLOAD)
-    expect(encrypted).not.toBe(cipher.encrypt("hello deterministic cipher", userContext))
-    expect(cipher.decrypt(encrypted, userContext)).toBe("hello deterministic cipher")
-    expect(() => cipher.decrypt(encrypted, ["tg_users", 43, "first_name"])).toThrow(DecryptError)
-    expect(cipher.encrypt("", userContext)).toMatch(V2_PAYLOAD)
-    expect(cipher.decrypt(cipher.encrypt("", userContext), userContext)).toBe("")
-    // Kept only to find and seed legacy rows until part 3 of backend#136.
-    expect(cipher.legacyEncrypt("hello deterministic cipher")).toBe(LEGACY_PAYLOAD)
-  })
-
-  it("tells v2 payloads from legacy ones", () => {
-    expect(isSealed(new FieldCipher("is-sealed").encrypt("x", userContext))).toBe(true)
-    expect(isSealed(LEGACY_PAYLOAD)).toBe(false)
-    expect(isSealed(RANDOM_IV_LEGACY_PAYLOAD)).toBe(false)
-    expect(isSealed("")).toBe(false)
-  })
-
-  it("still decrypts legacy payloads written with a random IV before April 2026", () => {
-    const cipher = new FieldCipher("legacy-random-iv", { legacySalt: "deterministic-salt" })
-
-    expect(cipher.decrypt(RANDOM_IV_LEGACY_PAYLOAD, userContext)).toBe("written with a random IV")
-  })
-
-  it("accepts the legacy format only with a 12-byte IV and well-formed lowercase hex", () => {
-    const cipher = new FieldCipher("legacy-strict", { legacySalt: "deterministic-salt" })
-    const [, ciphertext, tag] = LEGACY_PAYLOAD.split(":")
-
-    const cases = [
-      `00:${ciphertext}:${tag}`,
-      `000000000000000000000000:${ciphertext.slice(1)}:${tag}`, // odd-length hex
-      `000000000000000000000000:${ciphertext.toUpperCase()}:${tag}`,
-      `000000000000000000000000:${ciphertext}:${tag.slice(0, 16)}`, // short tag
-      `000000000000000000000000::${tag}`,
-      "not-a-valid-payload",
-    ]
-    for (const payload of cases) {
-      expect(() => cipher.decrypt(payload, userContext), payload).toThrow(DecryptError)
+describe("FieldCipher without the legacy format", () => {
+  it("rejects legacy payloads, zero-IV or random-IV, with DecryptError", () => {
+    // The purposes the legacy key was salted with: no cipher reads the format any more, whatever its purpose.
+    for (const purpose of ["deterministic-salt", "tg.users", "tg.messages"]) {
+      const cipher = new FieldCipher(purpose)
+      for (const payload of [LEGACY_PAYLOAD, RANDOM_IV_LEGACY_PAYLOAD]) {
+        expect(() => cipher.decrypt(payload, userContext), `${purpose} ${payload}`).toThrow(DecryptError)
+      }
     }
   })
 
-  it("reports a tampered legacy payload as DecryptError", () => {
-    const cipher = new FieldCipher("legacy-tamper", { legacySalt: "deterministic-salt" })
-    const [iv, ciphertext, tag] = LEGACY_PAYLOAD.split(":")
+  it("rejects the empty string, which the legacy format stored as itself", () => {
+    const cipher = new FieldCipher("no-empty")
 
-    expect(() => cipher.decrypt(`${iv}:${ciphertext.slice(0, -2)}aa:${tag}`, userContext)).toThrow(DecryptError)
+    expect(() => cipher.decrypt("", userContext)).toThrow(DecryptError)
+    expect(cipher.decrypt(cipher.encrypt("", userContext), userContext)).toBe("")
   })
 
-  it("refuses legacy payloads when the cipher has no legacy key", () => {
-    const cipher = new FieldCipher("no-legacy")
+  it("requires the v2 prefix", () => {
+    const cipher = new FieldCipher("prefix")
+    const body = cipher.seal("Anna", userContext).split(".")[2]
 
-    expect(() => cipher.decrypt(LEGACY_PAYLOAD, userContext)).toThrow(DecryptError)
-    expect(() => cipher.legacyEncrypt("x")).toThrow("No legacy key")
+    for (const payload of [`v1.k1.${body}`, `V2.k1.${body}`, `.k1.${body}`, `k1.${body}`, body]) {
+      expect(() => cipher.decrypt(payload, userContext), payload).toThrow(DecryptError)
+    }
+  })
+})
+
+describe("sealBody and openBody", () => {
+  it("round-trip bound to their key and additional data", () => {
+    const key = subkey("body-test")
+    const body = sealBody(key, "secret", Buffer.from("aad"))
+
+    expect(Buffer.from(body, "base64url").length).toBe(12 + 16 + "secret".length)
+    expect(openBody(key, body, Buffer.from("aad"))).toBe("secret")
+    expect(() => openBody(key, body, Buffer.from("other"))).toThrow(DecryptError)
+    expect(() => openBody(subkey("body-test-other"), body, Buffer.from("aad"))).toThrow(DecryptError)
+  })
+
+  it("use the nonce ‖ tag ‖ ciphertext layout with a 128-bit tag, and refuse shorter tags", () => {
+    const key = subkey("body-layout")
+    const nonce = Buffer.alloc(12, 7)
+    const sealWithTag = (tagLength: number, text: string) => {
+      const cipher = createCipheriv("aes-256-gcm", key, nonce, { authTagLength: tagLength }).setAAD(Buffer.from("aad"))
+      const ciphertext = Buffer.concat([cipher.update(text, "utf8"), cipher.final()])
+      return Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]).toString("base64url")
+    }
+
+    expect(openBody(key, sealWithTag(16, "layout"), Buffer.from("aad"))).toBe("layout")
+    // A valid 4-byte tag over an empty plaintext: refused by the length check and the pinned tag length, whatever the
+    // runtime does with short tags when no length is given (Node deprecated accepting them, DEP0182).
+    expect(() => openBody(key, sealWithTag(4, ""), Buffer.from("aad"))).toThrow(DecryptError)
+    expect(() => openBody(key, sealWithTag(12, ""), Buffer.from("aad"))).toThrow(DecryptError)
   })
 })
 
@@ -228,9 +224,6 @@ describe("key labels", () => {
   it("gives each purpose its own key, once", () => {
     new FieldCipher("duplicate")
     expect(() => new FieldCipher("duplicate")).toThrow("already in use")
-
-    new FieldCipher("legacy-a", { legacySalt: "shared-salt" })
-    expect(() => new FieldCipher("legacy-b", { legacySalt: "shared-salt" })).toThrow("already in use")
 
     new BlindIndex("index")
     expect(() => new BlindIndex("index")).toThrow("already in use")

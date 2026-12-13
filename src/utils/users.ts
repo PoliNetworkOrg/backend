@@ -2,7 +2,7 @@ import z from "zod"
 import type { SCHEMA } from "@/db"
 import { BlindIndex, type CipherContext, FieldCipher } from "./cipher"
 
-export const userCipher = new FieldCipher("tg.users", { legacySalt: "tg.users" })
+export const userCipher = new FieldCipher("tg.users")
 const usernameBlindIndex = new BlindIndex("tg.users.username")
 
 type UserColumn = "first_name" | "last_name" | "username"
@@ -36,11 +36,21 @@ export const TgUserSchema = z.object({
   langCode: z.string().max(35).optional(),
 })
 
+/**
+ * Decrypts a stored user. A missing last name or username is NULL; any other value, `""` included, must be a v2 payload
+ * (the legacy format stored `""` as itself, and backend#136 part 2's job turned those into NULL).
+ *
+ * @throws DecryptError if a value can't be decrypted.
+ */
 export async function decryptUser(dbUser: typeof SCHEMA.TG.users.$inferSelect): Promise<z.infer<typeof TgUserSchema>> {
   const [firstName, lastName, username] = await Promise.all([
     userCipher.decrypt(dbUser.firstName, userFieldContext(dbUser.userId, "first_name")),
-    dbUser.lastName ? userCipher.decrypt(dbUser.lastName, userFieldContext(dbUser.userId, "last_name")) : undefined,
-    dbUser.username ? userCipher.decrypt(dbUser.username, userFieldContext(dbUser.userId, "username")) : undefined,
+    dbUser.lastName === null
+      ? undefined
+      : userCipher.decrypt(dbUser.lastName, userFieldContext(dbUser.userId, "last_name")),
+    dbUser.username === null
+      ? undefined
+      : userCipher.decrypt(dbUser.username, userFieldContext(dbUser.userId, "username")),
   ])
 
   return {
