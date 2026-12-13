@@ -258,10 +258,13 @@ function parseTable(table: HTMLElement, where: string) {
       // A "CFU Gruppo" cell starts a block of rows that share its total, e.g. "12.0 (Grp. Opz.)" over 7 rows.
       if (block?.left) throw new Error(`${where}: row ${first} starts a CFU block inside another`)
       const text = clean(groupCfuCell.text)
-      // rowspan="0" spans the rest of the row group (its tbody); anything else must be a positive count.
+      // rowspan is a decimal count, as HTML reads it: 0 spans the rest of the row group (its tbody), and a larger
+      // count stops there too.
       const rowspan = groupCfuCell.getAttribute("rowspan")?.trim() ?? "1"
       const rowGroup = tr.parentNode.querySelectorAll(":scope > tr")
-      const span = rowspan === "0" ? rowGroup.length - rowGroup.indexOf(tr) : Number(rowspan)
+      const rest = rowGroup.length - rowGroup.indexOf(tr)
+      const count = /^\d+$/.test(rowspan) ? Number(rowspan) : Number.NaN
+      const span = count === 0 ? rest : Math.min(count, rest)
       if (!Number.isInteger(span) || span < 1)
         throw new Error(`${where}: row ${first} has an unreadable CFU Gruppo rowspan "${rowspan}"`)
       block = {

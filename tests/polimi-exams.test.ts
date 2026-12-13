@@ -321,8 +321,29 @@ describe("Politecnico manifesto exams", () => {
       ["064438", true],
       ["064437", false],
     ])
-    for (const rowspan of ["abc", "-1"])
+    // A leading zero is still zero; anything but decimal digits isn't a count.
+    expect(year2(spanned("00"))).toEqual(year2(spanned("0")))
+    expect(year2(spanned(" 3 "))).toEqual(year2(star))
+    for (const rowspan of ["abc", "-1", "0x2", "+2", "2.0", "1e1", "0b11", "2abc"])
       expect(() => parseManifesto(spanned(rowspan))).toThrow(/unreadable CFU Gruppo rowspan/)
+  })
+
+  it("stops a positive CFU Gruppo rowspan at the end of its row group", () => {
+    const star = page("manifesto-2026-1021-star-IT.html")
+    const year2 = (html: string) => parseManifesto(html).sections[1]?.rows.map((row) => [row.examCode, row.optional])
+    // Year 2's "12.0 (Grp. Opz.)" spans its three rows: put the third in a tbody of its own.
+    const third = star.indexOf('<tr><TD width="5%" class="ElementInfoCard2" style="text-align:center">064437')
+    const end = star.indexOf("</tr>", third)
+    const split = `${star.slice(0, third)}</TBODY><TBODY>${star.slice(third)}`
+    const expected = [
+      ["064439", true],
+      ["064438", true],
+      ["064437", false],
+    ]
+    expect(year2(split)).toEqual(expected)
+    // The third row can then start a block of its own.
+    const ownTotal = `${star.slice(0, third)}</TBODY><TBODY>${star.slice(third, end)}<TD>12.0</TD>${star.slice(end)}`
+    expect(year2(ownTotal)).toEqual(expected)
   })
 
   it("merges the Italian and English pages by section and code", () => {
