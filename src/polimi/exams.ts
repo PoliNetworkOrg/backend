@@ -267,8 +267,11 @@ function parseTable(table: HTMLElement, where: string) {
       const span = count === 0 ? rest : Math.min(count, rest)
       if (!Number.isInteger(span) || span < 1)
         throw new Error(`${where}: row ${first} has an unreadable CFU Gruppo rowspan "${rowspan}"`)
+      const total = Number(text.match(/^\d+(?:\.\d+)?/)?.[0] ?? Number.NaN)
+      // Without its total a block of exams can't be told from a choice among them.
+      if (Number.isNaN(total)) throw new Error(`${where}: row ${first} has an unreadable CFU Gruppo "${text}"`)
       block = {
-        total: Number(text.match(/^\d+(?:\.\d+)?/)?.[0] ?? Number.NaN),
+        total,
         explicit: /grp\.?\s*opz/i.test(text),
         rows: [],
         refs: 0,

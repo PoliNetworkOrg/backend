@@ -328,6 +328,22 @@ describe("Politecnico manifesto exams", () => {
       expect(() => parseManifesto(spanned(rowspan))).toThrow(/unreadable CFU Gruppo rowspan/)
   })
 
+  it("refuses a CFU Gruppo total it can't read", () => {
+    const dc = page("manifesto-2026-1036-DC-IT.html")
+    // Year 1 ends with 062369 and 064538 under one "9.0" total (rowspan 2): a choice only because 9 < 9 + 9.
+    const cell = 'rowspan="2" class="ElementInfoCard2" style="text-align:center">'
+    expect(dc.split(`${cell}9.0<`)).toHaveLength(2)
+    const withTotal = (total: string) => dc.replace(`${cell}9.0<`, `${cell}${total}<`)
+    for (const total of ["unknown", "", "n.d. (Grp. Opz.)"])
+      expect(() => parseManifesto(withTotal(total))).toThrow(/row 062369 has an unreadable CFU Gruppo "/)
+    // A number followed by an annotation is still read.
+    const annotated = parseManifesto(withTotal("9.0 (Grp. Opz.)"))
+    expect(annotated.sections[0]?.rows.filter((row) => row.optional).map((row) => row.examCode)).toEqual([
+      "062369",
+      "064538",
+    ])
+  })
+
   it("stops a positive CFU Gruppo rowspan at the end of its row group", () => {
     const star = page("manifesto-2026-1021-star-IT.html")
     const year2 = (html: string) => parseManifesto(html).sections[1]?.rows.map((row) => [row.examCode, row.optional])
