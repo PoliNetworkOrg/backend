@@ -488,7 +488,7 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
     labels (55 to 65), otherwise the trigram similarity (up to 50);
   - academic year, read from titles (`24/25`, `2024/2025`, `2024-25`) and cohort labels (`.24-25`): the current
     cohort +20, the next one +8, each year back −8 down to −40, groups without a year 0. The year changes on
-    `GROUPS_ACADEMIC_YEAR_SWITCH` (`MM-DD`, UTC, default `08-01`); see `currentAcademicYear`;
+    `GROUPS_ACADEMIC_YEAR_SWITCH` (`MM-DD`, UTC, default `08-01`). Use a date that occurs every year.
   - `no-reco` −50;
   - `context`: the course label or a prefix of it +20, the campus label +6, the language (`it`/`en`, from the labels
     `ita`/`eng` or the title) +4. The context comes from the caller (the website reads it from the browser), only
@@ -497,9 +497,10 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
     scale. A missing feature counts 0, so ranking works without any. None is connected yet (`noSignals`).
 - **Order.** Best first; ties by title, platform and id. Groups of one family are listed together where the best of
   them is: duplicates (equal normalised titles) and sections of one exam ("Basi di Dati - Sez. A-L", "… (Sezione
-  Cremona)", "Informatica B"). Years and numbers stay in the family name, even after a section marker ("Fisica - Sez.
-  B 2020/2021"), so a past cohort is not pulled up next to the current one, and "Analisi 2" is not "Analisi 1". Groups
-  labelled `no-reco` are clustered only among themselves, so a curated copy is never pulled up next to its original.
+  Cremona)", "Informatica B"). The cohort year used for ranking also identifies the family. It can come from the title
+  (including after a section marker, as in "Fisica - Sez. B 2020/2021") or from a cohort label. Course numbers such as
+  "Analisi 1" and "Analisi 2" distinguish families. Groups labelled `no-reco` are clustered only among themselves,
+  so a curated copy is never pulled up next to its original.
 - **Hidden groups** are never returned to the website or the bot; dashboard users get them with `showHidden`.
 
 `tests/groups-ranking.test.ts` covers the scoring, and `tests/groups-search-postgres.fixture.ts` runs golden queries

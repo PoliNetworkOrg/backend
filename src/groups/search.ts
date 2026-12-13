@@ -8,7 +8,6 @@ import {
   type GroupSignals,
   groupKey,
   noSignals,
-  parseYearSwitch,
   queryTokens,
   type RankableGroup,
   type Ranked,
@@ -55,14 +54,14 @@ export type FoundGroup = RankableGroup & { link: string | null; hide: boolean }
 const FUZZY_WORD = 0.6
 /** Shorter words must be found as written: at four letters "dati" would be "data". */
 const FUZZY_MIN_LENGTH = 5
-/** At about 800 groups everything can be ranked; this only bounds a pathological query. */
-const MAX_CANDIDATES = 2000
 
-/** The words of a group that a query is matched against, normalised as `normalizeText` does. */
-const searchableWords = sql.raw(`
-  f_unaccent(lower(translate(title, '_', ' ')))
-  || ' ' || f_unaccent(lower(translate(regexp_replace(coalesce(tag, ''), '([[:lower:]])([[:upper:]])', '\\1 \\2', 'g'), '_', ' ')))
-  || ' ' || f_unaccent(lower(translate(array_to_string(labels, ' '), '.-_', '   ')))`)
+/** Use the same PostgreSQL folding for query terms and catalogue text, including ligatures expanded by unaccent. */
+const searchWords = (value: SQL) =>
+  sql`trim(regexp_replace(lower(f_unaccent(normalize(${value}, NFKD))), '[^[:alnum:]]+', ' ', 'g'))`
+
+const searchableWords = searchWords(sql`
+  title || ' ' || regexp_replace(coalesce(tag, ''), '([[:lower:]])([[:upper:]])', ${"\\1 \\2"}, 'g')
+  || ' ' || array_to_string(labels, ' ')`)
 
 const textArray = (values: readonly string[]) =>
   sql`ARRAY[${sql.join(
@@ -99,17 +98,22 @@ export function groupSearchQuery(search: GroupSearch): SQL {
   const matches = tokens
     .filter((token) => token.required)
     .map((token) => {
+      // Only letters, digits and spaces enter the regex alternatives. An empty fold cannot match.
+      const alternatives = sql.join(
+        token.exact.map((word) => sql`nullif(${searchWords(sql`${word}`)}, '')`),
+        sql` || '|' || `
+      )
       // Postgres' `\m` and `\M` are the start and end of a word.
-      const pattern = `\\m(${token.exact.join("|")})${token.prefix ? "" : "\\M"}`
+      const pattern = sql`(${"\\m("} || ${alternatives} || ${token.prefix ? ")" : ")\\M"})`
       const fuzzy = token.prefix && token.word.length >= FUZZY_MIN_LENGTH
       return fuzzy
-        ? sql`(words ~ ${pattern} OR word_similarity(${token.word}, words) >= ${FUZZY_WORD})`
+        ? sql`(words ~ ${pattern} OR word_similarity(${searchWords(sql`${token.word}`)}, words) >= ${FUZZY_WORD})`
         : sql`words ~ ${pattern}`
     })
   // A query of only punctuation or symbols ("?", "@") has no words to find: it finds nothing, not every group.
   if (tokens.length === 0 && search.query?.trim()) matches.push(sql`false`)
   const normalQuery = tokens.map((token) => token.word).join(" ")
-  const similarity = normalQuery ? sql`word_similarity(${normalQuery}, words)` : sql`0`
+  const similarity = normalQuery ? sql`word_similarity(${searchWords(sql`${normalQuery}`)}, words)` : sql`0`
 
   return sql`WITH found AS (${sql.join(branches, sql` UNION ALL `)}),
     searchable AS (
@@ -118,8 +122,7 @@ export function groupSearchQuery(search: GroupSearch): SQL {
     )
     SELECT id, type, title, tag, link, hide, labels, (${similarity})::float8 AS similarity
     FROM searchable
-    ${matches.length ? sql`WHERE ${sql.join(matches, sql` AND `)}` : sql``}
-    LIMIT ${MAX_CANDIDATES}`
+    ${matches.length ? sql`WHERE ${sql.join(matches, sql` AND `)}` : sql``}`
 }
 
 type Row = {
@@ -132,8 +135,6 @@ type Row = {
   labels: string[] | null
   similarity: number | string
 }
-
-const yearSwitch = parseYearSwitch(env.GROUPS_ACADEMIC_YEAR_SWITCH)
 
 /**
  * Ranked group search, shared by `groups.search.search` (both platforms) and `tg.groups.search` (Telegram only).
@@ -157,7 +158,7 @@ export async function searchGroups(
   }))
   const features = await (options.signals ?? noSignals).features(groups.map(groupKey))
   return rankGroups(groups, search.query, {
-    academicYear: currentAcademicYear(options.now, yearSwitch),
+    academicYear: currentAcademicYear(options.now, env.GROUPS_ACADEMIC_YEAR_SWITCH),
     context: search.context,
     features,
   }).slice(0, search.limit)

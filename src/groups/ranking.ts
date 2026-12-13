@@ -62,6 +62,7 @@ export function normalizeText(text: string): string {
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
     .toLowerCase()
+    .replaceAll("ß", "ss")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim()
 }
@@ -114,7 +115,7 @@ export function queryTokens(query: string): QueryToken[] {
   const words = normalizeText(query).split(" ").filter(Boolean)
   const onlyStopWords = words.every((word) => STOP_WORDS.has(word))
   return words.map((word) => {
-    const alias = NUMERALS[word]
+    const alias = Object.hasOwn(NUMERALS, word) ? NUMERALS[word] : undefined
     return {
       word,
       exact: alias ? [word, alias] : [word],
@@ -152,12 +153,15 @@ function inSequence(tokens: readonly QueryToken[], haystack: readonly string[]):
 export type YearSwitch = { month: number; day: number }
 export const DEFAULT_YEAR_SWITCH: YearSwitch = { month: 8, day: 1 }
 
-/** Parses `MM-DD`, e.g. `08-01`. */
+/** Parses a `MM-DD` date that occurs every year. */
 export function parseYearSwitch(value: string): YearSwitch {
   const match = /^(\d{2})-(\d{2})$/.exec(value)
   const month = Number(match?.[1])
   const day = Number(match?.[2])
-  if (!match || month < 1 || month > 12 || day < 1 || day > 31) throw new Error(`Not a MM-DD date: ${value}`)
+  // Use a non-leap year to get the last day of the selected month.
+  const lastDay = new Date(Date.UTC(2001, month, 0)).getUTCDate()
+  if (!match || month < 1 || month > 12 || day < 1 || day > lastDay)
+    throw new Error(`Not an annual MM-DD date: ${value}`)
   return { month, day }
 }
 
@@ -340,15 +344,14 @@ const SECTION = /\b(sez|sezione|sezioni|section|sect|sec|gruppo|group|squadra|pr
 const SECTION_LETTERS = /(?: (?![ivx]\b)[a-z]){1,2}$/
 
 /**
- * Groups of one course or exam that differ only by section: duplicates, and titles that differ after a section marker
- * or in a final letter. Academic years are kept wherever the title writes them (even after a section marker), so a past
- * cohort is not pulled up next to the current one.
+ * Groups of one course or exam that differ only by section. The cohort comes from the title and labels, using the
+ * same year as the score.
  */
-export function familyKey(title: string): string {
+export function familyKey(title: string, labels: string[] = []): string {
   const normal = duplicateKey(withoutYears(title))
   const family = normal.replace(SECTION, "").trim().replace(SECTION_LETTERS, "").trim() || normal
-  const years = [...new Set(titleAcademicYears(title))].sort((a, b) => a - b)
-  return [family, ...years].join(" ").trim()
+  const year = groupAcademicYear({ title, labels })
+  return year === null ? family : `${family} ${year}`.trim()
 }
 
 export type Ranked<T> = T & { score: Score }
@@ -378,7 +381,7 @@ export function rankGroups<T extends RankableGroup>(
   )
   // Each family where its best group is, and inside it each set of duplicates where its best group is.
   const curation = (group: T) => (isRecommendable(group) ? "" : `${NO_RECO_LABEL}:`)
-  return clusterBy(scored, (group) => curation(group) + familyKey(group.title)).flatMap((family) =>
+  return clusterBy(scored, (group) => curation(group) + familyKey(group.title, group.labels)).flatMap((family) =>
     clusterBy(family, (group) => duplicateKey(group.title)).flat()
   )
 }

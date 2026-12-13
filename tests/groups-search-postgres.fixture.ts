@@ -76,6 +76,8 @@ try {
     [-1036, "Analisi Matematica 1 2021/22", null],
     [-1037, "Ingegneria Informatica 2026/2027", null],
     [-1040, "Ingegneria Aerospaziale – Città Studi", null],
+    [-1043, "Lab Süd – Prof. Groß", null],
+    [-1044, "Studio Ægis", null],
     [-1050, "Fisica 26/27", null],
     [-1051, "Fisica - Sez. B 26/27", null],
     [-1052, "Fisica - Sez. A 2020/2021", null],
@@ -130,7 +132,7 @@ try {
 
   // The 2026/2027 academic year, whatever the date the tests run.
   const now = new Date("2026-12-11T12:00:00Z")
-  const search = (query: string, extra: Partial<Parameters<typeof searchGroups>[0]> = {}) =>
+  const search = (query?: string, extra: Partial<Parameters<typeof searchGroups>[0]> = {}) =>
     searchGroups({ query, limit: 20, includeHidden: false, platforms: ["tg", "wa"], ...extra }, { now })
   const titles = async (query: string, extra: Partial<Parameters<typeof searchGroups>[0]> = {}) =>
     (await search(query, extra)).map((group) => group.title)
@@ -212,6 +214,9 @@ try {
   // Matching
   assert.deepEqual(await titles("citta studi"), ["Ingegneria Aerospaziale – Città Studi"])
   assert.deepEqual(await titles("CITTÀ"), ["Ingegneria Aerospaziale – Città Studi"])
+  for (const spelling of ["Groß", "gross", "Süd", "sud"])
+    assert.deepEqual(await titles(spelling), ["Lab Süd – Prof. Groß"], spelling)
+  for (const spelling of ["Ægis", "aegis"]) assert.deepEqual(await titles(spelling), ["Studio Ægis"], spelling)
   assert.deepEqual(await titles("meccanica"), ["Gruppo Ufficiale"], "the tag's words count")
   assert.deepEqual(await titles("ingegneria matematica"), ["Matricole 26/27"], "the label's words count")
   assert.deepEqual(await titles("cse"), ["Computer Science and Engineering 26/27"])
@@ -296,6 +301,16 @@ try {
   assert.ok(bot.every((group) => group.type === "tg"))
   assert.equal(bot.find((group) => group.id === -1001)?.tag, "IngInf2627")
   checked.push("both procedures keep their shapes, limits and hidden-group rules")
+
+  await connection`INSERT INTO tg_groups (telegram_id, title, link, hide)
+    SELECT id, 'Gruppo archivio ' || id, 'https://t.me/+groups_search_' || id, false
+    FROM generate_series(10000, 12000) AS ids(id)`
+  await connection`INSERT INTO wa_groups (group_id, title, link) OVERRIDING SYSTEM VALUE
+    VALUES (4, 'Tutorato 26/27', 'https://chat.whatsapp.com/GROUPSSEARCH4')`
+  await label("wa", 4, GESTIONALE, "cremona")
+  const top = await search(undefined, { limit: 1, context: { campus: "cremona", course: GESTIONALE } })
+  assert.deepEqual(top.map(key), ["wa:4"], "even with over 2,000 matches, the best group wins")
+  checked.push("all candidates contribute to the ranking before the result limit")
 
   console.log(JSON.stringify({ checked }))
 } finally {

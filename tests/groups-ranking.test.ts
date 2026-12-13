@@ -53,6 +53,13 @@ describe("currentAcademicYear", () => {
     expect(() => parseYearSwitch("8-1")).toThrow()
     expect(() => parseYearSwitch("13-01")).toThrow()
   })
+
+  it("requires a calendar date that occurs every year", () => {
+    expect(parseYearSwitch("04-30")).toEqual({ month: 4, day: 30 })
+    expect(parseYearSwitch("02-28")).toEqual({ month: 2, day: 28 })
+    expect(() => parseYearSwitch("04-31")).toThrow()
+    expect(() => parseYearSwitch("02-29")).toThrow()
+  })
 })
 
 describe("academic years in titles and labels", () => {
@@ -98,6 +105,7 @@ describe("academic years in titles and labels", () => {
 describe("text relevance", () => {
   it("normalises case, accents and punctuation", () => {
     expect(normalizeText("  Città   Studi – Àula_3! ")).toBe("citta studi aula 3")
+    expect(text("Lab Süd – Prof. Groß", "sud gross")).toBe(WEIGHTS.titleWords + WEIGHTS.wholeWords)
   })
 
   it("needs every word but stop words, and keeps Roman numerals and numbers whole", () => {
@@ -108,7 +116,13 @@ describe("text relevance", () => {
     ])
     expect(queryTokens("di").map((t) => t.required)).toEqual([true])
     expect(queryTokens("analisi 1")[1]).toMatchObject({ exact: ["1", "i"], prefix: false })
+    expect(queryTokens("analisi I")[1]).toMatchObject({ exact: ["i", "1"], prefix: false })
     expect(queryTokens("informatica b")[1]).toMatchObject({ exact: ["b"], prefix: false })
+  })
+
+  it("treats inherited object property names as ordinary words", () => {
+    expect(queryTokens("constructor")[0]).toMatchObject({ exact: ["constructor"], prefix: true })
+    expect(text("Constructors Lab", "constructor")).toBe(WEIGHTS.titleWords + WEIGHTS.titleStart)
   })
 
   it("ranks an exact title over all words in the title, over words in labels, over trigram similarity", () => {
@@ -267,6 +281,25 @@ describe("order", () => {
     expect(familyKey("Analisi 1 Prof. Bianchi 20/21")).not.toBe(familyKey("Analisi 1 Prof. Rossi 24/25"))
     expect(familyKey("Informatica A 2025-26")).toBe(familyKey("Informatica B 25/26"))
     expect(familyKey("Sezione")).toBe("sezione")
+  })
+
+  it("keeps sections with the same cohort together when the year comes from labels", () => {
+    const order = rankGroups(
+      [
+        group("Informatica A", { labels: ["didattica.x.lt.informatica.26-27", "leonardo"] }),
+        group("Informatica B", { labels: ["didattica.x.lt.informatica.20-21"] }),
+        group("Informatica - Sez. D 26/27"),
+        group("Fondamenti di Informatica 26/27", { labels: ["leonardo"] }),
+      ],
+      "informatica",
+      { academicYear: 2026, context: { campus: "leonardo" } }
+    ).map((group) => group.title)
+    expect(order).toEqual([
+      "Informatica A",
+      "Informatica - Sez. D 26/27",
+      "Fondamenti di Informatica 26/27",
+      "Informatica B",
+    ])
   })
 
   it("is stable on ties: by title, then platform, then id", () => {

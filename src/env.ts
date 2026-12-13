@@ -1,5 +1,6 @@
 import { createEnv } from "@t3-oss/env-core"
 import { z } from "zod"
+import { DEFAULT_YEAR_SWITCH, parseYearSwitch } from "@/groups/ranking"
 
 const PORT = 3000
 const NODE_ENV = z.enum(["development", "production", "test"])
@@ -79,8 +80,15 @@ export const env = createEnv({
     /** The day (MM-DD, UTC) a new academic year starts for group search, which boosts the current cohort's groups. */
     GROUPS_ACADEMIC_YEAR_SWITCH: z
       .string()
-      .regex(/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, "a MM-DD date")
-      .default("08-01"),
+      .transform((value, ctx) => {
+        try {
+          return parseYearSwitch(value)
+        } catch {
+          ctx.addIssue({ code: "custom", message: "Expected a MM-DD date that occurs every year" })
+          return z.NEVER
+        }
+      })
+      .default(DEFAULT_YEAR_SWITCH),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()
