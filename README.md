@@ -94,8 +94,8 @@ document creations completing when their pull request merges, which keep their e
 `creation` state) and roles and permissions in the IdP. Account merges announced by the IdP are recorded explicitly, as
 `people.accountMerged` by the `polinetwork-auth` service. The Telegram re-encryption job (`src/tg/reencrypt.ts`, after
 boot and in the daily cron) is not recorded either: it changes no plaintext, only how `tg_users` and `tg_messages`
-values are encrypted (and the letter case of usernames stored before April 2026), and deletes only rows that can't be
-decrypted (see [Telegram data encryption](#telegram-data-encryption)).
+values are encrypted, apart from usernames stored before April 2026 (lowercased, and set to NULL when not a valid
+Telegram username) and legacy empty last names (set to NULL). It deletes only rows that can't be decrypted (see [Telegram data encryption](#telegram-data-encryption)).
 
 ## Telegram data encryption
 

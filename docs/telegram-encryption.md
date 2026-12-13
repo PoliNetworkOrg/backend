@@ -47,9 +47,13 @@ cron (04:23 server time), in every environment. It is idempotent.
   `updated_at` is kept as it was.
 - The plaintext stays the same, except for usernames: they are stored normalized, as `encryptUser` has stored them
   since April 2026. Rows written before kept the capitals Telegram sent, and the lookup by username never found them;
-  the job lowercases them, and stores NULL for a value that isn't a valid username.
-- Each batch runs in a transaction with a one-second lock timeout. If another instance holds the advisory lock
-  (`pg_try_advisory_xact_lock(198074, 3)`), the run stops immediately.
+  the job lowercases them, and stores NULL for a value that isn't a valid username. A legacy empty last name, which
+  `decryptUser` already reads as missing, is stored as NULL too.
+- Each batch runs in a transaction with a one-second lock timeout and takes the advisory lock
+  (`pg_try_advisory_xact_lock(198074, 3)`) for that transaction only. A run that finds it held when a batch starts
+  stops with `locked`. Two overlapping runs (a rollout, a boot during the cron) can therefore take turns for a few
+  batches before one of them stops, and the one that stops may be the one that started first; the compare-and-set
+  writes and the rechecked deletes keep that safe.
 - A row with an unreadable legacy value is eligible for deletion only if the failed rows in that table are at most
   `max(10, 1 % of rows scanned)`. Above that threshold, the job logs an error and stops approving deletions. The final
   scan batch saves approvals in `tg_reencrypt_delete_approvals` as keyed fingerprints of the approved row revisions.
@@ -84,6 +88,34 @@ Every run logs one summary line:
    for both tables from a run whose logged `startedAt` follows the shutdown of the last part 1 pod. A run during the
    rollout can count before that pod writes its last legacy row. Start part 3 soon after this gate passes to close the
    remaining window for forged legacy values. Drop `tg_reencrypt_delete_approvals` after the last part 2 pod stops.
+
+### Rolling back
+
+- Safe rollback targets: any image from part 1 (backend#221, `b0a13a4`) on, such as the image production ran before
+  part 2 (`80fdabe`). They read v2, and they ignore `tg_reencrypt_delete_approvals`, which can stay.
+- Never roll back to an image from before part 1: it can't read v2, so every user and message written or converted
+  since part 2 fails to decrypt (the bot gets `DECRYPT_ERROR`, the admin's user list leaves those users out).
+- A part 1 image writes legacy rows again. After a rollback, the part 3 gate starts over: wait for a new
+  `remaining=0` from a run that started after the rolled-back pods stopped, even if an earlier run had reported it.
+- During a rollout or a rollback, a part 1 pod's bulk user upsert can occasionally deadlock with the job. PostgreSQL
+  aborts one side: the bot puts the users back in its queue and retries, or the job's run ends `aborted` and the
+  next run carries on.
+
+### When the summary isn't `completed` with `remaining=0`
+
+- `completed` with `remaining>0` while an old pod is still running, or soon after: rows written after the scan.
+  The next run (the 04:23 cron, or a pod restart, which runs the job ten minutes after boot) converts them.
+- `locked`: another instance was running the job, normally during a rollout. Check that instance's summary.
+- `aborted` after a lock timeout (`55P03`) or a deadlock (`40P01`): another writer held a row, for example the cron's
+  message purge when a pod booted shortly before 04:23. Everything converted so far stays committed; the next run
+  carries on. If it repeats every day, restart the pod at a quiet time.
+- `aborted` with a `failed` count above the threshold (`max(10, 1 %)` of the rows scanned): too many rows can't be
+  decrypted, which is more likely a wrong `ENCRYPTION_KEY` than damaged data. The job deletes nothing and stops
+  before `tg_messages`, and it repeats on every run until someone acts: check the key, then look at the logged row ids.
+  Legacy messages also expire with the 7-day retention, but `tg_users` will not reach `remaining=0` by itself, and
+  part 3 must wait.
+- `aborted` on a decrypt mismatch or any other error: look at the lines logged before it (codes, table, row id); don't
+  merge part 3 until a later run reports `completed` with `remaining=0`.
 
 ## Maintainer follow-up
 
