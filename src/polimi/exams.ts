@@ -380,15 +380,16 @@ export function mergeLanguages(it: Manifesto, en: Manifesto): MergedManifesto {
     throw new Error(`${page}: the EN page is ${en.academicYear} ${en.courseCode} ${en.track.trackCode}`)
   const itKeys = it.sections.map(sectionKey)
   const enKeys = en.sections.map(sectionKey)
-  if (itKeys.join("|") !== enKeys.join("|"))
+  if (itKeys.length !== enKeys.length || itKeys.some((key, i) => key !== enKeys[i]))
     throw new Error(`${page}: the IT page has sections ${itKeys.join(", ")}, the EN page ${enKeys.join(", ")}`)
   const sections = it.sections.map((section, i): MergedSection => {
     const other = en.sections[i] as ManifestoSection
     // Everything but the name, row by row: the same in both languages.
     const placements = (s: ManifestoSection) => s.rows.map(({ name: _, ...row }) => JSON.stringify(row)).join("\n")
-    // The groups a year refers to, or the group's own id: the same `idGruppo` in both languages.
+    // The groups a year refers to, or the group's own id: the same `idGruppo` in both languages. As JSON, so a code
+    // can't read like two once joined.
     const refs = (s: ManifestoSection) =>
-      s.kind === "year" ? s.groups.map((g) => `${g.groupCode}#${g.groupId}`).join(",") : String(s.groupId)
+      JSON.stringify(s.kind === "year" ? s.groups.map((g) => [g.groupCode, g.groupId]) : s.groupId)
     if (placements(section) !== placements(other) || refs(section) !== refs(other))
       throw new Error(`${page}: ${sectionKey(section)} lists different exams or groups in IT and EN`)
     const rows = section.rows.map(({ name, ...row }, j) => ({

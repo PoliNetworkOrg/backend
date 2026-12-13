@@ -8,6 +8,7 @@ import {
   examsMigrationSql,
   formatExamFile,
   type Manifesto,
+  type ManifestoGroupRef,
   type MergedManifesto,
   manifestoUrl,
   mergeLanguages,
@@ -406,6 +407,37 @@ describe("Politecnico manifesto exams", () => {
       sections: en.sections.map((s) => (s.kind === "group" ? { ...s, groupId: s.groupId + 1 } : s)),
     }
     expect(() => mergeLanguages(it, otherGroupId)).toThrow(/group:TABA lists different exams or groups/)
+  })
+
+  it("compares the two pages' sections and group references entry by entry, not as joined text", () => {
+    const it = manifesto("2026-531-IT1-IT")
+    const en = manifesto("2026-531-IT1-EN")
+    // Two groups whose codes, joined with "|", read the same in IT and EN.
+    const regroup = (m: Manifesto, a: string, b: string): Manifesto => {
+      const group = m.sections.find((s) => s.kind === "group")
+      if (group?.kind !== "group") throw new Error("no group")
+      const others = m.sections.filter((s) => s !== group)
+      return {
+        ...m,
+        sections: [...others, { ...group, groupCode: a }, { ...group, groupCode: b, groupId: group.groupId + 1 }],
+      }
+    }
+    expect(() => mergeLanguages(regroup(it, "TABA|group:X", "Y"), regroup(en, "TABA", "X|group:Y"))).toThrow(
+      /the IT page has sections/
+    )
+    expect(keys(mergeLanguages(regroup(it, "TABA", "Y"), regroup(en, "TABA", "Y")))).toHaveLength(5)
+    // Year 2 refers to two groups in IT, and in EN to one whose code reads like both once joined with "," and "#".
+    const refersTo = (m: Manifesto, groups: ManifestoGroupRef[]): Manifesto => ({
+      ...m,
+      sections: m.sections.map((s) => (s.kind === "year" && s.studyYear === 2 ? { ...s, groups } : s)),
+    })
+    const both = [
+      { groupCode: "TABA", groupId: 1 },
+      { groupCode: "TABB", groupId: 2 },
+    ]
+    expect(() => mergeLanguages(refersTo(it, both), refersTo(en, [{ groupCode: "TABA#1,TABB", groupId: 2 }]))).toThrow(
+      /year:2 lists different exams or groups/
+    )
   })
 
   it("refuses to merge an exam's rows listed in another order, and names them by row when they match", () => {
