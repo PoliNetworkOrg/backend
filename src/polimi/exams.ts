@@ -108,8 +108,23 @@ export function parseTrackList(html: string): ListedTrack[] {
 /** Every track in a manifesto page's track select, the undiversified one included when the course offers it. */
 export function parseTrackOptions(html: string): ListedTrack[] {
   const select = selectElement(html, "k_indir")
-  if (!select) throw new Error("The page has no track select")
-  return select.querySelectorAll("option").map(trackOption)
+  if (select) return select.querySelectorAll("option").map(trackOption)
+  const only = singleTrack(html)
+  if (!only) throw new Error("The page has no track select")
+  return [only]
+}
+
+/**
+ * The track of a course that has only one: its page has no track select, but the track's code and name followed by a
+ * hidden field (`N1L - Ingegneria Chimica<br/><input type="hidden" name="k_indir" value="N1L">`).
+ */
+function singleTrack(html: string): ListedTrack | null {
+  const match = html.match(/([^<>]*)<br\s*\/?>\s*<input\s+type="hidden"\s+name="k_indir"\s+value="([^"]*)"/i)
+  if (!match) return null
+  const trackCode = match[2] ?? ""
+  const name = clean(parse(match[1] ?? "").text).replace(`${trackCode} - `, "")
+  if (!trackCode || !name) throw new Error(`Unreadable track: ${match[0]}`)
+  return { trackCode, name }
 }
 
 /**
@@ -150,12 +165,13 @@ export function parseManifesto(html: string): Manifesto {
   const academicYear = Number(selected("aa")?.getAttribute("value"))
   const courseCode = Number(selected("k_corso_la")?.getAttribute("value"))
   const trackOptionElement = selected("k_indir")
+  // A course with one track has no track select: see singleTrack.
+  const track = trackOptionElement ? trackOption(trackOptionElement) : singleTrack(html)
   // The page sets it more than once; the last one is the page's language.
   const lang = [...html.matchAll(/jaf_js_LANG\s*=\s*'(\w+)'/g)].at(-1)?.[1]
-  if (!Number.isInteger(academicYear) || !Number.isInteger(courseCode) || !trackOptionElement)
+  if (!Number.isInteger(academicYear) || !Number.isInteger(courseCode) || !track)
     throw new Error("The page isn't a track's manifesto: no academic year, course or track selected")
   if (lang !== "IT" && lang !== "EN") throw new Error(`Unknown manifesto language: ${lang}`)
-  const track = trackOption(trackOptionElement)
 
   const sections: ManifestoSection[] = []
   for (const titleCell of root.querySelectorAll("td.TitleInfoCard")) {

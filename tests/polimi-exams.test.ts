@@ -162,6 +162,24 @@ describe("Politecnico manifesto exams", () => {
     expect(star.sections[2]?.rows.at(-1)).toMatchObject({ examCode: "052821", optional: false, campus: "BV" })
   })
 
+  it("reads the track of a course with only one, which has no track select", () => {
+    // As the site serves 517 N1L, 556 MOE and the other single-track courses: the code and name, then a hidden field.
+    const dc = page("manifesto-2026-1036-DC-IT.html")
+    const single = dc.replace(
+      /<select name="k_indir"[\s\S]*?<\/select>/i,
+      'DC - Digital Construction<br/><input type="hidden" name="k_indir" value="DC">Sede: Milano Leonardo<br>',
+    )
+    expect(single).not.toContain('name="k_indir" style')
+    expect(parseTrackOptions(single)).toEqual([{ trackCode: "DC", name: "Digital Construction" }])
+    expect(offersUndiversifiedTrack(single)).toBe(false)
+    const parsed = parseManifesto(single)
+    expect(parsed.track).toEqual({ trackCode: "DC", name: "Digital Construction" })
+    expect(parsed.sections).toEqual(parseManifesto(dc).sections)
+    // Neither a select nor the hidden field: not a track's page.
+    const neither = single.replace(/<input type="hidden" name="k_indir" value="DC">/, "")
+    expect(() => parseManifesto(neither)).toThrow(/no academic year, course or track selected/)
+  })
+
   it("finds the undiversified track a course page leaves out", () => {
     const tracks = parseTrackList(page("tracks-1036-2026.html"))
     expect(tracks.map((t) => t.trackCode)).toEqual(["DC", "ICD", "IEF", "PMD", "STM"])
