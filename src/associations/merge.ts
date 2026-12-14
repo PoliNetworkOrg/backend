@@ -72,13 +72,12 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
   }
   if (!changed) return false
   r.commands = [...receipts.values()]
+  // A proposal the account sponsored for someone else closes whenever it was sent: an inactive sponsor cannot complete it.
   if (inactive)
-    closePendingRepresentation(
-      r,
-      "Rappresentanza terminata prima dell’unione",
-      (q) =>
-        (q.targetSub === merge.into || (q.kind === "membership" && q.by === merge.into && !q.staffProposal)) &&
-        (endedAt === undefined || q.createdAt <= endedAt)
+    closePendingRepresentation(r, "Rappresentanza terminata prima dell’unione", (q) =>
+      q.targetSub === merge.into
+        ? endedAt === undefined || q.createdAt <= endedAt
+        : q.kind === "membership" && q.by === merge.into && !q.staffProposal
     )
   else if (mine?.active || theirs?.active)
     closePendingRepresentation(

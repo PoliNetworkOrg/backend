@@ -335,6 +335,23 @@ describe("Merging accounts", () => {
     expect(legacy.requests.at(-1)!.status).toBe("withdrawn")
   })
 
+  it("closes a proposal the merged account sponsored after the representation ended", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await h.command(owner, id, { action: "invite", role: "collaborator", email: partner.email!, explanation: "x" })
+    const record = structuredClone(h.rows.get(id)!)
+    const invite = record.requests.at(-1)!
+    record.members.push({
+      sub: "owner-other",
+      name: owner.name,
+      role: "responsible",
+      active: false,
+      endedAt: new Date(Date.parse(invite.createdAt) - 1000).toISOString(),
+    })
+    mergeAccountInto(record, { from: owner.sub, into: "owner-other" })
+    expect(record.requests.at(-1)!.status).toBe("withdrawn")
+  })
+
   it("keeps the later end when both accounts' representations had ended", async () => {
     const h = harness()
     const id = await h.registered()
