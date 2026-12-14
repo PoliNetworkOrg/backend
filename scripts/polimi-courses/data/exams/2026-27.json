@@ -15840,7 +15840,7 @@
         {"examCode":"052582","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"055806","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"062287","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
-        {"examCode":"055807","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
+        {"examCode":"055807","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":5},
         {"examCode":"056839","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"052581","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"063139","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
@@ -16294,8 +16294,8 @@
         {"examCode":"062287","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"097482","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":8},
         {"examCode":"051132","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":10},
-        {"examCode":"055807","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
-        {"examCode":"055808","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":3},
+        {"examCode":"055807","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":5},
+        {"examCode":"055808","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":3},
         {"examCode":"052397","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":8},
         {"examCode":"062747","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"088933","sections":null,"languages":["it"],"campus":"MI","type":"M","period":"S2","cfu":8},
@@ -17564,7 +17564,7 @@
         {"examCode":"056931","sections":null,"languages":["en"],"campus":"MI","type":"I","period":"S1","cfu":5},
         {"examCode":"057072","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":5},
         {"examCode":"055806","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
-        {"examCode":"055807","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
+        {"examCode":"055807","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":5},
         {"examCode":"056839","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"052581","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"063139","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
@@ -17696,7 +17696,7 @@
       "externalProvider": false,
       "exams": [
         {"examCode":"056223","sections":null,"languages":["it"],"campus":"BV","type":"M","period":"S2","cfu":5},
-        {"examCode":"055807","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
+        {"examCode":"055807","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":5},
         {"examCode":"052581","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"056233","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":5},
         {"examCode":"055861","sections":null,"languages":["it"],"campus":"BV","type":"M","period":"S2","cfu":6},
@@ -17804,7 +17804,7 @@
       "exams": [
         {"examCode":"056048","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S1","cfu":5},
         {"examCode":"055806","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
-        {"examCode":"055807","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
+        {"examCode":"055807","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":5},
         {"examCode":"052581","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5}
       ]
     },
@@ -19315,7 +19315,7 @@
         {"examCode":"056827","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"052582","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"055806","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
-        {"examCode":"055807","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
+        {"examCode":"055807","sections":null,"languages":["en"],"campus":"BV","type":"M","period":"S2","cfu":5},
         {"examCode":"052581","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"052585","sections":null,"languages":["it"],"campus":"MI","type":"M","period":"S2","cfu":5},
         {"examCode":"063787","sections":null,"languages":["en"],"campus":"MI","type":"M","period":"S2","cfu":5}
