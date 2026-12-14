@@ -118,15 +118,15 @@ const placementColumns = () => ({
   campus: text(),
   /** The page's "Tipo": M (single subject), I (integrated), L (lab), T (internship), V (final exam)… */
   type: text(),
-  /** 1 or 2; null for a whole-year exam ("Annuale"). */
-  semester: smallint(),
+  /** `S1`, `S2` (semesters) or `T1`–`T3` (trimesters); null for a whole-year exam ("Annuale"). */
+  period: text(),
   cfu: real().notNull(),
   /** The row's place in its table, which keeps the page's order and lets a table list a code twice. */
   position: smallint().notNull(),
 })
 
 /**
- * A track's year tables: the exams of each study year. The same code can be listed twice (once per semester), and
+ * A track's year tables: the exams of each study year. The same code can be listed twice (once per period), and
  * also in a group.
  */
 export const trackExams = createTable.polimi(
@@ -159,7 +159,7 @@ export const trackExams = createTable.polimi(
     check("polimi_track_exams_study_year_check", sql`${t.studyYear} BETWEEN 1 AND 6`),
     // Which tracks or groups list an exam.
     index("polimi_track_exams_exam_idx").on(t.academicYear, t.examCode),
-    check("polimi_track_exams_semester_check", sql`${t.semester} IN (1, 2)`),
+    check("polimi_track_exams_period_check", sql`${t.period} IN ('S1', 'S2', 'T1', 'T2', 'T3')`),
     check("polimi_track_exams_cfu_check", sql`${t.cfu} >= 0`),
   ]
 )
@@ -186,7 +186,7 @@ export const groupExams = createTable.polimi(
     }).onDelete("cascade"),
     // Which tracks or groups list an exam.
     index("polimi_group_exams_exam_idx").on(t.academicYear, t.examCode),
-    check("polimi_group_exams_semester_check", sql`${t.semester} IN (1, 2)`),
+    check("polimi_group_exams_period_check", sql`${t.period} IN ('S1', 'S2', 'T1', 'T2', 'T3')`),
     check("polimi_group_exams_cfu_check", sql`${t.cfu} >= 0`),
   ]
 )

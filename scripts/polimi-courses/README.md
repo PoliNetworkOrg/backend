@@ -125,8 +125,8 @@ The tables (`src/db/schema/polimi/index.ts`), all keyed by academic year:
   in the earlier years.
 - `polimi_tracks`: one row per course and track (`k_indir`), `***` (the undiversified track) included. `same_as`
   points to a track of the same course that lists the same rows (Design's C1, C2…): read that track's rows.
-- `polimi_track_exams`: the rows of a track's year tables. `study_year`, `position`, `campus`, `semester`, `cfu`,
-  `languages`, `type`, `sections` (Num Sez) and `optional` (one of several alternatives under one "CFU Gruppo").
+- `polimi_track_exams`: the rows of a track's year tables. `study_year`, `position`, `campus`, `period`
+  (`S1`, `S2`, `T1`–`T3` for trimesters, null for a whole year), `cfu`, `languages`, `type`, `sections` (Num Sez) and `optional` (one of several alternatives under one "CFU Gruppo").
 - `polimi_exam_groups`: one row per elective group (Polimi's `idGruppo`), with `group_code` ("TABA", "TAB ENHANCE"),
   `cross_programme` and `external_provider`.
 - `polimi_group_exams`: the rows of a group, with the same columns as a track's rows but no study year. A group is
@@ -147,7 +147,7 @@ Things to know:
 - **The undiversified track.** AUIC and Design manifesti offer a track `***` that the course page's track list leaves
   out, and their later years and electives can be listed only there ("Nessun insegnamento … Offerta non
   diversificata"). `offersUndiversifiedTrack` tells from a track's page whether to read it too.
-- **Duplicates are real.** The same code can be listed twice in a table (once per semester), in a year table and in a
+- **Duplicates are real.** The same code can be listed twice in a table (once per period), in a year table and in a
   group, and AUIC gives each section of a lab its own code under the same name.
 - Tables that point to an exam (the planned group links) store its `exam_code` without a foreign key, so a year can be
   replaced.
