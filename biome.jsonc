@@ -9,6 +9,7 @@
       "!tests/fixtures/polimi",
       "./scripts/**",
       "!scripts/polimi-courses/.cache",
+      "!scripts/polimi-courses/data/exams",
       "release.config.mjs"
     ]
   },
