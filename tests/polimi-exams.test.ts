@@ -55,7 +55,7 @@ describe("Politecnico manifesto exams", () => {
       languages: ["it"],
       campus: "MI",
       type: "M",
-      semester: 1,
+      period: "S1",
       cfu: 10,
       optional: false,
     })
@@ -107,7 +107,7 @@ describe("Politecnico manifesto exams", () => {
       languages: ["en"],
       campus: null,
       type: "M",
-      semester: 1,
+      period: "S1",
       cfu: 9,
       optional: false,
     })
@@ -127,7 +127,7 @@ describe("Politecnico manifesto exams", () => {
       name: "LABORATORIO DI PROGETTAZIONE ARCHITETTONICA 2",
       sections: 15,
       // "Annuale"
-      semester: null,
+      period: null,
       type: "L",
       optional: false,
     })
@@ -196,11 +196,11 @@ describe("Politecnico manifesto exams", () => {
     // PROVA FINALE rows, 6.0 over the two TIROCINIO rows): every student takes both exams, in either semester, so
     // neither is a choice.
     const star = manifesto("2026-1036-star-IT")
-    expect(star.sections[1]?.rows.map((row) => [row.examCode, row.semester, row.cfu, row.optional])).toEqual([
-      ["063764", 1, 12, false],
-      ["063764", 2, 12, false],
-      ["063765", 1, 6, false],
-      ["063765", 2, 6, false],
+    expect(star.sections[1]?.rows.map((row) => [row.examCode, row.period, row.cfu, row.optional])).toEqual([
+      ["063764", "S1", 12, false],
+      ["063764", "S2", 12, false],
+      ["063765", "S1", 6, false],
+      ["063765", "S2", 6, false],
     ])
     // Listed with different CFU under one total it isn't one exam: which row came last would decide the choice.
     const starPage = page("manifesto-2026-1036-star-IT.html")
@@ -216,6 +216,20 @@ describe("Politecnico manifesto exams", () => {
     )
   })
 
+  it("reads when an exam is taught: a semester, a trimester or the whole year", () => {
+    const starPage = page("manifesto-2026-1036-star-IT.html")
+    const first = (period: string) =>
+      parseManifesto(starPage.replace(/>1° sem</, `>${period}<`)).sections[1]?.rows[0]?.period
+    expect(first("1° sem")).toBe("S1")
+    expect(first("2nd sem")).toBe("S2")
+    // 572 Industrial Engineering's trimesters, from 2026/27.
+    expect(first("1° trim")).toBe("T1")
+    expect(first("3rd trim")).toBe("T3")
+    expect(first("Annuale")).toBeNull()
+    expect(() => first("3° sem")).toThrow(/063764 has an unknown period "3° sem"/)
+    expect(() => first("4° trim")).toThrow(/unknown period/)
+  })
+
   it("reads an ICAT track", () => {
     const m = manifesto("2026-507-OAI-IT")
     expect(m).toMatchObject({ courseCode: 507, track: { trackCode: "OAI", name: "Percorso in italiano" } })
@@ -225,7 +239,7 @@ describe("Politecnico manifesto exams", () => {
       name: "PROVA FINALE (CIV-ICAR/09)",
       type: "V",
       cfu: 2,
-      semester: 2,
+      period: "S2",
     })
   })
 
@@ -481,15 +495,15 @@ describe("Politecnico manifesto exams", () => {
       lang: "EN",
       sections: star.sections.map((s, i) => {
         if (i !== 1) return s
-        const rows = s.rows.map((row) => ({ ...row, name: `FINAL EXAM (${row.semester})` }))
+        const rows = s.rows.map((row) => ({ ...row, name: `FINAL EXAM (${row.period})` }))
         return { ...s, rows: swap ? [...rows.slice(1, 2), ...rows.slice(0, 1), ...rows.slice(2)] : rows }
       }),
     })
     expect(() => mergeLanguages(star, en(true))).toThrow(/year:2 lists different exams or groups/)
     const merged = mergeLanguages(star, en(false))
-    expect(merged.sections[1]?.rows.slice(0, 2).map((row) => [row.semester, row.nameEn])).toEqual([
-      [1, "FINAL EXAM (1)"],
-      [2, "FINAL EXAM (2)"],
+    expect(merged.sections[1]?.rows.slice(0, 2).map((row) => [row.period, row.nameEn])).toEqual([
+      ["S1", "FINAL EXAM (S1)"],
+      ["S2", "FINAL EXAM (S2)"],
     ])
   })
 })
@@ -910,7 +924,7 @@ describe("Politecnico exam catalogue file", () => {
       '    {"examCode":"082740","nameIt":"ANALISI MATEMATICA 1","nameEn":"MATHEMATICAL ANALYSIS 1"},'
     )
     expect(lines).toContain(
-      '            {"examCode":"063764","sections":null,"languages":[],"campus":null,"type":"V","semester":1,"cfu":12,"optional":false},'
+      '            {"examCode":"063764","sections":null,"languages":[],"campus":null,"type":"V","period":"S1","cfu":12,"optional":false},'
     )
     // A group's rows and a track's lists of ids too; a copy of another track is one line.
     expect(lines.filter((line) => line.includes('{"examCode":"085900","sections":'))).toHaveLength(1)
@@ -935,7 +949,7 @@ describe("Politecnico exam catalogue file", () => {
     const tracks = statements.find((s) => s.includes('INSERT INTO "polimi_tracks"')) ?? ""
     expect(tracks.indexOf("'C1'")).toBeLessThan(tracks.indexOf("'C2', 'Design della comunicazione 2', 'C1'"))
     expect(sql).toContain("(2026, 5683, 'TAB ENHANCE', true, true)")
-    expect(sql).toContain("(2026, 1036, '***', 2, 1, '063764', NULL, array[]::text[], NULL, 'V', 2, 12, false)")
+    expect(sql).toContain("(2026, 1036, '***', 2, 1, '063764', NULL, array[]::text[], NULL, 'V', 'S2', 12, false)")
     expect(sql).toContain("(2026, 542, 'T2I', 5683, array[2]::integer[])")
     expect(sql).toContain("(2026, 542, 'T2A', 5759, array[]::integer[])")
     expect(examsMigrationSql({ academicYear: 2025, exams: [], tracks: [], groups: [] })).not.toContain("INSERT")

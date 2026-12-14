@@ -124,9 +124,9 @@ try {
   const [names] =
     await db`SELECT name_it, name_en FROM polimi_exams WHERE academic_year = 2026 AND exam_code = '082740'`
   assert.deepEqual({ ...names }, { name_it: "ANALISI MATEMATICA 1", name_en: "MATHEMATICAL ANALYSIS 1" })
-  const [annual] = await db`SELECT semester, cfu, languages FROM polimi_track_exams
+  const [annual] = await db`SELECT period, cfu, languages FROM polimi_track_exams
     WHERE academic_year = 2026 AND course_code = 1036 AND track_code = '***' AND position = 1`
-  assert.deepEqual({ ...annual }, { semester: 2, cfu: 12, languages: [] })
+  assert.deepEqual({ ...annual }, { period: "S2", cfu: 12, languages: [] })
   checked.push("the tables answer a course's exams, its groups and the shared ones")
 
   await assert.rejects(db`INSERT INTO polimi_exams VALUES (2026, '12345', 'x', 'x')`, /polimi_exams_exam_code_check/)
