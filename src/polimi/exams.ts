@@ -17,6 +17,10 @@ export const MANIFESTO_URL = "https://onlineservices.polimi.it/manifesti/manifes
  */
 export const UNDIVERSIFIED_TRACK = "***"
 
+/** When an exam is taught: the first or second semester, or one of three trimesters. */
+export const PERIODS = ["S1", "S2", "T1", "T2", "T3"] as const
+export type Period = (typeof PERIODS)[number]
+
 /** The URL of one track's manifesto, every study year at once (`ac_ins=0`). */
 export function manifestoUrl(page: {
   academicYear: number
@@ -55,13 +59,13 @@ export type ManifestoRow = {
   campus: string | null
   /** The page's "Tipo": M (single subject), I (integrated), L (lab), T (internship), V (final exam), U… */
   type: string | null
-  /** 1 or 2, or null for a whole-year exam ("Annuale"). */
-  semester: 1 | 2 | null
+  /** When it's taught: a semester or a trimester, or null for a whole-year exam ("Annuale"). */
+  period: Period | null
   cfu: number
   /**
    * In a year table, one of several alternatives that share a "CFU Gruppo" total: the page's "(Grp. Opz.)" blocks,
    * blocks that also offer elective groups, and blocks whose total is less than their exams' CFU. A block needs two
-   * different exams (or an exam and a group) to be a choice: one exam listed once per semester or section is one exam
+   * different exams (or an exam and a group) to be a choice: one exam listed once per period or section is one exam
    * to take, whichever row the student picks. Always false in a group.
    */
   optional: boolean
@@ -345,7 +349,7 @@ function parseTable(table: HTMLElement, where: string) {
       languages: [...new Set(languages)],
       campus: campus && campus !== "--" ? campus : null,
       type: type && type !== "--" ? type : null,
-      semester: semesterOf(clean(periodCell.text), `${where}: row ${first}`),
+      period: periodOf(clean(periodCell.text), `${where}: row ${first}`),
       cfu,
       optional: false,
     }
@@ -353,7 +357,7 @@ function parseTable(table: HTMLElement, where: string) {
     current?.rows.push(row)
   }
   for (const b of blocks) {
-    // One exam listed once per semester or section (1036's PROVA FINALE in both semesters under one 12 CFU total) is
+    // One exam listed once per period or section (1036's PROVA FINALE in both semesters under one 12 CFU total) is
     // one exam to take, not a choice: count each code once. Listed with different CFU it isn't one exam, and which
     // row came last would decide the choice: the page changed.
     const cfuByCode = new Map<string, number>()
@@ -370,9 +374,14 @@ function parseTable(table: HTMLElement, where: string) {
   return { rows, groups }
 }
 
-function semesterOf(text: string, where: string): 1 | 2 | null {
-  if (/^1\s*(?:°|st)\s*sem/i.test(text)) return 1
-  if (/^2\s*(?:°|nd)\s*sem/i.test(text)) return 2
+/**
+ * The "Periodo" cell: "1° sem", "2nd sem", "1° trim" (572 Industrial Engineering's trimesters, from 2026/27),
+ * "Annuale".
+ */
+function periodOf(text: string, where: string): Period | null {
+  const match = text.match(/^([1-3])\s*(?:°|st|nd|rd)\s*(sem|trim)/i)
+  const period = match && `${match[2]?.toLowerCase() === "sem" ? "S" : "T"}${match[1]}`
+  if (period && (PERIODS as readonly string[]).includes(period)) return period as Period
   if (/^annual/i.test(text)) return null
   throw new Error(`${where} has an unknown period "${text}"`)
 }
@@ -385,7 +394,7 @@ export type MergedSection =
 export type MergedManifesto = Omit<Manifesto, "lang" | "sections"> & { sections: MergedSection[] }
 
 /**
- * The Italian page with the English page's names. Both list the same sections and rows, with the same codes, semesters,
+ * The Italian page with the English page's names. Both list the same sections and rows, with the same codes, periods,
  * CFU and the rest, in the same order; anything else means one of them changed or failed to load, so it throws.
  */
 export function mergeLanguages(it: Manifesto, en: Manifesto): MergedManifesto {
@@ -449,7 +458,7 @@ export const placementSchema = z.object({
   languages: z.array(text),
   campus: text.nullable(),
   type: text.nullable(),
-  semester: z.union([z.literal(1), z.literal(2)]).nullable(),
+  period: z.enum(PERIODS).nullable(),
   cfu: real,
 })
 export type Placement = z.infer<typeof placementSchema>
@@ -460,6 +469,11 @@ export const examFileSchema = z
   .object({
     /** The first calendar year of the academic year, e.g. 2026 for 2026/2027. */
     academicYear: int4,
+    /**
+     * Set on a file that holds only some of the year's courses (`exams.ts --school`, `--courses`, `--regulation`): which
+     * ones. The data migration replaces every row of the year, so it refuses such a file.
+     */
+    partial: z.string().min(1).optional(),
     /** Every exam the year's pages list, by code. */
     exams: z.array(z.object({ examCode, nameIt: nonEmpty, nameEn: nonEmpty })),
     tracks: z.array(
@@ -549,13 +563,13 @@ export const CROSS_PROGRAMME_GROUPS = [/^TAB ENHANCE$/, /^SOFT SKILLS$/, /^DOT$/
 export const EXTERNAL_PROVIDER_GROUPS = [/^TAB ENHANCE$/]
 const matches = (patterns: RegExp[], code: string) => patterns.some((pattern) => pattern.test(code))
 
-const placementOf = ({ examCode, sections, languages, campus, type, semester, cfu }: MergedRow): Placement => ({
+const placementOf = ({ examCode, sections, languages, campus, type, period, cfu }: MergedRow): Placement => ({
   examCode,
   sections,
   languages,
   campus,
   type,
-  semester,
+  period,
   cfu,
 })
 
@@ -740,7 +754,10 @@ function layout(value: unknown, indent: string): string {
   const inner = `${indent}  `
   const lines = Array.isArray(value)
     ? value.map((item) => inner + layout(item, inner))
-    : Object.entries(value as object).map(([key, item]) => `${inner}${JSON.stringify(key)}: ${layout(item, inner)}`)
+    : Object.entries(value as object)
+        // As JSON.stringify does: an optional field left undefined (`partial`) isn't written.
+        .filter(([, item]) => item !== undefined)
+        .map(([key, item]) => `${inner}${JSON.stringify(key)}: ${layout(item, inner)}`)
   const [open, close] = Array.isArray(value) ? ["[", "]"] : ["{", "}"]
   return `${open}\n${lines.join(",\n")}\n${indent}${close}`
 }
@@ -795,16 +812,21 @@ export function examsMigrationSql(input: ExamFile) {
   // An unchecked file isn't turned into SQL: it would fail halfway through the migration.
   const file = examFileSchema.parse(input)
   const year = file.academicYear
+  if (file.partial)
+    throw new Error(
+      `The ${year}/${year + 1} file holds only part of the year (${file.partial}): its migration would delete the ` +
+        "rest of the year's rows"
+    )
   const placement = (p: Placement) => [
     literal(p.examCode),
     nullable(p.sections),
     textArray(p.languages),
     nullable(p.campus),
     nullable(p.type),
-    nullable(p.semester),
+    nullable(p.period),
     String(p.cfu),
   ]
-  const placementColumns = ["exam_code", "sections", "languages", "campus", "type", "semester", "cfu"]
+  const placementColumns = ["exam_code", "sections", "languages", "campus", "type", "period", "cfu"]
   const statements = [
     // Children first: the foreign keys would cascade, but this says what goes.
     ...["track_groups", "track_exams", "group_exams", "tracks", "exam_groups", "exams"].map(
@@ -873,7 +895,7 @@ export function examsMigrationSql(input: ExamFile) {
     ),
   ]
   return [
-    `-- Politecnico's exam catalogue for ${year}/${year + 1}, from scripts/polimi-courses/data.`,
+    `-- Politecnico's exam catalogue for ${year}/${year + 1}, from scripts/polimi-courses/data/exams.`,
     statements.join(`\n${STATEMENT_BREAKPOINT}\n`),
     "",
   ].join("\n")

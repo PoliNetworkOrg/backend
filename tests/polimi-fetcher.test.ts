@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -8,6 +8,7 @@ import {
   createFetcher,
   FatalFetchError,
   HttpError,
+  NotCachedError,
   type PageRequest,
   type PageResponse,
   type Transport,
@@ -248,6 +249,48 @@ describe("Polimi page fetcher", () => {
         expect(requests).toHaveLength(2)
         await expect(fetcher.post(COURSE_URL, { k_cf: "19" })).rejects.toBeInstanceOf(WafChallengeError)
         expect(await readdir(dir)).toHaveLength(2)
+      })
+
+      it("reads only the cache when told to, and never asks the site", async () => {
+        dir = await mkdtemp(join(tmpdir(), "polimi-fetcher-"))
+        await createFetcher(fakeTransport([page]).transport, { ...noWait, cacheDir: dir }).get(COURSE_URL)
+        const { transport, requests } = fakeTransport([page])
+        const fetcher = createFetcher(transport, { ...noWait, cacheDir: dir, cacheOnly: true })
+        await expect(fetcher.get(COURSE_URL)).resolves.toBe(PAGE)
+        await expect(fetcher.get(`${COURSE_URL}0`)).rejects.toBeInstanceOf(NotCachedError)
+        expect(requests).toEqual([])
+        expect(() => createFetcher(transport, { cacheOnly: true })).toThrow(/cache directory/)
+      })
+
+      it("tells each page asked of the site once, retries included, and not the cached ones", async () => {
+        dir = await mkdtemp(join(tmpdir(), "polimi-fetcher-"))
+        const asked: string[] = []
+        const { transport } = fakeTransport([status(500), page])
+        const fetcher = createFetcher(transport, { ...noWait, cacheDir: dir, onRequest: (r) => asked.push(r.url) })
+        await fetcher.get(COURSE_URL)
+        await fetcher.get(COURSE_URL)
+        expect(asked).toEqual([COURSE_URL])
+      })
+
+      it("moves a page that turned out wrong out of the cache, so the next request asks for it again", async () => {
+        dir = await mkdtemp(join(tmpdir(), "polimi-fetcher-"))
+        const wrong: PageResponse = { ...page, body: "<html><body>Servizio non disponibile</body></html>" }
+        const { transport, requests } = fakeTransport([wrong, page, page])
+        const fetcher = createFetcher(transport, { ...noWait, cacheDir: dir })
+        await expect(fetcher.get(COURSE_URL)).resolves.toBe(wrong.body)
+        await fetcher.post(COURSE_URL, { k_cf: "19" })
+        const moved = await fetcher.reject(COURSE_URL)
+        expect(moved).toMatch(/[/\\]rejected[/\\][0-9a-f]{64}\.html$/)
+        // Kept aside, to look at or to move back.
+        expect(await readFile(moved as string, "utf8")).toBe(wrong.body)
+        expect(await fetcher.reject(COURSE_URL)).toBeNull()
+        await expect(fetcher.get(COURSE_URL)).resolves.toBe(PAGE)
+        expect(requests.map((r) => r.method)).toEqual(["GET", "POST", "GET"])
+        // A POST is told apart by its form.
+        expect(await fetcher.reject(COURSE_URL, { k_cf: "222" })).toBeNull()
+        expect(await fetcher.reject(COURSE_URL, { k_cf: "19" })).not.toBeNull()
+        // Without a cache there's nothing to move.
+        expect(await createFetcher(fakeTransport([]).transport, noWait).reject(COURSE_URL)).toBeNull()
       })
     })
   })

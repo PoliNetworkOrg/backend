@@ -8,13 +8,11 @@ import {
   diffCourseFiles,
   type ListedCourse,
   MANIFESTI_SCHOOLS,
-  MANIFESTI_URL,
-  parseAcademicYear,
   parseCourseDetails,
-  parseCourseList,
   rankingsDataCodes,
   sortCourses,
 } from "../../src/polimi/manifesti"
+import { coursePageUrl, readSchoolCourses, yearFileName } from "./exam-crawl"
 import { createFetcher, FatalFetchError, fetchTransport, openFetcher, type PageFetcher } from "./fetcher"
 
 /**
@@ -49,19 +47,9 @@ if (values.plain && values.cache) {
   process.exit(2)
 }
 const dataDir = join(import.meta.dir, "data")
-const fileName = (y: number) => `${y}-${String((y + 1) % 100).padStart(2, "0")}.json`
 
-/** A school's course select for the year, through the page's own search form. */
-const schoolPage = (fetcher: PageFetcher, schoolId: string) =>
-  fetcher.post(MANIFESTI_URL, {
-    lang: "IT",
-    aa: String(year),
-    sede: "ALL_SEDI",
-    k_cf: schoolId,
-    evn_default: "Aggiorna",
-  })
 const coursePage = (fetcher: PageFetcher, code: number, academicYear: number) =>
-  fetcher.get(`${MANIFESTI_URL}?evn_default=EVENTO&aa=${academicYear}&k_corso_la=${code}`)
+  fetcher.get(coursePageUrl(code, academicYear))
 
 /** From GitHub, not the manifesti: a plain fetch with no crawl delay, but a 5xx or a network error is tried again. */
 async function rankingsData(url: string) {
@@ -87,9 +75,8 @@ const previous = await previousFile()
 async function crawl(fetcher: PageFetcher) {
   const listed = new Map<number, ListedCourse>()
   for (const schoolId of Object.keys(MANIFESTI_SCHOOLS)) {
-    const html = await schoolPage(fetcher, schoolId)
-    if (parseAcademicYear(html) !== year) throw new Error(`The manifesti don't offer ${year} for school ${schoolId}`)
-    const courses = parseCourseList(html)
+    // A school's course select for the year, through the page's own search form.
+    const courses = await readSchoolCourses(fetcher, year, schoolId)
     for (const course of courses) listed.set(course.code, course)
     console.log(`School ${MANIFESTI_SCHOOLS[schoolId as keyof typeof MANIFESTI_SCHOOLS]}: ${courses.length} courses`)
   }
@@ -183,7 +170,7 @@ const crawled = await crawl(fetcher)
     if (!(error instanceof FatalFetchError)) throw error
     // Not a markup change: the site didn't serve its pages at all (the WAF), or the browser is gone. See "When it
     // fails" in README.md.
-    console.error(`\n${error.message}\n\nDidn't write ${join(dataDir, fileName(year))}.`)
+    console.error(`\n${error.message}\n\nDidn't write ${join(dataDir, yearFileName(year))}.`)
     process.exitCode = 1
     return null
   })
@@ -195,12 +182,12 @@ const { listed, entries, problems } = crawled
 if (problems.length) {
   console.log("\nProblems:")
   for (const problem of problems) console.log(`  ${problem}`)
-  console.log(`\nDidn't write ${join(dataDir, fileName(year))}: run again, or fix the problems first.`)
+  console.log(`\nDidn't write ${join(dataDir, yearFileName(year))}: run again, or fix the problems first.`)
   process.exit(1)
 }
 
 const file: CourseFile = courseFileSchema.parse({ academicYear: year, courses: sortCourses(entries) })
-const path = join(dataDir, fileName(year))
+const path = join(dataDir, yearFileName(year))
 // Lists of strings and numbers on one line, as the repo's formatter (Biome) writes them.
 const json = JSON.stringify(file, null, 2).replace(
   /\[\n\s*([^[\]{}]*?)\n\s*\]/g,

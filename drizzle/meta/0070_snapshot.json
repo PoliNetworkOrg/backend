@@ -1,5 +1,5 @@
 {
-  "id": "c1bedb10-cd8e-4c25-9e94-eb2549b346a6",
+  "id": "5b7b5899-bedb-4dbb-b719-29231fbd9f69",
   "prevId": "a318c807-a373-418b-8787-8f6d23b77d9f",
   "version": "7",
   "dialect": "postgresql",
@@ -2444,9 +2444,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "semester": {
-          "name": "semester",
-          "type": "smallint",
+        "period": {
+          "name": "period",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
@@ -2531,9 +2531,9 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "polimi_group_exams_semester_check": {
-          "name": "polimi_group_exams_semester_check",
-          "value": "\"polimi_group_exams\".\"semester\" IN (1, 2)"
+        "polimi_group_exams_period_check": {
+          "name": "polimi_group_exams_period_check",
+          "value": "\"polimi_group_exams\".\"period\" IN ('S1', 'S2', 'T1', 'T2', 'T3')"
         },
         "polimi_group_exams_cfu_check": {
           "name": "polimi_group_exams_cfu_check",
@@ -2601,9 +2601,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "semester": {
-          "name": "semester",
-          "type": "smallint",
+        "period": {
+          "name": "period",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
@@ -2702,9 +2702,9 @@
           "name": "polimi_track_exams_study_year_check",
           "value": "\"polimi_track_exams\".\"study_year\" BETWEEN 1 AND 6"
         },
-        "polimi_track_exams_semester_check": {
-          "name": "polimi_track_exams_semester_check",
-          "value": "\"polimi_track_exams\".\"semester\" IN (1, 2)"
+        "polimi_track_exams_period_check": {
+          "name": "polimi_track_exams_period_check",
+          "value": "\"polimi_track_exams\".\"period\" IN ('S1', 'S2', 'T1', 'T2', 'T3')"
         },
         "polimi_track_exams_cfu_check": {
           "name": "polimi_track_exams_cfu_check",
@@ -7659,43 +7659,6 @@
           ]
         }
       },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.web_association_settings": {
-      "name": "web_association_settings",
-      "schema": "",
-      "columns": {
-        "key": {
-          "name": "key",
-          "type": "varchar(64)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "value": {
-          "name": "value",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "updated_by": {
-          "name": "updated_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
