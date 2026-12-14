@@ -4,14 +4,17 @@ import { sendAssociationEmail } from "@/emails/mailer"
 import { env } from "@/env"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
+import type { RequesterIdentity } from "./contract"
 import { createEventService } from "./events"
 import { createEventStore } from "./events-pg"
 import { drainAssociationMail } from "./mail-outbox"
 import { createAssociationService } from "./service"
 import { createAssociationStore } from "./store-pg"
+import { createSupportContactStore } from "./support-contacts"
 import { uploadedImages } from "./uploads"
 
 export const associationStore = createAssociationStore(DB)
+export const supportContacts = createSupportContactStore(DB)
 const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
 const isUpload = uploadedImages(env.AZURE_BLOB_STORAGE_ACCOUNT, env.AZURE_BLOB_STORAGE_CONTAINER)
 export const associationPortal = createAssociationService(
@@ -26,7 +29,8 @@ export const associationPortal = createAssociationService(
         { err: error, destinationId, eventIds: moved.map((e) => e.id) },
         "Association merge: event invitations or publication not done"
       )
-    })
+    }),
+  associationContact
 )
 export const associationEvents = createEventService(
   createEventStore(DB),
@@ -43,7 +47,7 @@ export function deliverAssociationMail() {
 const IDENTITY_TTL_MS = 60_000
 /** A new account is missing from a directory read before it signed up: reread it, at most this often. */
 const IDENTITY_MISS_RETRY_MS = 5_000
-type Identity = { name?: string | null; email?: string | null }
+type Identity = RequesterIdentity & { name?: string | null; email?: string | null }
 let identities: Map<string, Identity> | undefined
 let refreshAfter = 0
 let refreshOnMissAfter = 0
@@ -70,18 +74,41 @@ function refreshIdentities(directory: NonNullable<NonNullable<typeof idp>["direc
 }
 
 /**
- * The name the portal records for an account, read from PoliNetwork Auth's directory. If the account is missing, refresh
- * the directory once the retry window allows it. An account without a name shows its address.
+ * An account in PoliNetwork Auth's directory, null without a directory. If the account is missing, refresh the directory
+ * once the retry window allows it, and wait for it unless `wait` is false (a list that must not depend on Auth's speed
+ * answers from what it has).
  */
-export async function associationIdentity(sub: string) {
+async function directoryAccount(sub: string, wait: boolean) {
   const directory = idp?.directory
-  if (!directory) return { name: sub, email: undefined }
+  if (!directory) return null
   const missing = !identities?.has(sub)
   const now = Date.now()
   if (now >= refreshAfter || (missing && now >= refreshOnMissAfter)) refreshIdentities(directory)
-  if (missing && refreshing) await refreshing
-  const account = identities?.get(sub)
-  return { name: account?.name || account?.email || sub, email: account?.email ?? undefined }
+  // Without waiting, a cold cache answers with nothing: the refresh started above fills it for later calls.
+  if (wait && missing && refreshing) await refreshing
+  return identities?.get(sub)
+}
+
+/**
+ * The name the portal records for an account, read from PoliNetwork Auth's directory. An account without a name never
+ * shows its address, which other representatives read.
+ */
+export async function associationIdentity(sub: string, { wait = true }: { wait?: boolean } = {}) {
+  const account = await directoryAccount(sub, wait)
+  if (account === null) return { name: sub, email: undefined }
+  return {
+    name: account?.name || (account ? "Account senza nome" : sub),
+    email: account?.email ?? undefined,
+    ...((account?.givenName || account?.familyName || account?.nameVerified !== undefined) && {
+      identity: { givenName: account?.givenName, familyName: account?.familyName, nameVerified: account?.nameVerified },
+    }),
+  }
+}
+
+/** An account's address, and its name if it has one, as the portal shows them when it is read. */
+export async function associationContact(sub: string, { wait = true }: { wait?: boolean } = {}) {
+  const account = await directoryAccount(sub, wait)
+  return { email: account?.email ?? undefined, name: account?.name || undefined }
 }
 
 /**

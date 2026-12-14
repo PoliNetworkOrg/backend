@@ -30,6 +30,8 @@ export function harness(
     afterMerge?: (v: Viewer, destinationId: string, moved: MovedEvent[]) => Promise<void>
     /** Replaces the directory lookup, e.g. to make it fail. */
     findAccount?: (email: string) => Promise<Account | null>
+    /** The names accounts have in Auth now, by account. */
+    names?: Map<string, string>
   } = {}
 ) {
   const rows = new Map<string, Record>()
@@ -39,7 +41,11 @@ export function harness(
     list: async () => structuredClone([...rows.values()]),
     get: async (id) => structuredClone(rows.get(id) ?? null),
     byInvitation: async (hash) =>
-      structuredClone([...rows.values()].find((r) => r.invitations.some((i) => i.hash === hash)) ?? null),
+      structuredClone(
+        [...rows.values()].find(
+          (r) => r.invitations.some((i) => i.hash === hash) || !!r.acceptedInvitations?.some((i) => i.hash === hash)
+        ) ?? null
+      ),
     published: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.published)),
     async create(r, command, actor) {
       const key = `${actor}:${command}`
@@ -94,12 +100,18 @@ export function harness(
     const account = [owner, collaborator, partner, stranger].find((v) => v.email === email.toLowerCase())
     return account ? { sub: account.sub, name: account.name, email: account.email ?? null } : null
   }
+  // Their addresses, for the responsibles asked to confirm an access request.
+  const contact = async (sub: string) => ({
+    email: [owner, collaborator, partner, stranger].find((v) => v.sub === sub)?.email,
+    name: options.names?.get(sub),
+  })
   const service = createAssociationService(
     store,
     "https://admin.example.org",
     uploaded,
     options.findAccount ?? findAccount,
-    options.afterMerge
+    options.afterMerge,
+    contact
   )
   async function command(
     v: Viewer,

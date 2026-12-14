@@ -111,3 +111,10 @@ export const associationEventTransition = createTable.web(
     index("web_association_event_transition_event_idx").on(t.eventId, t.at),
   ]
 )
+// Portal-wide settings the Direttivo writes, one row per key (`supportContacts`).
+export const associationSettings = createTable.web("association_settings", {
+  key: varchar({ length: 64 }).primaryKey(),
+  value: jsonObject<unknown>().notNull(),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+})

@@ -4,6 +4,7 @@ import {
   associationPortal,
   reserveLogoUpload,
   reservePosterUpload,
+  supportContacts,
 } from "@/associations"
 import { createAssociationEventRouter } from "@/associations/events-router"
 import { createAssociationRouter } from "@/associations/router"
@@ -27,7 +28,12 @@ import { webRouter } from "./web"
  */
 export const appRouter = createTRPCRouter({
   associationEvents: createAssociationEventRouter(associationEvents, associationIdentity, reservePosterUpload),
-  associationPortal: createAssociationRouter(associationPortal, associationIdentity, reserveLogoUpload),
+  associationPortal: createAssociationRouter(
+    associationPortal,
+    associationIdentity,
+    reserveLogoUpload,
+    supportContacts
+  ),
   audit: auditRouter,
   azure: azureRouter,
   esign: esignRouter,

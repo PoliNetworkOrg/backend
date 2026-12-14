@@ -16,6 +16,7 @@ const HEADER = {
   "organizer-invite": "association-request-update",
   "collaboration-confirmed": "association-request-update",
   "collaboration-declined": "association-request-update",
+  "change-proposal": "association-event-comment",
 } satisfies { [O in EventOutcome]: EmailHeaderKind }
 
 /** Subjects for outcomes that share another outcome's header. */
@@ -25,6 +26,7 @@ const subjects: Partial<Record<EventOutcome, string>> = {
   "organizer-invite": "Conferma un evento della tua associazione",
   "collaboration-confirmed": "Collaborazione confermata",
   "collaboration-declined": "Collaborazione rifiutata",
+  "change-proposal": "Modifica proposta",
 }
 
 export const associationEventSubject = (notice: EventNotice) =>
@@ -40,8 +42,8 @@ function Summary({ outcome, title, associationName, coOrganizerName, inviterName
     case "approved":
       return (
         <>
-          PoliNetwork ha approvato {event}. Gli eventi approvati di un’associazione attiva e registrata compaiono nel
-          calendario del sito fino alla loro conclusione, anche senza una scheda pubblica.
+          PoliNetwork ha approvato {event}. Gli eventi approvati compaiono nel calendario del sito fino alla loro
+          conclusione, anche se l’associazione non ha una scheda pubblica, a meno che non venga archiviata o eliminata.
         </>
       )
     case "changes":
@@ -100,6 +102,12 @@ function Summary({ outcome, title, associationName, coOrganizerName, inviterName
         <>
           <strong>{coOrganizerName}</strong> ha rifiutato la collaborazione per {event}. Puoi ritirare la proposta,
           aggiornare i co-organizzatori e inviarla di nuovo.
+        </>
+      )
+    case "change-proposal":
+      return (
+        <>
+          <strong>{coOrganizerName}</strong> propone una modifica a {event}.
         </>
       )
   }

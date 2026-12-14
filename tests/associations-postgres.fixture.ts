@@ -10,10 +10,12 @@ import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { type Command, profileSchema } from "@/associations/contract"
 import { drainAssociationMail } from "@/associations/mail-outbox"
 import { openMail } from "@/associations/mail-secret"
-import { createAssociationService, MAX_DAILY_REQUESTS, type Viewer } from "@/associations/service"
+import { applyAssociationMerge } from "@/associations/merge"
+import { createAssociationService, MAX_DAILY_REQUESTS, type Mail, type Viewer } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
+import { createSupportContactStore } from "@/associations/support-contacts"
 import { schema } from "@/db/schema"
-import { associationMail, associationRegistry } from "@/db/schema/web/association-portal"
+import { associationMail, associationRegistry, associationSettings } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
 
 const connection = {
@@ -309,9 +311,164 @@ try {
   await nextCommand({ action: "review", requestId, decision: "approve", reason: "Verified" })
   assert.equal((await store.get(a.id))?.legacyId, oldPublicId)
   assert.equal((await db.select().from(associations).where(eq(associations.id, oldPublicId)))[0]?.name, "New")
+
+  // PoliNetwork's support contacts: empty until set; each save returns what it replaced, read under the same lock.
+  const supportContacts = createSupportContactStore(db)
+  const none = { emails: [], whatsapp: [] }
+  assert.deepEqual(await supportContacts.get(), none)
+  const byEmail = { emails: ["direttivo@example.org"], whatsapp: [] }
+  const byPhone = { emails: [], whatsapp: ["+393000000000"] }
+  const both = { emails: ["direttivo@example.org"], whatsapp: ["+393000000000"] }
+  assert.deepEqual(await supportContacts.replace(byEmail, "first"), { before: none, after: byEmail })
+  const concurrent = await Promise.all([
+    supportContacts.replace(byPhone, "second"),
+    supportContacts.replace(both, "third"),
+  ])
+  // Serialized: one replaced the first value, the other the value the first wrote.
+  const saved = await supportContacts.get()
+  const later = concurrent.find((c) => JSON.stringify(c.after) === JSON.stringify(saved))
+  const earlier = concurrent.find((c) => c !== later)
+  assert(later && earlier)
+  assert.deepEqual([earlier.before, later.before], [byEmail, earlier.after])
+  const settings = await db.select().from(associationSettings)
+  assert.deepEqual(
+    settings.map((row) => [row.key, row.updatedBy]),
+    [["supportContacts", later.after === both ? "third" : "second"]]
+  )
+
+  // A responsible's confirmation: the outbox writes only while the responsible can answer, once a day per applicant.
+  const addresses = new Map([
+    ["club-owner", "club-owner@example.org"],
+    ["club-partner", "club-partner@example.org"],
+    ["club-owner2", "club-owner2@example.org"],
+  ])
+  const confirming = createAssociationService(
+    store,
+    "https://admin.example.org",
+    undefined,
+    undefined,
+    undefined,
+    async (sub) => ({ email: addresses.get(sub) })
+  )
+  const clubOwner: Viewer = { sub: "club-owner", name: "Club owner", operator: false }
+  const clubPartner: Viewer = { sub: "club-partner", name: "Club partner", operator: false }
+  const { id: club } = await confirming.create(clubOwner, {
+    profile: { ...profile, name: "Club" },
+    explanation: "I represent it",
+    submit: true,
+    commandId: randomUUID(),
+  })
+  const clubCommand = async (v: Viewer, command: Change) =>
+    confirming.command(v, {
+      ...command,
+      id: club,
+      revision: (await store.get(club))?.revision ?? 0,
+      commandId: randomUUID(),
+    } as Command)
+  await clubCommand(staff, {
+    action: "review",
+    requestId: (await store.get(club))!.requests[0].id,
+    decision: "approve",
+    reason: "Verified",
+  })
+  await store.change(club, (r) => {
+    r.members.push({ sub: clubPartner.sub, name: clubPartner.name, role: "responsible", active: true })
+  })
+  const applicant = (n: number): Viewer => ({
+    sub: `applicant-${n}`,
+    name: `Applicant ${n}`,
+    email: `applicant-${n}@example.org`,
+    operator: false,
+  })
+  const askClub = async (v: Viewer) => {
+    await clubCommand(v, {
+      action: "access",
+      explanation: "Sono il tesoriere",
+      verification: { method: "responsible" },
+    })
+    return (await store.get(club))!.requests.at(-1)!.id
+  }
+  const delivered: Mail[] = []
+  const drainClub = async () => {
+    delivered.length = 0
+    await drainAssociationMail(db, store, async (mail) => void delivered.push(mail))
+    return delivered.flatMap((m) => (m.accessConfirmation ? [[m.to, m.accessConfirmation.requestId]] : []))
+  }
+  const closedAs = async (requestId: string) =>
+    (
+      await fixtureClient.unsafe(
+        `SELECT mail->>'text' AS text FROM web_association_mail
+         WHERE mail->'accessConfirmation'->>'requestId' = $1 ORDER BY id`,
+        [requestId]
+      )
+    ).map((row: { text: string }) => row.text)
+  // Withdrawn before its mail went out, and sent again: the responsibles hear about the new request.
+  const first = await askClub(applicant(1))
+  await clubCommand(applicant(1), { action: "withdraw", requestId: first })
+  const second = await askClub(applicant(1))
+  assert.deepEqual((await drainClub()).sort(), [
+    ["club-owner@example.org", second],
+    ["club-partner@example.org", second],
+  ])
+  assert.deepEqual(await closedAs(first), ["Canceled", "Canceled"])
+  // Withdrawn and sent again after they heard: not again the same day; the request waits for them in the portal.
+  await clubCommand(applicant(1), { action: "withdraw", requestId: second })
+  const third = await askClub(applicant(1))
+  assert.deepEqual(await drainClub(), [])
+  assert.deepEqual(await closedAs(third), ["Canceled", "Canceled"])
+  assert((await confirming.get(clubOwner, club)).requests.find((q) => q.id === third)?.canConfirmAccess)
+  // Answered by one responsible before the mail went out: nobody is asked any more; the applicant hears the answer.
+  const answered = await askClub(applicant(2))
+  await clubCommand(clubOwner, { action: "confirmAccess", requestId: answered, decision: "confirm" })
+  assert.deepEqual(await drainClub(), [])
+  assert.deepEqual(await closedAs(answered), ["Canceled", "Canceled"])
+  assert(delivered.some((m) => m.to === applicant(2).email))
+  // A responsible who left is not asked; the one who stayed is.
+  const afterLeaving = await askClub(applicant(3))
+  await clubCommand(clubPartner, { action: "leave", reason: "Graduated" })
+  assert.deepEqual(await drainClub(), [["club-owner@example.org", afterLeaving]])
+  // A suspended association asks no one.
+  const whileSuspended = await askClub(applicant(4))
+  await clubCommand(staff, { action: "status", status: "suspended", hide: false, reason: "Check" })
+  assert.deepEqual(await drainClub(), [])
+  assert.deepEqual(await closedAs(whileSuspended), ["Canceled"])
+  await clubCommand(staff, { action: "status", status: "active", hide: false, reason: "Ok" })
+  // An unsent confirmation follows its responsible's account merge, and is still delivered.
+  const beforeMerge = await askClub(applicant(5))
+  await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "club-owner", into: "club-owner2" }))
+  const [moved] = await fixtureClient.unsafe(
+    `SELECT mail->'accessConfirmation'->>'sub' AS sub FROM web_association_mail
+     WHERE sent_at IS NULL AND mail->'accessConfirmation'->>'requestId' = $1`,
+    [beforeMerge]
+  )
+  assert.equal(moved?.sub, "club-owner2")
+  assert.deepEqual(await drainClub(), [["club-owner@example.org", beforeMerge]])
+  assert.deepEqual(await closedAs(beforeMerge), ["Delivered"])
+  // A delivered confirmation follows the merge too: the surviving account isn't asked again about the same applicant.
+  addresses.set("club-owner3", "club-owner3@example.org")
+  const heard = await askClub(applicant(6))
+  assert.deepEqual(await drainClub(), [["club-owner2@example.org", heard]])
+  const sentAt = async (requestId: string) =>
+    await fixtureClient.unsafe(
+      `SELECT sent_at, mail->'accessConfirmation'->>'sub' AS sub FROM web_association_mail
+       WHERE mail->'accessConfirmation'->>'requestId' = $1 ORDER BY id`,
+      [requestId]
+    )
+  const [beforeHeardMerge] = await sentAt(heard)
+  await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "club-owner2", into: "club-owner3" }))
+  const [afterHeardMerge] = await sentAt(heard)
+  assert.equal(afterHeardMerge?.sub, "club-owner3")
+  assert.deepEqual(afterHeardMerge?.sent_at, beforeHeardMerge?.sent_at)
+  assert.deepEqual(await closedAs(heard), ["Delivered"])
+  await clubCommand(applicant(6), { action: "withdraw", requestId: heard })
+  const again = await askClub(applicant(6))
+  assert.deepEqual(await drainClub(), [])
+  assert.deepEqual(await closedAs(again), ["Canceled"])
   console.log(
     JSON.stringify({
       checked: [
+        "support contacts",
+        "access confirmation outbox and account merges",
         "legacy backfill",
         "stable IDs",
         "concurrent create",

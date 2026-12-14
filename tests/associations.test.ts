@@ -144,7 +144,8 @@ describe("Association registry and scoped review", () => {
     assert.ok(invite)
     expect(invite.subject).toBe(`Invito a rappresentare ${profile.name}`)
     expect(invite.text).toContain(`come collaboratore di ${profile.name}`)
-    expect(invite.text).toContain("PoliNetwork verificherà il collegamento")
+    // A responsible's invitation: the invited account gets access at once, any other waits for PoliNetwork.
+    expect(invite.text).toContain("Se usi un account diverso, PoliNetwork verificherà la richiesta")
     expect(invite.text).toContain("ora italiana")
     await expect(
       h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "Not yet accepted" })
@@ -474,8 +475,9 @@ describe("Association registry and scoped review", () => {
     const q = h.rows.get(id)!.requests.at(-1)!
     await h.service.accept(other, h.mails.at(-1)!.action!.url.match(/token=([\w-]+)/)![1])
     const stored = h.rows.get(id)!
-    expect(stored.requests.at(-1)!.targetEmail).toBe("other@example.org")
-    expect(stored.events.at(-1)!.detail).toContain("invited@example.org")
+    // Both addresses stay on the request for PoliNetwork; the history, read by every representative, names neither.
+    expect(stored.requests.at(-1)).toMatchObject({ email: "invited@example.org", targetEmail: "other@example.org" })
+    expect(stored.events.at(-1)).toMatchObject({ action: "Invitation accepted; awaiting PoliNetwork", detail: "" })
     await h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "ok" })
     await h.command(owner, id, {
       action: "membership",

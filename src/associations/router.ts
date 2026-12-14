@@ -82,7 +82,28 @@ const idOf = (value: unknown) => {
 const target: AuditTargetOf = ({ input }) => ({ type: "web.association", id: idOf(input) })
 const savedTarget: AuditTargetOf = ({ data }) => ({ type: "web.association", id: idOf(data) })
 
-type Identity = (sub: string) => Promise<{ name: string; email?: string }>
+type Identity = (sub: string) => Promise<{ name: string; email?: string; identity?: C.RequesterIdentity }>
+export type SupportContactStore = {
+  get(): Promise<C.SupportContacts>
+  /** Saves the contacts and returns the ones they replaced, read under the same lock. */
+  replace(value: C.SupportContacts, actor: string): Promise<{ before: C.SupportContacts; after: C.SupportContacts }>
+}
+/** In memory, for tests and previews. */
+export function memorySupportContacts(initial: C.SupportContacts = { emails: [], whatsapp: [] }): SupportContactStore {
+  let value = initial
+  return {
+    get: async () => value,
+    replace: async (next) => {
+      const before = value
+      value = next
+      return { before, after: next }
+    },
+  }
+}
+/** The audit log keeps how many contacts there are, never the addresses and numbers. */
+const contactCounts = (c: C.SupportContacts) => ({ emails: c.emails.length, whatsapp: c.whatsapp.length })
+const sameNumber = (a: string, b: string) => a.replace(/\D/g, "") === b.replace(/\D/g, "")
+const settingsTarget: AuditTargetOf = () => ({ type: "web.association.settings", id: "supportContacts" })
 
 /** Procedures that know who is calling: `scoped` with the account only, `user` also with its name and email. */
 export function viewerProcedures(identity: Identity) {
@@ -103,7 +124,7 @@ export function viewerProcedures(identity: Identity) {
   })
   const user = scoped.use(async ({ ctx, next }) => {
     const subject = await identity(ctx.viewer.sub)
-    return next({ ctx: { viewer: { ...ctx.viewer, name: subject.name, email: subject.email } } })
+    return next({ ctx: { viewer: { ...ctx.viewer, ...subject } } })
   })
   return { signedIn, scoped, user }
 }
@@ -111,7 +132,8 @@ export function viewerProcedures(identity: Identity) {
 export function createAssociationRouter(
   service: ReturnType<typeof createAssociationService>,
   identity: Identity = async (sub) => ({ name: sub }),
-  reserveUpload: (sub: string) => Promise<boolean> = async () => false
+  reserveUpload: (sub: string) => Promise<boolean> = async () => false,
+  contacts: SupportContactStore = memorySupportContacts()
 ) {
   const { signedIn, scoped, user } = viewerProcedures(identity)
   return createTRPCRouter({
@@ -167,7 +189,19 @@ export function createAssociationRouter(
       .input(C.commandSchema)
       .output(C.refSchema)
       .mutation(async ({ ctx, input }) => {
-        const { id, replayed, before, after, movedEvents } = await service.command(ctx.viewer, input)
+        // Only a contact PoliNetwork lists now: the reviewers look for the message there. The service refuses any other
+        // after replaying a retry, which answers as the first call did even if the contacts changed since.
+        let unlistedContact = false
+        if (input.action === "access" && input.verification?.method === "message") {
+          const { channel, to } = input.verification
+          const current = await contacts.get()
+          unlistedContact = !(channel === "email"
+            ? current.emails.some((email) => email.toLowerCase() === to.toLowerCase())
+            : current.whatsapp.some((number) => sameNumber(number, to)))
+        }
+        const { id, replayed, before, after, movedEvents } = await service.command(ctx.viewer, input, {
+          unlistedContact,
+        })
         // A retried command changed nothing the first call did not already record.
         if (replayed) ctx.audit.skip()
         // The Direttivo's direct changes name what they changed: a representative's role, the deletion, the merge.
@@ -186,15 +220,35 @@ export function createAssociationRouter(
       .query(({ input }) => service.invitation(input.token)),
     // Never the token: it is the invitation itself.
     accept: user
-      .meta(audit.minimal({ target: savedTarget }))
+      .meta(audit.full({ fields: [], target: savedTarget }))
       .input(C.inviteSchema)
       .output(C.refSchema)
-      .mutation(({ ctx, input }) => service.accept(ctx.viewer, input.token)),
+      .mutation(async ({ ctx, input }) => {
+        const { id, replayed, before, after } = await service.accept(ctx.viewer, input.token)
+        // A retry by the account that accepted changed nothing.
+        if (replayed) ctx.audit.skip()
+        // Whether access began at once, and with which role.
+        else ctx.audit.set({ before, after })
+        return { id }
+      }),
+    /** Where applicants can write to PoliNetwork: every signed-in account reads them. */
+    supportContacts: signedIn.output(C.supportContactsSchema).query(() => contacts.get()),
+    setSupportContacts: scoped
+      .meta(audit.full({ fields: [], target: settingsTarget }))
+      .input(C.supportContactsSchema)
+      .output(C.supportContactsSchema)
+      .mutation(async ({ ctx, input }) => {
+        if (!ctx.viewer.operator) throw new TRPCError({ code: "FORBIDDEN" })
+        const { before, after } = await contacts.replace(input, ctx.viewer.sub)
+        if (JSON.stringify(before) === JSON.stringify(after)) ctx.audit.skip()
+        else ctx.audit.set({ before: contactCounts(before), after: contactCounts(after) })
+        return after
+      }),
     lookup: signedIn
       .input(C.refSchema)
       .output(z.object({ id: z.uuid(), name: z.string(), revision: z.number() }))
       .query(async ({ input }) => {
-        const item = (await service.directory()).find((r) => r.id === input.id)
+        const item = await service.lookup(input.id)
         if (!item) throw new TRPCError({ code: "NOT_FOUND" })
         return item
       }),
