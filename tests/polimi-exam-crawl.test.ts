@@ -54,7 +54,8 @@ function coursePage(code: number, school: keyof typeof SCHOOL_NAMES, tracks: [st
     `<tr><td><a href="/manifesti/manifesti/controller/ManifestoPublic.do?&aa=${year}&k_cf=${school}&k_corso_la=${code}` +
     `&ac_ins=0&k_indir=${trackCode}&lang=IT">${trackCode}</a></td><td>${name}</td></tr>`
   return [
-    "<html><body><table>",
+    `<html><body><form><select name="aa"><option value="${year}" selected>${year}/${year + 1}</option></select></form>`,
+    "<table>",
     field("Corso di Studio", `Corso ${code} (${code})`),
     field("Scuola", SCHOOL_NAMES[school]),
     field("Livello", "Laurea di Primo Livello"),
@@ -483,6 +484,35 @@ describe("Polimi exam crawl", () => {
     })
     expect(again.problems).toEqual([])
     expect(requests[0]).toBe(coursePageUrl(507, 2026))
+  })
+
+  it("never takes the tracks of a course page of another year, or cut short", async () => {
+    dir = await mkdtemp(join(tmpdir(), "polimi-exams-"))
+    const cacheDir = dir
+    const whole = coursePage(1021, "19", [
+      ["C1", "Sezione C1"],
+      ["C2", "Sezione C2"],
+    ])
+    const cases: [string, string][] = [
+      // 2025's page, which lists only C1: its C1 manifesto for 2026 would pass every later check, and C2 never be read.
+      [coursePage(1021, "19", [["C1", "Sezione C1"]], 2025), "the course page shows 2025/2026"],
+      [whole.slice(0, whole.indexOf("C2")), "the course page ends before </html>"],
+    ]
+    for (const [page, message] of cases) {
+      const pages = site()
+      pages.set(coursePageUrl(1021, 2026), page)
+      const { transport, requests } = fakeSite(pages)
+      const result = await crawlExams({
+        year: 2026,
+        courses: [design],
+        fetcher: createFetcher(transport, { ...noWait, cacheDir }),
+      })
+      expect(result.problems).toEqual([`1021 Corso 1021: ${message}`])
+      expect(result.pages).toEqual([])
+      expect(requests).toEqual([coursePageUrl(1021, 2026)])
+      // Out of the cache, so the next run asks the site again.
+      expect(result.rejected).toHaveLength(1)
+    }
   })
 
   it("reads an older year's courses, from its course list", async () => {

@@ -514,6 +514,17 @@ export async function crawlExams(options: {
       await wrong(where, [url], `the course page has no course card (${url})`)
       continue
     }
+    // The tracks to read come from this page alone: another year's page lists that year's tracks, and a page cut short
+    // only those before the cut. Either would leave the others out of a file that looks whole.
+    const shownYear = parseAcademicYear(html)
+    if (shownYear !== year) {
+      await wrong(where, [url], `the course page shows ${shownYear ? `${shownYear}/${shownYear + 1}` : "no year"}`)
+      continue
+    }
+    if (!/<\/html>\s*$/i.test(html)) {
+      await wrong(where, [url], "the course page ends before </html>")
+      continue
+    }
     if (details.code !== course.code) {
       // A page asked for a course the year doesn't offer shows another one.
       const message = `not offered in ${yearName} (the page shows ${details.code})`
