@@ -1,5 +1,5 @@
 {
-  "id": "06d4a029-76be-4690-bc34-61a098e90e7c",
+  "id": "c9a33a0d-1236-45ab-abfc-300db66e4910",
   "prevId": "6a16e8ca-aa8b-4f3b-9324-15dca2b0a9be",
   "version": "7",
   "dialect": "postgresql",
@@ -5664,6 +5664,45 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.tg_reencrypt_delete_approvals": {
+      "name": "tg_reencrypt_delete_approvals",
+      "schema": "",
+      "columns": {
+        "table_name": {
+          "name": "table_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "row_id": {
+          "name": "row_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "tg_reencrypt_delete_approvals_table_name_fingerprint_pk": {
+          "name": "tg_reencrypt_delete_approvals_table_name_fingerprint_pk",
+          "columns": [
+            "table_name",
+            "fingerprint"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.tg_test": {
       "name": "tg_test",
       "schema": "",
@@ -7014,43 +7053,6 @@
           ]
         }
       },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.web_association_settings": {
-      "name": "web_association_settings",
-      "schema": "",
-      "columns": {
-        "key": {
-          "name": "key",
-          "type": "varchar(64)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "value": {
-          "name": "value",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "updated_by": {
-          "name": "updated_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false

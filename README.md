@@ -94,6 +94,13 @@ document creations completing when their pull request merges, which keep their e
 `creation` state) and roles and permissions in the IdP. Account merges announced by the IdP are recorded explicitly, as
 `people.accountMerged` by the `polinetwork-auth` service.
 
+## Telegram data encryption
+
+Telegram names, usernames and messages are encrypted field by field, in a format that binds each value to its row and
+column, with a username blind index for lookups. [docs/telegram-encryption.md](docs/telegram-encryption.md) describes
+the format, the rollout of backend#136 that replaced the legacy zero-IV format, and what that means for restoring older
+backups.
+
 ## People
 
 The `people` router is the admin dashboard's register of Group Admins, Capo Admins and team members. Each person

@@ -31,8 +31,13 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Typecheck
         run: bun run typecheck
-      - name: Run tests
-        run: bun run test
+      # The seed CLI writes up to 60,000 messages per run and competes with the other PostgreSQL fixtures.
+      - name: Run database seed tests
+        run: bun run test tests/seed-db.test.ts
+        env:
+          SEED_TEST_DB_PORT: "5432"
+      - name: Run remaining tests
+        run: bun run test --exclude tests/seed-db.test.ts --maxWorkers=3
         env:
           SEED_TEST_DB_PORT: "5432"
       - name: Run Biome
