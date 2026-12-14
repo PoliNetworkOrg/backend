@@ -502,8 +502,22 @@
     {
       "idx": 71,
       "version": "7",
-      "when": 1797257813703,
-      "tag": "0071_association_settings",
+      "when": 1797210619900,
+      "tag": "0071_polimi_exams_2026_27",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797210620811,
+      "tag": "0072_polimi_exams_2024_25",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797280794586,
+      "tag": "0073_association_settings",
       "breakpoints": true
     }
   ]
