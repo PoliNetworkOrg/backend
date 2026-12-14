@@ -184,7 +184,7 @@ if (!output) {
   process.exit()
 }
 // Read before writing: a re-run compares with the year's file it replaces.
-const previous = selection.partial ? null : await examFileToCompare(dataDir, file, courseFile)
+const previous = selection.partial ? null : await examFileToCompare(dataDir, file)
 await writeExamFile(output, file)
 const shown = relative(process.cwd(), output)
 console.log(`Wrote ${shown.startsWith("..") ? output : shown}${selection.partial ? ", marked partial" : ""}`)
@@ -202,4 +202,4 @@ if (previous) {
   for (const exam of removed) console.log(`  - ${exam.examCode} ${exam.nameIt} / ${exam.nameEn}`)
   for (const { before, after } of renamed)
     console.log(`  ~ ${after.examCode} ${before.nameIt} / ${before.nameEn} -> ${after.nameIt} / ${after.nameEn}`)
-} else console.log("\nNo exam file of this year or an earlier one, with the same regulations, to compare with.")
+} else console.log("\nNo exam file of this year or an earlier one, with nearly the same courses, to compare with.")

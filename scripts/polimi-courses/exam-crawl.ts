@@ -76,21 +76,19 @@ export async function courseFileFor(dataDir: string, year: number): Promise<Cour
   return courseFileSchema.parse(JSON.parse(await readFile(file.path, "utf8")))
 }
 
+/** The share of a new file's courses the file it's compared with must also hold. */
+export const COMPARED_COURSES = 0.9
+
 /**
  * The exam file to compare a new one with, so the diff shows what changed and not what the two files hold differently:
- * the year's own file (a re-run), or else the newest earlier one with courses of every regulation the new one has.
- * 2026/27 isn't compared with 2024/25, which holds only `270` courses: every `96/23` exam would show as added. A
- * partial file is never compared with. `courseFile` says each course's regulation.
+ * the year's own file (a re-run), or else the newest earlier one that holds nearly every course of the new one
+ * ({@link COMPARED_COURSES}). 2026/27 isn't compared with 2024/25, the `270` catalogue, which shares 27 of its 98
+ * courses: every exam of the others would show as added. Counting regulations isn't enough: 2024/25 offers one `96/23`
+ * course (1014). A partial file is never compared with.
  */
-export async function examFileToCompare(
-  dataDir: string,
-  next: ExamFile,
-  courseFile: CourseFile
-): Promise<ExamFile | null> {
-  const regulationOf = new Map(courseFile.courses.map((course) => [course.code, course.regulation]))
-  const regulations = (file: ExamFile) =>
-    new Set(file.tracks.flatMap((track) => regulationOf.get(track.courseCode) ?? []))
-  const wanted = regulations(next)
+export async function examFileToCompare(dataDir: string, next: ExamFile): Promise<ExamFile | null> {
+  const courses = (file: ExamFile) => new Set(file.tracks.map((track) => track.courseCode))
+  const wanted = courses(next)
   const files = await yearFiles(join(dataDir, "exams"))
   const candidates = [
     ...files.filter((f) => f.year === next.academicYear),
@@ -98,8 +96,9 @@ export async function examFileToCompare(
   ]
   for (const { path } of candidates) {
     const file = examFileSchema.parse(JSON.parse(await readFile(path, "utf8")))
-    const has = regulations(file)
-    if (!file.partial && [...wanted].every((regulation) => has.has(regulation))) return file
+    const has = courses(file)
+    const shared = [...wanted].filter((code) => has.has(code)).length
+    if (!file.partial && shared >= wanted.size * COMPARED_COURSES) return file
   }
   return null
 }

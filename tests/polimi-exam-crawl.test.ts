@@ -365,7 +365,7 @@ describe("Polimi exam crawl", () => {
     )
   })
 
-  it("compares a new file with the year's own, or the newest earlier one with the same regulations", async () => {
+  it("compares a new file with the year's own, or the newest earlier one with nearly the same courses", async () => {
     dir = await mkdtemp(join(tmpdir(), "polimi-exams-"))
     const dataDir = dir
     const file = (academicYear: number, courseCodes: number[], partial?: string) =>
@@ -383,9 +383,10 @@ describe("Polimi exam crawl", () => {
         })),
         groups: [],
       })
-    const compared = async (next: ExamFile) => (await examFileToCompare(dataDir, next, COURSES))?.exams[0]?.nameIt
-    // 2024/25 holds only 270 courses (358); 2026/27 has 96/23 ones too (1021, 507).
-    await writeExamFile(examFilePath(dataDir, 2024), file(2024, [358]))
+    const compared = async (next: ExamFile) => (await examFileToCompare(dataDir, next))?.exams[0]?.nameIt
+    // 2024/25 holds the 270 courses (358) and one 96/23 course (1021, as 1014 Interaction Design really is): it has
+    // both regulations, but not most of 2026/27's courses.
+    await writeExamFile(examFilePath(dataDir, 2024), file(2024, [358, 1021]))
     expect(await compared(file(2026, [358, 507, 1021]))).toBeUndefined()
     // A part of a year, written there by hand, isn't compared with.
     await writeExamFile(examFilePath(dataDir, 2025), file(2025, [358, 1021], "schools 3i"))
@@ -394,8 +395,13 @@ describe("Polimi exam crawl", () => {
     await writeExamFile(examFilePath(dataDir, 2026), file(2026, [358, 507, 1021]))
     expect(await compared(file(2026, [358, 507, 1021]))).toBe("2026")
     expect(await compared(file(2027, [507, 1021]))).toBe("2026")
+    // A new course leaves 90% in common (10 of 11); a course gone and two new don't (9 of 11).
+    const ten = [358, 507, 1021, 1, 2, 3, 4, 5, 6, 7]
+    await writeExamFile(examFilePath(dataDir, 2027), file(2027, ten))
+    expect(await compared(file(2028, [...ten, 8]))).toBe("2027")
+    expect(await compared(file(2028, [...ten.slice(1), 8, 9]))).toBeUndefined()
     // 2024/25 against 2024/25, and nothing older.
-    expect(await compared(file(2024, [358]))).toBe("2024")
+    expect(await compared(file(2024, [358, 1021]))).toBe("2024")
     expect(await compared(file(2023, [358]))).toBeUndefined()
   })
 

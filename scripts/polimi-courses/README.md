@@ -229,8 +229,9 @@ The 2024/25 file is imported once. After that, each spring only needs the new ye
   refers to a group no page lists;
 - the counts: exams, tracks (and how many are copies), groups (and how many are cross-programme);
 - the diff with the file it is compared with: the year's own file when a run replaces it, or else the newest earlier
-  year in `data/exams/` with courses of every regulation the new file has. 2026/27 isn't compared with 2024/25, which
-  holds only `270` courses: the first 2026/27 run has nothing to compare with, and 2027/28 compares with 2026/27. `+`
+  year in `data/exams/` that holds at least 90% of the new file's courses. 2026/27 isn't compared with 2024/25, the
+  `270` catalogue, which shares 27 of its 98 courses: the first 2026/27 run has nothing to compare with, and 2027/28
+  compares with 2026/27. `+`
   is a new exam code, `-` an exam no longer listed, and `~` an exam renamed (`before -> after`, IT / EN).
 
 From one year to the next, expect a few dozen added and removed exams and some renames. A whole course's exams among the
