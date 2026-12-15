@@ -56,14 +56,35 @@ const FUZZY_WORD = 0.6
 /** Shorter words must be found as written: at four letters "dati" would be "data". */
 const FUZZY_MIN_LENGTH = 5
 
-const foldSearchText = (value: SQL) => sql`lower(f_unaccent(normalize(${value}, NFKD)))`
-const searchWords = (value: SQL) => sql`trim(regexp_replace(${value}, '[^[:alnum:]]+', ' ', 'g'))`
+// The canonical derivation, shared with the prepared text's refresh (drizzle/0076_group_search_prepared.sql). Both are
+// SQL functions that PostgreSQL inlines, so the plan is the one of the expressions they contain.
+const foldSearchText = (value: SQL) => sql`common_group_search_fold(${value})`
+const searchWords = (value: SQL) => sql`common_group_search_words(${value})`
 
 const textArray = (values: readonly string[]) =>
   sql`ARRAY[${sql.join(
     values.map((value) => sql`${value}`),
     sql`, `
   )}]::text[]`
+
+/** What a group's `words` must match, and its similarity to the query: the same for the live and the prepared text. */
+function wordConditions(search: GroupSearch, tokens: readonly QueryToken[]) {
+  const matches = tokens
+    .filter((token) => token.required)
+    .map((token) => {
+      // Postgres' `\m` and `\M` are the start and end of a word.
+      const pattern = `\\m(${token.exact.join("|")})${token.prefix ? "" : "\\M"}`
+      const fuzzy = token.prefix && token.word.length >= FUZZY_MIN_LENGTH
+      return fuzzy
+        ? sql`(words ~ ${pattern} OR word_similarity(${token.word}, words) >= ${FUZZY_WORD})`
+        : sql`words ~ ${pattern}`
+    })
+  // A query of only punctuation or symbols ("?", "@") has no words to find: it finds nothing, not every group.
+  if (tokens.length === 0 && search.query?.trim()) matches.push(sql`false`)
+  const normalQuery = tokens.map((token) => token.word).join(" ")
+  const similarity = normalQuery ? sql`word_similarity(${normalQuery}, words)` : sql`0`
+  return { matches, similarity, normalQuery }
+}
 
 /** The query: every group of the platforms, with its labels, that passes the filters and contains every query word. */
 function groupSearchQuery(search: GroupSearch, tokens: readonly QueryToken[]): SQL {
@@ -90,20 +111,7 @@ function groupSearchQuery(search: GroupSearch, tokens: readonly QueryToken[]): S
   if (search.requiredLabels?.length) filters.push(sql`labels && ${textArray(search.requiredLabels)}`)
   if (search.excludedLabels?.length) filters.push(sql`NOT (labels && ${textArray(search.excludedLabels)})`)
 
-  const matches = tokens
-    .filter((token) => token.required)
-    .map((token) => {
-      // Postgres' `\m` and `\M` are the start and end of a word.
-      const pattern = `\\m(${token.exact.join("|")})${token.prefix ? "" : "\\M"}`
-      const fuzzy = token.prefix && token.word.length >= FUZZY_MIN_LENGTH
-      return fuzzy
-        ? sql`(words ~ ${pattern} OR word_similarity(${token.word}, words) >= ${FUZZY_WORD})`
-        : sql`words ~ ${pattern}`
-    })
-  // A query of only punctuation or symbols ("?", "@") has no words to find: it finds nothing, not every group.
-  if (tokens.length === 0 && search.query?.trim()) matches.push(sql`false`)
-  const normalQuery = tokens.map((token) => token.word).join(" ")
-  const similarity = normalQuery ? sql`word_similarity(${normalQuery}, words)` : sql`0`
+  const { matches, similarity, normalQuery } = wordConditions(search, tokens)
   const searchTitle = normalQuery ? foldSearchText(sql`title`) : sql`NULL::text`
   const searchOthers = normalQuery
     ? foldSearchText(sql`regexp_replace(coalesce(tag, ''), '([[:lower:]])([[:upper:]])', ${"\\1 \\2"}, 'g')
