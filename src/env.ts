@@ -26,9 +26,10 @@ export const env = createEnv({
     // main postgres db
     ...DATABASE_ENV,
     /**
-     * Whether importing the database (src/db/db.ts) applies pending migrations, as every release before the
-     * pre-deploy migration did. Transitional, default true: set it to false once the deployment runs
-     * `db/deploy.js` before the API (docs/operations/migrations.md); the API then only checks the schema.
+     * Whether the API's startup (the database step of src/server.ts) applies pending migrations, as every release
+     * before the pre-deploy migration did. Transitional, default true: set it to false once the deployment runs
+     * `db/deploy.js` before the API (docs/operations/migrations.md). Either way the API checks the schema before it
+     * reports ready.
      */
     DB_MIGRATE_ON_START: booleanEnv(true),
 

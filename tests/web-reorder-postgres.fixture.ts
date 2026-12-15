@@ -2,6 +2,7 @@ import { mock } from "bun:test"
 import assert from "node:assert/strict"
 import { SQL } from "bun"
 import type { Context } from "@/trpc"
+import { migratedDb } from "./fixtures/migrated-db"
 
 // The six list reorders of the website content (FAQs, documents, projects) against real PostgreSQL: the order each
 // saves, the audit event it records, how it refuses a bad list, and how it waits for a concurrent change of the list.
@@ -32,7 +33,7 @@ try {
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   })
-  const { DB } = await import("@/db")
+  const { DB } = await migratedDb()
   closeBackend = () => DB.$client.close()
   const context = (permissions: string[]): Context => ({
     auth: {

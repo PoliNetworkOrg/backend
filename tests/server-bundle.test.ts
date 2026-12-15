@@ -80,7 +80,10 @@ describe.skipIf(!dbPort)("the server bundle", () => {
 
   afterAll(async () => {
     for (const server of running) server.child.kill("SIGKILL")
-    if (dbPort) await admin(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
+    if (dbPort) {
+      await admin(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
+      await admin(`DROP DATABASE IF EXISTS ${database}_behind WITH (FORCE)`)
+    }
   }, 60_000)
 
   it("boots, drains the request in flight on SIGTERM and releases everything in reverse order", async () => {
@@ -192,6 +195,19 @@ describe.skipIf(!dbPort)("the server bundle", () => {
     expect(await server.exit(90_000)).toBe(1)
     expect(server.raw.join("\n")).toContain("ASSOCIATION_DELIVERY_MODE")
     expect(server.messages().filter((m) => String(m).startsWith("[PROCESS]"))).toEqual([])
+  }, 120_000)
+
+  it("never reports ready on a database without this build's migrations when it does not migrate itself", async () => {
+    await admin(`CREATE DATABASE ${database}_behind`)
+    const { server } = await start({ DB_NAME: `${database}_behind`, DB_MIGRATE_ON_START: "false" })
+    expect(await server.exit(90_000)).toBe(1)
+    const failure = await server.waitFor(msg("[PROCESS] startup failed: released what was acquired"))
+    expect(failure.error).toMatchObject({ resource: "database", errorClass: "SchemaIncompatibleError" })
+    expect(released(server)).toEqual([])
+    const messages = server.messages()
+    expect(messages).not.toContain("[DB] Migration completed")
+    expect(messages).not.toContain("[CRON] scheduled")
+    expect(messages.some((m) => String(m).startsWith("Server running"))).toBe(false)
   }, 120_000)
 
   it("fails startup against an unreachable database without serving or scheduling", async () => {

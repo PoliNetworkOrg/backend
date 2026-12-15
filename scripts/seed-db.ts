@@ -2,6 +2,7 @@ import { argv } from "bun"
 import { eq, inArray, like, or, sql } from "drizzle-orm"
 import type { PgInsertValue, PgTable } from "drizzle-orm/pg-core"
 import { DB, SCHEMA } from "@/db"
+import { runMigrations } from "@/db/migrations"
 import { ARRAY_AUDIT_TYPE, AUDIT_BASIS, AUDIT_REVIEW, AUDIT_TYPE } from "@/db/schema/tg/audit-log"
 import type { ProjectResourceKind } from "@/db/schema/web/projects"
 import { defaultFreshmanCards } from "@/routers/web/freshman/seed"
@@ -98,6 +99,9 @@ const chunk = <T>(items: T[], size: number): T[][] => {
 const force = argv.includes("--force")
 
 const seededUserId = (i: number) => 100_000_000 + i + 1
+
+// The schema first, with the runner the API's startup uses: importing `@/db` never migrates.
+await runMigrations({ applicationName: "backend-seed" })
 
 const existing = await Promise.all([
   DB.select().from(SCHEMA.TG.users).limit(1),

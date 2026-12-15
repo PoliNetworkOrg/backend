@@ -1,10 +1,11 @@
 /**
  * The migration runner (src/db/migrator.ts) bound to the backend's database settings. The API calls these at startup:
  *
+ * - {@link migrateOnStart} only while `DB_MIGRATE_ON_START` is true, before the database step opens its pool.
  * - {@link assertSchemaCompatible} before it reports ready, in every mode. It never migrates.
- * - {@link runMigrations} only while `DB_MIGRATE_ON_START` is true (src/db/db.ts does it on import for now).
  *
- * The pre-deploy job runs src/db/deploy.ts instead, which needs only the DB_* variables.
+ * Importing `@/db` never migrates. The pre-deploy job runs src/db/deploy.ts instead, which needs only the DB_*
+ * variables; scripts and test fixtures that need a migrated database call {@link runMigrations}.
  */
 import { SQL } from "bun"
 import { env } from "@/env"
@@ -40,6 +41,20 @@ export const databaseConnection: DatabaseConnection = {
  */
 export function runMigrations(options: RunMigrationsOptions = {}): Promise<MigrationReport> {
   return run(databaseConnection, { log: logger, ...options })
+}
+
+/** The API's startup migration while `DB_MIGRATE_ON_START` is true (src/server.ts): {@link runMigrations}, logged. */
+export async function migrateOnStart(): Promise<MigrationReport> {
+  const report = await runMigrations({ applicationName: "backend-migrate-on-start" })
+  logger.info(
+    {
+      applied: report.applied,
+      indexes: report.indexes.map(({ name, outcome, durationMs }) => ({ name, outcome, durationMs })),
+      ms: report.durationMs,
+    },
+    "[DB] Migration completed"
+  )
+  return report
 }
 
 const parsed = new Map<string, Migration[]>()

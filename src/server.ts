@@ -1,7 +1,7 @@
 /**
  * Entrypoint of the backend API (`bun run server.js` in the image). Startup acquires each resource in order and the
  * stop sequence releases them in reverse; see "Process lifecycle" in the README. Nothing here runs at import time but
- * validating the environment: the database (whose import applies the migrations), Redis and the routers load as steps.
+ * validating the environment: the migrations, the database, Redis and the routers load as steps.
  */
 import * as Effect from "effect/Effect"
 import { env } from "./env"
@@ -41,13 +41,26 @@ const startup = Effect.gen(function* () {
       "[PROCESS] SHUTDOWN_TIMEOUT_MS leaves little time after the drain: closing may be cut short"
     )
 
-  // Importing `./db` connects and applies the migrations (src/db/db.ts); the probe makes an unreachable database a
-  // startup failure instead of a process that schedules jobs against it.
+  // While DB_MIGRATE_ON_START is true (the default until the deployment runs db/deploy.js first) the pending migrations
+  // are applied here, under the migration lock, on a session of their own. Then the pool opens, the probe makes an
+  // unreachable database a startup failure instead of a process that schedules jobs against it, and the schema check
+  // keeps a release whose migrations have not run from ever reporting ready: the previous pods keep serving.
   const db = yield* resource({
     name: "database",
     acquire: async () => {
+      const migrations = await import("./db/migrations")
+      if (env.DB_MIGRATE_ON_START) await migrations.migrateOnStart()
       const { DB, SCHEMA } = await import("./db")
       try {
+        const schema = await withTimeout(
+          migrations.assertSchemaCompatible({ client: DB.$client }),
+          DB_PROBE_TIMEOUT_MS,
+          "schema check"
+        )
+        logger.info(
+          { build: schema.build?.tag, database: schema.database?.tag, ahead: schema.ahead },
+          "[DB] schema compatible"
+        )
         const res = await withTimeout(DB.select().from(SCHEMA.TG.test), DB_PROBE_TIMEOUT_MS, "database probe")
         logger.info({ res }, "DB working. Select * from tg_test:")
         return DB

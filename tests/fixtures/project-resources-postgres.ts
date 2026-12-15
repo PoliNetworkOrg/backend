@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { SQL } from "bun"
+import { migratedDb } from "./migrated-db"
 
 const port = process.env.SEED_TEST_DB_PORT
 if (!port) throw new Error("Set SEED_TEST_DB_PORT to a disposable PostgreSQL server")
@@ -23,7 +24,7 @@ try {
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   })
-  const { DB, SCHEMA } = await import("@/db")
+  const { DB, SCHEMA } = await migratedDb()
   closeBackend = () => DB.$client.close()
   const { default: projects } = await import("@/routers/web/projects")
   const editor = projects.createCaller({

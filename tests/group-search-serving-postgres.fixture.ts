@@ -3,6 +3,7 @@ import { SQL } from "bun"
 import type { SQL as Query } from "drizzle-orm"
 import type { GroupSignals } from "@/groups/ranking"
 import type { Context } from "@/trpc"
+import { migratedDb } from "./fixtures/migrated-db"
 
 // A disposable database on the integration server, with the fixed test credentials used in CI.
 const config = { hostname: "127.0.0.1", port: Number(process.env.SEED_TEST_DB_PORT), username: "seed_test" }
@@ -27,7 +28,7 @@ try {
     GROUP_SEARCH_MODE: "prepared",
     GROUP_SEARCH_PERCENT: "100",
   })
-  const { DB } = await import("@/db") // Applies every migration.
+  const { DB } = await migratedDb() // Applies every migration first.
   closeBackend = () => DB.$client.close()
   const { sql } = await import("drizzle-orm")
   const { searchGroups } = await import("@/groups/search")
