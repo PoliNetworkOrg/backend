@@ -82,7 +82,6 @@ vi.mock("@/db", async () => {
     VIEWS: { GROUPS: views.views },
   }
 })
-vi.mock("@/server", () => ({ WSS: {} }))
 const audited = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
 

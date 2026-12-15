@@ -2,6 +2,20 @@ import { not, type SQL, sql } from "drizzle-orm"
 import { z } from "zod"
 import { DB, SCHEMA } from "@/db"
 import { env } from "@/env"
+import { logger } from "@/logger"
+import {
+  compareSearches,
+  countSearch,
+  type GroupSearchServing,
+  gatedSearch,
+  groupSearchServing,
+  preparedCandidates,
+  preparedEligible,
+  recordDifference,
+  searchPath,
+  splitGated,
+  sqlState,
+} from "./prepared-search"
 import {
   currentAcademicYear,
   type GroupPlatform,
@@ -47,6 +61,10 @@ export type GroupSearchOptions = {
   now?: Date
   signals?: GroupSignals
   db?: Pick<typeof DB, "execute">
+  /** `GROUP_SEARCH_MODE` and `GROUP_SEARCH_PERCENT` unless given; tests and the replay set them. */
+  serving?: GroupSearchServing
+  /** Picks the share of searches served from the prepared text; `Math.random` unless given. */
+  random?: () => number
 }
 
 export type FoundGroup = RankableGroup & { link: string | null; hide: boolean }
@@ -56,14 +74,35 @@ const FUZZY_WORD = 0.6
 /** Shorter words must be found as written: at four letters "dati" would be "data". */
 const FUZZY_MIN_LENGTH = 5
 
-const foldSearchText = (value: SQL) => sql`lower(f_unaccent(normalize(${value}, NFKD)))`
-const searchWords = (value: SQL) => sql`trim(regexp_replace(${value}, '[^[:alnum:]]+', ' ', 'g'))`
+// The canonical derivation, shared with the prepared text's refresh (drizzle/0076_group_search_prepared.sql). Both are
+// SQL functions that PostgreSQL inlines, so the plan is the one of the expressions they contain.
+const foldSearchText = (value: SQL) => sql`common_group_search_fold(${value})`
+const searchWords = (value: SQL) => sql`common_group_search_words(${value})`
 
 const textArray = (values: readonly string[]) =>
   sql`ARRAY[${sql.join(
     values.map((value) => sql`${value}`),
     sql`, `
   )}]::text[]`
+
+/** What a group's `words` must match, and its similarity to the query: the same for the live and the prepared text. */
+function wordConditions(search: GroupSearch, tokens: readonly QueryToken[]) {
+  const matches = tokens
+    .filter((token) => token.required)
+    .map((token) => {
+      // Postgres' `\m` and `\M` are the start and end of a word.
+      const pattern = `\\m(${token.exact.join("|")})${token.prefix ? "" : "\\M"}`
+      const fuzzy = token.prefix && token.word.length >= FUZZY_MIN_LENGTH
+      return fuzzy
+        ? sql`(words ~ ${pattern} OR word_similarity(${token.word}, words) >= ${FUZZY_WORD})`
+        : sql`words ~ ${pattern}`
+    })
+  // A query of only punctuation or symbols ("?", "@") has no words to find: it finds nothing, not every group.
+  if (tokens.length === 0 && search.query?.trim()) matches.push(sql`false`)
+  const normalQuery = tokens.map((token) => token.word).join(" ")
+  const similarity = normalQuery ? sql`word_similarity(${normalQuery}, words)` : sql`0`
+  return { matches, similarity, normalQuery }
+}
 
 /** The query: every group of the platforms, with its labels, that passes the filters and contains every query word. */
 function groupSearchQuery(search: GroupSearch, tokens: readonly QueryToken[]): SQL {
@@ -90,20 +129,7 @@ function groupSearchQuery(search: GroupSearch, tokens: readonly QueryToken[]): S
   if (search.requiredLabels?.length) filters.push(sql`labels && ${textArray(search.requiredLabels)}`)
   if (search.excludedLabels?.length) filters.push(sql`NOT (labels && ${textArray(search.excludedLabels)})`)
 
-  const matches = tokens
-    .filter((token) => token.required)
-    .map((token) => {
-      // Postgres' `\m` and `\M` are the start and end of a word.
-      const pattern = `\\m(${token.exact.join("|")})${token.prefix ? "" : "\\M"}`
-      const fuzzy = token.prefix && token.word.length >= FUZZY_MIN_LENGTH
-      return fuzzy
-        ? sql`(words ~ ${pattern} OR word_similarity(${token.word}, words) >= ${FUZZY_WORD})`
-        : sql`words ~ ${pattern}`
-    })
-  // A query of only punctuation or symbols ("?", "@") has no words to find: it finds nothing, not every group.
-  if (tokens.length === 0 && search.query?.trim()) matches.push(sql`false`)
-  const normalQuery = tokens.map((token) => token.word).join(" ")
-  const similarity = normalQuery ? sql`word_similarity(${normalQuery}, words)` : sql`0`
+  const { matches, similarity, normalQuery } = wordConditions(search, tokens)
   const searchTitle = normalQuery ? foldSearchText(sql`title`) : sql`NULL::text`
   const searchOthers = normalQuery
     ? foldSearchText(sql`regexp_replace(coalesce(tag, ''), '([[:lower:]])([[:upper:]])', ${"\\1 \\2"}, 'g')
@@ -137,9 +163,26 @@ type Row = {
   search_other_words: string[] | null
 }
 
+type GatedRow = Row & { source: "prepared" | "live" | "gate"; ready: boolean | null; stale: number | null }
+
+const toGroup = (row: Row): FoundGroup => ({
+  id: Number(row.id),
+  type: row.type,
+  title: row.title,
+  tag: row.tag,
+  link: row.link,
+  hide: row.hide,
+  labels: row.labels ?? [],
+  similarity: Number(row.similarity),
+  searchText:
+    row.search_title != null && row.search_other_words != null
+      ? { title: row.search_title, otherWords: row.search_other_words }
+      : undefined,
+})
+
 /**
  * Ranked group search, shared by `groups.search.search` (both platforms) and `tg.groups.search` (Telegram only).
- * README.md, "Groups", describes the ranking.
+ * README.md, "Groups", describes the ranking, and "Prepared search" when the prepared text replaces the live query.
  */
 export async function searchGroups(
   search: GroupSearch,
@@ -155,25 +198,62 @@ export async function searchGroups(
     query = folded.query
     tokens = queryTokens(query)
   }
-  const rows = (await db.execute(groupSearchQuery(search, tokens))) as unknown as Row[]
-  const groups: FoundGroup[] = rows.map((row) => ({
-    id: Number(row.id),
-    type: row.type,
-    title: row.title,
-    tag: row.tag,
-    link: row.link,
-    hide: row.hide,
-    labels: row.labels ?? [],
-    similarity: Number(row.similarity),
-    searchText:
-      row.search_title != null && row.search_other_words != null
-        ? { title: row.search_title, otherWords: row.search_other_words }
-        : undefined,
-  }))
-  const features = await (options.signals ?? noSignals).features(groups.map(groupKey))
-  return rankGroups(groups, query, {
-    academicYear: currentAcademicYear(options.now, env.GROUPS_ACADEMIC_YEAR_SWITCH),
-    context: search.context,
-    features,
-  }).slice(0, search.limit)
+  const signals = options.signals ?? noSignals
+  const rank = (groups: FoundGroup[], features: Awaited<ReturnType<GroupSignals["features"]>>) =>
+    rankGroups(groups, query, {
+      academicYear: currentAcademicYear(options.now, env.GROUPS_ACADEMIC_YEAR_SWITCH),
+      context: search.context,
+      features,
+    })
+  const served = async (rows: readonly Row[]) => {
+    const groups = rows.map(toGroup)
+    return rank(groups, await signals.features(groups.map(groupKey))).slice(0, search.limit)
+  }
+
+  const live = groupSearchQuery(search, tokens)
+  const path = searchPath(
+    preparedEligible(search, tokens.length),
+    options.serving ?? groupSearchServing(),
+    options.random ?? Math.random
+  )
+  if (path === "live") {
+    countSearch("live")
+    return served((await db.execute(live)) as unknown as Row[])
+  }
+
+  const { matches, similarity } = wordConditions(search, tokens)
+  const prepared = preparedCandidates(search.platforms, matches, similarity)
+  const compare = path === "compare"
+  let result: ReturnType<typeof splitGated<GatedRow>>
+  try {
+    result = splitGated(
+      (await db.execute(gatedSearch(search.platforms, prepared, compare ? live : undefined))) as unknown as GatedRow[]
+    )
+  } catch (error) {
+    // Only the SQLSTATE: the driver's message carries the statement's parameters, the query's words.
+    countSearch("errors")
+    logger.warn({ code: sqlState(error) }, "[groups] prepared search failed: running the live search alone")
+    return served((await db.execute(live)) as unknown as Row[])
+  }
+  if (result.ready && result.stale > 0) countSearch("partial")
+  if (!compare) {
+    countSearch(result.ready ? "prepared" : "fallback")
+    return served(result.ready ? result.prepared : ((await db.execute(live)) as unknown as Row[]))
+  }
+  if (!result.ready) {
+    countSearch("notReady")
+    return served(result.live)
+  }
+  // Both on one snapshot, ranked with the same signals: any difference is a fault of the prepared text.
+  countSearch("compared")
+  const liveGroups = result.live.map(toGroup)
+  const preparedGroups = result.prepared.map(toGroup)
+  const features = await signals.features([...new Set([...liveGroups, ...preparedGroups].map(groupKey))])
+  const ranked = rank(liveGroups, features)
+  const difference = compareSearches(ranked, rank(preparedGroups, features), {
+    platforms: search.platforms,
+    limit: search.limit,
+  })
+  if (difference) recordDifference(difference)
+  return ranked.slice(0, search.limit)
 }
