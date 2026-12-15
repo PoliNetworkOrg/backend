@@ -193,7 +193,8 @@ describe("searchGroups through the injected database", () => {
     search_other_words: ["ita"],
     ...extra,
   })
-  const gate = (ready: boolean) => ({ source: "gate", ready })
+  const gate = (ready: boolean, stale: number | null = ready ? 0 : null) => ({ source: "gate", ready, stale })
+  const GATE = "gate AS MATERIALIZED"
   const fake = (respond: (statement: string) => Row[] | Error) => {
     const statements: string[] = []
     const db = {
@@ -216,23 +217,44 @@ describe("searchGroups through the injected database", () => {
     expect(found.map((g) => g.id)).toEqual([1])
     expect(statements).toHaveLength(1)
     expect(statements[0]).toContain("common_group_search_fold(")
-    expect(statements[0]).not.toContain("common_group_search_ready")
+    expect(statements[0]).not.toContain(GATE)
+    expect(statements[0]).not.toContain("common_group_search_invalidations")
   })
 
   it("serves the prepared rows when the gate is open, and the live rows when it is not", async () => {
-    const open = fake(() => [{ source: "prepared", ready: null, ...row(2, "Analisi II") }, gate(true)])
+    const open = fake(() => [{ source: "prepared", ready: null, stale: null, ...row(2, "Analisi II") }, gate(true)])
     expect((await searchGroups(search, { db: open.db, serving: prepared })).map((g) => g.id)).toEqual([2])
     expect(open.statements).toHaveLength(1)
-    expect(open.statements[0].match(/common_group_search_ready\(/g)).toHaveLength(1)
-    // The live query stays out of the served statement, so its cost never triggers JIT compilation.
+    expect(open.statements[0].match(/gate AS MATERIALIZED/g)).toHaveLength(1)
+    // The live query stays out of the served statement, so its cost never triggers JIT compilation. Groups named by an
+    // invalidation are derived one at a time from the refresh's own view.
     expect(open.statements[0]).not.toContain("common_group_search_fold(")
+    expect(open.statements[0]).toContain("FROM common_group_search_source source")
+    expect(open.statements[0]).toMatch(/LIMIT 1001\s/)
 
-    const closed = fake((statement) =>
-      statement.includes("common_group_search_ready") ? [gate(false)] : [row(3, "Analisi III")]
-    )
+    const closed = fake((statement) => (statement.includes(GATE) ? [gate(false)] : [row(3, "Analisi III")]))
     expect((await searchGroups(search, { db: closed.db, serving: prepared })).map((g) => g.id)).toEqual([3])
-    expect(closed.statements.map((statement) => statement.includes("common_group_search_ready"))).toEqual([true, false])
-    expect(preparedSearchState().counters).toMatchObject({ prepared: 1, fallback: 1 })
+    expect(closed.statements.map((statement) => statement.includes(GATE))).toEqual([true, false])
+    expect(preparedSearchState().counters).toMatchObject({ prepared: 1, partial: 0, fallback: 1 })
+  })
+
+  it("serves the prepared rows while invalidations name some groups, counting the search as partial", async () => {
+    const partial = fake(() => [
+      { source: "prepared", ready: null, stale: null, ...row(4, "Analisi IV") },
+      gate(true, 3),
+    ])
+    expect((await searchGroups(search, { db: partial.db, serving: prepared })).map((g) => g.id)).toEqual([4])
+    expect(partial.statements).toHaveLength(1)
+    expect(preparedSearchState().counters).toMatchObject({ prepared: 1, partial: 1, fallback: 0 })
+  })
+
+  it("falls back only for whole-platform invalidations of the searched platforms, and derives only their groups", async () => {
+    const { db, statements } = fake(() => [gate(true)])
+    await searchGroups({ ...search, platforms: ["tg"] }, { db, serving: prepared })
+    expect(statements[0]).toContain(`source_id IS NULL AND (platform IS NULL OR platform IN ('tg'))`)
+    expect(statements[0]).toContain("stale_tg AS MATERIALIZED")
+    expect(statements[0]).not.toContain("stale_wa")
+    expect(statements[0]).not.toContain("wa_groups")
   })
 
   it("keeps the live query for hidden-inclusive, filtered, empty and punctuation-only searches", async () => {
@@ -241,15 +263,15 @@ describe("searchGroups through the injected database", () => {
     await searchGroups({ ...search, requiredLabels: ["ita"] }, { db, serving: prepared })
     await searchGroups({ ...search, query: undefined }, { db, serving: prepared })
     await searchGroups({ ...search, query: "???" }, { db, serving: prepared })
-    expect(statements.every((statement) => !statement.includes("common_group_search_ready"))).toBe(true)
+    expect(statements.every((statement) => !statement.includes(GATE))).toBe(true)
     expect(preparedSearchState().counters.live).toBe(4)
   })
 
   it("serves the live rows in compare mode, and records a difference", async () => {
     const live = [row(1, "Analisi I"), row(2, "Analisi II")]
     const same = fake(() => [
-      ...live.map((r) => ({ source: "live", ready: null, ...r })),
-      ...live.map((r) => ({ source: "prepared", ready: null, ...r })),
+      ...live.map((r) => ({ source: "live", ready: null, stale: null, ...r })),
+      ...live.map((r) => ({ source: "prepared", ready: null, stale: null, ...r })),
       gate(true),
     ])
     const found = await searchGroups(search, { db: same.db, serving: { mode: "compare", percent: 0 } })
@@ -259,8 +281,8 @@ describe("searchGroups through the injected database", () => {
     expect(preparedSearchState()).toMatchObject({ counters: { compared: 1, mismatches: 0 }, breaker: null })
 
     const differing = fake(() => [
-      ...live.map((r) => ({ source: "live", ready: null, ...r })),
-      { source: "prepared", ready: null, ...live[0], labels: ["eng"] },
+      ...live.map((r) => ({ source: "live", ready: null, stale: null, ...r })),
+      { source: "prepared", ready: null, stale: null, ...live[0], labels: ["eng"] },
       gate(true),
     ])
     const served = await searchGroups(search, { db: differing.db, serving: { mode: "compare", percent: 0 } })
@@ -297,21 +319,28 @@ describe("searchGroups through the injected database", () => {
 
   it("retries with the live query alone when the statement fails, logging only the SQLSTATE", async () => {
     const failure = Object.assign(new Error("Failed query: ... params: analisi"), {
-      cause: Object.assign(new Error("function common_group_search_ready(integer) does not exist"), { errno: "42883" }),
+      cause: Object.assign(new Error('relation "common_group_search_source" does not exist'), { errno: "42P01" }),
     })
-    const { db, statements } = fake((statement) =>
-      statement.includes("common_group_search_ready") ? failure : [row(1, "Analisi I")]
-    )
+    const { db, statements } = fake((statement) => (statement.includes(GATE) ? failure : [row(1, "Analisi I")]))
     expect((await searchGroups(search, { db, serving: prepared })).map((g) => g.id)).toEqual([1])
     expect(statements).toHaveLength(2)
     expect(preparedSearchState().counters.errors).toBe(1)
-    expect(log.warn).toHaveBeenCalledWith({ code: "42883" }, expect.any(String))
+    expect(log.warn).toHaveBeenCalledWith({ code: "42P01" }, expect.any(String))
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain("analisi")
   })
 })
 
 describe("refreshOnce", () => {
-  const stateRow = { ready: true, format_version: 1, rows: "3", age_ms: "1.5", backlog: "0", backlog_age_ms: null }
+  const stateRow = {
+    ready: true,
+    servable: true,
+    stale: 0,
+    format_version: 1,
+    rows: "3",
+    age_ms: "1.5",
+    backlog: "0",
+    backlog_age_ms: null,
+  }
   const serializationFailure = () => Object.assign(new Error("tx"), { cause: { errno: "40001" } })
   const fake = (transaction: () => Promise<unknown>, ready = false) => {
     const db = {
@@ -327,7 +356,15 @@ describe("refreshOnce", () => {
 
   it("does nothing when the prepared text is ready, unless forced", async () => {
     const db = fake(async () => {}, true)
-    expect(await refreshOnce({ db })).toMatchObject({ status: "clean", attempts: 0, ready: true, rows: 3, backlog: 0 })
+    expect(await refreshOnce({ db })).toMatchObject({
+      status: "clean",
+      attempts: 0,
+      ready: true,
+      servable: true,
+      stale: 0,
+      rows: 3,
+      backlog: 0,
+    })
     expect(db.transaction).not.toHaveBeenCalled()
     expect(await refreshOnce({ db, force: true })).toMatchObject({ status: "refreshed", built: 3, cleared: 2 })
   })
@@ -373,6 +410,8 @@ describe("the scheduler-ready refresher", () => {
       attempts: 1,
       durationMs: 1,
       ready: true,
+      servable: true,
+      stale: 0,
       formatVersion: 1,
       expectedFormatVersion: 1,
       rows: 1,

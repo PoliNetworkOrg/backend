@@ -2,30 +2,38 @@
  * Measures the prepared group search on synthetic data, in a disposable database on a PostgreSQL server for tests
  * (CONTRIBUTING.md, "PostgreSQL integration tests"):
  *
- *   SEED_TEST_DB_PORT=<port> bun --no-env-file scripts/group-search-replay.ts [--groups 2000] [--seconds 20]
+ *   SEED_TEST_DB_PORT=<port> bun --no-env-file scripts/group-search-replay.ts [--groups 2000] [--seconds 20] [--rounds 5]
  *
  * It creates and drops its own database. It prints, as JSON: the p50/p95 of the website's search (both platforms,
- * limit 6) and the bot's (Telegram, limit 9) before (live) and after (prepared); the cost of a search that finds the
- * prepared text not ready; the triggers' cost on writes; and a normal and a churn-heavy replay, with concurrent readers,
- * writers and the refresher, that report the share of searches served prepared and every difference found by compare
- * mode on the same snapshot. Never point it at a database with real data.
+ * limit 6) and the bot's (Telegram, limit 9) before (live) and after (prepared); the same while committed renames name
+ * some groups, which are then derived live; the plans of the served statement (estimated cost, JIT) at rest and with the
+ * most groups derived live; the cost of a search that finds the prepared text not ready (an invalidation of a whole
+ * platform); the triggers' cost on writes; and a normal and a churn-heavy replay, with concurrent readers, writers and
+ * the refresher, that report the share of searches served prepared and every difference found by compare mode on the
+ * same snapshot. Never point it at a database with real data.
  */
 import { parseArgs } from "node:util"
-import { SQL } from "bun"
+import { SQL as Client } from "bun"
+import type { SQL } from "drizzle-orm"
 
 const { values: args } = parseArgs({
-  options: { groups: { type: "string", default: "2000" }, seconds: { type: "string", default: "20" } },
+  options: {
+    groups: { type: "string", default: "2000" },
+    seconds: { type: "string", default: "20" },
+    rounds: { type: "string", default: "5" },
+  },
 })
 const GROUPS = Number(args.groups)
 const SECONDS = Number(args.seconds)
+const ROUNDS = Number(args.rounds)
 const port = Number(process.env.SEED_TEST_DB_PORT)
 if (!port) throw new Error("Set SEED_TEST_DB_PORT to a disposable PostgreSQL test server")
 
 const config = { hostname: "127.0.0.1", port, username: "seed_test", password: "seed_test" }
 const database = `group_search_replay_${process.pid}`
-const admin = new SQL({ ...config, database: "postgres" })
+const admin = new Client({ ...config, database: "postgres" })
 await admin.unsafe(`CREATE DATABASE ${database}`)
-const writer = new SQL({ ...config, database, max: 1 })
+const writer = new Client({ ...config, database, max: 1 })
 let closeBackend: (() => Promise<void>) | undefined
 
 const percentile = (values: number[], p: number) => {
@@ -59,8 +67,12 @@ try {
   await (await import("@/db/migrations")).runMigrations({ applicationName: "group-search-replay" })
   const { DB } = await import("@/db")
   closeBackend = () => DB.$client.close()
+  const { sql } = await import("drizzle-orm")
+  const dialect = new (await import("drizzle-orm/pg-core")).PgDialect()
   const { searchGroups } = await import("@/groups/search")
-  const { preparedSearchState, resetPreparedSearch } = await import("@/groups/prepared-search")
+  const { DERIVED_LIMIT, groupSearchStatus, preparedSearchState, resetPreparedSearch } = await import(
+    "@/groups/prepared-search"
+  )
   const { createGroupSearchRefresher, refreshOnce } = await import("@/groups/search-refresh")
 
   // --- ~2,000 synthetic groups with two labels each, modelled on course, exam and section groups.
@@ -183,13 +195,12 @@ try {
   ]
   type Shape = "web" | "bot"
   type Mode = "live" | "compare" | "prepared"
+  const searchOf = (shape: Shape, query: string) =>
+    shape === "web"
+      ? { query, limit: 6, includeHidden: false, platforms: ["tg", "wa"] as const }
+      : { query, limit: 9, includeHidden: false, platforms: ["tg"] as const }
   const search = (shape: Shape, query: string, mode: Mode) =>
-    searchGroups(
-      shape === "web"
-        ? { query, limit: 6, includeHidden: false, platforms: ["tg", "wa"] }
-        : { query, limit: 9, includeHidden: false, platforms: ["tg"] },
-      { serving: { mode, percent: 100 } }
-    )
+    searchGroups(searchOf(shape, query), { serving: { mode, percent: 100 } })
   const latencies = async (shape: Shape, mode: Mode, rounds: number) => {
     const ms: number[] = []
     for (const query of queries) await search(shape, query, mode) // warm-up
@@ -203,22 +214,81 @@ try {
   }
 
   // --- Before and after, one client, no writes.
-  report.before = { web: await latencies("web", "live", 5), bot: await latencies("bot", "live", 5) }
+  report.before = { web: await latencies("web", "live", ROUNDS), bot: await latencies("bot", "live", ROUNDS) }
   const first = await refreshOnce()
   report.firstRefresh = { status: first.status, built: first.built, ms: first.durationMs }
   resetPreparedSearch()
-  report.after = { web: await latencies("web", "prepared", 5), bot: await latencies("bot", "prepared", 5) }
+  report.after = { web: await latencies("web", "prepared", ROUNDS), bot: await latencies("bot", "prepared", ROUNDS) }
   assert(preparedSearchState().counters.fallback === 0, "the measured prepared searches were all served prepared")
   // Parity of every query and shape on one snapshot.
   for (const query of queries) for (const shape of ["web", "bot"] as const) await search(shape, query, "compare")
   report.parityAtRest = { ...preparedSearchState().counters }
 
-  // --- Fallback: the prepared text not ready (a pending invalidation), so the gate runs the live branch.
-  await writer`UPDATE tg_groups SET title = title || ' ' WHERE telegram_id = -100000`
+  // --- The served statement's plan: estimated cost, JIT and execution time, for every query and shape.
+  type Plan = { Plan: { "Total Cost": number }; JIT?: unknown; "Execution Time": number }
+  const plans = async () => {
+    const costs: number[] = []
+    const executionMs: number[] = []
+    let jit = 0
+    for (const query of queries)
+      for (const shape of ["web", "bot"] as const) {
+        const captured: SQL[] = []
+        const capture = {
+          execute: (query: SQL) => {
+            captured.push(query)
+            return DB.execute(query)
+          },
+        }
+        await searchGroups(searchOf(shape, query), {
+          db: capture as never,
+          serving: { mode: "prepared", percent: 100 },
+        })
+        const gated = captured.find((statement) => dialect.sqlToQuery(statement).sql.includes("gate AS MATERIALIZED"))
+        if (!gated) throw new Error("no gated statement")
+        const [row] = (await DB.execute(sql`EXPLAIN (ANALYZE, FORMAT JSON) ${gated}`)) as unknown as Record<
+          string,
+          unknown
+        >[]
+        const json = row["QUERY PLAN"]
+        const [plan] = (typeof json === "string" ? JSON.parse(json) : json) as Plan[]
+        costs.push(plan.Plan["Total Cost"])
+        executionMs.push(plan["Execution Time"])
+        if (plan.JIT !== undefined) jit++
+      }
+    return { statements: costs.length, maxCost: Math.max(...costs), jit, executionMs: summary(executionMs) }
+  }
+  report.plans = { atRest: await plans() }
+
+  // --- Committed renames name some groups: the search reads the others' prepared text and derives those live.
+  const tgCount = GROUPS - waCount
+  const renamed: Record<string, unknown> = {}
+  for (const named of [10, 100, 500, Math.min(DERIVED_LIMIT, tgCount)]) {
+    // Every 3rd group, so they spread over every title; WhatsApp groups too, in proportion.
+    await writer`UPDATE tg_groups SET title = title || ' ' WHERE telegram_id IN (
+      SELECT telegram_id FROM tg_groups ORDER BY telegram_id DESC LIMIT ${Math.round(named * 0.85)})`
+    await writer`UPDATE wa_groups SET title = title || ' ' WHERE group_id <= ${named - Math.round(named * 0.85)}`
+    const { stale, servable } = await groupSearchStatus()
+    resetPreparedSearch()
+    renamed[named] = {
+      stale,
+      servable,
+      web: await latencies("web", "prepared", ROUNDS),
+      bot: await latencies("bot", "prepared", ROUNDS),
+      counters: { ...preparedSearchState().counters },
+      ...(named === Math.min(DERIVED_LIMIT, tgCount) ? { plans: await plans() } : {}),
+    }
+    for (const query of queries) for (const shape of ["web", "bot"] as const) await search(shape, query, "compare")
+    assert(preparedSearchState().counters.mismatches === 0, "per-group readiness matches the live search")
+    await refreshOnce()
+  }
+  report.renamed = renamed
+
+  // --- Fallback: an invalidation of a whole platform (what TRUNCATE writes), so the live query runs next.
+  await writer`INSERT INTO common_group_search_invalidations (platform, source_id, reason) VALUES ('tg', NULL, 'replay')`
   resetPreparedSearch()
   report.fallback = {
-    liveAlone: await latencies("web", "live", 3),
-    gatedFallback: await latencies("web", "prepared", 3),
+    liveAlone: await latencies("web", "live", Math.min(3, ROUNDS)),
+    gatedFallback: await latencies("web", "prepared", Math.min(3, ROUNDS)),
     fallbacks: preparedSearchState().counters.fallback,
   }
   await refreshOnce()
@@ -320,6 +390,8 @@ try {
       writes: writesDone,
       writesPerSecond: Math.round((writesDone / SECONDS) * 10) / 10,
       hitShare: Math.round((counters.prepared / Math.max(1, counters.prepared + counters.fallback)) * 1000) / 1000,
+      /** The share of served or compared searches that derived some groups live. */
+      partialShare: Math.round((counters.partial / Math.max(1, counters.prepared + counters.compared)) * 1000) / 1000,
       servedLatency: summary(served),
       counters,
       refreshes: { n: refreshes.length, ms: summary(refreshes) },
