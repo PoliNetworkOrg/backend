@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import type { CatalogueCourse, Profile } from "@/associations/contract"
-import type { Record as AssociationRecord } from "@/associations/service"
+import { type Record as AssociationRecord, fingerprint } from "@/associations/service"
 import type { Context } from "@/trpc"
 import { harness, outsider, owner, profile, staff } from "./associations-fixture"
 
@@ -178,6 +178,113 @@ describe("Courses and campuses on an association's profile", () => {
     expect(await h.service.directory()).toMatchObject([
       { courses: [358], crossProgramme: false, campuses: ["Milano Leonardo"] },
     ])
+  })
+
+  it("answers a retry of a saved write even once the catalogue has changed, or cannot be read", async () => {
+    let offered = structuredClone(CATALOGUE)
+    let failing = false
+    const h = harness({
+      catalogue: async () => {
+        if (failing) throw new Error("Catalogue unavailable")
+        return structuredClone(offered)
+      },
+    })
+    const registration = {
+      profile: { ...profile, courses: [358] },
+      explanation: "Rappresento l'associazione",
+      submit: false,
+      commandId: randomUUID(),
+    }
+    const { id } = await h.service.create(owner, registration)
+    // 358 is retired after the registration was saved: its retry still answers with it, a new one is refused.
+    offered = offered.map((c) => (c.code === 358 ? { ...c, active: false } : c))
+    expect(await h.service.create(owner, registration)).toEqual({ id })
+    await expect(h.service.create(owner, { ...registration, commandId: randomUUID() })).rejects.toMatchObject({
+      message: "Course 358 is no longer offered",
+    })
+
+    offered = structuredClone(CATALOGUE)
+    const registered = await h.registered()
+    const save = {
+      id: registered,
+      revision: h.rows.get(registered)!.revision,
+      commandId: randomUUID(),
+      action: "save" as const,
+      requestId: null,
+      profile: { ...profile, courses: [366] },
+      explanation: "Aggiornamento",
+    }
+    const saved = await h.service.command(owner, save)
+    failing = true
+    expect(await h.service.command(owner, save)).toEqual({ ...saved, replayed: true })
+    const draft = h.rows.get(registered)!.requests.find((q) => q.kind === "content")!.id
+    await expect(
+      h.service.command(owner, {
+        ...save,
+        revision: h.rows.get(registered)!.revision,
+        requestId: draft,
+        commandId: randomUUID(),
+      })
+    ).rejects.toThrow("Catalogue unavailable")
+  })
+
+  it("matches the receipts of writes saved before courses existed", async () => {
+    const h = harness({ catalogue })
+    // As fingerprinted before the course fields: the profile without them.
+    const { courses: _, crossProgramme: __, campuses: ___, ...old } = profile
+    const registration = { profile, explanation: "Rappresento l'associazione", submit: false, commandId: randomUUID() }
+    const { id } = await h.service.create(owner, registration)
+    const { commandId: ____, ...created } = registration
+    h.rows.get(id)!.creationFingerprint = fingerprint({ ...created, profile: old })
+    expect(await h.service.create(owner, registration)).toEqual({ id })
+
+    const registered = await h.registered()
+    const save = {
+      id: registered,
+      revision: h.rows.get(registered)!.revision,
+      commandId: randomUUID(),
+      action: "save" as const,
+      requestId: null,
+      profile,
+      explanation: "Aggiornamento",
+    }
+    const saved = await h.service.command(owner, save)
+    const row = h.rows.get(registered)!
+    const receipt = row.commands.at(-1)!
+    if (typeof receipt === "string") throw new Error("Expected a command receipt")
+    const { commandId: _____, revision: ______, ...payload } = save
+    receipt.fingerprint = fingerprint({ ...payload, profile: old })
+    expect(await h.service.command(owner, save)).toEqual({ ...saved, replayed: true })
+    // A different profile under the same command is still a conflict.
+    await expect(h.service.command(owner, { ...save, profile: { ...profile, courses: [358] } })).rejects.toMatchObject({
+      code: "CONFLICT",
+    })
+  })
+
+  it("approves a proposed profile only with courses the published one still allows", async () => {
+    const { h, id, save, caller } = await setup({ courses: [900, 358] })
+    // Kept while it is published, then dropped by the Direttivo before the proposal is approved.
+    await save({ courses: [900] })
+    const requestId = h.rows.get(id)!.requests.find((q) => q.kind === "content")!.id
+    const command = (action: object) =>
+      caller(staff.sub, approver).command({
+        id,
+        revision: h.rows.get(id)!.revision,
+        commandId: randomUUID(),
+        ...action,
+      } as never)
+    await caller(owner.sub).command({
+      id,
+      revision: h.rows.get(id)!.revision,
+      commandId: randomUUID(),
+      action: "submit",
+      requestId,
+    })
+    await command({ action: "publish", profile: { ...profile, courses: [358] }, note: "" })
+    await expect(
+      command({ action: "review", requestId, decision: "approve", reason: "Verificata" })
+    ).rejects.toMatchObject({ message: "Course 900 is no longer offered" })
+    expect(h.rows.get(id)!.published?.courses).toEqual([358])
   })
 
   it("reads the catalogue once while it is fresh", async () => {

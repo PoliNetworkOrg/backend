@@ -164,12 +164,14 @@ try {
     notes: "",
     commands: [`${B.id}:command-1`],
   }
+  // Saved before profiles had courses: its fingerprint covers the profile without them.
+  const { courses: _, crossProgramme: __, campuses: ___, ...savedProfile } = association.profile
   await DB.insert(associationRegistry).values({
     id: associationId,
     state: {
       ...association,
       creationFingerprint: fingerprint({
-        profile: association.profile,
+        profile: savedProfile,
         explanation: "Retrying a draft after signing in again",
         submit: false,
       }),

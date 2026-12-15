@@ -53,13 +53,14 @@ export function harness(
         ) ?? null
       ),
     published: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.published)),
-    async create(r, command, actor) {
+    async create(r, command, actor, check) {
       const key = `${actor}:${command}`
       const previous = creation.get(key)
       if (previous) {
         if (rows.get(previous)?.creationFingerprint !== r.creationFingerprint) throw new TRPCError({ code: "CONFLICT" })
         return { id: previous, replayed: true }
       }
+      check?.()
       rows.set(r.id, structuredClone(r))
       creation.set(key, r.id)
       return { id: r.id, replayed: false }
