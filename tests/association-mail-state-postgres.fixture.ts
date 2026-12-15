@@ -161,7 +161,7 @@ await withMigrationDatabase("association_mail_state", async (db) => {
     INSERT INTO web_association_mail (id, mail, attempts, next_attempt, sent_at, state)
     SELECT gen_random_uuid(), jsonb_build_object('text', 'Delivered'), 1, now() - n * interval '1 minute', now() - n * interval '1 minute', 'delivered'
     FROM generate_series(1, 20000) n`
-  await sql`ANALYZE web_association_mail`
+  await sql`VACUUM ANALYZE web_association_mail`
   const [plan] = await sql.unsafe(`
     EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
     SELECT * FROM web_association_mail WHERE sent_at IS NULL AND next_attempt <= now()

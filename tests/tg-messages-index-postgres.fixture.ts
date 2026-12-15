@@ -49,7 +49,9 @@ await withMigrationDatabase("tg_messages_index", async (db) => {
              CASE WHEN n % 20 = 0 THEN ${AUTHOR} ELSE 1 + n % 1999 END,
              timestamptz '2026-12-01T00:00:00Z' + n * interval '10 seconds', 'placeholder ciphertext'
         FROM generate_series(1, 120000) n;
-    ANALYZE tg_messages; ANALYZE tg_groups;`)
+    `)
+  await db.sql.unsafe("VACUUM ANALYZE tg_messages")
+  await db.sql.unsafe("VACUUM ANALYZE tg_groups")
   const expected = (
     await db.sql.unsafe(
       `SELECT message_id FROM tg_messages WHERE author_id = ${AUTHOR} ORDER BY "timestamp" DESC LIMIT ${LIMIT}`

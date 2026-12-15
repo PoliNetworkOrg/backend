@@ -4,6 +4,8 @@ ALTER TABLE "web_association_mail" ADD COLUMN "dispatched_at" timestamp with tim
 ALTER TABLE "web_association_mail" ADD COLUMN "resolution" varchar(16);--> statement-breakpoint
 ALTER TABLE "web_association_mail" ADD COLUMN "resolved_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "web_association_mail" ADD COLUMN "resolved_by_sub" text;--> statement-breakpoint
+-- Open rows only: a few hundred at most, against a month of closed mail. Built before the backfill updates rows.
+CREATE INDEX "web_association_mail_open_idx" ON "web_association_mail" USING btree ("next_attempt","id") WHERE "web_association_mail"."sent_at" IS NULL;--> statement-breakpoint
 -- Existing rows. Closed ones take the state their scrubbed text names. An open row whose next_attempt is still ahead is
 -- either claimed by a worker (its lease) or waiting for a retry: the two cannot be told apart, so it is held as
 -- `leased` until next_attempt, with no attempt_id, exactly as long as workers already leave it alone.
@@ -40,6 +42,4 @@ CREATE TRIGGER "web_association_mail_legacy_state" BEFORE UPDATE ON "web_associa
 ALTER TABLE "web_association_mail" ADD CONSTRAINT "web_association_mail_state_check" CHECK ("web_association_mail"."state" IN ('pending', 'leased', 'dispatching', 'unknown', 'delivered', 'canceled', 'undeliverable'));--> statement-breakpoint
 ALTER TABLE "web_association_mail" ADD CONSTRAINT "web_association_mail_closed_check" CHECK (("web_association_mail"."sent_at" IS NOT NULL) = ("web_association_mail"."state" IN ('delivered', 'canceled', 'undeliverable')));--> statement-breakpoint
 ALTER TABLE "web_association_mail" ADD CONSTRAINT "web_association_mail_dispatched_check" CHECK ("web_association_mail"."state" NOT IN ('dispatching', 'unknown') OR "web_association_mail"."dispatched_at" IS NOT NULL);--> statement-breakpoint
-ALTER TABLE "web_association_mail" ADD CONSTRAINT "web_association_mail_resolution_check" CHECK (("web_association_mail"."resolution" IS NULL) = ("web_association_mail"."resolved_at" IS NULL) AND ("web_association_mail"."resolution" IS NULL OR "web_association_mail"."resolution" IN ('delivered', 'not_delivered')));--> statement-breakpoint
--- Open rows only: a few hundred at most, against a month of closed mail.
-CREATE INDEX "web_association_mail_open_idx" ON "web_association_mail" USING btree ("next_attempt","id") WHERE "web_association_mail"."sent_at" IS NULL;
+ALTER TABLE "web_association_mail" ADD CONSTRAINT "web_association_mail_resolution_check" CHECK (("web_association_mail"."resolution" IS NULL) = ("web_association_mail"."resolved_at" IS NULL) AND ("web_association_mail"."resolution" IS NULL OR "web_association_mail"."resolution" IN ('delivered', 'not_delivered')));
