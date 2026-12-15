@@ -39,7 +39,9 @@ try {
   closeBackend = () => DB.$client.close()
   const { sql } = await import("drizzle-orm")
   const { searchGroups } = await import("@/groups/search")
-  const { groupSearchStatus, preparedSearchState, resetPreparedSearch } = await import("@/groups/prepared-search")
+  const { DERIVED_LIMIT, PENDING_LIMIT, groupSearchStatus, preparedSearchState, resetPreparedSearch, sqlState } =
+    await import("@/groups/prepared-search")
+  const { GROUP_SEARCH_FORMAT_VERSION } = await import("@/db/schema/common/group-search")
   const { refreshOnce } = await import("@/groups/search-refresh")
 
   // --- Synthetic groups: accents, ligatures, camel-case tags, Roman numerals, short words, duplicates on both
@@ -144,20 +146,29 @@ try {
   const bot = (query: string | undefined, extra: Partial<Search> = {}): Search =>
     web(query, { limit: 9, platforms: ["tg"], ...extra })
   const counters = () => preparedSearchState().counters
+  /**
+   * How an eligible search is answered. `prepared`: from the prepared text alone. `partial`: from the prepared text, with
+   * the groups named by pending invalidations derived live in the same statement. `fallback`: by the live query, the
+   * prepared text being not ready. `live`: not eligible.
+   */
+  type Served = "prepared" | "partial" | "fallback" | "live"
   /** Runs a search in every mode: the prepared and compared results must equal the live one, all fields and order. */
-  const parity = async (search: Search, served: "prepared" | "fallback" | "live") => {
+  const parity = async (search: Search, served: Served) => {
     const before = counters()
     const live = await run("live", search)
     const prepared = await run("prepared", search)
     const compared = await run("compare", search)
-    assert.deepEqual(prepared, live, `prepared ${JSON.stringify(search)}`)
-    assert.deepEqual(compared, live, `compare ${JSON.stringify(search)}`)
+    const label = `${served} ${JSON.stringify(search)}`
+    assert.deepEqual(prepared, live, `prepared ${label}`)
+    assert.deepEqual(compared, live, `compare ${label}`)
     const after = counters()
     const delta = (key: keyof typeof after) => after[key] - before[key]
-    if (served === "live") assert.equal(delta("live"), 3, `live ${JSON.stringify(search)}`)
+    if (served === "live") assert.equal(delta("live"), 3, label)
+    else if (served === "fallback") assert.ok(delta("fallback") === 1 && delta("notReady") === 1, label)
     else {
-      assert.equal(delta(served), 1, `${served} ${JSON.stringify(search)}`)
-      assert.equal(delta(served === "prepared" ? "compared" : "notReady"), 1)
+      assert.ok(delta("prepared") === 1 && delta("compared") === 1, label)
+      // Both the served and the compared search derived some groups live, or neither did.
+      assert.equal(delta("partial"), served === "partial" ? 2 : 0, label)
     }
     assert.equal(after.mismatches, 0)
     return live
@@ -216,7 +227,7 @@ try {
     web(query, { context: { course: COURSE, campus: "cremona", language: "it" } }),
     bot(query, { context: { campus: "leonardo", language: "en" } }),
   ]
-  const battery = async (served: "prepared" | "fallback", queries = QUERIES) => {
+  const battery = async (served: Exclude<Served, "live">, queries = QUERIES) => {
     for (const query of queries) for (const search of shapes(query)) await parity(search, served)
   }
   const ready = async () => (await groupSearchStatus()).ready
@@ -224,6 +235,7 @@ try {
   // --- Before the first refresh
   const fresh = await groupSearchStatus()
   assert.equal(fresh.ready, false)
+  assert.equal(fresh.servable, false)
   assert.equal(fresh.formatVersion, null)
   assert.ok(fresh.backlog >= 1 && fresh.ageMs === null)
   await battery("fallback", QUERIES.slice(0, 8))
@@ -256,8 +268,8 @@ try {
   assert.deepEqual(await run("prepared", web("???")), [])
   checked.push("empty, punctuation-only, hidden-inclusive and label-filtered searches keep the live query")
 
-  // --- The gate runs exactly one branch
-  type PlanNode = { "Relation Name"?: string; "Actual Loops": number; Plans?: PlanNode[] }
+  // --- The gate, the prepared branch and the groups derived live
+  type PlanNode = { "Relation Name"?: string; "Actual Loops": number; "Total Cost": number; Plans?: PlanNode[] }
   const scans = (node: PlanNode, found: PlanNode[] = []) => {
     if (node["Relation Name"]) found.push(node)
     for (const child of node.Plans ?? []) scans(child, found)
@@ -285,18 +297,22 @@ try {
     return {
       statements: captured.length,
       prepared: loops(["common_group_search_prepared"]),
-      live: loops(["tg_group_label_relations", "wa_group_label_relations", "common_group_labels"]),
+      /** The label lookups of the groups derived live (and of the live query, when comparing): one loop per group. */
+      derived: loops(["tg_group_label_relations", "wa_group_label_relations"]),
       jit: plan[0].JIT !== undefined,
+      cost: plan[0].Plan["Total Cost"],
     }
   }
   const executed = (loops: number[]) => loops.length > 0 && loops.every((n) => n > 0)
   const skipped = (loops: number[]) => loops.length > 0 && loops.every((n) => n === 0)
-  // Ready: one statement, the prepared branch only, no live query in it at all (so its cost never triggers JIT).
+  const sum = (loops: number[]) => loops.reduce((a, b) => a + b, 0)
+  // Ready, nothing pending: one statement, the prepared branch only. The live derivation is there for named groups, but
+  // never runs, and the live query is not in it at all (so its cost never triggers JIT).
   const whenReady = await explain("prepared", web("ingegneria informatica"))
   assert.ok(whenReady.statements === 1 && executed(whenReady.prepared), JSON.stringify(whenReady))
-  assert.ok(whenReady.live.length === 0 && !whenReady.jit, JSON.stringify(whenReady))
+  assert.ok(skipped(whenReady.derived) && !whenReady.jit, JSON.stringify(whenReady))
   const comparing = await explain("compare", web("informatica"))
-  assert.ok(comparing.statements === 1 && executed(comparing.prepared) && executed(comparing.live))
+  assert.ok(comparing.statements === 1 && executed(comparing.prepared) && sum(comparing.derived) > 0)
 
   // --- Hidden groups and invite links
   const hiddenTitles = [
@@ -317,7 +333,7 @@ try {
     WHERE table_name = 'common_group_search_prepared' ORDER BY ordinal_position`
   assert.ok(!columns.some((c: { column_name: string }) => /link|hide/.test(c.column_name)))
   checked.push(
-    "the gate runs the prepared branch only when ready (and the live one too when comparing); hidden groups never come back, and invite links are never indexed"
+    "at rest one statement runs the prepared branch only (and the live query too when comparing), without JIT; hidden groups never come back, and invite links are never indexed"
   )
 
   // --- Both procedures, served from the prepared text: the same keys, in the same order, as the live search maps
@@ -366,31 +382,63 @@ try {
   assert.equal(counters().prepared - servedBefore, 2)
   checked.push("both procedures served from the prepared text keep their output keys, key order and hidden-group rules")
 
-  // --- Writers and the refresh on two connections
+  // --- Writers, readers and the refresh on several connections
   const writer = await connection.reserve()
   const second = await connection.reserve()
   const worker = await connection.reserve()
   const churn = ["informatica", "basi di dati", "analisi 1", "tutorato a", "poli informatica", "citta studi"]
-  const titleOf = async (id: number) =>
-    (await run("prepared", web("informatica", { limit: 20 }))).find((g) => g.id === id)?.title
+  const titleOf = async (id: number, query = "informatica") =>
+    (await run("prepared", web(query, { limit: 20 }))).find((g) => g.id === id)?.title
+  /** The groups pending invalidations name. */
+  const named = async () => {
+    const [{ n }] = await connection`SELECT count(DISTINCT (platform, source_id))::int AS n
+      FROM common_group_search_invalidations WHERE source_id IS NOT NULL`
+    return n as number
+  }
+  /** Servable per group, deriving `stale` groups live. */
+  const expectStale = async (stale: number) => {
+    const { counters: _, lastDifference: __, ...status } = await groupSearchStatus()
+    assert.ok(status.servable && status.stale === stale, JSON.stringify({ stale, status }))
+  }
+  /** Searches pinned to one REPEATABLE READ snapshot, the one of the transaction's first statement. */
+  const inSnapshot = (body: (search: (mode: Mode, s: Search) => ReturnType<typeof searchGroups>) => Promise<void>) =>
+    DB.transaction(
+      (tx) => body((mode, s) => searchGroups(s, { now, signals, db: tx, serving: { mode, percent: 100 } })),
+      {
+        isolationLevel: "repeatable read",
+        accessMode: "read only",
+      }
+    )
   try {
-    // An uncommitted rename is invisible, and the prepared text stays ready until it commits.
+    // A rename is invisible until it commits. Then only that group is derived live: one label lookup in the plan.
     await writer.unsafe("BEGIN")
     await writer`UPDATE tg_groups SET title = 'Ingegneria Informatica Rinominata' WHERE telegram_id = -1003`
     assert.equal(await ready(), true)
     await battery("prepared", churn)
     assert.equal(await titleOf(-1003), "Ingegneria Informatica")
-    await writer.unsafe("COMMIT")
+    // A reader whose snapshot predates the commit keeps the prepared text, as the live query does in that snapshot.
+    await inSnapshot(async (search) => {
+      const before = await search("prepared", web("informatica", { limit: 20 }))
+      await writer.unsafe("COMMIT")
+      assert.deepEqual(await search("prepared", web("informatica", { limit: 20 })), before)
+      assert.deepEqual(await search("live", web("informatica", { limit: 20 })), before)
+      assert.equal(before.find((g) => g.id === -1003)?.title, "Ingegneria Informatica")
+    })
     assert.equal(await ready(), false)
-    // Not ready: the gate skips the prepared branch, and the live query follows as its own statement.
-    const whenNotReady = await explain("prepared", web("informatica"))
-    assert.ok(whenNotReady.statements === 2 && skipped(whenNotReady.prepared), JSON.stringify(whenNotReady))
-    await battery("fallback", churn)
+    await expectStale(1)
+    const renamed = await explain("prepared", web("informatica"))
+    assert.ok(renamed.statements === 1 && executed(renamed.prepared) && !renamed.jit, JSON.stringify(renamed))
+    assert.equal(sum(renamed.derived), 1, JSON.stringify(renamed))
+    await battery("partial", churn)
+    await parity(web("rinominata"), "partial")
     assert.equal(await titleOf(-1003), "Ingegneria Informatica Rinominata")
     assert.equal((await refreshOnce()).status, "refreshed")
+    await expectStale(0)
     await battery("prepared", churn)
     assert.equal(await titleOf(-1003), "Ingegneria Informatica Rinominata")
-    checked.push("a rename is served live once committed and prepared again after the refresh, never in between")
+    checked.push(
+      "a rename is derived live for that group alone once committed (an older snapshot keeps the prepared text, as live does), and prepared again after the refresh"
+    )
 
     // Out-of-order commits: the first writer commits after the second one and after a refresh.
     await writer.unsafe("BEGIN")
@@ -398,71 +446,225 @@ try {
     await second.unsafe("BEGIN")
     await second`DELETE FROM tg_group_label_relations WHERE group_id = -1002`
     await second.unsafe("COMMIT")
-    await battery("fallback", churn)
+    await expectStale(1)
+    await battery("partial", churn)
     assert.equal((await refreshOnce()).status, "refreshed")
     await battery("prepared", churn)
     await writer.unsafe("COMMIT")
-    assert.equal(await ready(), false)
-    await battery("fallback", churn)
+    // Committed after the refresh's snapshot: its invalidation survived the refresh, and still names its group.
+    await expectStale(1)
+    assert.equal(await titleOf(-1007), "Fondamenti di Informatica (prima)")
+    await battery("partial", churn)
     assert.equal((await refreshOnce()).status, "refreshed")
     await battery("prepared", churn)
-    // A rolled-back write changes nothing.
+    // A rolled-back write changes nothing and names nothing.
     await writer.unsafe("BEGIN")
     await writer`UPDATE tg_groups SET title = 'Annullato' WHERE telegram_id = -1001`
     await writer`DELETE FROM wa_groups WHERE group_id = 1`
     await writer.unsafe("ROLLBACK")
     assert.equal(await ready(), true)
+    await expectStale(0)
     await battery("prepared", churn)
     checked.push(
-      "out-of-order commits and rollbacks: a write committed after the refresh's snapshot keeps it not ready"
+      "out-of-order commits and rollbacks: a write committed after the refresh's snapshot keeps naming its group, which alone is derived live"
     )
 
-    // Writes committed while a refresh is running: deletion, untagging and a label rename.
+    // Writes committed while a refresh is running: untagging, deleting, a label rename carried by many groups on both
+    // platforms, and new groups on both platforms.
     await worker.unsafe("BEGIN ISOLATION LEVEL REPEATABLE READ")
     const [{ result: running }] = await worker`SELECT common_group_search_refresh() AS result`
     assert.equal(running.status, "refreshed")
     assert.equal((await refreshOnce({ force: true })).status, "busy")
+    await writer`UPDATE tg_groups SET tag = NULL WHERE telegram_id = -1010`
     await writer`DELETE FROM tg_groups WHERE telegram_id = -1012`
     await writer`DELETE FROM wa_group_label_relations WHERE group_id = 7`
     await writer`UPDATE common_group_labels SET label = 'leonardo-campus' WHERE label = 'leonardo'`
-    await battery("fallback", churn)
+    await writer`INSERT INTO tg_groups (telegram_id, title, tag, link)
+      VALUES (-1060, 'Ingegneria Informatica Nuovissima', 'NuovoGruppo', 'https://t.me/+zqnew')`
+    await label("tg", -1060, "cremona", "ita")
+    await writer`INSERT INTO wa_groups (group_id, title, link) OVERRIDING SYSTEM VALUE
+      VALUES (11, 'Basi di Dati Nuovo', 'https://chat.whatsapp.com/WAzqnew')`
+    const pendingNow = await named()
+    // The label alone names 32 groups: -1001, the 30 odd "Tutorato" groups and WhatsApp's 1.
+    assert.ok(pendingNow >= 37, String(pendingNow))
+    await expectStale(pendingNow)
+    await battery("partial", churn)
     await worker.unsafe("COMMIT")
-    assert.equal(await ready(), false)
-    await battery("fallback", churn)
+    // The refresh's snapshot saw none of these writes: they all stay named.
+    await expectStale(pendingNow)
+    // Every query and shape of the fixture, with a third of the groups derived live.
+    await battery("partial")
+    await battery("partial", ["leonardo", "leonardo campus", "nuovissima", "nuovo gruppo", "basi di dati nuovo", "sez"])
+    assert.ok(!(await run("prepared", web("basi", { limit: 20 }))).some((g) => g.id === -1012))
+    const untagged = (await run("prepared", bot("basi di dati", { limit: 20 }))).find((g) => g.id === -1010)
+    assert.ok(untagged && untagged.tag === null && untagged.searchText?.otherWords.length === 0)
+    const campus = await run("prepared", web("leonardo", { limit: 20 }))
+    assert.ok(campus.length === 20 && campus.every((g) => !g.labels.includes("leonardo")))
+    assert.ok(campus.some((g) => g.labels.includes("leonardo-campus")))
+    assert.ok((await run("prepared", web("nuovissima"))).some((g) => g.id === -1060))
+    assert.ok((await run("prepared", web("basi dati nuovo"))).some((g) => g.type === "wa" && g.id === 11))
+    const many = await explain("prepared", web("informatica"))
+    assert.ok(many.statements === 1 && executed(many.prepared) && !many.jit, JSON.stringify(many))
+    assert.ok(sum(many.derived) >= 30 && sum(many.derived) <= pendingNow, JSON.stringify(many))
     const after = await refreshOnce()
     assert.equal(after.status, "refreshed")
-    assert.ok((after.cleared ?? 0) >= 3)
-    await battery("prepared", [...churn, "leonardo", "leonardo campus", "sez"])
-    assert.ok(!(await run("prepared", web("basi", { limit: 20 }))).some((g) => g.id === -1012))
-    checked.push("writes committed during a refresh survive it: busy for a second worker, live until the next refresh")
+    assert.ok((after.cleared ?? 0) >= pendingNow)
+    await expectStale(0)
+    await battery("prepared", [...churn, "leonardo campus", "nuovissima", "basi di dati nuovo", "sez"])
+    checked.push(
+      "writes committed during a refresh (untag, delete, a label rename carried by 32 groups, new groups on both platforms) are derived live, every query and shape equal to live, until the next refresh"
+    )
 
-    // Hiding is read live: no invalidation, and the group disappears from prepared results at once.
+    // A relation added to a label while the label is renamed waits for the rename to commit (the label is unique, so the
+    // rename locks its row against the relation's foreign key check), then names its group itself: a refresh between the
+    // two commits never builds the relation with the old name.
+    const cremonaRelation = (sql: typeof second) =>
+      sql`INSERT INTO tg_group_label_relations (group_id, label_id)
+        SELECT -1005, id FROM common_group_labels WHERE label = 'cremona'`
+    await writer.unsafe("BEGIN")
+    await writer`UPDATE common_group_labels SET label = 'cremona-campus' WHERE label = 'cremona'`
+    await second.unsafe("BEGIN")
+    await second.unsafe("SET LOCAL lock_timeout = '200ms'")
+    await assert.rejects(cremonaRelation(second), (error) => sqlState(error) === "55P03")
+    await second.unsafe("ROLLBACK")
+    await second.unsafe("BEGIN")
+    const relating = cremonaRelation(second).execute()
+    for (let waited = 0; ; waited++) {
+      const [{ waiting }] = await connection`SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`
+      if (waiting > 0) break
+      assert.ok(waited < 200, "the relation never waited for the rename")
+      await Bun.sleep(10)
+    }
+    await writer.unsafe("COMMIT")
+    await relating
+    assert.equal((await refreshOnce()).status, "refreshed")
+    await expectStale(0)
+    await second.unsafe("COMMIT")
+    await expectStale(1)
+    const relabelled = (await run("prepared", web("informatica a", { limit: 20 }))).find((g) => g.id === -1005)
+    assert.deepEqual(relabelled?.labels, ["cremona-campus"])
+    await battery("partial", ["informatica a", "cremona campus", "cremona"])
+    assert.equal((await refreshOnce()).status, "refreshed")
+    checked.push(
+      "a relation added to a label during its rename waits for it, and names its group: a refresh between the commits leaves nothing stale"
+    )
+
+    // Hiding is read live: no invalidation, and the group disappears at once, whether its text is prepared or derived.
     await writer`UPDATE tg_groups SET hide = true WHERE telegram_id = -1001`
     await writer`UPDATE wa_groups SET hide = true WHERE group_id = 1`
     assert.equal(await ready(), true)
+    await expectStale(0)
     await battery("prepared", ["informatica", "ingegneria informatica 2026"])
     const hiddenNow = await run("prepared", web("ingegneria informatica", { limit: 20 }))
     assert.ok(!hiddenNow.some((g) => (g.type === "tg" && g.id === -1001) || (g.type === "wa" && g.id === 1)))
-    await writer`UPDATE tg_groups SET hide = false WHERE telegram_id = -1001`
+    await writer`UPDATE tg_groups SET title = 'Ingegneria Informatica 2026/2027 Nascosto' WHERE telegram_id = -1001`
+    await expectStale(1)
+    await battery("partial", ["informatica", "ingegneria informatica 2026", "nascosto"])
+    assert.ok(!(await run("prepared", web("nascosto", { limit: 20 }))).some((g) => g.id === -1001))
+    await writer`UPDATE tg_groups SET hide = false, title = 'Ingegneria Informatica 2026/2027' WHERE telegram_id = -1001`
     await writer`UPDATE wa_groups SET hide = false WHERE group_id = 1`
     assert.ok((await run("prepared", web("ingegneria informatica", { limit: 20 }))).some((g) => g.id === -1001))
     // A new invite link is read live too.
     await writer`UPDATE tg_groups SET link = 'https://t.me/+zqrotated' WHERE telegram_id = -1001`
-    assert.equal(await ready(), true)
     const rotated = await run("prepared", web("ingegneria informatica 2026", { limit: 20 }))
     assert.equal(rotated.find((g) => g.id === -1001)?.link, "https://t.me/+zqrotated")
-    checked.push("hiding and new invite links are read live from the group's row, without invalidating")
-
-    // A reader that took its snapshot before a refresh keeps reading the rows of that snapshot: DELETE, not TRUNCATE.
-    await writer`INSERT INTO tg_groups (telegram_id, title) SELECT -20000 - n, 'Importato ' || n FROM generate_series(1, 400) n`
-    await worker.unsafe("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-    const [{ n: seen }] = await worker`SELECT count(*)::int AS n FROM common_group_search_prepared`
+    await battery("partial", ["ingegneria informatica 2026"])
     assert.equal((await refreshOnce()).status, "refreshed")
-    const [{ n: stillSeen }] = await worker`SELECT count(*)::int AS n FROM common_group_search_prepared`
-    await worker.unsafe("COMMIT")
-    assert.equal(stillSeen, seen)
+    checked.push(
+      "hiding and new invite links are read live from the group's row without invalidating, for prepared and derived groups alike"
+    )
+
+    // A group without a prepared row and without an invalidation (written with the triggers bypassed, or a lost row) is
+    // derived live too.
+    await writer.unsafe("SET session_replication_role = replica")
+    await writer`INSERT INTO tg_groups (telegram_id, title, link) VALUES (-1061, 'Informatica Fantasma', 'https://t.me/+zqghost')`
+    await writer.unsafe("RESET session_replication_role")
+    await connection`DELETE FROM common_group_search_prepared WHERE platform = 'wa' AND source_id = 9`
+    assert.equal(await named(), 0)
+    assert.equal(await ready(), true)
+    await expectStale(2)
+    await battery("partial", ["informatica", "fantasma", "analisi i", "analisi"])
+    assert.ok((await run("prepared", web("fantasma"))).some((g) => g.id === -1061))
+    assert.ok((await run("prepared", web("analisi i"))).some((g) => g.type === "wa" && g.id === 9))
+    assert.equal((await refreshOnce({ force: true })).status, "refreshed")
+    await expectStale(0)
+    checked.push("groups without a prepared row are derived live even when no invalidation names them")
+
+    // An invalidation of a whole platform sends that platform's searches to the live query, as a second statement;
+    // searches of the other platform keep the prepared text. So do another format and a backlog beyond the limits.
+    // A group named on the other platform leaves the bot's search (Telegram only) wholly prepared.
+    await writer`UPDATE wa_groups SET title = 'Basi di Dati WA' WHERE group_id = 7`
+    await parity(bot("basi di dati"), "prepared")
+    await parity(web("basi di dati"), "partial")
+    assert.equal((await refreshOnce()).status, "refreshed")
+    const notServable = async () => assert.equal((await groupSearchStatus()).servable, false)
+    await writer`TRUNCATE wa_group_label_relations`
+    await notServable()
+    const truncated = await explain("prepared", web("basi di dati"))
+    assert.ok(truncated.statements === 2 && skipped(truncated.prepared), JSON.stringify(truncated))
+    for (const query of ["basi di dati", "tutorato", "analisi 1"]) {
+      await parity(web(query), "fallback")
+      await parity(web(query, { limit: 20 }), "fallback")
+      await parity(bot(query), "prepared")
+    }
+    assert.equal((await refreshOnce()).status, "refreshed")
+    await connection`INSERT INTO common_group_search_invalidations (platform, source_id, reason)
+      VALUES ('tg', NULL, 'tg_groups:truncate')`
+    await parity(web("basi di dati"), "fallback")
+    await parity(bot("basi di dati"), "fallback")
+    assert.equal((await refreshOnce()).status, "refreshed")
+    await connection`INSERT INTO common_group_search_invalidations (platform, source_id, reason) VALUES (NULL, NULL, 'migration')`
+    await parity(bot("tutorato"), "fallback")
+    assert.equal((await refreshOnce()).status, "refreshed")
+    await connection`UPDATE common_group_search_state SET format_version = ${GROUP_SEARCH_FORMAT_VERSION + 1}`
+    await notServable()
+    await parity(web("informatica"), "fallback")
+    await parity(bot("informatica"), "fallback")
+    await connection`UPDATE common_group_search_state SET format_version = ${GROUP_SEARCH_FORMAT_VERSION}`
+    // DERIVED_LIMIT named groups are still derived live (these ids do not exist); one more falls back.
+    await connection`INSERT INTO common_group_search_invalidations (platform, source_id, reason)
+      SELECT 'tg', -900000 - n, 'test' FROM generate_series(1, ${DERIVED_LIMIT}) n`
+    await expectStale(DERIVED_LIMIT)
+    await parity(web("informatica"), "partial")
+    const bounded = await explain("prepared", web("ingegneria informatica"))
+    assert.ok(bounded.statements === 1 && !bounded.jit, JSON.stringify(bounded))
+    await connection`INSERT INTO common_group_search_invalidations (platform, source_id, reason) VALUES ('wa', 999999, 'test')`
+    await notServable()
+    await parity(web("informatica"), "fallback")
+    assert.equal((await refreshOnce()).status, "refreshed")
+    // PENDING_LIMIT invalidations are read, even of a single group; one more falls back.
+    await connection`INSERT INTO common_group_search_invalidations (platform, source_id, reason)
+      SELECT 'tg', -1005, 'test' FROM generate_series(1, ${PENDING_LIMIT})`
+    await expectStale(1)
+    await parity(web("informatica"), "partial")
+    await connection`INSERT INTO common_group_search_invalidations (platform, source_id, reason) VALUES ('tg', -1005, 'test')`
+    await notServable()
+    await parity(web("informatica"), "fallback")
+    assert.equal((await refreshOnce()).status, "refreshed")
+    await expectStale(0)
+    checked.push(
+      "an invalidation of a whole platform, another format or a backlog beyond the limits sends the search to the live query (only the platforms concerned)"
+    )
+
+    // A reader whose snapshot predates a refresh's commit keeps that snapshot's rows and invalidations, equal to the live
+    // query in that snapshot: the refresh deletes, never truncates.
+    await writer`INSERT INTO tg_groups (telegram_id, title) SELECT -20000 - n, 'Importato ' || n FROM generate_series(1, 400) n`
+    await expectStale(400)
+    await inSnapshot(async (search) => {
+      const before = await search("prepared", web("importato", { limit: 20 }))
+      assert.equal(before.length, 20)
+      assert.equal((await refreshOnce()).status, "refreshed")
+      assert.deepEqual(await search("prepared", web("importato", { limit: 20 })), before)
+      assert.deepEqual(await search("live", web("importato", { limit: 20 })), before)
+      const informatica = web("informatica", { limit: 20 })
+      assert.deepEqual(await search("prepared", informatica), await search("live", informatica))
+    })
+    await expectStale(0)
     await battery("prepared", ["importato", "importato 12", ...churn])
-    checked.push("a bulk import is served live until refreshed, and the refresh never truncates under a reader")
+    checked.push(
+      "a bulk import of 400 groups is derived live until refreshed, and a refresh committing under a reader leaves its snapshot whole"
+    )
   } finally {
     writer.release()
     second.release()
