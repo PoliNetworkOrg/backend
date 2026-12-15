@@ -27,6 +27,7 @@ vi.mock("@/audit/store", () => ({
 
 import { audit as auditOption } from "@/audit"
 import {
+  classifyResults,
   flushTelemetry,
   memoryCallSink,
   metricsHandler,
@@ -74,10 +75,8 @@ const router = createTRPCRouter({
       return value
     })
     .query(({ input }) => input),
-  /** Says "outage" with a code the defaults read as a refusal; its meta classifies it. */
-  custom: read
-    .meta({ outcome: (data) => ((data as { error?: string }).error === "UPSTREAM" ? "unavailable" : undefined) })
-    .query(() => ({ error: "UPSTREAM" as const })),
+  /** Says "outage" with a code the defaults read as a refusal; its rule below classifies it. */
+  custom: read.query(() => ({ error: "UPSTREAM" as const })),
   flaky: read.query(() => (++flakyCalls === 1 ? { error: "INTERNAL_SERVER_ERROR" as const } : { value: 2 })),
   slow: read.query(async () => {
     await new Promise((resolve) => setTimeout(resolve, 40))
@@ -101,6 +100,8 @@ const router = createTRPCRouter({
   ),
   write: read.meta(auditOption.full()).mutation(() => ({ id: 1 })),
 })
+
+classifyResults("custom", (data) => ((data as { error?: string }).error === "UPSTREAM" ? "unavailable" : undefined))
 
 const bot: Actor = { kind: "service", client: "telegram-bot" }
 const token = (actor: Actor = bot): RequestAuth => ({ kind: "token", actor, scopes: new Set([SCOPE]) })

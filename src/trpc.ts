@@ -8,7 +8,6 @@ import { env } from "./env"
 import type { RequestAuth } from "./idp/auth"
 import { logger } from "./logger"
 import { recordAuditWriteFailure, withSpan } from "./telemetry"
-import type { OutcomeRule } from "./telemetry/outcome"
 import { observeProcedure } from "./telemetry/trpc"
 import { ReasonError } from "./utils/reason"
 
@@ -34,11 +33,6 @@ type Meta = {
   policy?: Policy
   /** How a mutation is recorded in the audit log; see `audit` in `src/audit`. */
   audit?: AuditOption
-  /**
-   * How telemetry reads a successful result, when the defaults in `src/telemetry/outcome.ts` misread it (e.g. a
-   * returned `{ error }` code that means an outage). Return undefined to fall back to the defaults.
-   */
-  outcome?: OutcomeRule
 }
 
 const t = initTRPC
@@ -134,7 +128,6 @@ const observeMiddleware = t.middleware((opts) =>
     ctx: opts.ctx,
     path: opts.path,
     type: opts.type,
-    meta: opts.meta,
     signal: opts.signal,
     next: (next) => opts.next(next),
   })

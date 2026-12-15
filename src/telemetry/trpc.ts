@@ -5,7 +5,7 @@ import type { RequestAuth } from "@/idp/auth"
 import { describeError } from "./errors"
 import { observeCall, reportSlowCall, reportUnexpected } from "./index"
 import { safeCode, safeLabel } from "./labels"
-import { classifyOutcome, isUnexpected, type OutcomeRule } from "./outcome"
+import { classifyOutcome, isUnexpected, outcomeRuleFor } from "./outcome"
 import { tracer, tracingActive } from "./tracing"
 
 /** What handlers can add to their call's telemetry. */
@@ -31,11 +31,10 @@ export async function observeProcedure<R extends Result>(opts: {
   ctx: { auth?: RequestAuth; requestId?: string }
   path: string
   type: string
-  meta?: { outcome?: OutcomeRule }
   signal?: AbortSignal
   next: (opts: { ctx: { observe: CallObserver } }) => Promise<R>
 }): Promise<R> {
-  const { ctx, path, type, meta, signal, next } = opts
+  const { ctx, path, type, signal, next } = opts
   const start = performance.now()
   const caller = callerOf(ctx.auth)
   let variant = "default"
@@ -52,7 +51,7 @@ export async function observeProcedure<R extends Result>(opts: {
         ok: false,
         error: { code: "INTERNAL_SERVER_ERROR", cause: thrown } as TRPCError,
       }
-      const outcome = classifyOutcome(settled, { aborted: signal?.aborted, rule: meta?.outcome })
+      const outcome = classifyOutcome(settled, { aborted: signal?.aborted, rule: outcomeRuleFor(path) })
       const traceId = span?.isRecording() ? span.spanContext().traceId : undefined
       if (span) {
         span.setAttribute("pn.outcome", outcome)

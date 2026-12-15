@@ -26,7 +26,7 @@ import {
 
 export { loadTelemetryConfig, type TelemetryConfig } from "./config"
 export type { ErrorEvent } from "./errors"
-export type { Outcome, OutcomeRule } from "./outcome"
+export { classifyResults, type Outcome, type OutcomeRule } from "./outcome"
 export { readinessResponse } from "./readiness"
 export { activeTraceId, withSpan } from "./tracing"
 

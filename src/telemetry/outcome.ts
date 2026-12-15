@@ -50,6 +50,19 @@ export const isUnexpected = (outcome: Outcome) => UNEXPECTED_OUTCOMES.includes(o
 /** A procedure's own reading of a successful result, for handlers whose returned shapes the defaults misread. */
 export type OutcomeRule = (data: unknown) => Outcome | undefined
 
+const rules = new Map<string, OutcomeRule>()
+
+/**
+ * Declares how telemetry reads a procedure's successful results, next to the procedure, when the defaults misread
+ * them (e.g. a returned `{ error }` code that means an outage). Keyed by procedure path rather than kept in the
+ * procedure meta, so the published router types do not change. Return undefined to fall back to the defaults.
+ */
+export function classifyResults(procedure: string, rule: OutcomeRule) {
+  rules.set(procedure, rule)
+}
+
+export const outcomeRuleFor = (procedure: string) => rules.get(procedure)
+
 type Result = { ok: true; data: unknown } | { ok: false; error: TRPCError }
 
 /** Returned error codes that mean the handler caught an unexpected failure rather than refusing by design. */

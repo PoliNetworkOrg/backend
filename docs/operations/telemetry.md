@@ -53,10 +53,11 @@ HTTP 200 (or 207 for a batch) can carry failed operations, so the outcome is rea
 | `error` | any other throw; returned `INTERNAL_SERVER_ERROR`, `DECRYPT_ERROR`, `ENCRYPT_ERROR`, `BOT_ERROR` (how several routers report a caught database outage) | yes | **yes** |
 
 Returned failures use the same detection as the audit log (`returnedError` in `src/audit`). A procedure whose returned
-shape the defaults misread declares its own reading next to its policy:
+shape the defaults misread declares its own reading next to the procedure (keyed by path rather than in the meta, so
+the published router types stay unchanged):
 
 ```ts
-policy(rules).meta({ outcome: (data) => (data.error === "UPSTREAM" ? "unavailable" : undefined) })
+classifyResults("tg.example.get", (data) => (data.error === "UPSTREAM" ? "unavailable" : undefined))
 ```
 
 A handler that serves a call from one of two implementations during a rollout names it, so dashboards split by it:
