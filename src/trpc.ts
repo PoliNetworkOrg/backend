@@ -7,6 +7,8 @@ import type { AuditOption } from "./audit/option"
 import { env } from "./env"
 import type { RequestAuth } from "./idp/auth"
 import { logger } from "./logger"
+import { recordAuditWriteFailure, withSpan } from "./telemetry"
+import { observeProcedure } from "./telemetry/trpc"
 import { ReasonError } from "./utils/reason"
 
 export type Context = {
@@ -104,13 +106,32 @@ const auditMiddleware = t.middleware(async ({ ctx, meta, path, type, getRawInput
       const { writeAuditEvent } = await import("./audit/store")
       // The entries a handler added describe what it did, so a failed call keeps only its own event.
       const added = result.ok ? entries.map((entry) => auditEntryEvent(event, entry)) : []
-      await writeAuditEvent(added.length ? [event, ...added] : event)
+      await withSpan("audit.write", { "pn.rows": added.length + 1 }, () =>
+        writeAuditEvent(added.length ? [event, ...added] : event)
+      )
     }
   } catch (error) {
+    recordAuditWriteFailure()
     logger.error({ err: error, procedure: path }, "[AUDIT] cannot record the event")
   }
   return result
 })
+
+/**
+ * Times and classifies each procedure call (see `src/telemetry`): a span under the request's HTTP span, a metric with
+ * the outcome read from the result (HTTP 200 can carry a failed operation) and an unexpected-error event. It runs
+ * after the development delay and before the audit middleware, so it sees denials and audit time too, and it returns
+ * the result unchanged.
+ */
+const observeMiddleware = t.middleware((opts) =>
+  observeProcedure({
+    ctx: opts.ctx,
+    path: opts.path,
+    type: opts.type,
+    signal: opts.signal,
+    next: (next) => opts.next(next),
+  })
+)
 
 /** What handlers see: the token's enforced actor. */
 type ActorContext = { actor: Actor; can: (permission: string) => boolean }
@@ -152,7 +173,7 @@ const enforcePolicy = t.middleware(async ({ ctx, meta, path, next }) => {
   return next({ ctx: enforced })
 })
 
-const baseProcedure = t.procedure.use(timingMiddleware).use(auditMiddleware)
+const baseProcedure = t.procedure.use(timingMiddleware).use(observeMiddleware).use(auditMiddleware)
 
 /** A procedure with its RFC v3 §8 policy. Every procedure must be built from this. */
 export const policy = (rules: Policy) => baseProcedure.meta({ policy: rules }).use(enforcePolicy)

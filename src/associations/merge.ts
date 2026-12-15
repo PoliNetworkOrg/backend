@@ -127,13 +127,16 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
   // Unsent event mail and access confirmations name their recipient by account, checked (and, for an invitation,
   // resolved) when it is sent. Moving `next_attempt` also ends a claim taken before the merge: the worker holding it would
   // check the old account and cancel the mail, but can no longer close it, and the mail is claimed again for the
+  // surviving account. Due by the database's clock and by this replica's, whichever outbox claims it. A mail already
+  // being dispatched, or of unknown outcome, keeps its lease: the merge cannot undo the send, and the sweep must not set a
+  // dispatch aside while its worker still waits for the provider. A resend after an unknown outcome is checked for the
   // surviving account.
   for (const path of ["{eventInvite,recipientSub}", "{recipient,sub}", "{accessConfirmation,sub}"])
     await tx
       .update(associationMail)
       .set({
         mail: sql`jsonb_set(${associationMail.mail}, ${path}::text[], to_jsonb(${merge.into}::text))`,
-        nextAttempt: new Date(),
+        nextAttempt: sql`CASE WHEN ${associationMail.state} IN ('dispatching', 'unknown') THEN ${associationMail.nextAttempt} ELSE least(now(), ${new Date()}::timestamptz) END`,
       })
       .where(and(isNull(associationMail.sentAt), sql`${associationMail.mail} #>> ${path}::text[] = ${merge.from}`))
   // A delivered confirmation still spares the surviving account another about the same applicant that day (see

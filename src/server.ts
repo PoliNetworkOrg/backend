@@ -1,170 +1,190 @@
-import { trpcServer } from "@hono/trpc-server"
-import { ACTOR_HEADER } from "@polinetwork/auth-kit"
-import { Hono } from "hono"
-import { logger as loggerMiddlware } from "hono/logger"
-import "./azure/blob"
-import { MAX_POSTER_BYTES } from "./associations/events-router"
-import { MAX_LOGO_BYTES } from "./associations/router"
-import { TRPC_PATH, WS_PATH } from "./constants"
-import { cron } from "./cron"
-import { DB, SCHEMA } from "./db"
-import { sendProblemReportEmail, sendSecretSantaEmail } from "./emails/mailer"
-import { problemReportLimitKeys, problemReportLimitScript } from "./emails/problem-report-limit"
-import { problemReportRoutes } from "./emails/problem-report-routes"
-import { secretSantaEmailRoutes } from "./emails/secret-santa-routes"
+/**
+ * Entrypoint of the backend API (`bun run server.js` in the image). Startup acquires each resource in order and the
+ * stop sequence releases them in reverse; see "Process lifecycle" in the README. Nothing here runs at import time but
+ * validating the environment: the database (whose import applies the migrations), Redis and the routers load as steps.
+ */
+import * as Effect from "effect/Effect"
 import { env } from "./env"
-import { esign } from "./esign"
-import { agentRoutes } from "./esign/agent-routes"
-import { authenticateRequest, idp, startIdp, stopIdp } from "./idp"
-import { authenticateSocket } from "./idp/socket-auth"
 import { logger } from "./logger"
-import { publicRoutes } from "./public"
-import { redis } from "./redis"
-import { appRouter } from "./routers"
-import { limitRequestBody, withRequestBodyLimit } from "./serve-options"
-import { WebSocketServer, engine as wssEngine } from "./websocket"
-import { registerTelegram } from "./websocket/registry"
+import { AssociationDelivery, associationDeliveryJob } from "./runtime/association-delivery"
+import { stopServing, trackedFetch } from "./runtime/http"
+import { ExitCode, launch, type ProcessHandle, resource } from "./runtime/lifecycle"
+import { installProcessHandlers } from "./runtime/process"
+import { startProcessRuntime } from "./runtime/runtime"
+import { noopTelemetry, registerTelemetry } from "./runtime/telemetry"
+import { WorkTracker } from "./runtime/work"
 
-export const WSS = new WebSocketServer({
-  authenticate: (token) => authenticateSocket(token, idp?.verify ?? null, env.OAUTH_BOT_CLIENT_ID),
-})
-registerTelegram(WSS)
-const app = new Hono()
-// The only routes reachable from outside the cluster (`/public/...`, see src/public): checked before everything else.
-app.use("*", publicRoutes.guard)
+const DB_PROBE_TIMEOUT_MS = 5_000
+const REDIS_READY_WAIT_MS = 2_000
+const ABORT_GRACE_MS = 2_000
+/** What the stop sequence needs after draining: closing sockets, the runtime, telemetry, Redis and the database. */
+const RELEASE_RESERVE_MS = 8_000
 
-const server = Bun.serve({
-  port: env.PORT,
-  ...withRequestBodyLimit(wssEngine.handler()),
-  fetch: app.fetch,
-})
+const work = new WorkTracker()
+let handle: ProcessHandle | undefined
 
-logger.info(`Server running on ${server.url}`)
-logger.debug({ valueFromT3: env.NODE_ENV, valueFromProcess: process.env.NODE_ENV ?? "undefined" }, "NODE_ENV")
+const startup = Effect.gen(function* () {
+  if (
+    env.SHUTDOWN_READINESS_DELAY_MS + env.SHUTDOWN_DRAIN_MS + ABORT_GRACE_MS + RELEASE_RESERVE_MS >
+    env.SHUTDOWN_TIMEOUT_MS
+  )
+    logger.warn(
+      { drainMs: env.SHUTDOWN_DRAIN_MS, timeoutMs: env.SHUTDOWN_TIMEOUT_MS },
+      "[PROCESS] SHUTDOWN_TIMEOUT_MS leaves little time after the drain: closing may be cut short"
+    )
 
-if (env.NODE_ENV === "development") {
-  // Request query strings can contain invitation links and other tRPC arguments.
-  app.use(loggerMiddlware((msg) => logger.debug(msg.replace(/\?[^\s]*/g, ""))))
-}
-
-// socket.io's engine sets the server's idle timeout to 50 s (twice its ping interval), and Bun closes a request whose
-// response hasn't started by then: the caller sees the socket close ("fetch failed"). Procedures may run longer than
-// that (an import of the whole documents repository, a compile), so tRPC requests get Bun's maximum.
-const TRPC_IDLE_TIMEOUT_SECONDS = 255
-app.use(`${TRPC_PATH}/*`, async (c, next) => {
-  server.timeout(c.req.raw, TRPC_IDLE_TIMEOUT_SECONDS)
-  // Match the fetch adapter's order: trim slashes, decode the procedure path, then split batch calls.
-  const path = new URL(c.req.url).pathname.slice(TRPC_PATH.length).replace(/^\/+|\/+$/g, "")
-  let procedures: string[]
-  try {
-    procedures = decodeURIComponent(path).split(",")
-  } catch {
-    return c.text("Invalid procedure path", 400)
-  }
-  // Uploads are read whole before their size and permission are checked: refuse a larger body before buffering it.
-  const uploadLimit = procedures.includes("associationPortal.uploadLogo")
-    ? MAX_LOGO_BYTES
-    : procedures.includes("associationEvents.uploadPoster")
-      ? MAX_POSTER_BYTES
-      : null
-  if (uploadLimit !== null) {
-    const request = await limitRequestBody(c.req.raw, uploadLimit + 32 * 1024)
-    if (request instanceof Response) return request
-    c.req.raw = request
-  }
-  await next()
-})
-
-app.use(
-  `${TRPC_PATH}/*`,
-  trpcServer({
-    router: appRouter,
-    endpoint: TRPC_PATH,
-    createContext: async (_opts, c) => ({
-      auth: await authenticateRequest({
-        authorization: c.req.header("authorization"),
-        actor: c.req.header(ACTOR_HEADER),
-      }),
-      access: idp?.snapshot ?? null,
-      requestId: crypto.randomUUID(),
-    }),
-  })
-)
-
-app.get("/", (c) => c.text("hi"))
-app.route(
-  "/internal/secret-santa/emails",
-  secretSantaEmailRoutes({ token: env.LIVE_MAILER_TOKEN, publicUrl: env.LIVE_PUBLIC_URL, send: sendSecretSantaEmail })
-)
-
-app.route(
-  "/internal/website/problem-reports",
-  problemReportRoutes({
-    websiteClientId: env.OAUTH_WEBSITE_CLIENT_ID,
-    authenticate: (authorization) => authenticateRequest({ authorization }),
-    reserveSlot: async (email) => {
-      if (!redis.isReady) throw new Error("Report rate limiter unavailable")
-      const result = await redis.eval(problemReportLimitScript, { keys: problemReportLimitKeys(email), arguments: [] })
-      if (typeof result !== "number" || !Number.isSafeInteger(result) || result < 0)
-        throw new Error("Invalid report rate limiter response")
-      return result
+  // Importing `./db` connects and applies the migrations (src/db/db.ts); the probe makes an unreachable database a
+  // startup failure instead of a process that schedules jobs against it.
+  const db = yield* resource({
+    name: "database",
+    acquire: async () => {
+      const { DB, SCHEMA } = await import("./db")
+      try {
+        const res = await withTimeout(DB.select().from(SCHEMA.TG.test), DB_PROBE_TIMEOUT_MS, "database probe")
+        logger.info({ res }, "DB working. Select * from tg_test:")
+        return DB
+      } catch (error) {
+        await DB.$client.close({ timeout: 1 }).catch(() => {})
+        throw error
+      }
     },
-    send: sendProblemReportEmail,
+    release: (db) => db.$client.close({ timeout: 5 }),
+    releaseTimeout: "6 seconds",
   })
-)
 
-app.route("/esign/agent", agentRoutes(esign))
+  // Optional, as before: the features that need Redis check that it is ready, and it keeps reconnecting.
+  yield* resource({
+    name: "redis",
+    acquire: async () => {
+      const redis = await import("./redis")
+      if (!(await redis.connectRedis({ waitMs: REDIS_READY_WAIT_MS })))
+        logger.warn("[REDIS] not connected yet: starting without it, reconnecting in the background")
+      return redis
+    },
+    release: (redis) => redis.closeRedis(),
+    releaseTimeout: "2 seconds",
+  })
 
-// Access-changed events from the IdP (RFC v3 §5.6). Authenticated by the event's own signature.
-app.post("/internal/events", (c): Response | Promise<Response> =>
-  idp?.events ? idp.events(c.req.raw) : c.body(null, 404)
-)
+  // A no-op until call telemetry (assignment A8) is wired; flushed after the runtime is disposed.
+  yield* resource({
+    name: "telemetry",
+    acquire: () => ({ telemetry: noopTelemetry, unregister: registerTelemetry(noopTelemetry) }),
+    release: async ({ telemetry, unregister }, signal) => {
+      unregister()
+      await telemetry.shutdown(signal)
+    },
+    releaseTimeout: "2 seconds",
+  })
 
-app.all(`${WS_PATH}/`, async (c) => {
-  const req = await limitRequestBody(c.req.raw, wssEngine.opts.maxHttpBufferSize)
-  return req instanceof Response ? req : wssEngine.handleRequest(req, server)
+  const runtime = yield* resource({
+    name: "effect runtime",
+    acquire: async () => {
+      const { sendAssociationEmail } = await import("./emails/mailer")
+      return startProcessRuntime({
+        db,
+        log: logger,
+        mailer: { send: sendAssociationEmail },
+        associationDeliveryMode: env.ASSOCIATION_DELIVERY_MODE,
+        // Replaced by the live layer of assignment A2. Until then `effect` mode fails startup.
+        associationDelivery: AssociationDelivery.layerUnavailable,
+      })
+    },
+    release: (runtime) => runtime.runtime.dispose(),
+  })
+
+  // Loads persisted keys and the access snapshot in the background, as before: requests are denied until it has one.
+  yield* resource({
+    name: "idp",
+    acquire: async () => {
+      const idp = await import("./idp")
+      idp.startIdp().catch((err) => logger.error({ err }, "[IDP] start failed"))
+      return idp
+    },
+    release: (idp) => idp.stopIdp(),
+  })
+
+  yield* resource({
+    name: "websocket",
+    acquire: async () => {
+      const [{ WebSocketServer }, { authenticateSocket }, { idp }, { registerTelegram }] = await Promise.all([
+        import("./websocket"),
+        import("./idp/socket-auth"),
+        import("./idp"),
+        import("./websocket/registry"),
+      ])
+      const wss = new WebSocketServer({
+        authenticate: (token) => authenticateSocket(token, idp?.verify ?? null, env.OAUTH_BOT_CLIENT_ID),
+      })
+      return { wss, unregister: registerTelegram(wss) }
+    },
+    release: async ({ wss, unregister }) => {
+      unregister()
+      const err = await wss.close()
+      if (err) throw err
+    },
+  })
+
+  yield* resource({
+    name: "http",
+    acquire: async () => {
+      const [{ createApp, isSocketRequest }, { engine }, { withRequestBodyLimit }] = await Promise.all([
+        import("./app"),
+        import("./websocket"),
+        import("./serve-options"),
+      ])
+      const app = createApp({ isReady: () => handle?.isReady() ?? false })
+      const server: Bun.Server<unknown> = Bun.serve({
+        port: env.PORT,
+        ...withRequestBodyLimit(engine.handler()),
+        fetch: trackedFetch(work, (req, signal) => app.fetch(req, { server, signal }), { untracked: isSocketRequest }),
+      })
+      logger.info(`Server running on ${server.url}`)
+      logger.debug({ valueFromT3: env.NODE_ENV, valueFromProcess: process.env.NODE_ENV ?? "undefined" }, "NODE_ENV")
+      return server
+    },
+    // Cron has stopped scheduling by now: the drain covers requests and the jobs already running.
+    releaseEffect: (server) =>
+      stopServing(server, work, { drainMs: env.SHUTDOWN_DRAIN_MS, abortGraceMs: ABORT_GRACE_MS, log: logger }),
+    releaseTimeout: env.SHUTDOWN_DRAIN_MS + ABORT_GRACE_MS + 2_000,
+  })
+
+  yield* resource({
+    name: "cron",
+    acquire: async () => {
+      const { cron } = await import("./cron")
+      const associationDelivery = associationDeliveryJob({
+        mode: env.ASSOCIATION_DELIVERY_MODE,
+        legacy: async () => (await import("./associations")).deliverAssociationMail(),
+        runtime: () => runtime.associationDelivery,
+        log: logger,
+      })
+      return cron({ work, associationDelivery })
+    },
+    release: (jobs) => jobs.stop(),
+  })
 })
 
-// Graceful shutdown for hot-reloading
-let isShuttingDown = false
-const shutdown = async () => {
-  if (isShuttingDown) return
-
-  isShuttingDown = true
-  logger.info("[SERVER] Received shutdown signal, shutting down...")
-
-  redis.quit()
-  stopIdp()
-
-  const err = await WSS.close()
-  if (err) {
-    logger.error({ err }, "[SERVER] Shutdown error on WebSocketServer")
-    process.exit(1)
-  }
-
-  logger.info("[SERVER] Shutdown completed")
-  process.exit(0)
+function withTimeout<T>(promise: PromiseLike<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
 }
 
-process.on("SIGTERM", shutdown)
-process.on("SIGINT", shutdown)
-process.on("uncaughtException", (err) => {
-  logger.error({ err }, "!!! Uncaught Exception")
+handle = launch(startup, {
+  log: logger,
+  stopTimeoutMs: env.SHUTDOWN_TIMEOUT_MS,
+  readinessDelayMs: env.SHUTDOWN_READINESS_DELAY_MS,
+  openWork: () => work.open(),
 })
-
-process.on("unhandledRejection", (err) => {
-  logger.error({ err }, "!!! Unhandled Rejection")
+installProcessHandlers(handle, {
+  log: logger,
+  policy: { uncaughtException: env.UNCAUGHT_EXCEPTION_POLICY, unhandledRejection: env.UNHANDLED_REJECTION_POLICY },
+  exit: (code) => {
+    if (code !== ExitCode.Stopped) logger.error({ code }, "[PROCESS] exiting")
+    process.exit(code)
+  },
 })
-
-await Promise.race([
-  DB.select().from(SCHEMA.TG.test),
-  new Promise((_, rej) => {
-    setTimeout(rej, 5000)
-  }),
-])
-  .then((res) => logger.info({ res }, "DB working. Select * from tg_test:"))
-  .catch(() => logger.error("DB not working!"))
-
-cron()
-
-startIdp().catch((err) => logger.error({ err }, "[IDP] start failed"))
