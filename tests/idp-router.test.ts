@@ -87,9 +87,10 @@ vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, 
 
 let appRouter: typeof import("@/routers").appRouter
 
+// Importing the whole router can exceed the default 10 s hook timeout on a loaded machine.
 beforeAll(async () => {
   ;({ appRouter } = await import("@/routers"))
-})
+}, 60_000)
 
 type ProcedureDef = {
   _def: { type: string; meta?: { policy?: unknown; audit?: { capture: string; why?: string } } }

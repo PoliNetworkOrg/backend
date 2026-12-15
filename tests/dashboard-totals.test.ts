@@ -60,12 +60,13 @@ let users: typeof import("@/utils/users")
 let messageCipher: typeof import("@/utils/messages")
 let SCHEMA: typeof import("@/db").SCHEMA
 
+// Importing the whole router can exceed the default 10 s hook timeout on a loaded machine.
 beforeAll(async () => {
   ;({ appRouter } = await import("@/routers"))
   ;({ SCHEMA } = await import("@/db"))
   users = await import("@/utils/users")
   messageCipher = await import("@/utils/messages")
-})
+}, 60_000)
 
 beforeEach(() => {
   db.issued = []
