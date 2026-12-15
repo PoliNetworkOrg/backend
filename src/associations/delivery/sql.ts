@@ -178,6 +178,10 @@ export async function sweepExpiredDispatches(db: Database) {
  */
 export async function housekeeping(db: Database) {
   await db.delete(t).where(lte(t.sentAt, daysAgo(RETENTION_DAYS)))
+  const deleted = await db
+    .delete(t)
+    .where(and(eq(t.state, "unknown"), lte(t.dispatchedAt, daysAgo(UNKNOWN_EXPIRY_DAYS))))
+    .returning({ id: t.id })
   const reduced = await db
     .update(t)
     .set({ mail: reconciliationRecord })
@@ -189,11 +193,7 @@ export async function housekeeping(db: Database) {
       )
     )
     .returning({ id: t.id })
-  const deleted = await db
-    .delete(t)
-    .where(and(eq(t.state, "unknown"), lte(t.dispatchedAt, daysAgo(UNKNOWN_EXPIRY_DAYS))))
-    .returning({ id: t.id })
-  return { expired: reduced.length + deleted.length }
+  return { expired: deleted.length + reduced.length }
 }
 
 /** Whether a confirmation about one of `requestIds`, for the same responsible, was delivered in the last day. */
