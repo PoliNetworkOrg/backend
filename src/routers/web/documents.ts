@@ -9,7 +9,7 @@ import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
-import { violatedUnique } from "@/utils/db"
+import { listOrder, violatedUnique } from "@/utils/db"
 
 const CATEGORIES = SCHEMA.WEB.webDocumentCategories
 const DOCUMENTS = SCHEMA.WEB.webDocuments
@@ -392,8 +392,12 @@ export default createTRPCRouter({
             .where(eq(CATEGORIES.listed, true))
             .orderBy(asc(CATEGORIES.position), asc(CATEGORIES.id))
         const before = await order()
-        for (const [position, id] of ids.entries())
-          await tx.update(CATEGORIES).set({ position }).where(eq(CATEGORIES.id, id))
+        const saved = listOrder(ids)
+        await tx
+          .update(CATEGORIES)
+          .set({ position: saved.position })
+          .from(saved.source)
+          .where(eq(CATEGORIES.id, saved.id))
         return { before, after: await order() }
       })
       if (result.error) return { error: result.error }
@@ -522,8 +526,12 @@ export default createTRPCRouter({
           )
         )
           return { error: "INVALID_ORDER" as const }
-        for (const [position, id] of input.ids.entries())
-          await tx.update(DOCUMENTS).set({ position }).where(eq(DOCUMENTS.id, id))
+        const saved = listOrder(input.ids)
+        await tx
+          .update(DOCUMENTS)
+          .set({ position: saved.position })
+          .from(saved.source)
+          .where(eq(DOCUMENTS.id, saved.id))
         return { before, after: await order() }
       })
       if (result.error) return { error: result.error }

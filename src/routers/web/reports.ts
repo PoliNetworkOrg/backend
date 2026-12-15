@@ -4,6 +4,7 @@ import { audit } from "@/audit/option"
 import { DB, SCHEMA, VIEWS } from "@/db"
 import { dashboard, SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
+import { CountSchema, countRows } from "@/utils/count"
 
 const REPORTS = SCHEMA.WEB.groupLinkReports
 const GROUPS = VIEWS.GROUPS.groupsView
@@ -84,6 +85,11 @@ export const reports = createTRPCRouter({
         .where(inArray(REPORTS.status, input.statuses))
         .orderBy(REPORTS.createdAt)
     }),
+
+  /** How many reports `list` returns by default (the pending ones), without loading them. */
+  pendingCount: policy(dashboard("web:reports:manage"))
+    .output(CountSchema)
+    .query(() => countRows(REPORTS, inArray(REPORTS.status, ["pending"]))),
 
   resolve: policy(dashboard("web:reports:manage"))
     .meta(audit.full())

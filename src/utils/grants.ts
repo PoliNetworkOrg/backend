@@ -1,4 +1,4 @@
-import { and, gt, inArray, isNull, lte } from "drizzle-orm"
+import { and, gt, inArray, isNull, lte, type SQL } from "drizzle-orm"
 import { DB, SCHEMA } from "@/db"
 
 const GRANTS = SCHEMA.TG.grants
@@ -22,6 +22,14 @@ export type GrantWindow =
   /** Not started yet. */
   | "scheduled"
 
+/** The grants in `window` at `now`, interrupted ones excluded: shared by the lists and the dashboard's count. */
+export function grantWindowCondition(window: GrantWindow, now: Date): SQL | undefined {
+  return and(
+    window === "active" ? and(lte(GRANTS.validSince, now), gt(GRANTS.validUntil, now)) : gt(GRANTS.validSince, now),
+    isNull(GRANTS.interruptedAt)
+  )
+}
+
 export async function listGrants(
   window: GrantWindow,
   options: { userIds?: number[]; now?: Date } = {}
@@ -32,13 +40,7 @@ export async function listGrants(
 
   const rows = await DB.select()
     .from(GRANTS)
-    .where(
-      and(
-        window === "active" ? and(lte(GRANTS.validSince, now), gt(GRANTS.validUntil, now)) : gt(GRANTS.validSince, now),
-        isNull(GRANTS.interruptedAt),
-        userIds ? inArray(GRANTS.telegramUserId, userIds) : undefined
-      )
-    )
+    .where(and(grantWindowCondition(window, now), userIds ? inArray(GRANTS.telegramUserId, userIds) : undefined))
 
   return rows.map(
     (row): Grant => ({

@@ -8,7 +8,7 @@ import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
-import { violatedUnique } from "@/utils/db"
+import { listOrder, violatedUnique } from "@/utils/db"
 import { freeSlug, projectSlugFromTitle, projectSlugSchema } from "@/utils/slug"
 import { getImageExtension } from "@/utils/web"
 
@@ -288,12 +288,15 @@ export default createTRPCRouter({
         // also waits for edits holding row locks (which would otherwise deadlock with this update); plain reads go on.
         await tx.execute(sql`LOCK TABLE ${PROJECTS} IN EXCLUSIVE MODE`)
         const before = await order()
-        const updated = await Promise.all(
-          input.projectIds.map((id, index) =>
-            tx.update(PROJECTS).set({ order: index }).where(eq(PROJECTS.id, id)).returning({ id: PROJECTS.id })
-          )
-        )
-        return { before, after: await order(), updatedCount: updated.reduce((total, rows) => total + rows.length, 0) }
+        // Ids that match no project are left out, as before: the order of the others is still saved.
+        const saved = listOrder(input.projectIds)
+        const updated = await tx
+          .update(PROJECTS)
+          .set({ order: saved.position })
+          .from(saved.source)
+          .where(eq(PROJECTS.id, saved.id))
+          .returning({ id: PROJECTS.id })
+        return { before, after: await order(), updatedCount: updated.length }
       })
 
       if (updatedCount === 0) ctx.audit.skip()
@@ -440,8 +443,12 @@ export default createTRPCRouter({
           )
         )
           return { error: "INVALID_ORDER" as const }
-        for (const [index, id] of input.resourceIds.entries())
-          await tx.update(PROJECT_RESOURCES).set({ order: index }).where(eq(PROJECT_RESOURCES.id, id))
+        const saved = listOrder(input.resourceIds)
+        await tx
+          .update(PROJECT_RESOURCES)
+          .set({ order: saved.position })
+          .from(saved.source)
+          .where(eq(PROJECT_RESOURCES.id, saved.id))
         return { error: null, before, after: await order() }
       })
 
