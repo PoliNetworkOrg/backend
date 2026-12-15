@@ -1,4 +1,5 @@
 import { SQL } from "bun"
+import { sanitizePlan } from "./sanitize"
 
 /**
  * The benchmark's PostgreSQL: a disposable container with pg_stat_statements (to count each trial's statements), fixed
@@ -208,19 +209,6 @@ export async function readStatements(pg: Pg, dbOid: number): Promise<StatementPr
       blks: Number(r.hit) + Number(r.read),
     })),
   }
-}
-
-/** Replaces quoted literals in plan text fields, keeping the plan's shape, costs, row counts and buffers. */
-export function sanitizePlan(plan: unknown): unknown {
-  if (Array.isArray(plan)) return plan.map(sanitizePlan)
-  if (plan && typeof plan === "object")
-    return Object.fromEntries(
-      Object.entries(plan).map(([key, value]) => [
-        key,
-        typeof value === "string" ? value.replace(/'(?:[^']|'')*'/g, "'?'") : sanitizePlan(value),
-      ])
-    )
-  return plan
 }
 
 /** EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) of a read, in a read-only transaction that is rolled back. */
