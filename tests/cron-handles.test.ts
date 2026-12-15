@@ -6,11 +6,29 @@ const state = vi.hoisted(() => ({
   client: { name: "bun sql" },
   retention: [] as { name: string; signal: AbortSignal; client: unknown }[],
   logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
+  outbox: {
+    idle: false,
+    commands: 2,
+    mail: 1,
+    stuck: 0,
+    oldestCommandMs: 90_000 as number | null,
+    oldestMailMs: null as number | null,
+  },
+  ticks: 0,
 }))
 
 vi.mock("@/db", () => ({ DB: { $client: state.client } }))
 vi.mock("@/logger", () => ({ logger: state.logger }))
 vi.mock("@/regulations/config", () => ({ regulationsConfig: { REGULATIONS_RECONCILE_SECONDS: 60 } }))
+vi.mock("@/people", () => ({ people: { deliverPending: async () => state.outbox } }))
+vi.mock("@/groups/search-refresh", () => ({
+  groupSearchRefresher: {
+    tick: async () => {
+      state.ticks++
+      return { status: "disabled" }
+    },
+  },
+}))
 vi.mock("@/retention", () => {
   const record = (name: string) => async (options: { signal: AbortSignal; client: unknown }) =>
     void state.retention.push({ name, ...options })
@@ -22,6 +40,7 @@ vi.mock("@/retention", () => {
 })
 
 const { cron, schedule } = await import("@/cron")
+const { loadTelemetryConfig, shutdown, startTelemetry, telemetryRegistry } = await import("@/telemetry")
 
 /** A scheduler the test fires by hand. */
 function fakeScheduler() {
@@ -171,5 +190,44 @@ describe("cron", () => {
       true
     )
     handle.stop()
+  })
+})
+
+describe("wiring other lanes' jobs", () => {
+  it("ticks the group search refresher every 2 s without overlap, only with GROUP_SEARCH_REFRESH=on", async () => {
+    const off = fakeScheduler()
+    cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler: off.scheduler }).stop()
+    expect(off.jobs).toHaveLength(8)
+
+    const { jobs, scheduler } = fakeScheduler()
+    const handle = cron({
+      work: new WorkTracker(),
+      associationDelivery: async () => {},
+      scheduler,
+      groupSearchRefresh: true,
+    })
+    expect(handle.jobs.at(-1)).toBe("group-search-refresh")
+    const refresh = jobs.at(-1)
+    expect([refresh?.pattern, refresh?.options]).toEqual(["*/2 * * * * *", { protect: true }])
+    await refresh?.run()
+    expect(state.ticks).toBe(1)
+    handle.stop()
+  })
+
+  it("exports how long the People outbox's oldest work waited", async () => {
+    const { config } = loadTelemetryConfig({ TELEMETRY_METRICS: "on", METRICS_PORT: "1" })
+    await startTelemetry({ config, logger: state.logger, processMetrics: false })
+    try {
+      const { jobs, scheduler } = fakeScheduler()
+      const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
+      await jobs[5].run()
+      const rendered = telemetryRegistry().render()
+      expect(rendered).toContain('pn_job_oldest_age_seconds{queue="people_commands",release="unknown"} 90')
+      expect(rendered).toContain('pn_job_oldest_age_seconds{queue="people_mail",release="unknown"} 0')
+      expect(state.logger.info).toHaveBeenCalledWith({ outbox: state.outbox }, "[CRON] People outbox")
+      handle.stop()
+    } finally {
+      await shutdown()
+    }
   })
 })

@@ -218,6 +218,12 @@ export async function startTelemetry(options: StartOptions): Promise<void> {
       ["check"]
     )
     registry.gaugeCallback("pn_draining", "1 once shutdown has begun.", () => (readiness.phase === "draining" ? 1 : 0))
+    registry.gaugeCallback(
+      "pn_job_oldest_age_seconds",
+      "Age of the oldest item waiting in each worker queue, as the worker's latest run found it; 0 when none waits.",
+      () => [...jobAges].map(([queue, value]) => ({ labels: { queue }, value })),
+      ["queue"]
+    )
     if (options.processMetrics !== false) next.stops.push(startProcessMetrics(registry))
     if (!config.metrics.token && !config.metrics.port)
       logger.warn(
@@ -290,6 +296,17 @@ export async function shutdown(timeoutMs = 3000): Promise<void> {
 export const telemetryRegistry = () => state.registry
 
 export const telemetryConfig = () => state.config
+
+const jobAges = new Map<string, number>()
+
+/**
+ * Records how long the oldest item of a worker queue had waited when the worker's run started (`null`: nothing
+ * waited), for `pn_job_oldest_age_seconds{queue}`. Queue names are fixed code words, e.g. `people_mail`.
+ */
+export function recordJobAge(queue: string, ageMs: number | null) {
+  const value = finiteNonNegative(ageMs ?? 0)
+  if (value !== null) jobAges.set(safeLabel(queue), value / 1000)
+}
 
 /** Logs, counts and (with a DSN) sends one unexpected error. A no-op before `startTelemetry`. */
 export function reportUnexpected(event: Omit<ErrorEvent, "release">) {

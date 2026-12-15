@@ -4,6 +4,7 @@ import { logger } from "./logger"
 import { regulationsConfig } from "./regulations/config"
 import { cleanAuditEvents, cleanAuditLog, cleanMessages } from "./retention"
 import type { OpenWork, WorkTracker } from "./runtime/work"
+import { recordJobAge } from "./telemetry"
 
 /** A recurring job. `run` handles its own errors; its signal aborts when shutdown stops waiting for it. */
 export type ScheduledJob = {
@@ -59,10 +60,17 @@ export function schedule(
   }
 }
 
-/** The backend's jobs. Process-local: two processes run each one twice, so every job must tolerate overlap. */
-export function backendJobs(deps: {
+export type BackendJobDeps = {
   readonly associationDelivery: (signal: AbortSignal) => Promise<void>
-}): ScheduledJob[] {
+  /**
+   * `GROUP_SEARCH_REFRESH=on` (src/server.ts passes it): this process rebuilds the prepared group search text
+   * (README.md, "Prepared search"). Off when left out.
+   */
+  readonly groupSearchRefresh?: boolean
+}
+
+/** The backend's jobs. Process-local: two processes run each one twice, so every job must tolerate overlap. */
+export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
   return [
     {
       name: "retention",
@@ -125,7 +133,11 @@ export function backendJobs(deps: {
       run: async () => {
         try {
           const { people } = await import("./people")
-          await people.deliverPending()
+          const run = await people.deliverPending()
+          // How long the oldest work had waited when the run started (pn_job_oldest_age_seconds).
+          recordJobAge("people_commands", run.oldestCommandMs)
+          recordJobAge("people_mail", run.oldestMailMs)
+          if (!run.idle) logger.info({ outbox: run }, "[CRON] People outbox")
         } catch (err) {
           logger.error(err, "[CRON] People mail outbox")
         }
@@ -163,15 +175,28 @@ export function backendJobs(deps: {
         }
       },
     },
+    // Rebuilds the prepared group search text once writes have invalidated it. The refresher never throws or overlaps
+    // itself, refreshes at most every 5 s and backs off after failures; replicas share the work through a try-lock.
+    ...(deps.groupSearchRefresh
+      ? [
+          {
+            name: "group-search-refresh",
+            pattern: "*/2 * * * * *",
+            options: { protect: true },
+            run: async () => {
+              const { groupSearchRefresher } = await import("./groups/search-refresh")
+              await groupSearchRefresher.tick()
+            },
+          },
+        ]
+      : []),
   ]
 }
 
 /** Schedules the backend's jobs; called once the database, the runtime and the server are up. */
-export function cron(deps: {
-  readonly work: WorkTracker
-  readonly associationDelivery: (signal: AbortSignal) => Promise<void>
-  readonly scheduler?: Scheduler
-}): CronHandle {
+export function cron(
+  deps: BackendJobDeps & { readonly work: WorkTracker; readonly scheduler?: Scheduler }
+): CronHandle {
   const handle = schedule(backendJobs(deps), deps)
   logger.info({ jobs: handle.jobs }, "[CRON] scheduled")
   return handle

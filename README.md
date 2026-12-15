@@ -601,7 +601,9 @@ A comparison records only counts and field names (never the query, a title, a la
 level. The first difference stops the process from serving prepared text until it restarts. A failed statement is retried
 with the live query alone and logged by SQLSTATE only. `groupSearchStatus()` in `src/groups/prepared-search.ts` reports
 the switches, the process's counters (`live`, `prepared`, `fallback`, `compared`, `notReady`, `mismatches`, `errors`),
-the breaker, and from the database the readiness, the rows, the age of the text and the backlog of invalidations.
+the breaker, and from the database the readiness, the rows, the age of the text and the backlog of invalidations. Each
+search also names what served it as its call's telemetry variant (`live`, `prepared`, `fallback` or `compare`), so
+`pn_rpc_calls_total` and `pn_rpc_call_duration_seconds` split `groups.search.search` and `tg.groups.search` by path.
 
 **Refresh.** `refreshOnce()` in `src/groups/search-refresh.ts` rebuilds the text when it is not ready: in a REPEATABLE
 READ transaction, behind a transaction-scoped try-lock, with DELETE and INSERT (never TRUNCATE), deleting only the
@@ -609,7 +611,8 @@ invalidations its snapshot saw. A write committed during a refresh keeps the tex
 returns `refreshed`, `clean`, `busy` (another worker holds the lock) or `conflict` (serialization failures after 3
 attempts) with the counts, age and backlog, and throws only unexpected errors. `groupSearchRefresher.tick()` wraps it for
 the scheduler: it never throws or overlaps, refreshes at most every 5 seconds, and backs off up to 5 minutes after
-failures. A single pending invalidation sends every eligible search to the live query until the next refresh. A
+failures. With `GROUP_SEARCH_REFRESH=on` the cron job `group-search-refresh` ticks it every 2 seconds (`protect: true`);
+without it the job is not scheduled. A single pending invalidation sends every eligible search to the live query until the next refresh. A
 burst of writes therefore costs the live search's latency for up to the refresh interval, and writes arriving faster than
 that interval keep it there. The full refresh of 2,000 groups takes about 0.1 s.
 

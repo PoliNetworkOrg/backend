@@ -189,7 +189,7 @@ const startup = Effect.gen(function* () {
         runtime: () => runtime.associationDelivery,
         log: logger,
       })
-      return cron({ work, associationDelivery })
+      return cron({ work, associationDelivery, groupSearchRefresh: env.GROUP_SEARCH_REFRESH === "on" })
     },
     release: (jobs) => jobs.stop(),
   })

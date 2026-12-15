@@ -5,6 +5,7 @@ import {
   observeHttp,
   readiness,
   recordAuditWriteFailure,
+  recordJobAge,
   shutdown,
   startTelemetry,
   telemetryRegistry,
@@ -173,6 +174,8 @@ describe("metric names in rules and dashboard", () => {
     observeCall({ procedure: "p", caller: "c", outcome: "ok", durationMs: 1 })
     observeHttp({ route: "/r", method: "GET", status: 200, durationMs: 1, bytes: 10 })
     recordAuditWriteFailure()
+    // As the People outbox job records it (src/cron.ts).
+    recordJobAge("people_mail", 1000)
     readiness.register("db", () => true)
     readiness.markStarted()
     await readiness.state()
@@ -198,7 +201,8 @@ describe("metric names in rules and dashboard", () => {
     const referenced = new Set(
       [...sources.matchAll(/\b((?:pn|process)_[a-z_]+?)(?:_bucket)?\b(?=[{[ (),]|$)/g)].map((m) => m[1] as string)
     )
-    const pending = ["pn_delivery_unknown_outcomes", "pn_job_oldest_age_seconds"]
+    // Exported by the association delivery worker (lane A2), not merged yet.
+    const pending = ["pn_delivery_unknown_outcomes"]
     for (const name of referenced) if (!pending.includes(name)) expect(exported, name).toContain(name)
   })
 })

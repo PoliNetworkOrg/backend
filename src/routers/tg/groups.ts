@@ -69,15 +69,18 @@ export default createTRPCRouter({
       })
     )
     .query(async ({ input, ctx }) => {
-      const found = await searchGroups({
-        query: input.query,
-        limit: input.limit,
-        requiredLabels: input.requiredLabels,
-        excludedLabels: input.excludedLabels,
-        includeHidden: input.showHidden && seesHiddenGroups(ctx.actor),
-        platforms: ["tg"],
-        context: input.context,
-      })
+      const found = await searchGroups(
+        {
+          query: input.query,
+          limit: input.limit,
+          requiredLabels: input.requiredLabels,
+          excludedLabels: input.excludedLabels,
+          includeHidden: input.showHidden && seesHiddenGroups(ctx.actor),
+          platforms: ["tg"],
+          context: input.context,
+        },
+        { observe: ctx.observe }
+      )
       const groups = found.map((group) => ({
         telegramId: group.id,
         title: group.title,
