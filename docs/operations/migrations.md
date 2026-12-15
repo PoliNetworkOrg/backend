@@ -35,6 +35,7 @@ It runs on a connection of its own, whose settings never reach the API's pool:
 | `lock_timeout` per migration statement | `5s` | `--lock-timeout` | The lock budget: while a migration queues for a table lock, every later query on that table queues behind it |
 | Batch attempts after a lock timeout or deadlock | 4, waiting 5 s, 10 s, 15 s | none | A busy table fails the attempt; the batch rolls back whole and runs again |
 | Wait for another runner's lock | 600 s | `--lock-wait-seconds` | |
+| `client_connection_check_interval` (PostgreSQL 14+) | `5s` | none | A runner killed mid-statement has its statement cancelled and its lock released within seconds |
 
 The runner restores both timeouts after every migration. Before, `0019` ran `SET LOCAL statement_timeout = '5s'`
 and `lock_timeout = '500ms'`, which lasted until the batch committed. On a fresh install they applied to every later
