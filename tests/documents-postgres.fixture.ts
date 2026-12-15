@@ -453,8 +453,10 @@ try {
       const deadline = Date.now() + 5_000
       let waiting = 0
       while (Date.now() < deadline) {
+        // Only this database's waiters: pg_locks lists the whole server's, other fixtures' included.
         const [row] = await connection`SELECT count(*)::int AS count FROM pg_locks
-          WHERE locktype = 'advisory' AND objid = ${key} AND NOT granted`
+          WHERE locktype = 'advisory' AND objid = ${key} AND NOT granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`
         waiting = row.count
         if (waiting === 2) break
         await Bun.sleep(10)
