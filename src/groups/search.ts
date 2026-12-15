@@ -163,7 +163,7 @@ type Row = {
   search_other_words: string[] | null
 }
 
-type GatedRow = Row & { source: "prepared" | "live" | "gate"; ready: boolean | null }
+type GatedRow = Row & { source: "prepared" | "live" | "gate"; ready: boolean | null; stale: number | null }
 
 const toGroup = (row: Row): FoundGroup => ({
   id: Number(row.id),
@@ -226,13 +226,16 @@ export async function searchGroups(
   const compare = path === "compare"
   let result: ReturnType<typeof splitGated<GatedRow>>
   try {
-    result = splitGated((await db.execute(gatedSearch(prepared, compare ? live : undefined))) as unknown as GatedRow[])
+    result = splitGated(
+      (await db.execute(gatedSearch(search.platforms, prepared, compare ? live : undefined))) as unknown as GatedRow[]
+    )
   } catch (error) {
     // Only the SQLSTATE: the driver's message carries the statement's parameters, the query's words.
     countSearch("errors")
     logger.warn({ code: sqlState(error) }, "[groups] prepared search failed: running the live search alone")
     return served((await db.execute(live)) as unknown as Row[])
   }
+  if (result.ready && result.stale > 0) countSearch("partial")
   if (!compare) {
     countSearch(result.ready ? "prepared" : "fallback")
     return served(result.ready ? result.prepared : ((await db.execute(live)) as unknown as Row[]))
