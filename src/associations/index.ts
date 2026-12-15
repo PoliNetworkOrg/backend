@@ -7,6 +7,7 @@ import { logger } from "@/logger"
 import type { RequesterIdentity } from "./contract"
 import { AssociationDelivery } from "./delivery"
 import { type AssociationDeliveryMode, parseAssociationDeliveryMode } from "./delivery/mode"
+import { createDeliveryOperator } from "./delivery/operator"
 import { createEventService } from "./events"
 import { createEventStore } from "./events-pg"
 import { drainAssociationMail } from "./mail-outbox"
@@ -51,6 +52,8 @@ export const AssociationDeliveryLive = AssociationDelivery.layer({
   sources: { store: associationStore, resolveEventInvite: (invitation) => associationEvents.resolveInvite(invitation) },
   sender: sendAssociationEmail,
 })
+/** The reviewers' view of unknown delivery outcomes, and their resolution (`associationPortal.delivery`). */
+export const associationDeliveryOperator = createDeliveryOperator(DB)
 export {
   AssociationDelivery,
   type AssociationDeliveryError,
