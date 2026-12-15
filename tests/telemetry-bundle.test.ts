@@ -100,10 +100,9 @@ describe.skipIf(!hasBun)("telemetry in the production bundle", () => {
     const base = `http://127.0.0.1:${port}`
     const batch = (i: number) => {
       const input = { 0: { json: null }, 1: { json: null }, 2: { json: null }, 3: { json: (i * 7) % 20 } }
-      return fetch(
-        `${base}/api/trpc/ok,outage,boom,wait?batch=1&input=${encodeURIComponent(JSON.stringify(input))}`,
-        { headers: { traceparent: `00-${i.toString(16).padStart(32, "c")}-${"d".repeat(16)}-01` } }
-      )
+      return fetch(`${base}/api/trpc/ok,outage,boom,wait?batch=1&input=${encodeURIComponent(JSON.stringify(input))}`, {
+        headers: { traceparent: `00-${i.toString(16).padStart(32, "c")}-${"d".repeat(16)}-01` },
+      })
     }
     const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => batch(i)))
     for (const response of responses) expect([200, 207, 500]).toContain(response.status)
@@ -131,9 +130,13 @@ describe.skipIf(!hasBun)("telemetry in the production bundle", () => {
 
     const spans = exported.flatMap(
       (body) =>
-        JSON.parse(body).resourceSpans[0].scopeSpans.flatMap(
-          (scope: { spans: unknown[] }) => scope.spans
-        ) as Array<{ traceId: string; spanId: string; parentSpanId?: string; kind: number; name: string }>
+        JSON.parse(body).resourceSpans[0].scopeSpans.flatMap((scope: { spans: unknown[] }) => scope.spans) as Array<{
+          traceId: string
+          spanId: string
+          parentSpanId?: string
+          kind: number
+          name: string
+        }>
     )
     const servers = spans.filter((span) => span.kind === 2)
     expect(servers).toHaveLength(10)

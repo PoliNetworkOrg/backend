@@ -22,10 +22,12 @@ const router = createTRPCRouter({
   boom: read.query(() => {
     throw new RangeError("synthetic throw for source maps")
   }),
-  wait: read.input((v: unknown) => v as number).query(async ({ input }) => {
-    await new Promise((resolve) => setTimeout(resolve, input))
-    return input
-  }),
+  wait: read
+    .input((v: unknown) => v as number)
+    .query(async ({ input }) => {
+      await new Promise((resolve) => setTimeout(resolve, input))
+      return input
+    }),
 })
 
 const { config, error } = loadTelemetryConfig()

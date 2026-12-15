@@ -1,5 +1,14 @@
 import { readFileSync } from "node:fs"
-import { describe, expect, it } from "vitest"
+import { afterAll, describe, expect, it } from "vitest"
+import {
+  observeCall,
+  observeHttp,
+  readiness,
+  recordAuditWriteFailure,
+  shutdown,
+  startTelemetry,
+  telemetryRegistry,
+} from "@/telemetry"
 import {
   BURN_WINDOWS,
   firing,
@@ -95,9 +104,9 @@ describe("burn-rate thresholds", () => {
   })
 })
 
-describe("the generated rules", () => {
-  const rules = renderRules()
+const rules = renderRules()
 
+describe("the generated rules", () => {
   it("are the committed file", () => {
     expect(readFileSync("docs/operations/prometheus/backend-rules.yaml", "utf8")).toBe(rules)
   })
@@ -141,5 +150,55 @@ describe("the generated rules", () => {
       )
     )
     for (const [, anchor] of rules.matchAll(/incident-runbook\.md#([a-z-]+)/g)) expect(anchors).toContain(anchor)
+  })
+})
+
+describe("metric names in rules and dashboard", () => {
+  afterAll(() => shutdown())
+
+  it("exist in what the process exports (except the delivery worker's, not wired yet)", async () => {
+    await startTelemetry({
+      config: {
+        metrics: { enabled: true, token: "x".repeat(32) },
+        traces: null,
+        slowCallMs: 1000,
+        release: "r",
+        environment: "test",
+      },
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      spanExporter: { export: async () => {} },
+    })
+    // As src/server.ts registers it.
+    telemetryRegistry().gaugeCallback("pn_auth_snapshot_age_seconds", "age", () => 1)
+    observeCall({ procedure: "p", caller: "c", outcome: "ok", durationMs: 1 })
+    observeHttp({ route: "/r", method: "GET", status: 200, durationMs: 1, bytes: 10 })
+    recordAuditWriteFailure()
+    readiness.register("db", () => true)
+    readiness.markStarted()
+    await readiness.state()
+    telemetryRegistry()
+      .counter("pn_telemetry_dropped_total", "", ["pipeline", "reason"])
+      .inc({ pipeline: "x", reason: "y" })
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    const exported = new Set(
+      [
+        ...telemetryRegistry()
+          .render()
+          .matchAll(/^([a-z_:]+?)(?:_bucket|_sum|_count)?[{ ]/gm),
+      ].map((m) => m[1])
+    )
+    exported.add("pn_telemetry_series_overflow_total")
+    exported.add("pn_telemetry_export_failures_total")
+    exported.add("pn_error_events_total")
+
+    const dashboard = JSON.parse(readFileSync("docs/operations/grafana/backend-dashboard.json", "utf8"))
+    expect(dashboard.uid).toBe("pn-backend")
+    expect(rules).toContain('dashboard_url: "https://monitoring.polinetwork.org/d/pn-backend"')
+    const sources = rules + JSON.stringify(dashboard)
+    const referenced = new Set(
+      [...sources.matchAll(/\b((?:pn|process)_[a-z_]+?)(?:_bucket)?\b(?=[{[ (),]|$)/g)].map((m) => m[1] as string)
+    )
+    const pending = ["pn_delivery_unknown_outcomes", "pn_job_oldest_age_seconds"]
+    for (const name of referenced) if (!pending.includes(name)) expect(exported, name).toContain(name)
   })
 })
