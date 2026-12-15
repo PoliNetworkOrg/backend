@@ -30,7 +30,12 @@
     "typecheck": "bun check --no-script",
     "check": "biome check",
     "check:fix": "biome check --write --unsafe",
-    "seed:db": "bun ./scripts/seed-db.ts"
+    "seed:db": "bun ./scripts/seed-db.ts",
+    "check:changed": "bun ./scripts/agents/check-changed.ts",
+    "contract:check": "bun ./scripts/agents/contract-check.ts",
+    "agent:doctor": "bun ./scripts/agents/doctor.ts",
+    "agent:test-db": "bun ./scripts/agents/test-db.ts",
+    "effect:guide": "bun ./scripts/agents/effect-guide.ts"
   },
   "overrides": {
     "sharp": "0.35.6"
