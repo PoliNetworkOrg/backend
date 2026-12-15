@@ -87,8 +87,9 @@ bun run bench -- ab A B --scenario admin.history --size full --churn 20 --skew  
   encoded result size against `fixtures/payload-budgets.json`. A new field or an unbounded list fails it. If the
   growth is intended, raise the budget in the same change and give the measured size in its note.
 - **Statement budgets.** `query-counter.ts` is a Drizzle database that records every statement and answers with no
-  rows. The course-list budget (one projected read, no lock) runs once the People store has lane A5's `listCourses`.
-  The A6 total budgets run once those procedures exist. Prepared-search parity belongs to lane A4's suite.
+  rows. The course-list budget (one projected read, no lock) checks lane A5's `listCourses`, and the total budgets
+  lane A6's four `count` procedures; each skips on a checkout without them. Prepared-search parity belongs to lane A4's
+  suite.
 
 `tests/bench-harness.test.ts` checks the record schema against `fixtures/trial-record.json`, the statistics and the
 report. `tests/agent-trial-record.test.ts` checks `checkTrialRecord`, the stricter check the agent kit uses: no unknown

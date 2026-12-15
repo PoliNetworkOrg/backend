@@ -14,7 +14,7 @@ import {
   schemaShape,
 } from "../scripts/agents/contract/inventory"
 import { collectResponses, sampleInput } from "../scripts/agents/contract/responses"
-import { check } from "../scripts/agents/contract-check"
+import { check, PINS, readPins } from "../scripts/agents/contract-check"
 
 const ROOT = join(import.meta.dirname, "..")
 const scratch = mkdtempSync(join(tmpdir(), "agent-contract-"))
@@ -117,6 +117,15 @@ describe("the backend's contract", () => {
 })
 
 describe("inventory helpers", () => {
+  it("reads the consumer pins that consumers:check replays", () => {
+    const pins = readPins(readFileSync(join(ROOT, PINS), "utf8"))
+    expect(pins.map((pin) => pin.name)).toEqual(["admin", "web", "telegram"])
+    for (const pin of pins) {
+      expect(pin.sha).toMatch(/^[0-9a-f]{40}$/)
+      expect(pin.include).toEqual(["src"])
+    }
+  })
+
   it("describes Zod schemas by key and leaf type", () => {
     const schema = z.object({
       id: z.number(),

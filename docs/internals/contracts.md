@@ -35,10 +35,13 @@ records the keys that came back. It never stores values.
 
 ## Consumers
 
-Pins are in [`consumers.json`](../../scripts/agents/contract/consumers.json). `bun run contract:check -- --consumers <dir>`
-scans `<dir>/<name>` at the pinned commit, reading git objects only, and reports procedures each one uses, calls to
-review (casts, computed access) and calls to procedures that no longer exist. To refresh a pin, fetch the consumer's
-default branch, update the SHA and rerun the scan.
+Pins are in [`scripts/consumers/consumers.json`](../../scripts/consumers/consumers.json), shared by two checks.
+`bun run contract:check -- --consumers <dir>` scans `<dir>/<name>` at the pinned commit, reading git objects only, and
+reports procedures each one uses, calls to review (casts, computed access) and calls to procedures that no longer
+exist. `bun run consumers:check` ([its README](../../scripts/consumers/README.md)) packs the client package, installs it
+in a copy of each consumer at its pin and typechecks and builds it, and keeps the reviewed inventory of untyped calls
+and casts in the same file. `bun run consumers:check refresh` moves the pins to each default branch; rerun both checks
+after it.
 
 | Consumer | Calls |
 | --- | --- |
