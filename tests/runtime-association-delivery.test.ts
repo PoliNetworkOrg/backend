@@ -1,7 +1,7 @@
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import type { RecipientDecision } from "@/associations/delivery/model"
 import type { AssociationMailSender } from "@/associations/delivery/provider"
 import type { QueuedMail } from "@/associations/mail-secret"
@@ -25,6 +25,7 @@ const { AssociationMailRecipients } = await import("@/associations/delivery/reci
 const { emptyDrainResult } = await import("@/associations/delivery/model")
 const { startProcessRuntime } = await import("@/runtime/runtime")
 const { Database, RuntimeConfig } = await import("@/runtime/services")
+const telemetry = await import("@/telemetry")
 
 function recorder() {
   const lines: { level: string; message: string; details: Record<string, unknown> }[] = []
@@ -77,6 +78,10 @@ function delivery(options: { sender: AssociationMailSender; skip?: (id: string) 
 function runtimeWith(layer: Layer.Layer<InstanceType<typeof AssociationDelivery>, unknown, never>, log: ProcessLog) {
   return startProcessRuntime({ db: fakeDb, log, associationDeliveryMode: "effect", associationDelivery: () => layer })
 }
+
+const neverQueue = () => Promise.resolve({ oldestDueMs: null, unknown: 0 })
+
+afterEach(() => telemetry.shutdown())
 
 describe("associationDeliveryJob", () => {
   it("runs the legacy outbox in legacy mode and logs what it throws", async () => {
@@ -132,6 +137,38 @@ describe("associationDeliveryJob", () => {
     await process.runtime.dispose()
   })
 
+  it("exports the queue's oldest due age and unknown outcomes at every run, in every mode", async () => {
+    const { config } = telemetry.loadTelemetryConfig({ TELEMETRY_METRICS: "on", METRICS_PORT: "1" })
+    await telemetry.startTelemetry({ config, logger: recorder().log as never, processMetrics: false })
+    const { log, lines } = recorder()
+    const queue = vi.fn(async () => ({ oldestDueMs: 90_000, unknown: 2 }))
+    for (const mode of ["legacy", "paused"] as const)
+      await associationDeliveryJob({ mode, legacy: async () => {}, runtime: () => null, queue, log })(
+        new AbortController().signal
+      )
+    expect(queue).toHaveBeenCalledTimes(2)
+    const rendered = telemetry.telemetryRegistry().render()
+    expect(rendered).toContain('pn_job_oldest_age_seconds{queue="association_mail",release="unknown"} 90')
+    expect(rendered).toContain('pn_delivery_unknown_outcomes{release="unknown"} 2')
+
+    // A queue that cannot be read is logged, and the drain still runs.
+    const legacy = vi.fn(async () => {})
+    const failing = async () => {
+      throw new Error("relation web_association_mail does not exist")
+    }
+    await associationDeliveryJob({ mode: "legacy", legacy, runtime: () => null, queue: failing, log })(
+      new AbortController().signal
+    )
+    expect(legacy).toHaveBeenCalledOnce()
+    expect(lines).toEqual([
+      {
+        level: "warn",
+        message: "[CRON] association mail queue not measured",
+        details: { mode: "legacy", error: { errorClass: "Error", frames: expect.any(Array) } },
+      },
+    ])
+  })
+
   it("logs a defect apart, without its message", async () => {
     const { log, lines } = recorder()
     const dying = AssociationDelivery.layerFake(() =>
@@ -142,6 +179,7 @@ describe("associationDeliveryJob", () => {
       mode: "effect",
       legacy: async () => {},
       runtime: () => process.associationDelivery,
+      queue: neverQueue,
       log,
     })(new AbortController().signal)
     expect(lines.at(-1)).toMatchObject({

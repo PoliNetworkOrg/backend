@@ -138,6 +138,25 @@ export function createDeliveryOperator(db: Database): DeliveryOperator {
   }
 }
 
+/**
+ * The queue as the worker's gauges show it, counts and ages only: how long the oldest due mail has waited to be claimed
+ * (`null`: none is due), and how many outcomes are unknown and wait for an operator. One statement over the open rows'
+ * index.
+ */
+export type DeliveryQueue = { oldestDueMs: number | null; unknown: number }
+
+export async function readDeliveryQueue(db: Database): Promise<DeliveryQueue> {
+  const [row] = await db
+    .select({
+      oldestDueMs: sql<number | null>`(extract(epoch FROM now() - min(${t.nextAttempt}) FILTER (
+        WHERE ${t.state} IN ('pending', 'leased') AND ${t.nextAttempt} <= now())) * 1000)::float8`,
+      unknown: sql<number>`(count(*) FILTER (WHERE ${t.state} = 'unknown'))::int`,
+    })
+    .from(t)
+    .where(isNull(t.sentAt))
+  return { oldestDueMs: row?.oldestDueMs ?? null, unknown: row?.unknown ?? 0 }
+}
+
 /** Without a database (tests, previews): nothing to see, nothing to settle. */
 export const emptyDeliveryOperator: DeliveryOperator = {
   overview: async () => ({

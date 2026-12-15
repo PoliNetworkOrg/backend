@@ -3,7 +3,9 @@ import * as Exit from "effect/Exit"
 import type * as ManagedRuntime from "effect/ManagedRuntime"
 import type { AssociationDeliveryMode } from "@/associations/delivery/mode"
 import type { DrainResult } from "@/associations/delivery/model"
+import type { DeliveryQueue } from "@/associations/delivery/operator"
 import { AssociationDelivery } from "@/associations/delivery/service"
+import { recordDeliveryUnknownOutcomes, recordJobAge } from "@/telemetry"
 import { summarizeError } from "./failure"
 import type { ProcessLog } from "./lifecycle"
 
@@ -22,6 +24,9 @@ export type AssociationDeliveryRuntime = ManagedRuntime.ManagedRuntime<Associati
  * - `paused`: the legacy outbox only deletes closed mail past its retention; nothing is claimed or sent.
  * - `effect`: `AssociationDelivery.drain()` on the process runtime, and nothing else: the legacy outbox is not called.
  *   The signal (shutdown, after the drain deadline) interrupts the drain, which leaves every claimed row fenced.
+ *
+ * In every mode the run first reads the queue for the worker's gauges: `pn_job_oldest_age_seconds{queue=
+ * "association_mail"}` and `pn_delivery_unknown_outcomes`. Counts and ages only.
  */
 export function associationDeliveryJob(options: {
   readonly mode: AssociationDeliveryMode
@@ -29,10 +34,20 @@ export function associationDeliveryJob(options: {
   readonly legacy: (mode: "legacy" | "paused") => Promise<unknown>
   /** The process runtime; only `effect` mode reads it. */
   readonly runtime: () => AssociationDeliveryRuntime | null
+  /** The queue's state, `associationDeliveryQueue` in `@/associations`. */
+  readonly queue?: () => Promise<DeliveryQueue>
   readonly log: ProcessLog
 }): (signal: AbortSignal) => Promise<void> {
   const { mode, log } = options
   return async (signal) => {
+    if (options.queue)
+      try {
+        const queue = await options.queue()
+        recordJobAge("association_mail", queue.oldestDueMs)
+        recordDeliveryUnknownOutcomes(queue.unknown)
+      } catch (error) {
+        log.warn({ mode, error: summarizeError(error) }, "[CRON] association mail queue not measured")
+      }
     if (mode !== "effect") {
       try {
         await options.legacy(mode)

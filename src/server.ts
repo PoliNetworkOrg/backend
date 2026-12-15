@@ -198,6 +198,7 @@ const startup = Effect.gen(function* () {
         mode: env.ASSOCIATION_DELIVERY_MODE,
         legacy: (mode) => associations.deliverAssociationMail(mode),
         runtime: () => runtime.associationDelivery,
+        queue: associations.associationDeliveryQueue,
         log: logger,
       })
       return cron({ work, associationDelivery, groupSearchRefresh: env.GROUP_SEARCH_REFRESH === "on" })

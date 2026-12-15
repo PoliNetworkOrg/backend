@@ -224,6 +224,11 @@ export async function startTelemetry(options: StartOptions): Promise<void> {
       () => [...jobAges].map(([queue, value]) => ({ labels: { queue }, value })),
       ["queue"]
     )
+    registry.gaugeCallback(
+      "pn_delivery_unknown_outcomes",
+      "Association mail sent or possibly sent without a recorded outcome, waiting for an operator, as the worker's latest run found it.",
+      () => deliveryUnknownOutcomes
+    )
     if (options.processMetrics !== false) next.stops.push(startProcessMetrics(registry))
     if (!config.metrics.token && !config.metrics.port)
       logger.warn(
@@ -306,6 +311,18 @@ const jobAges = new Map<string, number>()
 export function recordJobAge(queue: string, ageMs: number | null) {
   const value = finiteNonNegative(ageMs ?? 0)
   if (value !== null) jobAges.set(safeLabel(queue), value / 1000)
+}
+
+let deliveryUnknownOutcomes: number | undefined
+
+/**
+ * Records how many association mails have an unknown delivery outcome that no operator has settled yet, for
+ * `pn_delivery_unknown_outcomes` (alert `BackendDeliveryUnknownOutcomes`). The association mail job reads it from the
+ * queue at every run, in every mode. No series until the first run.
+ */
+export function recordDeliveryUnknownOutcomes(count: number) {
+  const value = finiteNonNegative(count)
+  if (value !== null) deliveryUnknownOutcomes = value
 }
 
 /** Logs, counts and (with a DSN) sends one unexpected error. A no-op before `startTelemetry`. */
