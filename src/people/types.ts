@@ -211,6 +211,31 @@ export interface PeopleStore {
    * them. Each call returns new objects the caller may change.
    */
   listCourses(): Promise<C.Course[]>
+  /**
+   * `counters.roleRevision` as last committed, without the register's lock: it may be older than a transaction still
+   * running, never newer. Read before asking Auth, an older one only makes that answer look stale.
+   */
+  roleRevision(): Promise<number>
+  /**
+   * What the outbox has to do at `at`, as last committed, without the register's lock. A hint: the transactions that
+   * act on it check each row again under the lock, and work committed after this read waits for the next run.
+   */
+  outbox(at: Date): Promise<OutboxDue>
+}
+
+/** How long an email may stay `sending` before the outbox settles it as failed with an unknown outcome. */
+export const MAIL_STUCK_MS = 10 * 60_000
+
+/** The outbox's due work, read by {@link PeopleStore.outbox}. */
+export type OutboxDue = {
+  /** Queued role commands, oldest first. */
+  commands: { id: string; createdAt: string }[]
+  /** Pending emails due: never tried, or whose retry time has come. */
+  mail: number
+  /** When the oldest of them was queued (its invite's `sentAt`); null when none is due. */
+  oldestMailAt: string | null
+  /** Emails `sending` for longer than {@link MAIL_STUCK_MS}, whose outcome the outbox settles as unknown. */
+  stuck: number
 }
 
 /** A login account in the IdP directory. */

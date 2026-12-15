@@ -1,11 +1,11 @@
-import { desc, eq, inArray, sql } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm"
 import type { PgTable } from "drizzle-orm/pg-core"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { activity, assignments, checklists, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
 import { courses } from "@/db/schema/polimi"
 import type { Course } from "./contract"
-import { emptyState, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
+import { emptyState, MAIL_STUCK_MS, type OutboxDue, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
 
 type Transaction = Parameters<Parameters<(typeof DB)["transaction"]>[0]>[0]
 /** The database, or a transaction the People one runs inside (as a savepoint). */
@@ -210,6 +210,32 @@ async function readActivity(db: Pick<Transaction, "select">, personId: string) {
   return rows.map((r) => ({ personId: r.personId, actor: r.actor, text: r.text, at: r.at.toISOString() }))
 }
 
+async function readOutbox(db: Pick<Transaction, "select">, at: Date): Promise<OutboxDue> {
+  const commands = await db
+    .select({ id: roleCommands.id, createdAt: roleCommands.createdAt })
+    .from(roleCommands)
+    .where(eq(roleCommands.status, "queued"))
+    .orderBy(asc(roleCommands.createdAt), asc(roleCommands.id))
+  const due = and(eq(mail.status, "pending"), or(isNull(mail.retryAt), lte(mail.retryAt, at)))
+  const stuck = and(eq(mail.status, "sending"), lt(mail.attemptedAt, new Date(at.getTime() - MAIL_STUCK_MS)))
+  const [counts] = await db
+    .select({
+      mail: sql<number>`count(*) filter (where ${due})`.mapWith(Number),
+      oldestMailAt: sql<Date | null>`min(${invites.sentAt}) filter (where ${due})`.mapWith(invites.sentAt),
+      stuck: sql<number>`count(*) filter (where ${stuck})`.mapWith(Number),
+    })
+    .from(mail)
+    // Every email is an invite's, `invite:<invite ID>`: it was queued when the invite was sent.
+    .leftJoin(invites, eq(mail.id, sql`'invite:' || ${invites.id}`))
+    .where(inArray(mail.status, ["pending", "sending"]))
+  return {
+    commands: commands.map((c) => ({ id: c.id, createdAt: c.createdAt.toISOString() })),
+    mail: counts?.mail ?? 0,
+    oldestMailAt: iso(counts?.oldestMailAt ?? null),
+    stuck: counts?.stuck ?? 0,
+  }
+}
+
 export function createPeoplePgStore(db: Database): PeopleStore {
   return {
     transaction: (fn) =>
@@ -238,5 +264,10 @@ export function createPeoplePgStore(db: Database): PeopleStore {
       }),
     activity: (personId) => readActivity(db, personId),
     listCourses: () => readCourses(db),
+    roleRevision: async () => {
+      const [row] = await db.select({ value: counters.value }).from(counters).where(eq(counters.key, "roleRevision"))
+      return row?.value ?? 0
+    },
+    outbox: (at) => readOutbox(db, at),
   }
 }
