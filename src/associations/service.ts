@@ -827,12 +827,17 @@ export function createAssociationService(
       const requesting = ["access", "invite", "membership"].includes(c.action) && !v.operator
       const record = c.action === "access" && c.verification?.method === "responsible" ? await store.get(c.id) : null
       const recipients = record ? await confirmationRecipients(record) : []
-      // Read before the change, used after its receipt: a saved command's retry answers even if the read fails.
+      // Read before the change, used after its receipt: a saved command's retry answers even if the read fails. An
+      // approval reads it only for a proposed profile naming courses or campuses; if the request changes in between, the
+      // revision check refuses the approval before the catalogue is used.
       const courses = await settled(
         c.action === "save" || c.action === "publish"
           ? catalogueFor(c.profile)
           : c.action === "review" && c.decision === "approve"
-            ? catalogue()
+            ? store.get(c.id).then((current) => {
+                const q = current?.requests.find((q) => q.id === c.requestId)
+                return catalogueFor(q?.kind === "content" ? (q.profile ?? null) : null)
+              })
             : Promise.resolve([])
       )
       return store.change(

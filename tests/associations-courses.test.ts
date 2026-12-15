@@ -287,6 +287,35 @@ describe("Courses and campuses on an association's profile", () => {
     expect(h.rows.get(id)!.published?.courses).toEqual([358])
   })
 
+  it("reads the catalogue for an approval only when the proposed profile names courses or campuses", async () => {
+    let reads = 0
+    const h = harness({
+      catalogue: async () => {
+        reads++
+        return structuredClone(CATALOGUE)
+      },
+    })
+    // Approving the registration: no profile to check.
+    const id = await h.registered()
+    expect(reads).toBe(0)
+    const propose = async (patch: Partial<Profile>) => {
+      const before = reads
+      await h.command(owner, id, {
+        action: "save",
+        requestId: null,
+        profile: { ...profile, ...patch },
+        explanation: "Aggiornamento",
+      })
+      const requestId = h.rows.get(id)!.requests.find((q) => q.kind === "content" && q.status === "draft")!.id
+      await h.command(owner, id, { action: "submit", requestId })
+      const saved = reads
+      await h.command(staff, id, { action: "review", requestId, decision: "approve", reason: "Verificata" })
+      return { saving: saved - before, approving: reads - saved }
+    }
+    expect(await propose({ descriptionIt: "Senza corsi" })).toEqual({ saving: 0, approving: 0 })
+    expect(await propose({ courses: [358] })).toEqual({ saving: 1, approving: 1 })
+  })
+
   it("reads the catalogue once while it is fresh", async () => {
     let loads = 0
     const cached = cachedCatalogue(async () => {
