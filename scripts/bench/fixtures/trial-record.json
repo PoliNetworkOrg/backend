@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "scenario": "people.courses",
+  "revision": "8790e4f8c286d82b55ca6d127cb4578ecc038216",
+  "seed": 1,
+  "variant": "A",
+  "concurrency": 4,
+  "callCount": 4,
+  "errors": 0,
+  "durationsMs": [38.1, 36.9, 40.2, 37.5],
+  "bytes": [16872, 16872, 16872, 16872],
+  "queryCount": 36,
+  "peakRssBytes": 187695104,
+  "meta": { "round": 0, "order": 0, "size": "smoke", "rows": { "people_persons": 1000, "polimi_courses": 143 } }
+}

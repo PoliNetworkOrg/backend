@@ -31,7 +31,8 @@
     "typecheck": "bun check --no-script",
     "check": "biome check",
     "check:fix": "biome check --write --unsafe",
-    "seed:db": "bun ./scripts/seed-db.ts"
+    "seed:db": "bun ./scripts/seed-db.ts",
+    "bench": "bun --no-env-file ./scripts/bench/cli.ts"
   },
   "overrides": {
     "sharp": "0.35.6"
