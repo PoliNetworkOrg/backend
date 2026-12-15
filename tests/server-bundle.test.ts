@@ -101,7 +101,11 @@ describe.skipIf(!dbPort)("the server bundle", () => {
     await server.waitFor(msg("[PROCESS] stopping: readiness withdrawn"))
     server.signal("SIGTERM")
     const draining = await server.waitFor(msg("[PROCESS] draining work in progress"))
-    expect(draining.open).toEqual([{ kind: "http", ageMs: expect.any(Number) }])
+    // The request in flight; a job whose tick was already running when scheduling stopped is drained with it
+    // (regulations-reconcile ticks right after boot, so on a slow runner its first tick can still be open).
+    const open = draining.open as { kind: string }[]
+    expect(open.filter(({ kind }) => kind === "http")).toEqual([{ kind: "http", ageMs: expect.any(Number) }])
+    expect(open.filter(({ kind }) => kind !== "http" && !kind.startsWith("cron:"))).toEqual([])
     expect(await get(port, "/ready")).toMatchObject({ status: 0 })
     // The client finishes its body: the call completes and is answered (no token: refused).
     request.socket.write("-".repeat(1900))
