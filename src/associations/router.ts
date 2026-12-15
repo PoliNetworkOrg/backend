@@ -168,6 +168,8 @@ export function createAssociationRouter(
       }),
     list: scoped.output(C.dashboardSchema).query(({ ctx }) => service.list(ctx.viewer)),
     directory: signedIn.output(C.directorySchema).query(() => service.directory()),
+    /** Politecnico's courses and campuses a profile may name. */
+    courses: scoped.output(C.coursesSchema).query(({ ctx }) => service.courses(ctx.viewer)),
     get: scoped
       .input(C.refSchema)
       .output(C.detailSchema)

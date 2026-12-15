@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
 import type { Command, createSchema, Event, Member, Profile, Request, RequesterIdentity } from "./contract"
+import { type CourseCatalogue, campusesOf, checkProfileCourses, namesCourses, sortCatalogue } from "./courses"
 import type { EventInvite, EventNotice } from "./events"
 
 /**
@@ -424,7 +425,17 @@ export function present(r: Record, v: Viewer) {
     profile:
       v.operator || member || (!r.registered && r.creator === v.sub)
         ? r.profile
-        : (r.published ?? { ...r.profile, descriptionIt: "", descriptionEn: "", email: "", links: [], logo: null }),
+        : (r.published ?? {
+            ...r.profile,
+            descriptionIt: "",
+            descriptionEn: "",
+            email: "",
+            links: [],
+            logo: null,
+            courses: [],
+            crossProgramme: false,
+            campuses: [],
+          }),
     publishedProfile: r.published,
     members: v.operator || member ? r.members : [],
     requests: requests.map((stored) => {
@@ -478,8 +489,12 @@ export function createAssociationService(
    * An account's address and, if it has one, its name; with `wait: false`, only what is already known, without waiting
    * for Auth.
    */
-  contact: (sub: string, options?: { wait?: boolean }) => Promise<{ email?: string; name?: string }> = async () => ({})
+  contact: (sub: string, options?: { wait?: boolean }) => Promise<{ email?: string; name?: string }> = async () => ({}),
+  /** Politecnico's courses, which profiles name by code (`polimi_courses`). */
+  catalogue: CourseCatalogue = async () => []
 ) {
+  /** The catalogue, read only for a profile that names courses or campuses. */
+  const catalogueFor = async (p: Profile | null) => (p && namesCourses(p) ? catalogue() : [])
   /**
    * A logo is uploaded through the portal. One already in the record, such as a logo imported from the old website,
    * stays allowed until it is replaced: in its current or published profile, or in a request still being worked on, not
@@ -550,12 +565,34 @@ export function createAssociationService(
                 name: r.published.name,
                 logo: r.published.logo,
                 revision: r.revision,
+                courses: r.published.courses,
+                crossProgramme: r.published.crossProgramme,
+                campuses: r.published.campuses,
                 // Every responsible has an address in Auth: the request checks it, when it is sent.
                 ...(r.members.some((m) => isActiveResponsible(r, m.sub)) && { canAskResponsible: true }),
               },
             ]
           : []
       )
+    },
+    /**
+     * The courses a profile may name: those still offered, and those no longer offered that a profile the viewer can see
+     * lists, so that it still reads with their names. Campuses are those of the courses still offered.
+     */
+    async courses(v: Viewer) {
+      const all = await catalogue()
+      const listed = new Set<number>()
+      const visible = (r: Record) => {
+        if (!accessible(r, v)) return r.registered && r.status === "active" && !r.deletedAt ? [r.published] : []
+        const p = present(r, v)
+        return [p.profile, p.publishedProfile, ...p.requests.map((q) => q.profile)]
+      }
+      for (const r of await store.list())
+        for (const profile of visible(r)) for (const code of profile?.courses ?? []) listed.add(code)
+      return {
+        courses: sortCatalogue(all.filter((c) => c.active || listed.has(c.code))),
+        campuses: campusesOf(all),
+      }
     },
     async get(v: Viewer, id: string) {
       const r = await store.get(id)
@@ -565,6 +602,7 @@ export function createAssociationService(
     },
     async create(v: Viewer, input: z.infer<typeof createSchema>, onReplay?: () => void) {
       checkLogo(input.profile)
+      checkProfileCourses(input.profile, await catalogueFor(input.profile), null)
       const q = request(v, "registration", input.explanation, input.profile)
       q.status = input.submit ? "submitted" : "draft"
       q.targetSub = v.operator ? null : v.sub
@@ -756,6 +794,7 @@ export function createAssociationService(
       const requesting = ["access", "invite", "membership"].includes(c.action) && !v.operator
       const record = c.action === "access" && c.verification?.method === "responsible" ? await store.get(c.id) : null
       const recipients = record ? await confirmationRecipients(record) : []
+      const courses = await catalogueFor(c.action === "save" || c.action === "publish" ? c.profile : null)
       return store.change(
         c.id,
         (r, { mail, recentRequests, recentInvitation }) => {
@@ -788,6 +827,7 @@ export function createAssociationService(
               fail("CONFLICT", "Withdraw the submitted request before editing")
             // Before a new request is added, so that only logos already in the record count as kept.
             checkLogo(c.profile, r)
+            checkProfileCourses(c.profile, courses, r.published)
             if (!q) {
               if (c.requestId) fail("NOT_FOUND", "Request not found")
               if (r.requests.some((q) => q.kind === "content" && ["draft", "changes", "submitted"].includes(q.status)))
@@ -1101,6 +1141,7 @@ export function createAssociationService(
             if (r.status === "archived" || r.status === "suspended")
               fail("CONFLICT", "Reactivate the association before approving changes")
             checkLogo(c.profile, r)
+            checkProfileCourses(c.profile, courses, r.published)
             validatePublication(c.profile)
             r.profile = c.profile
             r.published = c.profile

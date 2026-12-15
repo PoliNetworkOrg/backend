@@ -37,7 +37,33 @@ export const profileSchema = z.object({
   logo: httpUrl.nullable(),
   email: z.union([z.literal(""), z.email().max(320)]),
   links: z.array(linkSchema).max(30),
+  /** Polimi course codes (`polimi_courses.code`), at most 20, no duplicates. Empty when `crossProgramme`. */
+  courses: z
+    .array(z.number().int().positive())
+    .max(20)
+    .refine((values) => new Set(values).size === values.length, "List each course once")
+    .default([]),
+  /** True when the association refers to every course: `courses` must then be empty. */
+  crossProgramme: z.boolean().default(false),
+  /** Campus names exactly as in `polimi_courses.campuses`, at most 6, no duplicates. */
+  campuses: z
+    .array(z.string().min(1).max(64))
+    .max(6)
+    .refine((values) => new Set(values).size === values.length, "List each campus once")
+    .default([]),
 })
+/** A Politecnico course, as the profile editor offers it. */
+export const catalogueCourseSchema = z.object({
+  code: z.number().int(),
+  name: z.string(),
+  level: z.enum(["bachelor", "master", "single-cycle"]),
+  school: z.enum(["auic", "icat", "3i", "design"]),
+  campuses: z.array(z.string()),
+  /** False for a course no longer offered: it stays on the profiles that list it, but cannot be chosen again. */
+  active: z.boolean(),
+})
+export type CatalogueCourse = z.infer<typeof catalogueCourseSchema>
+export const coursesSchema = z.object({ courses: z.array(catalogueCourseSchema), campuses: z.array(z.string()) })
 export const requestStatus = z.enum(["draft", "submitted", "changes", "approved", "rejected", "withdrawn"])
 export const roleSchema = z.enum(["responsible", "collaborator"])
 export const memberSchema = z.object({ sub: z.string(), name: z.string(), role: roleSchema, active: z.boolean() })
@@ -166,6 +192,9 @@ export const directorySchema = z.array(
     name: z.string(),
     logo: z.string().nullable(),
     revision: z.number(),
+    courses: z.array(z.number()),
+    crossProgramme: z.boolean(),
+    campuses: z.array(z.string()),
     canAskResponsible: z.boolean().optional(),
   })
 )
