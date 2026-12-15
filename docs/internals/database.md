@@ -3,9 +3,12 @@
 ## Decision
 
 PostgreSQL is the source of truth. The schema is TypeScript in [`src/db/schema`](../../src/db/schema). Drizzle Kit
-generates each migration into [`drizzle`](../../drizzle) with a journal entry. Today
-[`src/db/db.ts`](../../src/db/db.ts) applies pending migrations when the server imports it; plan lane A3 moves this to
-one pre-deploy step.
+generates each migration into [`drizzle`](../../drizzle) with a journal entry. One runner
+([`src/db/migrator.ts`](../../src/db/migrator.ts)) applies them, under an advisory lock, with large indexes built online
+first: the pre-deploy step `bun run db:deploy` (`db/deploy.js` in the image), and the server's startup while
+`DB_MIGRATE_ON_START` is true. The server checks the schema before it reports ready. Importing
+[`src/db/db.ts`](../../src/db/db.ts) never migrates. See [Database migrations in
+deployment](../operations/migrations.md).
 
 ## Invariant
 
@@ -21,9 +24,12 @@ one pre-deploy step.
 
 - [`tests/drizzle-journal.test.ts`](../../tests/drizzle-journal.test.ts) fails on an out-of-order or misnumbered journal
   and prints how to regenerate.
-- The PostgreSQL suites apply every migration to a fresh database: `tests/*-postgres.test.ts` and
+- The PostgreSQL suites apply every migration to a fresh database (`migratedDb()` in
+  [`tests/fixtures/migrated-db.ts`](../../tests/fixtures/migrated-db.ts)): `tests/*-postgres.test.ts` and
   [`tests/seed-db.test.ts`](../../tests/seed-db.test.ts), with `SEED_TEST_DB_PORT` set. `bun run check:changed` fails
   when a change needs them and no test database is set.
-- `bun run db:verify` (plan lane A3, pending) will apply fresh and upgrade migrations in isolated databases and print
-  plans for affected fixtures. Until it lands, follow the
-  [postgres-change](../../.agents/skills/postgres-change/SKILL.md) skill by hand.
+- [`tests/migration-deploy-postgres.test.ts`](../../tests/migration-deploy-postgres.test.ts) runs a fresh install and
+  an upgrade with data through the runner. For an area's own upgrade, `withMigrationDatabase(...).migrateBefore(tag)`
+  in [`tests/fixtures/migration-postgres.ts`](../../tests/fixtures/migration-postgres.ts) gives a database on the
+  previous release. `bun run db:deploy -- --check` tells whether a database has every migration of the checkout. The
+  [postgres-change](../../.agents/skills/postgres-change/SKILL.md) skill lists the steps.

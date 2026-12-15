@@ -105,7 +105,8 @@ previous release; check for large result sets or uploads. The kernel kills the p
 
 ## Delivery unknown
 
-`BackendDeliveryUnknownOutcomes` (critical, once the delivery worker exports `pn_delivery_unknown_outcomes`):
+`BackendDeliveryUnknownOutcomes` (critical; `pn_delivery_unknown_outcomes`, read by the association mail job every
+minute):
 association e-mails whose provider outcome is unknown. **Do not resend.** Follow
 [delivery-recovery.md](delivery-recovery.md).
 

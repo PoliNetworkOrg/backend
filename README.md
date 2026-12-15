@@ -109,11 +109,14 @@ backups.
 
 ## Process lifecycle
 
-`src/server.ts` starts the backend one resource at a time and stops it in reverse order: the database (it runs the
-migrations, then checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
+`src/server.ts` starts the backend one resource at a time and stops it in reverse order: the database (it applies the
+pending migrations while `DB_MIGRATE_ON_START` is true, checks that the schema has every migration of this build, then
+checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
 telemetry ([docs/operations/telemetry.md](docs/operations/telemetry.md)), the Effect runtime, the IdP client, the bot's
 socket server, HTTP and the cron jobs. When a step fails, what was already started is released and the process exits
-with code 1. It never serves requests or schedules jobs against a database it could not reach.
+with code 1. It never serves requests or schedules jobs against a database it could not reach, nor against one that
+lacks a migration of this build (`SchemaIncompatibleError`): the previous release keeps serving until the pre-deploy
+migration has run ([docs/operations/migrations.md](docs/operations/migrations.md)). Importing `@/db` never migrates.
 
 There is one readiness state. It follows this process: not ready while starting, ready once every resource has started,
 not ready again from the moment a stop begins. While ready, it also checks the database (`select 1`, 1 s deadline,
@@ -140,7 +143,8 @@ counted.
 
 | Variable                      | Default  | Effect                                                                                     |
 | ----------------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `ASSOCIATION_DELIVERY_MODE`   | `legacy` | `legacy`: the association mail outbox as before. `paused`: claims nothing. `effect`: the Effect delivery service (startup fails until its live layer ships). |
+| `ASSOCIATION_DELIVERY_MODE`   | `legacy` | `legacy`: the association mail outbox as before. `paused`: claims nothing; closed mail is still deleted after its retention. `effect`: `AssociationDelivery.drain()` (src/associations/delivery) on the process runtime, the only sender. Any other value fails startup. |
+| `DB_MIGRATE_ON_START`         | `true`   | the database step applies pending migrations first. `false` once the deployment runs `db/deploy.js` before the API; the schema check runs either way |
 | `SHUTDOWN_READINESS_DELAY_MS` | `0`      | time between withdrawing readiness and refusing connections, for the load balancer to move traffic |
 | `SHUTDOWN_DRAIN_MS`           | `15000`  | how long a stop waits for requests and jobs before aborting them                           |
 | `SHUTDOWN_TIMEOUT_MS`         | `25000`  | the whole stop; keep it below the deployment's termination grace period                    |
@@ -682,7 +686,8 @@ picks the sender for the whole queue, and every pod must use the same one:
 
 - `legacy` (default): the outbox of `src/associations/mail-outbox.ts`, which leaves `dispatching` and `unknown` mail
   alone.
-- `paused`: nothing is claimed or sent; old rows are still cleaned up. An unrecognised value pauses too.
+- `paused`: nothing is claimed or sent; old rows are still cleaned up. Any value that is not a mode fails startup, so a
+  typo never changes the sender silently.
 - `effect`: `AssociationDelivery` (`src/associations/delivery`). It claims up to 20 mails a sweep, one at a time, each
   for five minutes, and counts the attempt before sending. Just before sending it checks the invitation, the
   representation, suspensions and the recipient again, then marks the mail `dispatching`. An acceptance within 60
@@ -698,6 +703,12 @@ provider's message trace for its Message-ID (`<association-{id}@polinetwork.org>
 `associationPortal.delivery.resolve` closes it as delivered or not delivered. A mail confirmed as not delivered can be
 sent again (`resend: true`) within seven days. The resend needs permissions read from a fresh access snapshot and gets
 one more attempt. After seven days an unknown mail keeps only its id, and it is deleted after 30 days, like closed mail.
+
+Every sweep, in every mode, also exports the queue's state: `pn_job_oldest_age_seconds{queue="association_mail"}` (how
+long the oldest due mail has waited) and `pn_delivery_unknown_outcomes` (unknown outcomes no operator has settled),
+counts and ages only. The provider call is traced as `association_mail.send` with the transport, never the recipient.
+The `effect` sweep runs on the process runtime (src/runtime/association-delivery.ts); its log lines go to the process
+log.
 
 Switching implementation: pause first (`paused` everywhere), wait for the sweeps in progress to end, then choose the
 new mode. To roll back from `effect`, pause, then return to `legacy`: unknown and dispatching rows stay as they are,

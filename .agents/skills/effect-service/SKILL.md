@@ -21,8 +21,9 @@ pure logic stay plain TypeScript.
    `ai-docs/src/index.md`), the source for the topic, and local services with their tests. Read the installed
    source, not memory: the API differs between versions.
 2. Follow the conventions in [effect](../../../docs/internals/effect.md). Start from the reference service,
-   `AssociationDelivery` in [`src/runtime/association-delivery.ts`](../../../src/runtime/association-delivery.ts), and
-   its test [`tests/runtime-association-delivery.test.ts`](../../../tests/runtime-association-delivery.test.ts).
+   `AssociationDelivery` in [`src/associations/delivery/service.ts`](../../../src/associations/delivery/service.ts),
+   and its test [`tests/association-delivery.test.ts`](../../../tests/association-delivery.test.ts). Its cron boundary
+   on the process runtime is [`src/runtime/association-delivery.ts`](../../../src/runtime/association-delivery.ts).
 3. Test with a fake layer and `effect/testing/TestClock`: no environment, socket or database.
 4. `bun scripts/agents/architecture-check.ts <files>` rejects `Effect.run*` outside hosts, Effect in routers or
    contracts, unbounded retries and retries around writes.

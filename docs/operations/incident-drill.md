@@ -55,8 +55,9 @@ Expect:
 - Delivery attempts hit the 60 s send limit; with the `effect` worker the row becomes `unknown` and
   `pn_delivery_unknown_outcomes` rises; `BackendDeliveryUnknownOutcomes` reaches the test receiver. tRPC traffic is
   unaffected (error share for callers stays at baseline).
-- With the legacy outbox: the `[CRON] Association mail outbox` log and growing attempts show it; note that no alert
-  exists for it until A2's metrics land.
+- With the legacy outbox: the `[CRON] Association mail outbox` log and growing attempts show it. No alert fires for
+  it: each claim moves the mail's next attempt, so `pn_job_oldest_age_seconds{queue="association_mail"}` (the oldest
+  *due* mail) stays low. That gauge grows when nothing claims (paused, or a stuck worker).
 
 Mitigate: `ASSOCIATION_DELIVERY_MODE=paused`, confirm claims stop, restore the endpoint, reconcile the `unknown` row per
 [delivery-recovery.md](delivery-recovery.md) — the drill mailbox tells whether it arrived. **No automatic resend.**

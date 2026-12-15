@@ -19,15 +19,18 @@ never resent to "check".** A manual resend needs confirmed non-delivery, fresh a
 With the current code a crash or timeout **after** the provider accepted a mail and **before** the row closed is
 retried when the lease expires: that is the duplicate-send window A2 closes with the `dispatching` / `unknown` states.
 
-## Switch (A2, once shipped)
+## Switch
 
-`ASSOCIATION_DELIVERY_MODE`:
+`ASSOCIATION_DELIVERY_MODE` (read at startup; any other value fails startup):
 
 | Value | Meaning |
 |---|---|
-| `legacy` | The current outbox (default in the compatibility build). |
-| `paused` | No claims, no sends. Rows stay queued. Use it to stop delivery during an incident. |
-| `effect` | The recoverable worker: claims fenced by id, attempt, state and lease; a dispatch marker persisted before the send; ambiguous outcomes held as `unknown`. |
+| `legacy` | The current outbox (the default). It never claims a `dispatching` or `unknown` row. |
+| `paused` | No claims, no sends. Rows stay queued; closed rows are still deleted after 30 days. Use it to stop delivery during an incident. |
+| `effect` | The recoverable worker, `AssociationDelivery` (`src/associations/delivery`) on the process runtime: claims fenced by id, attempt, state and lease; a dispatch marker persisted before the send; ambiguous outcomes held as `unknown`. The legacy outbox does not run. |
+
+Every mode exports `pn_job_oldest_age_seconds{queue="association_mail"}` and `pn_delivery_unknown_outcomes` each
+minute.
 
 Exactly one implementation claims a queue at a time. Never run two senders side by side to compare them.
 

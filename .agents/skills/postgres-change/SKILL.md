@@ -22,10 +22,12 @@ You change a table, column, index, view or trigger, or write a data migration.
 3. Run the fresh-install suites: `bun run agent:test-db -- tests/seed-db.test.ts`, then the area's
    `tests/*-postgres.test.ts`.
 4. For an upgrade, apply the previous release's migrations to a disposable database, then yours, and run the area's
-   fixture against it. `bun run db:verify` (plan lane A3, pending) will automate fresh and upgrade runs and print
-   plans for affected fixtures.
+   fixture against it: `withMigrationDatabase(...)` with `migrateBefore(tag)`, then `migrateAll()`, in
+   `tests/fixtures/migration-postgres.ts`. A fixture that needs the backend's `@/db` calls `migratedDb()` from
+   `tests/fixtures/migrated-db.ts`: importing `@/db` never migrates.
 5. For an index on a large table, check the plan with `EXPLAIN (ANALYZE, BUFFERS)` on synthetic data before and
-   after. `CREATE INDEX CONCURRENTLY` cannot run inside the migration; see [database](../../../docs/internals/database.md).
+   after. `CREATE INDEX CONCURRENTLY` cannot run inside the migration: register it for the pre-deploy step
+   (`src/db/online-indexes.ts`, [migrations](../../../docs/operations/migrations.md)).
 6. `bun run check:changed`. Schema changes run every suite and need a test database.
 
 ## Stop when

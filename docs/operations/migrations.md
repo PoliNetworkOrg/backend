@@ -49,26 +49,30 @@ Other modes:
 
 ## What the API does at startup
 
-| `DB_MIGRATE_ON_START` | Import of `@/db` | Who migrates |
+| `DB_MIGRATE_ON_START` | The `database` step of `src/server.ts` | Who migrates |
 | --- | --- | --- |
-| `true` (**default, transitional**) | Runs `runMigrations()`: the same runner, locked, online indexes first | Every process, serialized by the lock: the first migrates, the others find nothing pending |
+| `true` (**default, transitional**) | Runs `migrateOnStart()` (`runMigrations()`, logged): the same runner, locked, online indexes first | Every process, serialized by the lock: the first migrates, the others find nothing pending |
 | `false` | Migrates nothing | The pre-deploy step |
+
+Importing `@/db` never migrates: it only builds the pool's handle. Scripts and test fixtures call `runMigrations()`
+themselves (see [Local development and tests](#local-development-and-tests)).
 
 The values are `"true"` and `"false"`, read with an explicit parser: `z.coerce.boolean()` would turn `"false"` into
 true.
 
-`src/db/migrations.ts` exports what the startup wiring (lane A1, `src/server.ts`) calls:
+`src/server.ts` calls, from `src/db/migrations.ts`, in its `database` step:
 
-- `await assertSchemaCompatible({ client: DB.$client })` before reporting ready, **in every mode**:
+- `await migrateOnStart()` only when `env.DB_MIGRATE_ON_START` is true, before the API's pool opens. It returns
+  `{ applied, attempts, indexes, compatibility, lockWaitMs, durationMs }` and logs `[DB] Migration completed`.
+- `await assertSchemaCompatible({ client: DB.$client })` before the process reports ready, **in every mode**:
   - It throws `SchemaIncompatibleError`, which lists the pending tags, when the database lacks a migration of this
     build. Never migrate in response; report not ready and keep checking.
   - It is read-only (one `SELECT`) and passes when the database is ahead of the build (a rollback to an older image).
   - Once it passes it keeps passing, so a readiness check may cache the success.
   - `checkSchemaCompatibility()` returns the same result without throwing:
     `{ compatible, database, build, pending, ahead }`.
-- `await runMigrations()` only when `env.DB_MIGRATE_ON_START` is true. `src/db/db.ts` already does this on import;
-  A1 may move the call into `src/server.ts`. It returns
-  `{ applied, attempts, indexes, compatibility, lockWaitMs, durationMs }`.
+  - A failed check fails the `database` step: the pool is closed, nothing else starts, and the process exits 1 with
+    `SchemaIncompatibleError` in the startup failure log. The pod restarts and checks again.
 
 A new pod whose check fails never becomes ready. With `maxUnavailable: 0` the old pod keeps serving: a failed upgrade
 leaves the old API up.
@@ -163,7 +167,7 @@ This is a proposal; that repository is not changed here. Today:
   current digest. Its `backend` Kustomization has `wait: true` and `timeout: 5m`, and `regulations-collab` depends on
   it.
 
-The port opens only after the import-time migration, so the startup probe kills any migration slower than 60 s.
+The port opens only after the startup migration, so the startup probe kills any migration slower than 60 s.
 
 ### Option A (recommended now): an init container
 
@@ -214,7 +218,7 @@ serving. This keeps migrations out of pod starts entirely, at the cost of one mo
 ### Cutover
 
 1. **This release:** nothing changes in CD.
-   - `DB_MIGRATE_ON_START` defaults to true, so the API migrates on import through the runner: locked, with
+   - `DB_MIGRATE_ON_START` defaults to true, so the API migrates at startup through the runner: locked, with
      `tg_messages_author_timestamp_idx` and `tg_audit_log_target_type_idx` built online first. It still runs inside
      the 60 s startup budget.
    - **Release gate.** Measure the production table first:
@@ -222,20 +226,21 @@ serving. This keeps migrations out of pod starts entirely, at the cost of one mo
    - If the build could approach 60 s (the rehearsal built 3,000,000 rows in 1.5 s), prebuild ahead of the rollout:
      run the new image once with `bun run db/deploy.js --indexes-only` (a one-off pod with the init container's
      environment). Then the startup only adopts the indexes.
-2. **Lane A1 lands:**
-   - `src/server.ts` calls `assertSchemaCompatible()` before it reports ready, and exposes readiness over HTTP.
-   - The deployment's readiness probe moves from `tcpSocket` to that endpoint.
+2. **Done in the integration (lanes A1 and A3b):**
+   - `src/server.ts` calls `assertSchemaCompatible()` before it reports ready, and exposes readiness over HTTP
+     (`/readyz`).
+   - The deployment's readiness probe moves from `tcpSocket` to that endpoint (polinetwork-cd).
 3. **CD change:** add the init container (Option A) and set `DB_MIGRATE_ON_START=false` on the API container, in the
    same commit.
 4. **A later release:** default `DB_MIGRATE_ON_START` to false. Once no deployment depends on it, remove the
-   import-time path from `src/db/db.ts`.
+   startup migration from `src/server.ts`.
 
 ### Rollback
 
 - **Image rollback** (an older release on a newer schema): all of `0074`–`0077` are additive, and the check passes
   on a database ahead of the build.
-- **Switch rollback:** remove the init container and set `DB_MIGRATE_ON_START=true` (or unset it). The import-time
-  path takes over, with the same runner and lock.
+- **Switch rollback:** remove the init container and set `DB_MIGRATE_ON_START=true` (or unset it). The startup
+  migration takes over, with the same runner and lock.
 - **Schema:** leave it in place. If an index must go, drop it online with `DROP INDEX CONCURRENTLY
   tg_audit_log_target_type_idx`. Do not delete rows from `drizzle.__drizzle_migrations`: the next deploy would run
   the migration again.
@@ -243,13 +248,16 @@ serving. This keeps migrations out of pod starts entirely, at the cost of one mo
 
 ## Local development and tests
 
-- `bun dev` migrates on import, as before (`DB_MIGRATE_ON_START` defaults to true).
+- `bun dev` migrates at startup, as before (`DB_MIGRATE_ON_START` defaults to true). `bun run seed:db` migrates
+  first too.
 - `bun run db:deploy` is the production path, against the database in `.env`. `bun run db:deploy --check` tells
   whether it is up to date.
 - `bun db:migrate` (`drizzle-kit migrate`) still works and records the same rows. It has no lock, no online indexes
   and no timeout reset. If it fails on a fresh database with `canceling statement due to statement timeout`, use
   `bun run db:deploy`.
-- Tests that import `@/db` migrate through the runner. `tests/fixtures/migration-postgres.ts` migrates with
+- Importing `@/db` never migrates. Fixtures get a migrated database with `migratedDb()` from
+  `tests/fixtures/migrated-db.ts` (the runner, then `@/db`); `tests/seed-db.test.ts` runs `src/db/deploy.ts`.
+  `tests/fixtures/migration-postgres.ts` migrates with
   drizzle-orm's `migrate()`, for upgrades from a given migration. It exposes `connection` and `folderBefore(tag)` for
   the runner.
 - Migration tests skip without `SEED_TEST_DB_PORT`:
