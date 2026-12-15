@@ -1,0 +1,11 @@
+{
+  "people.courses.list": { "rows": 143, "maxBytes": 25300, "note": "measured 22985 at 8790e4f" },
+  "tg.messages.getLastByUser": { "rows": 15, "maxBytes": 4520, "note": "measured 4108 at 8790e4f" },
+  "tg.users.getAll": {
+    "rows": 50,
+    "maxBytes": 5800,
+    "note": "measured 5265 at 8790e4f; the overview loads every user"
+  },
+  "groups.search.search": { "rows": 40, "maxBytes": 950, "note": "measured 856 at 8790e4f" },
+  "dashboard.count": { "rows": 0, "maxBytes": 64, "note": "lane A6 totals: { count } only, never the rows" }
+}

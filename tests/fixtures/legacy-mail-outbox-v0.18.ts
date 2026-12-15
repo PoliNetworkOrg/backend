@@ -1,0 +1,187 @@
+// The association outbox as released in v0.18.1, before the delivery states (drizzle/0075): what still runs on
+// replicas that were not upgraded yet. Frozen for tests/association-mail-state-postgres.fixture.ts. Do not change it.
+import { and, eq, gte, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm"
+import type { EventInvite } from "@/associations/events"
+import { represents } from "@/associations/events"
+import { openMail, type QueuedMail } from "@/associations/mail-secret"
+import { canConfirmAccess, type Mail, type Store } from "@/associations/service"
+import type { DB } from "@/db"
+import { associationMail } from "@/db/schema/web/association-portal"
+import { logger } from "@/logger"
+
+const LEASE_MS = 5 * 60_000
+const SEND_TIMEOUT_MS = 60_000
+const MAX_ATTEMPTS = 20
+const RETENTION_MS = 30 * 86_400_000
+const DAY_MS = 86_400_000
+
+const scrub = (mail: QueuedMail, text: string) => ({
+  ...mail,
+  text,
+  sealedAction: undefined,
+  action: undefined,
+  invitation: undefined,
+  // A calendar event's notice carries the note, the title and the recipient's name; its subject, the title too.
+  ...(mail.event && { subject: "", event: undefined, recipient: undefined }),
+  eventInvite: undefined,
+  // Kept, ids only: a confirmation delivered in the last day spares the responsible (or the account they merge into)
+  // another about the same applicant.
+})
+
+/** Claims count as attempts, even if a process crashes before it can record the result. */
+export async function drainAssociationMail(
+  db: typeof DB,
+  store: Pick<Store, "byInvitation" | "get">,
+  send: (mail: Mail, signal: AbortSignal) => Promise<unknown>,
+  resolveEventInvite?: (invitation: EventInvite) => Promise<string | null | { paused: true }>
+) {
+  await db
+    .delete(associationMail)
+    .where(and(isNotNull(associationMail.sentAt), lte(associationMail.sentAt, new Date(Date.now() - RETENTION_MS))))
+  for (let n = 0; n < 20; n++) {
+    const row = await db.transaction(async (tx) => {
+      const now = new Date()
+      const [claimed] = await tx
+        .select()
+        .from(associationMail)
+        .where(and(isNull(associationMail.sentAt), lte(associationMail.nextAttempt, now)))
+        .orderBy(associationMail.nextAttempt, associationMail.id)
+        .limit(1)
+        .for("update", { skipLocked: true })
+      if (!claimed) return null
+      if (claimed.attempts >= MAX_ATTEMPTS) {
+        await tx
+          .update(associationMail)
+          .set({ sentAt: now, mail: scrub(claimed.mail, "Undeliverable") })
+          .where(eq(associationMail.id, claimed.id))
+        return "closed" as const
+      }
+      const lease = new Date(now.getTime() + LEASE_MS)
+      const attempts = claimed.attempts + 1
+      await tx.update(associationMail).set({ nextAttempt: lease, attempts }).where(eq(associationMail.id, claimed.id))
+      return { ...claimed, lease, attempts }
+    })
+    if (!row) break
+    if (row === "closed") continue
+    // Both the attempt number and lease must still match. A previous replica must not finish a newer claim.
+    const currentLease = and(
+      eq(associationMail.id, row.id),
+      eq(associationMail.attempts, row.attempts),
+      eq(associationMail.nextAttempt, row.lease),
+      isNull(associationMail.sentAt)
+    )
+    const close = async (result: string) => {
+      await db
+        .update(associationMail)
+        .set({ sentAt: new Date(), mail: scrub(row.mail, result) })
+        .where(currentLease)
+    }
+    try {
+      if (row.mail.invitation) {
+        const { hash, associationId, requestId } = row.mail.invitation
+        const r = await store.byInvitation(hash)
+        const live =
+          r?.id === associationId &&
+          r.invitations.some(
+            (invite) =>
+              invite.requestId === requestId && invite.hash === hash && invite.expiresAt > new Date().toISOString()
+          )
+        if (!live || r.status === "archived") {
+          await close("Canceled")
+          continue
+        }
+        if (r.status === "suspended") {
+          // Pause without consuming an attempt. The lease still defers the next check.
+          await db
+            .update(associationMail)
+            .set({ attempts: row.attempts - 1 })
+            .where(currentLease)
+          continue
+        }
+      }
+      // A calendar event's notice goes only to someone who still represents the association, as when it was queued.
+      if (row.mail.recipient) {
+        const { associationId, sub } = row.mail.recipient
+        const r = await store.get(associationId)
+        if (!r || !represents(r, sub)) {
+          await close("Canceled")
+          continue
+        }
+      }
+      if (row.mail.accessConfirmation) {
+        const { associationId, requestId, sub } = row.mail.accessConfirmation
+        const r = await store.get(associationId)
+        const request = r?.requests.find((q) => q.id === requestId)
+        if (!r || !request || !canConfirmAccess(r, request, sub)) {
+          await close("Canceled")
+          continue
+        }
+        // Once a day per applicant: a responsible who received one about this applicant's earlier request in the last day
+        // (withdrawn and sent again) finds the new one in the portal.
+        const earlier = r.requests.flatMap((q) =>
+          q.id !== requestId && q.kind === "access" && q.by === request.by && q.verification?.method === "responsible"
+            ? [q.id]
+            : []
+        )
+        const field = (name: string) => sql`${associationMail.mail} #>> ${`{accessConfirmation,${name}}`}::text[]`
+        const [notified] = earlier.length
+          ? await db
+              .select({ id: associationMail.id })
+              .from(associationMail)
+              .where(
+                and(
+                  gte(associationMail.sentAt, new Date(Date.now() - DAY_MS)),
+                  sql`${associationMail.mail}->>'text' = 'Delivered'`,
+                  sql`${field("associationId")} = ${associationId}`,
+                  sql`${field("sub")} = ${sub}`,
+                  inArray(field("requestId"), earlier)
+                )
+              )
+              .limit(1)
+          : []
+        if (notified) {
+          await close("Canceled")
+          continue
+        }
+      }
+      const mail = openMail(row.mail)
+      const to = mail.eventInvite ? await resolveEventInvite?.(mail.eventInvite) : mail.to
+      if (typeof to === "object" && to !== null) {
+        // The invited association is suspended: pause without consuming an attempt, as for its own invitations.
+        await db
+          .update(associationMail)
+          .set({ attempts: row.attempts - 1 })
+          .where(currentLease)
+        continue
+      }
+      if (to == null) {
+        await close("Canceled")
+        continue
+      }
+      const controller = new AbortController()
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          send({ ...mail, to }, controller.signal),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => {
+              controller.abort()
+              reject(new Error("Association email timed out"))
+            }, SEND_TIMEOUT_MS)
+          }),
+        ])
+      } finally {
+        clearTimeout(timeout)
+      }
+      await close("Delivered")
+    } catch {
+      logger.error({ mailId: row.id }, "Association notification delivery failed")
+      if (row.attempts >= MAX_ATTEMPTS) await close("Undeliverable")
+      else
+        await db
+          .update(associationMail)
+          .set({ nextAttempt: new Date(Date.now() + Math.min(3600, 60 * 2 ** (row.attempts - 1)) * 1000) })
+          .where(currentLease)
+    }
+  }
+}
