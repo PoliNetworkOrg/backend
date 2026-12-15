@@ -3,6 +3,7 @@ import type { SQL } from "drizzle-orm"
 import { PgDialect } from "drizzle-orm/pg-core"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Context } from "@/trpc"
+import { procedureEntries } from "../scripts/agents/contract/inventory"
 
 const REQUIRED_ENV: Record<string, string> = {
   NODE_ENV: "test",
@@ -95,10 +96,9 @@ type ProcedureDef = {
   _def: { type: string; meta?: { policy?: unknown; audit?: { capture: string; why?: string } } }
 }
 
+/** The same walker `bun run contract:check` uses for its inventory. */
 function procedures(): Array<[string, ProcedureDef]> {
-  return Object.entries(
-    (appRouter as unknown as { _def: { procedures: Record<string, ProcedureDef> } })._def.procedures
-  )
+  return procedureEntries(appRouter) as unknown as Array<[string, ProcedureDef]>
 }
 
 describe("app router", () => {
