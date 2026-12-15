@@ -206,8 +206,16 @@ export async function startTelemetry(options: StartOptions): Promise<void> {
     registry
       .gauge("pn_build_info", "Always 1; labels name the running build.", ["runtime"])
       .set({ runtime: typeof Bun === "undefined" ? `node-${process.versions.node}` : `bun-${Bun.version}` }, 1)
-    registry.gaugeCallback("pn_ready", "1 while the process accepts traffic (started and not draining).", () =>
-      readiness.phase === "started" ? 1 : 0
+    registry.gaugeCallback(
+      "pn_ready",
+      "1 while started, not draining and the latest readiness checks (refreshed by each probe) passed.",
+      () => (readiness.phase === "started" && readiness.lastChecks.every((check) => check.ok) ? 1 : 0)
+    )
+    registry.gaugeCallback(
+      "pn_readiness_check_ok",
+      "Latest result of each readiness check, 1 when it passed.",
+      () => readiness.lastChecks.map((check) => ({ labels: { check: check.name }, value: check.ok ? 1 : 0 })),
+      ["check"]
     )
     registry.gaugeCallback("pn_draining", "1 once shutdown has begun.", () => (readiness.phase === "draining" ? 1 : 0))
     if (options.processMetrics !== false) next.stops.push(startProcessMetrics(registry))

@@ -246,6 +246,7 @@ describe("readiness", () => {
     const body = await down.text()
     expect(body).toContain('"error":"failed"')
     expect(body).not.toContain("10.0.0.5")
+    expect(readiness.lastChecks).toMatchObject([{ name: "db", ok: false, error: "failed" }])
     readiness.markDraining()
     dbUp = true
     expect(await (await readinessResponse(readiness)).json()).toEqual({ status: "draining", checks: [] })

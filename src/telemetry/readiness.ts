@@ -74,6 +74,10 @@ export function createReadiness(options: { cacheMs?: number; now?: () => number 
     get phase() {
       return phase
     },
+    /** The latest check results (refreshed by each probe), for metrics; empty before the first probe. */
+    get lastChecks(): CheckResult[] {
+      return cached?.results ?? []
+    },
     async state(): Promise<ReadinessState> {
       if (phase === "starting") return { status: "starting", checks: [] }
       if (phase === "draining") return { status: "draining", checks: [] }
