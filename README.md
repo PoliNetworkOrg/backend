@@ -101,6 +101,50 @@ column, with a username blind index for lookups. [docs/telegram-encryption.md](d
 the format, the rollout of backend#136 that replaced the legacy zero-IV format, and what that means for restoring older
 backups.
 
+## Process lifecycle
+
+`src/server.ts` starts the backend one resource at a time and stops it in reverse order: the database (it runs the
+migrations, then checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background), the
+telemetry hook, the Effect runtime, the IdP client, the bot's socket server, HTTP and the cron jobs. When a step fails,
+what was already started is released and the process exits with code 1. It never serves requests or schedules jobs
+against a database it could not reach. `GET /ready` answers 200 while the backend serves and 503 once a stop begins.
+`GET /` stays the liveness check. The collab service (`src/collab.ts`) and the regulations worker are separate entry
+points and are unchanged.
+
+On SIGTERM or SIGINT, readiness is withdrawn first. After `SHUTDOWN_READINESS_DELAY_MS`, the cron jobs stop scheduling
+and the server stops accepting connections. It then waits up to `SHUTDOWN_DRAIN_MS` for the requests in progress
+(streamed responses included) and the running jobs. Whatever is still running then gets its `AbortSignal` aborted: the
+retention job cancels its statement on the database, which rolls the batch back. After a short wait the remaining
+connections are closed and the other resources released. A second signal changes nothing. If the whole stop takes longer
+than `SHUTDOWN_TIMEOUT_MS`, the process exits and logs the work still open.
+
+| Exit code | Meaning                                                                                   |
+| --------- | ----------------------------------------------------------------------------------------- |
+| 0         | stopped                                                                                   |
+| 1         | startup failed; the log names the resource                                                |
+| 70        | stopped after an uncaught exception (or an unhandled rejection with the `exit` policy)    |
+| 124       | the stop exceeded `SHUTDOWN_TIMEOUT_MS`                                                   |
+
+| Variable                      | Default  | Effect                                                                                     |
+| ----------------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `ASSOCIATION_DELIVERY_MODE`   | `legacy` | `legacy`: the association mail outbox as before. `paused`: claims nothing. `effect`: the Effect delivery service (startup fails until its live layer ships). |
+| `SHUTDOWN_READINESS_DELAY_MS` | `0`      | time between withdrawing readiness and refusing connections, for the load balancer to move traffic |
+| `SHUTDOWN_DRAIN_MS`           | `15000`  | how long a stop waits for requests and jobs before aborting them                           |
+| `SHUTDOWN_TIMEOUT_MS`         | `25000`  | the whole stop; keep it below the deployment's termination grace period                    |
+| `UNCAUGHT_EXCEPTION_POLICY`   | `exit`   | `exit`: log a sanitized failure event, withdraw readiness, stop within the budget (code 70). `log`: log only. |
+| `UNHANDLED_REJECTION_POLICY`  | `log`    | as above for unexpected rejections; cancellations (`AbortError`, timeouts) are only logged  |
+
+In a deployment, the termination grace period must exceed `SHUTDOWN_TIMEOUT_MS`. Set `SHUTDOWN_READINESS_DELAY_MS` a
+little above the readiness probe's period times its failure threshold, and point the readiness probe at `/ready`. tRPC
+requests may run for up to 255 s (Bun's idle timeout), and those still running at the drain deadline are aborted. To let
+them finish, raise `SHUTDOWN_DRAIN_MS`, `SHUTDOWN_TIMEOUT_MS` and the grace period together. The server logs a warning
+at startup when the delay and drain do not fit in the timeout. Each process runs the cron jobs, and their overlap
+protection is per process: two replicas run every job twice.
+
+The nightly retention job deletes expired Telegram messages, moderation records and audit events in batches of 5,000
+rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. It skips rows
+that another transaction holds, logs how many it deleted, and leaves the rest for the next night.
+
 ## People
 
 The `people` router is the admin dashboard's register of Group Admins, Capo Admins and team members. Each person
@@ -340,6 +384,11 @@ Every `members.*` and `fees.*` procedure needs `admin:access` and `soci:read` (l
 file) or `soci:write` (admit, findAccount, admitExisting, register, update, setNumber, confirm, reject, markPaid). Microsoft 365 writes run one at
 a time behind an in-process lock (`src/azure/member-writes.ts`), which also remembers numbers Entra's searches don't
 show yet. `azure.members` is read-only: admitting a socio and changing a member number go through `soci.members.*`.
+
+Directory reads go through `src/azure/graph-reads.ts`: at most 4 Graph requests at once, `Retry-After` honoured on
+429 and 503, backoff with jitter for GETs only, and 30 seconds per read. Pages that show the Soci group or the accounts
+(`members.list`, `get`, `unregistered`, `azure.members.getAll`) share a listing being read and reuse one read in the
+last 10 seconds, until the next Microsoft 365 write through the backend. Admission and numbering always read anew.
 
 ### Local CSV import preview
 

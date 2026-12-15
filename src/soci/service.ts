@@ -233,9 +233,10 @@ export function createSociService(options: SociOptions) {
     return (await store.byObjectId(entraObjectId)) ?? fail("NOT_FOUND", "Your account has no socio record.")
   }
 
+  /** The Soci group as a page shows it: a read shared with, or kept from, another page's since the last write. */
   async function sociGroup() {
     try {
-      return await directory.getSociMembers()
+      return await directory.getSociMembers({ freshness: "display" })
     } catch (error) {
       logger.error({ error: safeErrorDetail(error) }, "[soci] could not read the Soci group")
       return null
@@ -249,10 +250,13 @@ export function createSociService(options: SociOptions) {
   async function suggestedNumber() {
     const [highest, accounts] = await Promise.all([
       store.highestNumber(),
-      directory.getMembers().catch((error) => {
-        logger.error({ error: safeErrorDetail(error) }, "[soci] could not read the accounts' member numbers")
-        return null
-      }),
+      // Display: admitting checks the number again with a fresh read.
+      directory
+        .getMembers({ freshness: "display" })
+        .catch((error) => {
+          logger.error({ error: safeErrorDetail(error) }, "[soci] could not read the accounts' member numbers")
+          return null
+        }),
     ])
     if (accounts === null) return null
     const taken = accounts.map((a) => parseNumber(a.employeeId) ?? 0)
@@ -328,10 +332,12 @@ export function createSociService(options: SociOptions) {
     writes.rememberNumber(account, number)
   }
 
-  /** The Soci group, or a refusal: deciding who may join it can't go on without knowing who is in it. */
+  /**
+   * The Soci group read anew, or a refusal: deciding who may join it can't go on without knowing who is in it now.
+   */
   async function requireSociGroup() {
     return (
-      (await directory.getSociMembers().catch((error) => {
+      (await directory.getSociMembers({ freshness: "decision" }).catch((error) => {
         logger.error({ error: safeErrorDetail(error) }, "[soci] could not read the Soci group")
         return null
       })) ?? fail("PRECONDITION_FAILED", "Microsoft 365 can't be read right now.")
