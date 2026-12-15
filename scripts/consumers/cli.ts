@@ -7,6 +7,7 @@ import {
   inspectCandidate,
   type MatrixOptions,
   type Mode,
+  PINS_FILE,
   readPins,
   refreshPins,
   runMatrix,
@@ -28,6 +29,7 @@ Options:
   --skip-build          pack package/ as it is, without build:npm
   --baseline <v|none>   published version to compare with (default: the pins' baselineVersion)
   --out <file>          write the JSON matrix here (default: <work-dir>/matrix.json)
+  --pins <file>         another pins file, e.g. a consumer's pull request commit (default: consumers.json)
   --work-dir <dir>      disposable copies (default: $TMPDIR/pn-consumers)
   --cache-dir <dir>     bare clones reused across runs (default: $HOME/.cache/pn-consumers)
   --keep                keep the consumer copies for inspection
@@ -48,6 +50,7 @@ export function parseCli(argv: string[]) {
       "skip-build": { type: "boolean", default: false },
       baseline: { type: "string" },
       out: { type: "string" },
+      pins: { type: "string" },
       "work-dir": { type: "string" },
       "cache-dir": { type: "string" },
       keep: { type: "boolean", default: false },
@@ -83,11 +86,12 @@ async function main() {
     return
   }
   const root = resolve(import.meta.dirname, "../..")
-  const pins = await readPins()
+  const pinsFile = resolve(parsed.values.pins ?? PINS_FILE)
+  const pins = await readPins(pinsFile)
 
   if (parsed.command === "refresh") {
     const changes = await refreshPins(pins, root)
-    await writePins(pins)
+    await writePins(pins, pinsFile)
     console.log(changes.length ? changes.join("\n") : "pins already current")
     return
   }
@@ -142,7 +146,7 @@ async function main() {
       const pin = pins.consumers.find((candidate) => candidate.name === consumer.name)
       if (pin && consumer.scan) acceptScan(pin, consumer.scan.calls)
     }
-    await writePins(pins)
+    await writePins(pins, pinsFile)
     console.error("· wrote the scanned calls and casts into consumers.json: review the diff before committing")
   }
   console.log(summarize(report))
