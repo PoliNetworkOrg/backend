@@ -21,7 +21,9 @@ export type AssociationDeliveryRuntime = ManagedRuntime.ManagedRuntime<Associati
 /**
  * One run of the `association-mail` cron job, in the mode `ASSOCIATION_DELIVERY_MODE` chose at startup. Never throws.
  * - `legacy`: the legacy outbox claims and sends.
- * - `paused`: the legacy outbox only deletes closed mail past its retention; nothing is claimed or sent.
+ * - `paused`: the legacy outbox only runs the retention; nothing is claimed or sent.
+ * The retention (`Sql.housekeeping` and `Sql.sweepExpiredDispatches`) runs in every mode, once a run: in the legacy
+ * outbox for `legacy` and `paused`, in `drain()` for `effect`.
  * - `effect`: `AssociationDelivery.drain()` on the process runtime, and nothing else: the legacy outbox is not called.
  *   The signal (shutdown, after the drain deadline) interrupts the drain, which leaves every claimed row fenced.
  *

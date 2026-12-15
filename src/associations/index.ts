@@ -80,8 +80,8 @@ export {
 export { ASSOCIATION_DELIVERY_MODES, type AssociationDeliveryMode } from "./delivery/mode"
 
 /**
- * The legacy outbox. It claims only in `legacy` mode: `paused` sends nothing and only deletes closed mail past its
- * retention, and in `effect` mode the `AssociationDelivery` service is the only sender. It never claims a row being
+ * The legacy outbox. It claims only in `legacy` mode: `paused` sends nothing and only runs the retention (closed and
+ * unknown mail past theirs, dispatches whose lease expired), and in `effect` mode the `AssociationDelivery` service is the only sender. It never claims a row being
  * dispatched or of unknown outcome.
  */
 export function deliverAssociationMail(mode: AssociationDeliveryMode = env.ASSOCIATION_DELIVERY_MODE) {

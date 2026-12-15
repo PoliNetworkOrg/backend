@@ -143,7 +143,7 @@ counted.
 
 | Variable                      | Default  | Effect                                                                                     |
 | ----------------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `ASSOCIATION_DELIVERY_MODE`   | `legacy` | `legacy`: the association mail outbox as before. `paused`: claims nothing; closed mail is still deleted after its retention. `effect`: `AssociationDelivery.drain()` (src/associations/delivery) on the process runtime, the only sender. Any other value fails startup. |
+| `ASSOCIATION_DELIVERY_MODE`   | `legacy` | `legacy`: the association mail outbox as before. `paused`: claims nothing; closed and unknown mail still expire, and expired dispatches become unknown, as in every mode. `effect`: `AssociationDelivery.drain()` (src/associations/delivery) on the process runtime, the only sender. Any other value fails startup. |
 | `DB_MIGRATE_ON_START`         | `true`   | the database step applies pending migrations first. `false` once the deployment runs `db/deploy.js` before the API; the schema check runs either way |
 | `SHUTDOWN_READINESS_DELAY_MS` | `0`      | time between withdrawing readiness and refusing connections, for the load balancer to move traffic |
 | `SHUTDOWN_DRAIN_MS`           | `15000`  | how long a stop waits for requests and jobs before aborting them                           |
@@ -702,8 +702,8 @@ replacing the sample FAQ catalog.
 The association portal queues its emails in `web_association_mail`; a cron sweep sends them. `ASSOCIATION_DELIVERY_MODE`
 picks the sender for the whole queue, and every pod must use the same one:
 
-- `legacy` (default): the outbox of `src/associations/mail-outbox.ts`, which leaves `dispatching` and `unknown` mail
-  alone.
+- `legacy` (default): the outbox of `src/associations/mail-outbox.ts`, which never claims `dispatching` or `unknown`
+  mail.
 - `paused`: nothing is claimed or sent; old rows are still cleaned up. Any value that is not a mode fails startup, so a
   typo never changes the sender silently.
 - `effect`: `AssociationDelivery` (`src/associations/delivery`). It claims up to 20 mails a sweep, one at a time, each
@@ -729,6 +729,7 @@ The `effect` sweep runs on the process runtime (src/runtime/association-delivery
 log.
 
 Switching implementation: pause first (`paused` everywhere), wait for the sweeps in progress to end, then choose the
-new mode. To roll back from `effect`, pause, then return to `legacy`: unknown and dispatching rows stay as they are,
-for the operator, until `effect` is enabled again. Never run two modes on one queue at once. An older release whose
+new mode. To roll back from `effect`, pause, then return to `legacy`: unknown and dispatching rows are never sent
+again, and stay for the operator until their expiry, which every mode applies: a dispatching row whose lease expired
+becomes unknown, and unknown mail keeps only its id after seven days and is deleted after 30. Never run two modes on one queue at once. An older release whose
 outbox does not know the new states must not run next to `effect`.
