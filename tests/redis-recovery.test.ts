@@ -48,6 +48,13 @@ async function stopServer() {
   if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()))
 }
 
+/** The client as `server.ts` starts it: connecting in the background, without waiting. */
+async function connect() {
+  const redis = await import("@/redis")
+  await redis.connectRedis({ waitMs: 0 })
+  return redis
+}
+
 async function waitForRetry(attempt: number) {
   await vi.waitFor(() => {
     expect(fixtures.logger.debug).toHaveBeenCalledWith(`[REDIS] reconnect retry #${attempt}`)
@@ -101,7 +108,7 @@ describe("Redis outage recovery", () => {
     await listen()
     const port = fixtures.env.REDIS_PORT
     await stopServer()
-    client = (await import("@/redis")).redis
+    client = (await connect()).redis
     await waitForRetry(3)
 
     await listen(port)
@@ -112,7 +119,7 @@ describe("Redis outage recovery", () => {
   it("runs RPUSH after a connected server outlasts the reconnect budget", async () => {
     await listen()
     const port = fixtures.env.REDIS_PORT
-    client = (await import("@/redis")).redis
+    client = (await connect()).redis
     await vi.waitFor(() => expect(client?.isReady).toBe(true))
     await stopServer()
     await waitForRetry(5)
@@ -120,5 +127,36 @@ describe("Redis outage recovery", () => {
     await listen(port)
     await expect(client.rPush("moderation:test", "entry")).resolves.toBe(1)
     expect(client.isReady).toBe(true)
+  })
+
+  it("does not connect on import", async () => {
+    await listen()
+    client = (await import("@/redis")).redis
+    await new Promise((done) => setTimeout(done, 50))
+    expect(client.isOpen).toBe(false)
+    expect(sockets.size).toBe(0)
+  })
+
+  it("stops retrying when closed during an outage, without reporting a failed connection", async () => {
+    await listen()
+    await stopServer()
+    const redis = await connect()
+    client = redis.redis
+    await waitForRetry(2)
+    await redis.closeRedis()
+    expect(client.isOpen).toBe(false)
+    const retries = fixtures.logger.debug.mock.calls.length
+    await new Promise((done) => setTimeout(done, 50))
+    expect(fixtures.logger.debug.mock.calls.length).toBe(retries)
+    expect(fixtures.logger.error).not.toHaveBeenCalled()
+  })
+
+  it("waits for the first connection up to its budget", async () => {
+    await listen()
+    const redis = await connect()
+    client = redis.redis
+    await expect(redis.connectRedis({ waitMs: 2000 })).resolves.toBe(true)
+    await redis.closeRedis()
+    expect(client.isOpen).toBe(false)
   })
 })
