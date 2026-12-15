@@ -1,16 +1,23 @@
 [
   {
-    "rule": "server-entry-import",
-    "file": "src/routers/tg/grants.ts",
+    "rule": "runtime-outside-host",
+    "file": "src/azure/graph-reads.ts",
     "count": 1,
-    "owner": "A6",
-    "why": "Reads the socket server from src/server.ts. Switch to src/websocket/registry.ts (plan A1 step 4)."
+    "owner": "F2",
+    "why": "Exposes plain Promises at the module edge (Effect.runPromise with the caller's AbortSignal) because no process runtime serves Graph reads yet. Move it behind src/runtime when the delivery runtime (A2) is wired."
   },
   {
-    "rule": "server-entry-import",
-    "file": "src/routers/tg/groups.ts",
+    "rule": "raw-cause-in-telemetry",
+    "file": "src/telemetry/tracing.ts",
     "count": 1,
-    "owner": "A6",
-    "why": "Reads the socket server from src/server.ts. Switch to src/websocket/registry.ts (plan A1 step 4)."
+    "owner": "A8",
+    "why": "withSpan hands the thrown error to span.recordException of the backend's own TelemetryTracerProvider, which keeps only a bounded error.type (tests/telemetry-privacy.test.ts). Pass a class name instead if another tracer provider is ever registered."
+  },
+  {
+    "rule": "raw-cause-in-telemetry",
+    "file": "src/telemetry/trpc.ts",
+    "count": 1,
+    "owner": "A8",
+    "why": "The procedure span records the failed call's error through the same provider, which keeps only a bounded error.type (tests/telemetry-privacy.test.ts)."
   }
 ]

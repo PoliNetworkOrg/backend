@@ -4,14 +4,6 @@ import type { SQL as Query } from "drizzle-orm"
 import type { GroupSignals } from "@/groups/ranking"
 import type { Context } from "@/trpc"
 
-// The bot's router imports the WebSocket server for leaveChat, which would start the whole backend: search does not use it.
-Bun.plugin({
-  name: "no-server",
-  setup: (build) => {
-    build.module("@/server", () => ({ loader: "object", exports: { WSS: {} } }))
-  },
-})
-
 // A disposable database on the integration server, with the fixed test credentials used in CI.
 const config = { hostname: "127.0.0.1", port: Number(process.env.SEED_TEST_DB_PORT), username: "seed_test" }
 const password = "seed_test"

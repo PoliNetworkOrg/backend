@@ -49,7 +49,6 @@ vi.mock("@/db", async () => {
     VIEWS: { GROUPS: views.views },
   }
 })
-vi.mock("@/server", () => ({ WSS: {} }))
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async () => {} }))
 vi.mock("@/utils/users", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/utils/users")>()

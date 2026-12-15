@@ -86,7 +86,6 @@ vi.mock("@/db", async () => {
     VIEWS: { GROUPS: views.views },
   }
 })
-vi.mock("@/server", () => ({ WSS: {} }))
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async () => {} }))
 
 type Budget = { rows: number; maxBytes: number; note?: string }

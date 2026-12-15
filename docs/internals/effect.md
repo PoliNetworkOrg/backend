@@ -6,8 +6,13 @@ We use Effect 4 (`effect@4.2.1`, exact) for work that coordinates independent I/
 lifetimes: first association mail delivery and process shutdown. Small queries stay plain Drizzle and pure logic stays
 plain TypeScript. The tRPC, Zod and SuperJSON contract does not change.
 
-Plan lane A1 adds the dependency and one composition function under `src/runtime/`. Lane A2 adds the
-`AssociationDelivery` service there. These paths land with those lanes; check them when this page is integrated.
+[`src/runtime/runtime.ts`](../../src/runtime/runtime.ts) composes the process's one `ManagedRuntime`, and
+[`src/runtime/lifecycle.ts`](../../src/runtime/lifecycle.ts) acquires and releases the process's resources in order.
+The reference service is `AssociationDelivery` in
+[`src/runtime/association-delivery.ts`](../../src/runtime/association-delivery.ts), with its fake layer and tests in
+[`tests/runtime-association-delivery.test.ts`](../../tests/runtime-association-delivery.test.ts); its live layer comes
+with plan lane A2. [`src/azure/graph-reads.ts`](../../src/azure/graph-reads.ts) bounds and shares Graph reads with
+Effect behind plain Promises, a recorded exception to the rule below.
 
 ## Conventions
 
