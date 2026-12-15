@@ -526,6 +526,13 @@
       "when": 1797356037959,
       "tag": "0074_tg_messages_author_timestamp",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797356287585,
+      "tag": "0075_association_mail_state",
+      "breakpoints": true
     }
   ]
 }
