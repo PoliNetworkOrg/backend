@@ -205,6 +205,12 @@ export interface PeopleStore {
   transaction<T>(fn: (uow: UnitOfWork) => Promise<T>): Promise<T>
   /** A person's activity history, newest first. */
   activity(personId: string): Promise<Activity[]>
+  /**
+   * Politecnico's courses, active or not, in no particular order: one read of the reference table, outside the
+   * register's transaction and its lock. People never writes them, so nothing a People transaction holds can change
+   * them. Each call returns new objects the caller may change.
+   */
+  listCourses(): Promise<C.Course[]>
 }
 
 /** A login account in the IdP directory. */

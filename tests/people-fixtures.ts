@@ -133,6 +133,10 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
     async activity(personId) {
       return newestFirst(history.filter((a) => a.personId === personId))
     },
+    // What the last transaction committed, without waiting for the one running: PostgreSQL reads courses outside the lock.
+    async listCourses() {
+      return structuredClone(Object.values(state.courses))
+    },
   }
   const auth = fakeAuth()
   /** `tg_users`: the username the bot last saw for each Telegram ID, `null` for a user without one. */

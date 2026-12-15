@@ -1227,7 +1227,8 @@ export function createPeopleService(options: PeopleOptions) {
     /** Every course, active or not: records may still point to one no longer offered. */
     async listCourses(v: Viewer): Promise<C.Course[]> {
       requireGeneral(v, "people:read")
-      const courses = await store.transaction(async (u) => Object.values(u.state.courses))
+      // Reference data People never writes: read on its own, without the register or its lock.
+      const courses = await store.listCourses()
       return courses.sort(
         (a, b) =>
           C.SCHOOL_IDS.indexOf(a.school) - C.SCHOOL_IDS.indexOf(b.school) ||

@@ -4,6 +4,7 @@ import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { activity, assignments, checklists, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
 import { courses } from "@/db/schema/polimi"
+import type { Course } from "./contract"
 import { emptyState, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
 
 type Transaction = Parameters<Parameters<(typeof DB)["transaction"]>[0]>[0]
@@ -120,19 +121,22 @@ async function loadState(tx: Transaction): Promise<PeopleState> {
   }
   for (const r of await tx.select().from(counters)) state.counters[r.key] = r.value
   // Reference data: read with the register, never written back.
-  for (const c of await tx.select().from(courses))
-    state.courses[c.code] = {
-      code: c.code,
-      name: c.name,
-      level: c.level,
-      school: c.school,
-      regulation: c.regulation,
-      campuses: c.campuses,
-      languages: c.languages,
-      active: c.active,
-    }
+  for (const c of await readCourses(tx)) state.courses[c.code] = c
   return state
 }
+
+/** The columns of `polimi_courses` People shows: a course as `C.Course` has it. */
+const courseColumns = {
+  code: courses.code,
+  name: courses.name,
+  level: courses.level,
+  school: courses.school,
+  regulation: courses.regulation,
+  campuses: courses.campuses,
+  languages: courses.languages,
+  active: courses.active,
+}
+const readCourses = (db: Pick<Transaction, "select">): Promise<Course[]> => db.select(courseColumns).from(courses)
 
 const ends = (value: unknown, previous: unknown) =>
   !!(value as { endedOn?: string | null }).endedOn && !(previous as { endedOn?: string | null }).endedOn
@@ -233,5 +237,6 @@ export function createPeoplePgStore(db: Database): PeopleStore {
         return result
       }),
     activity: (personId) => readActivity(db, personId),
+    listCourses: () => readCourses(db),
   }
 }
