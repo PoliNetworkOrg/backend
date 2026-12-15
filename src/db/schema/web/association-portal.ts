@@ -19,13 +19,74 @@ export const associationRegistry = createTable.web("association_registry", {
   state: jsonObject<Record>().notNull(),
   creationKey: text("creation_key").notNull().unique(),
 })
-export const associationMail = createTable.web("association_mail", {
-  id: uuid().primaryKey(),
-  mail: jsonObject<QueuedMail>().notNull(),
-  attempts: integer().notNull().default(0),
-  nextAttempt: timestamp("next_attempt", { withTimezone: true }).notNull().defaultNow(),
-  sentAt: timestamp("sent_at", { withTimezone: true }),
-})
+/**
+ * Where a queued email is in its delivery (drizzle/0075_association_mail_state.sql):
+ * - `pending`: waiting for `next_attempt` (its first try, a retry after a definite failure, or a pause).
+ * - `leased`: claimed by a worker until `next_attempt`, the lease expiry in database time; reclaimable once it passes.
+ * - `dispatching`: the worker recorded at `dispatched_at` that it is handing the email to the provider. Whether the
+ *   provider accepted it is not known until the worker records the outcome.
+ * - `unknown`: a dispatch whose outcome was lost (timeout, interruption, crash after the marker). Never sent again
+ *   automatically: an operator records a `resolution`.
+ * - `delivered`, `canceled` (no longer to be sent), `undeliverable` (out of attempts, or definitely refused): closed,
+ *   with `sent_at` set. Workers from before this column close rows by setting `sent_at` alone: a trigger then derives
+ *   the state from the scrubbed text (`Delivered`, `Canceled`, anything else `undeliverable`).
+ */
+export const ASSOCIATION_MAIL_STATES = [
+  "pending",
+  "leased",
+  "dispatching",
+  "unknown",
+  "delivered",
+  "canceled",
+  "undeliverable",
+] as const
+export type AssociationMailState = (typeof ASSOCIATION_MAIL_STATES)[number]
+/** How an operator settled an `unknown` delivery. */
+export type AssociationMailResolution = "delivered" | "not_delivered"
+
+export const associationMail = createTable.web(
+  "association_mail",
+  {
+    id: uuid().primaryKey(),
+    mail: jsonObject<QueuedMail>().notNull(),
+    attempts: integer().notNull().default(0),
+    /** When a pending row is due, or when a leased or dispatching row's lease expires. */
+    nextAttempt: timestamp("next_attempt", { withTimezone: true }).notNull().defaultNow(),
+    /** Set exactly when the row is closed (delivered, canceled or undeliverable). */
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    state: varchar({ length: 16 }).$type<AssociationMailState>().notNull().default("pending"),
+    /** Opaque id of the current claim, new at every claim: fences each later write. Null on legacy claims. */
+    attemptId: uuid("attempt_id"),
+    /** When the worker recorded, before calling the provider, that it was sending this attempt. */
+    dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
+    resolution: varchar({ length: 16 }).$type<AssociationMailResolution>(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    /** The operator's IdP subject. */
+    resolvedBySub: text("resolved_by_sub"),
+  },
+  (t) => [
+    // The open rows only, in the order the outbox claims them: keep `sent_at IS NULL` in the claim to use it.
+    index("web_association_mail_open_idx")
+      .on(t.nextAttempt, t.id)
+      .where(sql`${t.sentAt} IS NULL`),
+    check(
+      "web_association_mail_state_check",
+      sql`${t.state} IN ('pending', 'leased', 'dispatching', 'unknown', 'delivered', 'canceled', 'undeliverable')`
+    ),
+    check(
+      "web_association_mail_closed_check",
+      sql`(${t.sentAt} IS NOT NULL) = (${t.state} IN ('delivered', 'canceled', 'undeliverable'))`
+    ),
+    check(
+      "web_association_mail_dispatched_check",
+      sql`${t.state} NOT IN ('dispatching', 'unknown') OR ${t.dispatchedAt} IS NOT NULL`
+    ),
+    check(
+      "web_association_mail_resolution_check",
+      sql`(${t.resolution} IS NULL) = (${t.resolvedAt} IS NULL) AND (${t.resolution} IS NULL OR ${t.resolution} IN ('delivered', 'not_delivered'))`
+    ),
+  ]
+)
 
 // Calendar events, one row each: many per association, and an operator queue across associations.
 export const associationEvent = createTable.web(
