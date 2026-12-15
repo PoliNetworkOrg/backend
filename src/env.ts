@@ -93,6 +93,17 @@ export const env = createEnv({
         }
       })
       .default(DEFAULT_YEAR_SWITCH),
+    /**
+     * Where group searches read their text from (src/groups/prepared-search.ts). `live` derives it on every request.
+     * `compare` still serves that, and also reads the prepared text in the same statement and records only counts of
+     * the differences. `prepared` serves `GROUP_SEARCH_PERCENT` % of the eligible searches from the prepared text and
+     * compares the others.
+     */
+    GROUP_SEARCH_MODE: z.enum(["live", "compare", "prepared"]).default("live"),
+    /** The share of eligible group searches, 0-100, served from the prepared text in `prepared` mode. */
+    GROUP_SEARCH_PERCENT: z.coerce.number().int().min(0).max(100).default(0),
+    /** Whether this process rebuilds the prepared search text (src/groups/search-refresh.ts). Serving it is separate. */
+    GROUP_SEARCH_REFRESH: z.enum(["on", "off"]).default("off"),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()
