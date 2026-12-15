@@ -19,5 +19,9 @@ export const messages = createTable.tg(
   (t) => [
     primaryKey({ columns: [t.chatId, t.messageId] }),
     index("tg_messages_chat_author_timestamp_idx").on(t.chatId, t.authorId, t.timestamp.desc()),
+    // Admin's history of one user across every chat (tg.messages.getLastByUser without chatId). On a live database
+    // build it beforehand with CREATE INDEX CONCURRENTLY: see drizzle/0074_tg_messages_author_timestamp.sql. NULLS FIRST
+    // is what `ORDER BY timestamp DESC` means: an index sorted NULLS LAST cannot serve it, even on a NOT NULL column.
+    index("tg_messages_author_timestamp_idx").on(t.authorId, t.timestamp.desc().nullsFirst()),
   ]
 )
