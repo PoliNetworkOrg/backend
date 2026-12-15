@@ -50,27 +50,133 @@ export function searchPath(eligible: boolean, serving: GroupSearchServing, rando
   return "compare"
 }
 
+// --- Readiness per group ---
+//
+// A pending invalidation names one group (platform and source id), every group of a platform (source id null) or every
+// group (both null). Prepared rows stay valid for the groups no pending invalidation names: every change to a group's
+// text appends one naming it, in the writer's transaction, and the refresh deletes only those its snapshot saw. So in any
+// snapshot, a group not named by a visible invalidation still has the text of the last visible refresh. A search reads
+// that text for those groups, derives it live for the named ones (and for any group without a prepared row), in one
+// statement. Only an invalidation of a whole platform it searches, a format change or too long a backlog send it to the
+// live query.
+
+/** The most pending invalidations a search reads (of any platform, duplicates included): beyond it, the live query serves. */
+export const PENDING_LIMIT = 5000
+/** The most groups a search derives live next to the prepared rows: beyond it, the live query serves. */
+export const DERIVED_LIMIT = 1000
+
+type PlatformSql = {
+  /** The materialized CTE of the platform's groups to derive live. */
+  stale: SQL
+  table: typeof TG_GROUPS | typeof WA_GROUPS
+  id: typeof TG_GROUPS.telegramId | typeof WA_GROUPS.id
+  /** The current row's columns, as the live query returns them. */
+  columns: SQL
+}
+
+const PLATFORM_SQL: Record<GroupPlatform, PlatformSql> = {
+  tg: {
+    stale: sql.raw("stale_tg"),
+    table: TG_GROUPS,
+    id: TG_GROUPS.telegramId,
+    columns: sql`${TG_GROUPS.telegramId} AS id, 'tg' AS type, ${TG_GROUPS.title} AS title, ${TG_GROUPS.tag} AS tag,
+      ${TG_GROUPS.link} AS link, ${TG_GROUPS.hide} AS hide`,
+  },
+  wa: {
+    stale: sql.raw("stale_wa"),
+    table: WA_GROUPS,
+    id: WA_GROUPS.id,
+    columns: sql`${WA_GROUPS.id} AS id, 'wa' AS type, ${WA_GROUPS.title} AS title, NULL::varchar AS tag,
+      ${WA_GROUPS.link} AS link, ${WA_GROUPS.hide} AS hide`,
+  },
+}
+
+// Constants of the statement's shape are written as literals, not parameters, so that a prepared statement's generic plan
+// still knows them: which platform a branch reads, and the limits.
+const literal = (value: GroupPlatform | number) => sql.raw(typeof value === "number" ? String(value) : `'${value}'`)
+
+const platformsOf = (platforms: readonly GroupPlatform[]) => {
+  const searched = (["tg", "wa"] as const).filter((platform) => platforms.includes(platform))
+  if (searched.length === 0) throw new Error("Group search needs a platform")
+  return searched
+}
+
 /**
- * The prepared candidates, in the live query's columns: the derived text from the prepared row, everything else (title,
- * tag, invite link, visibility) from the group's current row on the same platform. `matches` and `similarity` are the
- * live query's own conditions on `words`.
+ * The CTEs of the readiness per group, for `platforms`, all in the statement's snapshot:
+ * - `pending`: the invalidations, of any platform, at most `PENDING_LIMIT` + 1 (a bounded scan);
+ * - `stale_tg`, `stale_wa`: the groups to derive live: named by a pending invalidation, or without a prepared row in
+ *   this format; at most `DERIVED_LIMIT` + 1, so the plan's estimated cost stays bounded whatever the backlog;
+ * - `gate`: `ready` when the format matches, no invalidation covers a searched platform as a whole, and both limits
+ *   hold;
+ *   `stale`, the number of groups to derive live (null when not ready for another reason).
+ * Every limit is checked on one more row than allowed, so a truncated CTE is never served.
+ */
+export function readinessPerGroup(platforms: readonly GroupPlatform[]): SQL {
+  const searched = platformsOf(platforms)
+  const wholePlatform = sql`source_id IS NULL AND (platform IS NULL OR platform IN (${sql.join(
+    searched.map((platform) => literal(platform)),
+    sql`, `
+  )}))`
+  const stale = searched.map((platform) => {
+    const { stale, table, id } = PLATFORM_SQL[platform]
+    return sql`${stale} AS MATERIALIZED (
+      (SELECT source_id FROM pending WHERE platform = ${literal(platform)} AND source_id IS NOT NULL
+      UNION
+      SELECT ${id} FROM ${table} WHERE NOT EXISTS (SELECT 1 FROM ${PREPARED} WHERE ${PREPARED.platform} = ${literal(platform)}
+        AND ${PREPARED.sourceId} = ${id} AND ${PREPARED.formatVersion} = ${GROUP_SEARCH_FORMAT_VERSION}))
+      LIMIT ${literal(DERIVED_LIMIT + 1)}
+    )`
+  })
+  const staleCount = sql.join(
+    searched.map((platform) => sql`(SELECT count(*) FROM ${PLATFORM_SQL[platform].stale})`),
+    sql` + `
+  )
+  // The first PENDING_LIMIT + 1 invalidations of any platform, so the scan stays bounded whatever the backlog.
+  return sql`pending AS MATERIALIZED (
+      SELECT ${INVALIDATIONS.platform} AS platform, ${INVALIDATIONS.sourceId} AS source_id FROM ${INVALIDATIONS}
+      LIMIT ${literal(PENDING_LIMIT + 1)}
+    ),
+    ${sql.join(stale, sql`, `)},
+    gate AS MATERIALIZED (
+      SELECT checked AND stale <= ${literal(DERIVED_LIMIT)} AS ready, stale::int AS stale FROM (
+        SELECT checked, CASE WHEN checked THEN ${staleCount} END AS stale FROM (
+          SELECT coalesce((SELECT ${STATE.formatVersion} = ${GROUP_SEARCH_FORMAT_VERSION} FROM ${STATE}
+              WHERE ${STATE.id} = 1), false)
+            AND NOT EXISTS (SELECT 1 FROM pending WHERE ${wholePlatform})
+            AND (SELECT count(*) FROM pending) <= ${literal(PENDING_LIMIT)} AS checked
+        ) checks
+      ) counted
+    )`
+}
+
+/**
+ * The prepared candidates, in the live query's columns, for the CTEs of `readinessPerGroup`. For a group no pending
+ * invalidation names, the derived text comes from its prepared row; for the others it is derived live, one group at a
+ * time, from `common_group_search_source`, the view the refresh itself builds from. Everything else (title, tag, invite
+ * link, visibility) comes from the group's current row on the same platform, where hidden groups are filtered out.
+ * `matches` and `similarity` are the live query's own conditions on `words`.
  */
 export function preparedCandidates(platforms: readonly GroupPlatform[], matches: SQL[], similarity: SQL): SQL {
-  const ready = sql`${PREPARED.formatVersion} = ${GROUP_SEARCH_FORMAT_VERSION}`
-  const derived = sql`${PREPARED.labels} AS labels, ${PREPARED.searchTitle} AS search_title, ${PREPARED.words} AS words,
-    ${PREPARED.otherWords} AS other_words`
-  const branches: SQL[] = []
-  if (platforms.includes("tg"))
-    branches.push(sql`SELECT ${TG_GROUPS.telegramId} AS id, 'tg' AS type, ${TG_GROUPS.title} AS title,
-      ${TG_GROUPS.tag} AS tag, ${TG_GROUPS.link} AS link, ${TG_GROUPS.hide} AS hide, ${derived}
-      FROM ${PREPARED} JOIN ${TG_GROUPS} ON ${PREPARED.platform} = 'tg' AND ${PREPARED.sourceId} = ${TG_GROUPS.telegramId}
-      WHERE ${ready} AND NOT ${TG_GROUPS.hide}`)
-  if (platforms.includes("wa"))
-    branches.push(sql`SELECT ${WA_GROUPS.id} AS id, 'wa' AS type, ${WA_GROUPS.title} AS title,
-      NULL::varchar AS tag, ${WA_GROUPS.link} AS link, ${WA_GROUPS.hide} AS hide, ${derived}
-      FROM ${PREPARED} JOIN ${WA_GROUPS} ON ${PREPARED.platform} = 'wa' AND ${PREPARED.sourceId} = ${WA_GROUPS.id}
-      WHERE ${ready} AND NOT ${WA_GROUPS.hide}`)
-  if (branches.length === 0) throw new Error("Group search needs a platform")
+  const branches = platformsOf(platforms).flatMap((platform) => {
+    const { stale, table, id, columns } = PLATFORM_SQL[platform]
+    return [
+      sql`SELECT ${columns}, ${PREPARED.labels} AS labels, ${PREPARED.searchTitle} AS search_title,
+          ${PREPARED.words} AS words, ${PREPARED.otherWords} AS other_words
+        FROM ${PREPARED} JOIN ${table} ON ${PREPARED.platform} = ${literal(platform)} AND ${PREPARED.sourceId} = ${id}
+        WHERE ${PREPARED.formatVersion} = ${GROUP_SEARCH_FORMAT_VERSION} AND NOT ${table.hide}
+          AND NOT EXISTS (SELECT 1 FROM ${stale} WHERE ${stale}.source_id = ${PREPARED.sourceId})`,
+      // OFFSET 0 keeps the lookup per group: PostgreSQL would otherwise derive the view for every group of the platform,
+      // to filter it by the query's words before joining it to the few groups it needs.
+      sql`SELECT ${columns}, derived.labels, derived.search_title, derived.words, derived.other_words
+        FROM ${stale} JOIN ${table} ON ${id} = ${stale}.source_id
+        CROSS JOIN LATERAL (
+          SELECT source.labels, source.search_title, source.words, source.other_words
+          FROM common_group_search_source source
+          WHERE source.platform = ${literal(platform)} AND source.source_id = ${stale}.source_id OFFSET 0
+        ) derived
+        WHERE NOT ${table.hide}`,
+    ]
+  })
   return sql`SELECT id, type, title, tag, link, hide, labels, (${similarity})::float8 AS similarity, search_title,
       other_words AS search_other_words
     FROM (${sql.join(branches, sql` UNION ALL `)}) prepared_found
@@ -78,29 +184,35 @@ export function preparedCandidates(platforms: readonly GroupPlatform[], matches:
 }
 
 /**
- * One statement, so the readiness check and the read share a snapshot: the prepared rows only if they are ready (built
- * in this format, and no invalidation since), the live rows too when comparing, and a last `gate` row with the
- * readiness. PostgreSQL evaluates `gate` once, and skips the prepared branch when its one-time filter is false.
+ * One statement, so the readiness and the read share a snapshot: the prepared candidates only if they are ready per
+ * group (`readinessPerGroup`), the live rows too when comparing, and a last `gate` row with the readiness and the number
+ * of groups derived live. PostgreSQL evaluates `gate` once, and skips the prepared branch when its one-time filter is
+ * false.
  *
  * To serve, the live query stays out of the statement: its estimated cost would count even unexecuted, and above
  * `jit_above_cost` PostgreSQL would compile the whole plan on every search (about 40 ms). A search that finds the text
- * not ready runs the live query next, which needs no readiness of its own.
+ * not ready runs the live query next, which needs no readiness of its own. The groups derived live inside it are
+ * bounded by `DERIVED_LIMIT`, and so is their share of the estimated cost.
  */
-export function gatedSearch(prepared: SQL, compareWith?: SQL): SQL {
-  return sql`WITH gate AS MATERIALIZED (SELECT common_group_search_ready(${GROUP_SEARCH_FORMAT_VERSION}) AS ready)
-    SELECT 'prepared' AS source, NULL::boolean AS ready, prepared.* FROM (${prepared}) prepared
+export function gatedSearch(platforms: readonly GroupPlatform[], prepared: SQL, compareWith?: SQL): SQL {
+  return sql`WITH ${readinessPerGroup(platforms)}
+    SELECT 'prepared' AS source, NULL::boolean AS ready, NULL::int AS stale, prepared.* FROM (${prepared}) prepared
     WHERE (SELECT ready FROM gate)
-    ${compareWith ? sql`UNION ALL SELECT 'live', NULL::boolean, live.* FROM (${compareWith}) live` : sql``}
+    ${compareWith ? sql`UNION ALL SELECT 'live', NULL::boolean, NULL::int, live.* FROM (${compareWith}) live` : sql``}
     UNION ALL
-    SELECT 'gate', ready, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM gate`
+    SELECT 'gate', ready, stale, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM gate`
 }
 
 /** Splits the rows of `gatedSearch` by the branch that produced them. */
-export function splitGated<R extends { source: string; ready: boolean | null }>(rows: readonly R[]) {
-  const split = { ready: false, prepared: [] as R[], live: [] as R[] }
+export function splitGated<R extends { source: string; ready: boolean | null; stale: number | null }>(
+  rows: readonly R[]
+) {
+  const split = { ready: false, stale: 0, prepared: [] as R[], live: [] as R[] }
   for (const row of rows)
-    if (row.source === "gate") split.ready = row.ready === true
-    else if (row.source === "prepared") split.prepared.push(row)
+    if (row.source === "gate") {
+      split.ready = row.ready === true
+      split.stale = Number(row.stale ?? 0)
+    } else if (row.source === "prepared") split.prepared.push(row)
     else split.live.push(row)
   return split
 }
@@ -205,7 +317,15 @@ export type PreparedSearchCounters = {
   live: number
   /** Eligible searches served from the prepared text. */
   prepared: number
-  /** Searches sent to the prepared text that found it not ready, and ran the live query in the same statement. */
+  /**
+   * Searches served or compared from the prepared text while pending invalidations named some of the searched groups
+   * (or some had no prepared row): those groups were derived live in the same statement.
+   */
+  partial: number
+  /**
+   * Searches sent to the prepared text that found it not ready (another format, an invalidation of a whole searched
+   * platform, or a backlog beyond the limits), and ran the live query next.
+   */
   fallback: number
   /** Comparisons made, and those skipped because the prepared text was not ready. */
   compared: number
@@ -218,6 +338,7 @@ export type PreparedSearchCounters = {
 const counters: PreparedSearchCounters = {
   live: 0,
   prepared: 0,
+  partial: 0,
   fallback: 0,
   compared: 0,
   notReady: 0,
@@ -257,8 +378,16 @@ export function resetPreparedSearch() {
 // --- Stored state ---
 
 export type PreparedTextState = {
-  /** Whether prepared reads may be served now: built in this format, and no invalidation left. */
+  /** Whether the prepared text is clean: built in this format, and no invalidation left. The refresher rebuilds otherwise. */
   ready: boolean
+  /**
+   * Whether eligible searches of both platforms are served from it now (`readinessPerGroup`): the format matches, no
+   * invalidation covers a whole platform, and the backlog is within the limits. True also while invalidations name some
+   * groups, which are then derived live.
+   */
+  servable: boolean
+  /** The groups a search of both platforms derives live now, null when not servable for another reason. */
+  stale: number | null
   formatVersion: number | null
   expectedFormatVersion: number
   rows: number
@@ -271,6 +400,8 @@ export type PreparedTextState = {
 
 type StateRow = {
   ready: boolean
+  servable: boolean
+  stale: number | string | null
   format_version: number | null
   rows: number | string | null
   age_ms: number | string | null
@@ -283,13 +414,16 @@ const toNumber = (value: number | string | null) => (value === null ? null : Num
 /** The readiness, age and backlog of the prepared text, read in one statement. */
 export async function readPreparedText(db: Pick<typeof DB, "execute"> = DB): Promise<PreparedTextState> {
   const since = (column: SQL) => sql`(extract(epoch FROM statement_timestamp() - ${column}) * 1000)::float8`
-  const [row] = (await db.execute(sql`SELECT common_group_search_ready(${GROUP_SEARCH_FORMAT_VERSION}) AS ready,
-      s.format_version, s.rows, ${since(sql`s.refreshed_at`)} AS age_ms,
+  const [row] = (await db.execute(sql`WITH ${readinessPerGroup(["tg", "wa"])}
+    SELECT common_group_search_ready(${GROUP_SEARCH_FORMAT_VERSION}) AS ready,
+      (SELECT ready FROM gate) AS servable, (SELECT stale FROM gate) AS stale, s.format_version, s.rows, ${since(sql`s.refreshed_at`)} AS age_ms,
       (SELECT count(*) FROM ${INVALIDATIONS})::int AS backlog,
       ${since(sql`(SELECT min(${INVALIDATIONS.createdAt}) FROM ${INVALIDATIONS})`)} AS backlog_age_ms
     FROM (SELECT 1) one LEFT JOIN ${STATE} s ON s.id = 1`)) as unknown as StateRow[]
   return {
     ready: row.ready === true,
+    servable: row.servable === true,
+    stale: toNumber(row.stale),
     formatVersion: toNumber(row.format_version),
     expectedFormatVersion: GROUP_SEARCH_FORMAT_VERSION,
     rows: Number(row.rows ?? 0),
