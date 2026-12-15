@@ -36,7 +36,8 @@
     "contract:check": "bun ./scripts/agents/contract-check.ts",
     "agent:doctor": "bun ./scripts/agents/doctor.ts",
     "agent:test-db": "bun ./scripts/agents/test-db.ts",
-    "effect:guide": "bun ./scripts/agents/effect-guide.ts"
+    "effect:guide": "bun ./scripts/agents/effect-guide.ts",
+    "consumers:check": "bun ./scripts/consumers/cli.ts"
   },
   "overrides": {
     "sharp": "0.35.6"
