@@ -1,0 +1,50 @@
+# Contracts
+
+## Decision
+
+TypeScript clients call the backend with tRPC 11, Zod inputs and SuperJSON. The npm package publishes the router's
+types from [`src/index.ts`](../../src/index.ts). We keep this contract for every client and change it only by
+addition: new procedures, new optional input fields. A removed procedure or a changed output breaks a deployed client
+that has not been rebuilt.
+
+Every procedure declares who may call it with `policy(...)` from [`src/trpc.ts`](../../src/trpc.ts). Shared policies
+are in [`src/idp/policies.ts`](../../src/idp/policies.ts). Every mutation declares how it is audited
+([`src/audit/option.ts`](../../src/audit/option.ts)); the checklist is in [AGENTS.md](../../AGENTS.md#audit-log).
+
+## Invariant
+
+- Every procedure has a policy, every mutation an audit option, and `audit.none` says why.
+- A procedure the bot or the website calls never gains, loses or retypes a response field without review.
+- The reviewed inventory, [`baseline.json`](../../scripts/agents/contract/baseline.json), matches the code.
+
+The inventory keeps policies and audit options for all procedures. It keeps input and output keys only for
+procedures a service or Telegram actor may call: dashboard-only shapes reach Admin through the package declarations,
+which Admin's typecheck compares. For bot reads it also calls the procedure against a synthetic in-memory database and
+records the keys that came back. It never stores values.
+
+## Where it is enforced
+
+- `bun run contract:check` fails on a missing policy, an unrecorded mutation or any difference from the baseline.
+  After a reviewed change, run `bun run contract:check -- --update` and commit the baseline with the change.
+- `bun run contract:check -- --path src/routers/tg/users.ts` lists the procedures a file defines, with their policy,
+  audit option and the tests that name them.
+- [`tests/idp-router.test.ts`](../../tests/idp-router.test.ts) walks the router with the same walker and checks
+  policies, audit options and refusals without a token.
+- [`tests/agent-contract-check.test.ts`](../../tests/agent-contract-check.test.ts) seeds a missing policy, an
+  unrecorded mutation and an extra bot field and expects each to fail.
+
+## Consumers
+
+Pins are in [`consumers.json`](../../scripts/agents/contract/consumers.json). `bun run contract:check -- --consumers <dir>`
+scans `<dir>/<name>` at the pinned commit, reading git objects only, and reports procedures each one uses, calls to
+review (casts, computed access) and calls to procedures that no longer exist. To refresh a pin, fetch the consumer's
+default branch, update the SHA and rerun the scan.
+
+| Consumer | Calls |
+| --- | --- |
+| Admin (dashboard) | Most `user` procedures, with the dashboard scope and IdP permissions. |
+| Web (website) | Public reads (`groups.search`, `web.*` lists) with `backend:public:read`, and report creation. |
+| Telegram bot | `tg.*` reads and ingestion, moderation records, group sync, and the socket for commands. |
+| Auth | `POST /internal/events` for access changes and account merges; the backend polls its snapshot. |
+| E-signing agent | `/esign/agent` HTTP routes through Admin's proxy. |
+| live-audience | `/internal/secret-santa/emails`. |

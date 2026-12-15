@@ -1,0 +1,59 @@
+name: Changed checks
+# Fast feedback on a pull request: the checks its changes need, the contract inventory and the npm declarations.
+# The full "Test" workflow still runs every suite with PostgreSQL; this one adds to it and replaces nothing.
+on:
+  pull_request:
+  workflow_dispatch:
+
+# No secrets are used: forked pull requests run with the same read-only token as any other.
+permissions:
+  contents: read
+
+concurrency:
+  group: changed-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changed:
+    name: check:changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The merge base with the target branch needs its history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+      # PostgreSQL suites run in the Test workflow, which has the database service.
+      - name: Run the checks this change needs
+        run: bun run check:changed --base "origin/${BASE_REF:-main}" --allow-missing-db --concurrency 2
+        env:
+          BASE_REF: ${{ github.base_ref }}
+      - name: Keep the step logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-changed-logs
+          path: node_modules/.cache/agent-kit/check-changed
+          retention-days: 7
+
+  contract:
+    name: Contract and declarations
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+      - name: Contract inventory
+        run: bun run contract:check
+      - name: Build the npm package
+        run: bun run build:npm
+      - name: Architecture rules, with the built declarations
+        run: bun scripts/agents/architecture-check.ts --declarations

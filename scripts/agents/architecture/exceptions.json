@@ -1,0 +1,16 @@
+[
+  {
+    "rule": "server-entry-import",
+    "file": "src/routers/tg/grants.ts",
+    "count": 1,
+    "owner": "A6",
+    "why": "Reads the socket server from src/server.ts. Switch to src/websocket/registry.ts (plan A1 step 4)."
+  },
+  {
+    "rule": "server-entry-import",
+    "file": "src/routers/tg/groups.ts",
+    "count": 1,
+    "owner": "A6",
+    "why": "Reads the socket server from src/server.ts. Switch to src/websocket/registry.ts (plan A1 step 4)."
+  }
+]
