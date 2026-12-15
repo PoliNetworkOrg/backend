@@ -5,6 +5,7 @@ import { DB, SCHEMA } from "@/db"
 import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
+import { listOrder } from "@/utils/db"
 
 const FAQS = SCHEMA.WEB.faqs
 
@@ -279,8 +280,12 @@ export default createTRPCRouter({
             .from(FAQ_CATEGORIES)
             .orderBy(asc(FAQ_CATEGORIES.position), asc(FAQ_CATEGORIES.id))
         const before = await order()
-        for (const [position, id] of input.ids.entries())
-          await tx.update(FAQ_CATEGORIES).set({ position }).where(eq(FAQ_CATEGORIES.id, id))
+        const saved = listOrder(input.ids)
+        await tx
+          .update(FAQ_CATEGORIES)
+          .set({ position: saved.position })
+          .from(saved.source)
+          .where(eq(FAQ_CATEGORIES.id, saved.id))
         return { before, after: await order() }
       })
       if (result.error) return { error: result.error }
@@ -313,7 +318,8 @@ export default createTRPCRouter({
           )
         )
           return { error: "INVALID_ORDER" as const }
-        for (const [position, id] of input.ids.entries()) await tx.update(FAQS).set({ position }).where(eq(FAQS.id, id))
+        const saved = listOrder(input.ids)
+        await tx.update(FAQS).set({ position: saved.position }).from(saved.source).where(eq(FAQS.id, saved.id))
         return { before, after: await order() }
       })
       if (result.error) return { error: result.error }

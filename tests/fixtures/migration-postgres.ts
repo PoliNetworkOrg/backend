@@ -13,6 +13,10 @@ const password = "seed_test"
 export type MigrationDatabase = {
   name: string
   sql: SQL
+  /** The database's connection settings, for the migration runner (src/db/migrator.ts). */
+  connection: { host: string; port: number; user: string; password: string; database: string }
+  /** A copy of `drizzle/` whose journal stops before `tag`: the previous release's migrations. */
+  folderBefore: (tag: string) => Promise<string>
   /** Applies the migrations before `tag`, as a database still on the previous release has them. */
   migrateBefore: (tag: string) => Promise<void>
   /** Applies every migration in `drizzle/`. */
@@ -34,22 +38,25 @@ export async function withMigrationDatabase<T>(label: string, body: (db: Migrati
       await db.$client.close()
     }
   }
+  const folderBefore = async (tag: string) => {
+    const folder = await mkdtemp(join(tmpdir(), `${label}-migrations-`))
+    folders.push(folder)
+    await cp("drizzle", folder, { recursive: true })
+    const journalPath = join(folder, "meta", "_journal.json")
+    const journal = JSON.parse(await readFile(journalPath, "utf8"))
+    const at = journal.entries.findIndex((entry: { tag: string }) => entry.tag === tag)
+    assert.ok(at > 0, `${tag} is in the journal`)
+    await writeFile(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, at) }))
+    return folder
+  }
   try {
     return await body({
       name,
       sql,
+      connection: { host: config.hostname, port: config.port, user: config.username, password, database: name },
+      folderBefore,
       migrateAll: () => migrateFrom("drizzle"),
-      migrateBefore: async (tag) => {
-        const folder = await mkdtemp(join(tmpdir(), `${label}-migrations-`))
-        folders.push(folder)
-        await cp("drizzle", folder, { recursive: true })
-        const journalPath = join(folder, "meta", "_journal.json")
-        const journal = JSON.parse(await readFile(journalPath, "utf8"))
-        const at = journal.entries.findIndex((entry: { tag: string }) => entry.tag === tag)
-        assert.ok(at > 0, `${tag} is in the journal`)
-        await writeFile(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, at) }))
-        await migrateFrom(folder)
-      },
+      migrateBefore: async (tag) => migrateFrom(await folderBefore(tag)),
     })
   } finally {
     try {

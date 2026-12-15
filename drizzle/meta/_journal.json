@@ -540,6 +540,13 @@
       "when": 1797356415835,
       "tag": "0076_group_search_prepared",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1797358377844,
+      "tag": "0077_tg_audit_log_target_type",
+      "breakpoints": true
     }
   ]
 }

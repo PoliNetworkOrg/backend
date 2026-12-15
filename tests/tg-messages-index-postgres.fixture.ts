@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
-import { and, desc, eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import { QueryBuilder } from "drizzle-orm/pg-core"
 import { groups } from "@/db/schema/tg/groups"
 import { messages } from "@/db/schema/tg/messages"
+import { newestMessagesFirst } from "@/routers/tg/messages-order"
 import { rejection, withMigrationDatabase } from "./fixtures/migration-postgres"
 
 const MIGRATION = "0074_tg_messages_author_timestamp"
@@ -20,7 +21,7 @@ const lastByUser = (chatId?: number) =>
     .from(messages)
     .where(chatId ? and(eq(messages.authorId, AUTHOR), eq(messages.chatId, chatId)) : eq(messages.authorId, AUTHOR))
     .leftJoin(groups, eq(messages.chatId, groups.telegramId))
-    .orderBy(desc(messages.timestamp))
+    .orderBy(newestMessagesFirst(Boolean(chatId)))
     .limit(LIMIT)
     .toSQL()
 
@@ -49,7 +50,9 @@ await withMigrationDatabase("tg_messages_index", async (db) => {
              CASE WHEN n % 20 = 0 THEN ${AUTHOR} ELSE 1 + n % 1999 END,
              timestamptz '2026-12-01T00:00:00Z' + n * interval '10 seconds', 'placeholder ciphertext'
         FROM generate_series(1, 120000) n;
-    ANALYZE tg_messages; ANALYZE tg_groups;`)
+    `)
+  await db.sql.unsafe("VACUUM ANALYZE tg_messages")
+  await db.sql.unsafe("VACUUM ANALYZE tg_groups")
   const expected = (
     await db.sql.unsafe(
       `SELECT message_id FROM tg_messages WHERE author_id = ${AUTHOR} ORDER BY "timestamp" DESC LIMIT ${LIMIT}`

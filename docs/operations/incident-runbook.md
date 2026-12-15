@@ -1,0 +1,123 @@
+# Backend incident runbook
+
+What to do when a backend alert fires. Every alert in
+[`prometheus/backend-rules.yaml`](prometheus/backend-rules.yaml) links to one section below. The alerts, metrics and
+log events are described in [telemetry.md](telemetry.md).
+
+An incident is closed only when the **real callers** work again (Admin, Web, the Telegram bot), confirmed on the
+dashboard or with the caller itself. A responsive root route (`GET /` answering `hi`, what Gatus checks today) proves
+only that the process is up.
+
+## First five minutes
+
+1. **Acknowledge** in the alert channel so nobody else starts the same work. One person leads.
+2. **Open the dashboard** (`dashboard_url` in the alert; Grafana › PoliNetwork backend). Read, per caller:
+   error share, p95/p99, volume, and the `release` label. A new release in the failing series is the first suspect.
+3. **Name the component**: which `procedure` and `outcome` (`error`, `timeout`, `unavailable`) dominate
+   `pn_rpc_calls_total`; whether `/readyz` fails and on which check; whether `pn_auth_snapshot_age_seconds`,
+   `pn_event_loop_lag_seconds` or `process_resident_memory_bytes` moved.
+4. **Find one trace**: the `unexpected_error` and `slow_call` log lines carry `requestId` and `traceId`. Open the trace
+   to see whether time went to auth, the database, a provider call, ranking or the audit write.
+5. **Mitigate before you diagnose further** (next section). Write down the time the alert fired and the time you
+   mitigated.
+
+## Mitigations, from cheapest
+
+| Situation | Action | Undo |
+|---|---|---|
+| New release correlates with the errors | Roll the Deployment back to the previous image tag | Redeploy the new tag after the fix |
+| One feature behind a switch fails | Set its switch to the safe value and restart: `GROUP_SEARCH_MODE=live`, `ASSOCIATION_DELIVERY_MODE=paused` (no sends) or `legacy`, Admin totals switches off | Restore the value |
+| A worker repeats failing provider calls | Pause claims: `ASSOCIATION_DELIVERY_MODE=paused`. Never resend to "test" — see [delivery-recovery.md](delivery-recovery.md) | Back to the previous mode after reconciliation |
+| Database saturated or locked | Find the blocking session (`pg_stat_activity`, `pg_locks`); cancel the offending query (`pg_cancel_backend`) before terminating it | — |
+| A migration is the cause | Follow [migrations-and-rollback.md](migrations-and-rollback.md): roll the application back first, leave additive schema in place | — |
+| Telemetry itself misbehaves | `TELEMETRY_TRACES=off`, unset `SENTRY_DSN`; metrics last (`TELEMETRY_METRICS=off`). Requests never depend on telemetry | Re-enable once the collector is healthy |
+
+Every switch change goes through polinetwork-cd (a commit), so the change and its time are recorded.
+
+## Contacts
+
+- Alerts go to the cluster Alertmanager's Telegram receiver (`apps/monitoring/alertmanager` in polinetwork-cd).
+- **Fallback path independent of the Telegram bot and of Telegram**: a second Alertmanager receiver for `critical`
+  alerts (e-mail to an on-call list) is proposed in [deployment-proposal.md](deployment-proposal.md). Until the team
+  names that list and the receiver is deployed, this is an open release gate: the on-call person must keep the
+  dashboard at <https://monitoring.polinetwork.org> as the source of truth when Telegram is down.
+- Owner of every alert: backend on-call. Escalate to the maintainer of the affected area (People, associations,
+  regulations, e-sign) once the component is known.
+
+## Error budget burn
+
+`BackendErrorBudgetBurn` (critical): over both windows of a pair, unexpected errors, timeouts and unavailable
+dependencies exceed 14.4× (1 h and 5 min) or 6× (6 h and 30 min) the 0.1% budget of eligible calls for one caller.
+`BackendErrorBudgetSlowBurn` (warning) is the same at 3× and 1× over longer windows.
+
+- Denials, cancellations and invalid input are not counted: the alert is about the service failing, not about callers
+  being refused. A sudden rise in `outcome="denied"` is a separate question (token, scope, permission snapshot).
+- Group by `procedure` and `outcome`. `error` with `errorClass` from the `unexpected_error` log names the failure;
+  `ReturnedError` with code `INTERNAL_SERVER_ERROR` is a handler that caught an exception (often the database).
+- `timeout` and `unavailable` usually mean a dependency: check `/readyz`, the database, the IdP, Graph.
+- Mitigate per the table above, then confirm the error share returns to baseline for the affected caller.
+
+## Backend down
+
+`BackendDown` (critical): Prometheus cannot scrape the backend for 2 minutes. Check the pod (`kubectl -n backend get
+pods`, events, last termination reason: OOMKilled at the 512 MiB limit, failed startup migration, crash loop). If the
+last deploy introduced it, roll back. With one replica and `maxUnavailable: 0`, a failed new pod leaves the old one
+serving; a down alert therefore usually means the old pod died too.
+
+## Not ready
+
+`BackendNotReady` (critical): the process is up and not draining, but `/readyz` has failed for 5 minutes.
+`GET /readyz` (in-cluster) lists the failing check. `db` failing means PostgreSQL is unreachable or too slow to answer
+`select 1` within 1 s: restarting the backend will not help; look at the database. With a single replica a failing
+readiness check removes the only endpoint, which is why only the database is a readiness dependency.
+
+## Auth snapshot stale
+
+`BackendAuthSnapshotStale` (warning after 45 min) and `BackendAuthSnapshotExpired` (critical after 60 min): the access
+snapshot from the IdP has not synced. Past one hour every permission check denies (the plan's rule: no snapshot, or one
+older than one hour, denies). Check the IdP (`auth` namespace), the backend's `[IDP]` log lines and the client
+credentials. A temporary IdP outage is covered by the last good snapshot until the cutoff; do not extend the cutoff.
+
+## Audit write failures
+
+`BackendAuditWriteFailures` (critical): audit events failed to write after their calls succeeded (the call's change is
+committed; the `[AUDIT] cannot record the event` log line names the procedure). Usually the database. The events are
+not retried: record the time window in the incident notes so the gap in `common_audit_events` is explained.
+
+## Telemetry dropping
+
+`BackendTelemetryDropping` (warning): spans or error events were dropped (`pn_telemetry_dropped_total` by `pipeline`
+and `reason`: `queue_full`, `export_failed`, `shutdown`) or a metric hit its label-set cap
+(`pn_telemetry_series_overflow_total`). Requests are unaffected. Check the OTLP collector or Sentry; lower
+`TELEMETRY_TRACE_SAMPLE_RATIO` if the queue is full under normal load; investigate an overflowing metric (a label with
+too many values is a bug).
+
+## Event loop lag
+
+`BackendEventLoopLag` (warning): the event loop was blocked for more than 500 ms at p99 for 10 minutes. Every request
+waits behind it. Look for the procedures in `slow_call` logs during the window and for long synchronous work
+(large JSON, decryption of many rows, PDF or LaTeX work in-process). CPU throttling shows here too.
+
+## Memory
+
+`BackendMemoryNearLimit` (warning): resident memory above 85% of the 512 MiB limit for 10 minutes. Compare with the
+previous release; check for large result sets or uploads. The kernel kills the pod at the limit (`OOMKilled`).
+
+## Delivery unknown
+
+`BackendDeliveryUnknownOutcomes` (critical, once the delivery worker exports `pn_delivery_unknown_outcomes`):
+association e-mails whose provider outcome is unknown. **Do not resend.** Follow
+[delivery-recovery.md](delivery-recovery.md).
+
+## Job age
+
+`BackendJobAgeGrowing` (warning, once workers export `pn_job_oldest_age_seconds`): the oldest pending job is older
+than 30 minutes and still growing. Check the worker's logs and the provider; if every claim fails, pause claims and
+open an incident rather than letting attempts run out.
+
+## After the incident
+
+Within two working days, write a short record: detection time (alert fired), time to mitigation, time to recovery
+confirmed with a real caller, root cause, what made it hard to find, and **one regression test** that reproduces the
+failure (a fault test, a privacy test, or an alert threshold case in `tests/telemetry-alerts.test.ts`). Add a runbook
+step if one was missing.

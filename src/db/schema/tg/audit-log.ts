@@ -66,5 +66,9 @@ export const auditLog = createTable.tg(
   (t) => [
     index("auditlog_actor_tg_id_idx").on(t.actorTgId),
     uniqueIndex("auditlog_idempotency_key_idx").on(t.idempotencyKey),
+    // A user's moderation history and the retention sweep's lookups of a target's earlier records. On a live database
+    // the pre-deploy step builds it with CREATE INDEX CONCURRENTLY (src/db/online-indexes.ts), and
+    // drizzle/0077_tg_audit_log_target_type.sql adopts it.
+    index("tg_audit_log_target_type_idx").on(t.targetId, t.type),
   ]
 )
