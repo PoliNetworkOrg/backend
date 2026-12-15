@@ -5,7 +5,7 @@
   "private": true,
   "keywords": [],
   "author": "PoliNetwork APS",
-  "license": "ISC",
+  "license": "GPL-3.0-only",
   "type": "module",
   "engines": {
     "bun": ">=1.4.4"
@@ -78,6 +78,7 @@
     "croner": "^9.1.0",
     "diff": "^9.0.0",
     "drizzle-orm": "^0.44.7",
+    "effect": "4.2.1",
     "hono": "^4.11.6",
     "nanoid": "^5.1.6",
     "node-html-parser": "^7.0.2",
