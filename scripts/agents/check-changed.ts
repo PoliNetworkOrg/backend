@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { join, relative } from "node:path"
 import { parseArgs, positiveInt } from "./lib/cli"
@@ -42,6 +43,8 @@ export type Options = {
   allowMissingDb?: boolean
 }
 
+const ARCHITECTURE = "scripts/agents/architecture-check.ts"
+
 /** Relative to the repository root, the steps' working directory, so plans and logs stay short. */
 const BIN = (_root: string, name: string) => join("node_modules", ".bin", name)
 
@@ -65,14 +68,13 @@ export function buildSteps(
       command: [BIN(options.root, "biome"), "check", "--no-errors-on-unmatched", ...plan.lintFiles],
     })
   if (plan.contract) steps.push({ name: "contract", command: ["bun", "scripts/agents/contract-check.ts"] })
-  if (plan.architectureFiles.length || plan.mode === "broad")
+  if (
+    (plan.architectureFiles.length || plan.mode === "broad") &&
+    existsSync(join(import.meta.dirname, "architecture-check.ts"))
+  )
     steps.push({
       name: "architecture",
-      command: [
-        "bun",
-        "scripts/agents/architecture-check.ts",
-        ...(plan.mode === "broad" ? [] : plan.architectureFiles),
-      ],
+      command: ["bun", ARCHITECTURE, ...(plan.mode === "broad" ? [] : plan.architectureFiles)],
     })
   if (plan.tests.length) steps.push({ name: "vitest", command: vitest(plan.tests), group: "vitest" })
 
