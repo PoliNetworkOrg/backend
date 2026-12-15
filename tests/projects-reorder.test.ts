@@ -11,6 +11,11 @@ vi.mock("drizzle-orm", async (importOriginal) => ({
   asc: (column: unknown) => column,
   eq: (_column: unknown, id: number) => id,
 }))
+// The order travels as the list itself, so the mocked update below can apply it as PostgreSQL would.
+vi.mock("@/utils/db", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/db")>()),
+  listOrder: (ids: number[]) => ({ source: ids, id: "list_order.id", position: "list_order.ordinal - 1" }),
+}))
 vi.mock("@/azure/blob", () => ({ uploadBlob: vi.fn(), deleteBlob: vi.fn() }))
 vi.mock("@/logger", () => ({ logger: { error: vi.fn(), info: vi.fn(), debug: vi.fn() } }))
 vi.mock("@/utils/web", () => ({ getImageExtension: vi.fn() }))
@@ -28,15 +33,21 @@ vi.mock("@/db", () => {
             .map((row) => Object.fromEntries(Object.keys(fields).map((key) => [key, row[key as keyof typeof row]]))),
       }),
     }),
+    // One UPDATE ... FROM the list: each listed project that exists takes its index, the others are left out.
     update: () => ({
-      set: ({ order }: { order: number }) => ({
-        where: (id: number) => ({
-          returning: async () => {
-            const row = state.rows.find((row) => row.id === id)
-            if (!row) return []
-            row.order = order
-            return [{ id }]
-          },
+      set: () => ({
+        from: (ids: number[]) => ({
+          where: () => ({
+            returning: async () => {
+              state.calls.push("update")
+              return ids.flatMap((id, index) => {
+                const row = state.rows.find((row) => row.id === id)
+                if (!row) return []
+                row.order = index
+                return [{ id }]
+              })
+            },
+          }),
         }),
       }),
     }),
@@ -100,8 +111,8 @@ it("retains the audit when a matching row already has the requested order", asyn
   expect(audit.skipped()).toBe(false)
   expect(audit.note.before).toEqual(audit.note.after)
 })
-it("locks the projects before reading the order it replaces", async () => {
+it("locks the projects before reading the order it replaces, then saves it in one update", async () => {
   const audit = auditRecorder()
   await reorder.handler({ input: { projectIds: [2, 1] }, ctx: { audit: audit.recorder } })
-  expect(state.calls).toEqual(["lock", "select", "select"])
+  expect(state.calls).toEqual(["lock", "select", "update", "select"])
 })
