@@ -97,10 +97,11 @@ const budgets = JSON.parse(
 let appRouter: typeof import("@/routers").appRouter
 let fixtures: typeof import("../scripts/bench/fixtures/payloads")
 
+// Importing the whole router can exceed the default 10 s hook timeout on a loaded machine.
 beforeAll(async () => {
   ;({ appRouter } = await import("@/routers"))
   fixtures = await import("../scripts/bench/fixtures/payloads")
-})
+}, 60_000)
 
 const ACTORS = {
   web: { actor: { kind: "service", client: "website" }, scopes: ["backend:public:read"] },
