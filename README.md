@@ -94,6 +94,12 @@ document creations completing when their pull request merges, which keep their e
 `creation` state) and roles and permissions in the IdP. Account merges announced by the IdP are recorded explicitly, as
 `people.accountMerged` by the `polinetwork-auth` service.
 
+The association mail worker (`deliverAssociationMail`, or `AssociationDelivery.drain()` in the `effect` mode, see
+[Association mail delivery](#association-mail-delivery)) runs outside tRPC and is not in the log: each row of
+`web_association_mail` keeps its own state, attempts and delivery time. An operator's decision on a mail whose delivery
+is unknown is a mutation, `associationPortal.delivery.resolve`, recorded in full: the mail's id, the attempt, the
+resolution and whether it is sent again, with the state before and after, never a recipient or a mail.
+
 ## Telegram data encryption
 
 Telegram names, usernames and messages are encrypted field by field, in a format that binds each value to its row and
@@ -561,3 +567,32 @@ Telegram slot only has `titleEn`); an empty English text means the website shows
 and tags have `nameEn` and `tagEn` in the same way.
 The development seed also initializes the card slots and selections; `--force` clears those selections before
 replacing the sample FAQ catalog.
+
+## Association mail delivery
+
+The association portal queues its emails in `web_association_mail`; a cron sweep sends them. `ASSOCIATION_DELIVERY_MODE`
+picks the sender for the whole queue, and every pod must use the same one:
+
+- `legacy` (default): the outbox of `src/associations/mail-outbox.ts`, which leaves `dispatching` and `unknown` mail
+  alone.
+- `paused`: nothing is claimed or sent; old rows are still cleaned up. An unrecognised value pauses too.
+- `effect`: `AssociationDelivery` (`src/associations/delivery`). It claims up to 20 mails a sweep, one at a time, each
+  for five minutes, and counts the attempt before sending. Just before sending it checks the invitation, the
+  representation, suspensions and the recipient again, then marks the mail `dispatching`. An acceptance within 60
+  seconds closes it as `delivered`. A definite refusal is tried again after 1, 2, 4… minutes, at most an hour, and the
+  20th attempt closes it as `undeliverable`, as in the legacy outbox. A send whose outcome cannot be known (no answer,
+  a timeout, a crash after the mark, an acceptance the database could not save) becomes `unknown` and is never sent
+  again on its own. An answer that arrives within five minutes after a timeout still closes it, unless an operator
+  settled it first.
+
+Portal reviewers (`associations:review` with `admin:access`) see, with `associationPortal.delivery.overview`, how many
+mails are in each open state, how long the oldest unknown one has waited, and each unknown attempt's id. Once the
+provider's message trace for its Message-ID (`<association-{id}@polinetwork.org>`) has settled it,
+`associationPortal.delivery.resolve` closes it as delivered or not delivered. A mail confirmed as not delivered can be
+sent again (`resend: true`) within seven days. The resend needs permissions read from a fresh access snapshot and gets
+one more attempt. After seven days an unknown mail keeps only its id, and it is deleted after 30 days, like closed mail.
+
+Switching implementation: pause first (`paused` everywhere), wait for the sweeps in progress to end, then choose the
+new mode. To roll back from `effect`, pause, then return to `legacy`: unknown and dispatching rows stay as they are,
+for the operator, until `effect` is enabled again. Never run two modes on one queue at once. An older release whose
+outbox does not know the new states must not run next to `effect`.
