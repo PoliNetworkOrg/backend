@@ -1,5 +1,6 @@
 import { createEnv } from "@t3-oss/env-core"
 import { z } from "zod"
+import { booleanEnv, DATABASE_ENV } from "@/db/connection-env"
 import { DEFAULT_YEAR_SWITCH, parseYearSwitch } from "@/groups/ranking"
 import { ASSOCIATION_DELIVERY_MODES } from "@/runtime/modes"
 
@@ -23,11 +24,13 @@ export const env = createEnv({
       .max(1024),
 
     // main postgres db
-    DB_HOST: z.string().min(1),
-    DB_PORT: z.coerce.number().min(1).max(65535).default(5432),
-    DB_USER: z.string().min(1),
-    DB_PASS: z.string().min(1),
-    DB_NAME: z.string().min(3).default("polinetwork_backend"),
+    ...DATABASE_ENV,
+    /**
+     * Whether importing the database (src/db/db.ts) applies pending migrations, as every release before the
+     * pre-deploy migration did. Transitional, default true: set it to false once the deployment runs
+     * `db/deploy.js` before the API (docs/operations/migrations.md); the API then only checks the schema.
+     */
+    DB_MIGRATE_ON_START: booleanEnv(true),
 
     // main redis
     REDIS_HOST: z.string().min(1).optional(),
