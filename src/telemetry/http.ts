@@ -1,8 +1,8 @@
 import { context, propagation, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api"
 import type { MiddlewareHandler } from "hono"
 import { PUBLIC_INGRESS_HEADER } from "@/public/router"
-import { observeHttp } from "./index"
-import { tracer } from "./tracing"
+import { observeHttp, telemetryConfig } from "./index"
+import { tracer, tracingActive } from "./tracing"
 
 const headerGetter = {
   get: (carrier: Headers, key: string) => carrier.get(key) ?? undefined,
@@ -16,6 +16,8 @@ const headerGetter = {
  */
 export function traceHttp(route: string): MiddlewareHandler {
   return async (c, next) => {
+    // Every switch off: nothing to record.
+    if (!tracingActive() && !telemetryConfig().metrics.enabled) return next()
     const start = performance.now()
     const headers = c.req.raw.headers
     const parent = headers.has(PUBLIC_INGRESS_HEADER)

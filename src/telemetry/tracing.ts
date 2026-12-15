@@ -6,6 +6,7 @@ import {
   type ContextManager,
   context,
   type Exception,
+  INVALID_SPAN_CONTEXT,
   isSpanContextValid,
   type Link,
   propagation,
@@ -538,6 +539,7 @@ export async function withSpan<T>(
   attributes: Attributes,
   fn: (span: Span) => Promise<T> | T
 ): Promise<T> {
+  if (!registered) return fn(trace.wrapSpanContext(INVALID_SPAN_CONTEXT))
   return tracer().startActiveSpan(name, { attributes }, async (span) => {
     try {
       return await fn(span)
@@ -551,13 +553,20 @@ export async function withSpan<T>(
   })
 }
 
+let registered = false
+
+/** Whether a trace pipeline is registered; without one the backend's own instrumentation skips span work. */
+export const tracingActive = () => registered
+
 /** Registers the provider, context manager and propagator globally; returns an undo for tests and shutdown. */
 export function registerTracing(provider: TracerProvider) {
   const manager = new AsyncLocalStorageContextManager()
   context.setGlobalContextManager(manager)
   propagation.setGlobalPropagator(new TraceparentPropagator())
   trace.setGlobalTracerProvider(provider)
+  registered = true
   return () => {
+    registered = false
     trace.disable()
     propagation.disable()
     context.disable()
