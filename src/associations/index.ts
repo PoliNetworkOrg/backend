@@ -6,7 +6,7 @@ import { idp } from "@/idp"
 import { logger } from "@/logger"
 import type { RequesterIdentity } from "./contract"
 import { AssociationDelivery } from "./delivery"
-import { type AssociationDeliveryMode, parseAssociationDeliveryMode } from "./delivery/mode"
+import type { AssociationDeliveryMode } from "./delivery/mode"
 import { createDeliveryOperator } from "./delivery/operator"
 import { createEventService } from "./events"
 import { createEventStore } from "./events-pg"
@@ -44,8 +44,9 @@ export const associationEvents = createEventService(
 )
 
 /**
- * Association mail delivery with delivery states, for `ASSOCIATION_DELIVERY_MODE=effect`: the runtime builds this layer
- * once and runs `AssociationDelivery.drain()` on the outbox's schedule, instead of `deliverAssociationMail`.
+ * Association mail delivery with delivery states, for `ASSOCIATION_DELIVERY_MODE=effect`: the process runtime
+ * (src/server.ts, src/runtime/runtime.ts) builds this layer once and its cron job runs `AssociationDelivery.drain()`,
+ * instead of `deliverAssociationMail`.
  */
 export const AssociationDeliveryLive = AssociationDelivery.layer({
   db: DB,
@@ -65,22 +66,12 @@ export {
 } from "./delivery"
 export { ASSOCIATION_DELIVERY_MODES, type AssociationDeliveryMode } from "./delivery/mode"
 
-let reportedMode: string | undefined
-/** `ASSOCIATION_DELIVERY_MODE`, read at each drain. A value that is not a mode pauses, and is logged once. */
-export function associationDeliveryMode(value = process.env.ASSOCIATION_DELIVERY_MODE): AssociationDeliveryMode {
-  const { mode, valid } = parseAssociationDeliveryMode(value)
-  if (!valid && reportedMode !== value) {
-    reportedMode = value
-    logger.error({ value }, "ASSOCIATION_DELIVERY_MODE is not legacy, paused or effect: association mail is paused")
-  }
-  return mode
-}
-
 /**
- * The legacy outbox. It claims only in `legacy` mode: `paused` sends nothing, and in `effect` mode the
- * `AssociationDelivery` service is the only sender. It never claims a row being dispatched or of unknown outcome.
+ * The legacy outbox. It claims only in `legacy` mode: `paused` sends nothing and only deletes closed mail past its
+ * retention, and in `effect` mode the `AssociationDelivery` service is the only sender. It never claims a row being
+ * dispatched or of unknown outcome.
  */
-export function deliverAssociationMail(mode = associationDeliveryMode()) {
+export function deliverAssociationMail(mode: AssociationDeliveryMode = env.ASSOCIATION_DELIVERY_MODE) {
   return drainAssociationMail(DB, associationStore, sendAssociationEmail, associationEvents.resolveInvite, {
     claims: mode === "legacy",
   })

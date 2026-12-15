@@ -1,11 +1,30 @@
+import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import { describe, expect, it, vi } from "vitest"
+import type { RecipientDecision } from "@/associations/delivery/model"
+import type { AssociationMailSender } from "@/associations/delivery/provider"
+import type { QueuedMail } from "@/associations/mail-secret"
 import type { DB } from "@/db"
-import { AssociationDelivery, AssociationDeliveryError, associationDeliveryJob } from "@/runtime/association-delivery"
 import type { ProcessLog } from "@/runtime/lifecycle"
-import { startProcessRuntime } from "@/runtime/runtime"
-import { Database, RuntimeConfig } from "@/runtime/services"
+import { memoryRepository } from "./fixtures/association-delivery-fakes"
+
+// The delivery service reads sealed mail with the process's key: its modules need a valid environment.
+Object.assign(process.env, {
+  NODE_ENV: "test",
+  LOG_LEVEL: "silent",
+  ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  DB_HOST: "localhost",
+  DB_USER: "postgres",
+  DB_PASS: "postgres",
+  DB_NAME: "test",
+})
+const { AssociationDelivery, associationDeliveryJob } = await import("@/runtime/association-delivery")
+const { AssociationMailProvider } = await import("@/associations/delivery/provider")
+const { AssociationMailRecipients } = await import("@/associations/delivery/recipients")
+const { emptyDrainResult } = await import("@/associations/delivery/model")
+const { startProcessRuntime } = await import("@/runtime/runtime")
+const { Database, RuntimeConfig } = await import("@/runtime/services")
 
 function recorder() {
   const lines: { level: string; message: string; details: Record<string, unknown> }[] = []
@@ -18,86 +37,111 @@ function recorder() {
 }
 
 const fakeDb = { name: "the process's drizzle handle" } as unknown as typeof DB
-const mailer = { send: vi.fn(async () => ({})) }
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
+const queued = (n: number): QueuedMail => ({ id: uuid(n), to: `r${n}@example.org`, subject: "Prova", text: "Ciao" })
 
-function runtimeWith(associationDelivery: Layer.Layer<AssociationDelivery, unknown, never>, log: ProcessLog) {
-  return startProcessRuntime({ db: fakeDb, log, mailer, associationDeliveryMode: "effect", associationDelivery })
+/**
+ * The real `AssociationDelivery` (src/associations/delivery/service.ts) on an in-memory outbox, with the real provider
+ * adapter around `sender`: what `effect` mode runs, but without PostgreSQL or Graph.
+ */
+function delivery(options: { sender: AssociationMailSender; skip?: (id: string) => boolean; rows: number }) {
+  const repository = memoryRepository()
+  const layer = Layer.effectDiscard(
+    Effect.forEach(
+      Array.from({ length: options.rows }, (_, n) => queued(n + 1)),
+      (mail) => repository.insert(mail)
+    )
+  ).pipe(
+    Layer.provideMerge(
+      AssociationDelivery.layerWithoutDependencies.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            repository.layer,
+            Layer.succeed(AssociationMailRecipients, {
+              check: (claim) =>
+                Effect.succeed<RecipientDecision>(
+                  options.skip?.(claim.id)
+                    ? { _tag: "Skip", reason: "invitation" }
+                    : { _tag: "Deliver", mail: claim.mail }
+                ),
+            }),
+            AssociationMailProvider.layer(options.sender)
+          )
+        )
+      )
+    )
+  )
+  return { repository, layer }
+}
+
+function runtimeWith(layer: Layer.Layer<InstanceType<typeof AssociationDelivery>, unknown, never>, log: ProcessLog) {
+  return startProcessRuntime({ db: fakeDb, log, associationDeliveryMode: "effect", associationDelivery: () => layer })
 }
 
 describe("associationDeliveryJob", () => {
-  it("runs today's path in legacy mode and logs what it throws", async () => {
+  it("runs the legacy outbox in legacy mode and logs what it throws", async () => {
     const { log, lines } = recorder()
     const legacy = vi.fn(async () => {
       throw new Error("graph down")
     })
     const runtime = vi.fn(() => null)
     await associationDeliveryJob({ mode: "legacy", legacy, runtime, log })(new AbortController().signal)
-    expect(legacy).toHaveBeenCalledOnce()
+    expect(legacy).toHaveBeenCalledExactlyOnceWith("legacy")
     expect(runtime).not.toHaveBeenCalled()
     expect(lines).toMatchObject([{ level: "error", message: "[CRON] Association mail outbox" }])
   })
 
-  it("claims nothing in paused mode", async () => {
+  it("claims nothing in paused mode, but still runs the outbox's retention", async () => {
     const { log, lines } = recorder()
     const legacy = vi.fn(async () => {})
     const runtime = vi.fn(() => null)
     await associationDeliveryJob({ mode: "paused", legacy, runtime, log })(new AbortController().signal)
-    expect(legacy).not.toHaveBeenCalled()
+    expect(legacy).toHaveBeenCalledExactlyOnceWith("paused")
     expect(runtime).not.toHaveBeenCalled()
     expect(lines).toEqual([])
   })
 
-  it("drains through the runtime's service in effect mode and logs counts only", async () => {
+  it("drains through AssociationDelivery in effect mode, never the legacy outbox, and logs counts only", async () => {
     const { log, lines } = recorder()
-    const outcomes = ["delivered", "retried", "skipped"] as const
-    const process = await runtimeWith(
-      AssociationDelivery.layerFake({ pending: () => 3, send: async (row) => outcomes[row] }),
-      log
-    )
+    const sent: string[] = []
+    const { layer, repository } = delivery({
+      rows: 3,
+      skip: (id) => id === uuid(3),
+      sender: async (mail) => {
+        sent.push(mail.id)
+        // A definite refusal for the second: retried later, never an unknown outcome.
+        if (mail.id === uuid(2)) throw Object.assign(new Error("mailbox r2@example.org rejected"), { statusCode: 400 })
+      },
+    })
+    const process = await runtimeWith(layer, log)
     const legacy = vi.fn(async () => {})
     await associationDeliveryJob({ mode: "effect", legacy, runtime: () => process.associationDelivery, log })(
       new AbortController().signal
     )
     expect(legacy).not.toHaveBeenCalled()
+    expect(sent).toEqual([uuid(1), uuid(2)])
+    expect([...repository.rows.values()].map((row) => row.state)).toEqual(["delivered", "pending", "canceled"])
     expect(lines).toEqual([
       {
         level: "info",
         message: "[CRON] association mail drained",
-        details: { mode: "effect", claimed: 3, delivered: 1, retried: 1, failed: 0, skipped: 1, unknown: 0 },
+        details: { mode: "effect", ...emptyDrainResult, claimed: 3, delivered: 1, retried: 1, skipped: 1 },
       },
     ])
+    expect(JSON.stringify(lines)).not.toContain("example.org")
     await process.runtime.dispose()
   })
 
-  it("logs a known failure by its code and a defect apart", async () => {
+  it("logs a defect apart, without its message", async () => {
     const { log, lines } = recorder()
-    const failing = Layer.succeed(
-      AssociationDelivery,
-      AssociationDelivery.of({ drain: () => Effect.fail(new AssociationDeliveryError({ code: "claim_failed" })) })
+    const dying = AssociationDelivery.layerFake(() =>
+      Effect.die(new TypeError("recipient alice@example.org is not a string"))
     )
-    const process = await runtimeWith(failing, log)
-    const job = associationDeliveryJob({
-      mode: "effect",
-      legacy: async () => {},
-      runtime: () => process.associationDelivery,
-      log,
-    })
-    await job(new AbortController().signal)
-    expect(lines.at(-1)).toEqual({
-      level: "error",
-      message: "[CRON] association mail drain failed",
-      details: { mode: "effect", code: "claim_failed" },
-    })
-
-    const dying = Layer.succeed(
-      AssociationDelivery,
-      AssociationDelivery.of({ drain: () => Effect.die(new TypeError("recipient alice@example.org is not a string")) })
-    )
-    const other = await runtimeWith(dying, log)
+    const process = await runtimeWith(dying, log)
     await associationDeliveryJob({
       mode: "effect",
       legacy: async () => {},
-      runtime: () => other.associationDelivery,
+      runtime: () => process.associationDelivery,
       log,
     })(new AbortController().signal)
     expect(lines.at(-1)).toMatchObject({
@@ -107,23 +151,20 @@ describe("associationDeliveryJob", () => {
     })
     expect(JSON.stringify(lines)).not.toContain("alice@example.org")
     await process.runtime.dispose()
-    await other.runtime.dispose()
   })
 
-  it("interrupts a drain whose sender ignores the abort when shutdown aborts the job", async () => {
+  it("interrupts a drain whose sender ignores the abort, and the mail is set aside as unknown, never resent", async () => {
     const { log, lines } = recorder()
     const sends: AbortSignal[] = []
-    const process = await runtimeWith(
-      AssociationDelivery.layerFake({
-        pending: () => 5,
-        // A provider call that never answers and never looks at its signal.
-        send: (_row, signal) => {
-          sends.push(signal)
-          return new Promise(() => {})
-        },
-      }),
-      log
-    )
+    const { layer, repository } = delivery({
+      rows: 1,
+      // A provider call that never answers and never looks at its signal.
+      sender: (_mail, signal) => {
+        sends.push(signal)
+        return new Promise(() => {})
+      },
+    })
+    const process = await runtimeWith(layer, log)
     const shutdown = new AbortController()
     const job = associationDeliveryJob({
       mode: "effect",
@@ -136,26 +177,41 @@ describe("associationDeliveryJob", () => {
     await job
     expect(sends).toHaveLength(1)
     expect(sends[0].aborted).toBe(true)
+    expect(repository.rows.get(uuid(1))?.state).toBe("unknown")
+    // The service's own log lines reach the process log, with their annotations and without the mail.
     expect(lines).toEqual([
+      {
+        level: "warn",
+        message: "Association mail outcome unknown",
+        details: { mailId: uuid(1), attemptId: expect.any(String), attempts: 1 },
+      },
       { level: "warn", message: "[CRON] association mail drain interrupted", details: { mode: "effect" } },
     ])
+
+    // The next run leaves the unknown outcome to an operator.
+    await associationDeliveryJob({
+      mode: "effect",
+      legacy: async () => {},
+      runtime: () => process.associationDelivery,
+      log,
+    })(new AbortController().signal)
+    expect(sends).toHaveLength(1)
+    expect(repository.rows.get(uuid(1))?.state).toBe("unknown")
     await process.runtime.dispose()
   })
 
   it("lets disposing the runtime interrupt a drain still running", async () => {
     const { log } = recorder()
     let sent = 0
-    const process = await runtimeWith(
-      AssociationDelivery.layerFake({
-        pending: () => 1,
-        send: () => {
-          sent++
-          return new Promise(() => {})
-        },
-      }),
-      log
-    )
-    const drain = process.associationDelivery?.runPromiseExit(AssociationDelivery.use((delivery) => delivery.drain()))
+    const { layer } = delivery({
+      rows: 1,
+      sender: () => {
+        sent++
+        return new Promise(() => {})
+      },
+    })
+    const process = await runtimeWith(layer, log)
+    const drain = process.associationDelivery?.runPromiseExit(AssociationDelivery.use((service) => service.drain()))
     await vi.waitFor(() => expect(sent).toBe(1))
     await process.runtime.dispose()
     expect((await drain)?._tag).toBe("Failure")
@@ -163,25 +219,17 @@ describe("associationDeliveryJob", () => {
 })
 
 describe("startProcessRuntime", () => {
-  it("gives Effect code the process's own handles and builds no delivery outside effect mode", async () => {
+  it("gives Effect code the process's own handles and loads no delivery outside effect mode", async () => {
     const { log } = recorder()
-    const build = vi.fn()
-    const layer = Layer.effect(
-      AssociationDelivery,
-      Effect.sync(() => {
-        build()
-        return AssociationDelivery.of({ drain: () => Effect.die("unused") })
-      })
-    )
+    const load = vi.fn(() => AssociationDelivery.layerFake())
     const legacy = await startProcessRuntime({
       db: fakeDb,
       log,
-      mailer,
       associationDeliveryMode: "legacy",
-      associationDelivery: layer,
+      associationDelivery: load,
     })
     expect(legacy.associationDelivery).toBeNull()
-    expect(build).not.toHaveBeenCalled()
+    expect(load).not.toHaveBeenCalled()
     expect(await legacy.runtime.runPromise(Database.useSync((db) => db))).toBe(fakeDb)
     expect(await legacy.runtime.runPromise(RuntimeConfig.useSync((config) => config))).toEqual({
       associationDeliveryMode: "legacy",
@@ -189,35 +237,48 @@ describe("startProcessRuntime", () => {
     await legacy.runtime.dispose()
   })
 
-  it("fails startup in effect mode until the live layer is wired, releasing what the layer acquired", async () => {
+  it("fails startup in effect mode when the delivery layer cannot be built, releasing what it acquired", async () => {
     const { log } = recorder()
-    await expect(
-      startProcessRuntime({
-        db: fakeDb,
-        log,
-        mailer,
-        associationDeliveryMode: "effect",
-        associationDelivery: AssociationDelivery.layerUnavailable,
-      })
-    ).rejects.toMatchObject({ _tag: "AssociationDeliveryError", code: "live_layer_missing" })
-
     const released = vi.fn()
     const failingAfterAcquire = Layer.effect(
       AssociationDelivery,
       Effect.gen(function* () {
         yield* Effect.addFinalizer(() => Effect.sync(released))
-        return yield* Effect.fail(new AssociationDeliveryError({ code: "provider_unreachable" }))
+        return yield* Effect.fail(new Error("provider unreachable"))
       })
     )
-    await expect(
-      startProcessRuntime({
-        db: fakeDb,
-        log,
-        mailer,
-        associationDeliveryMode: "effect",
-        associationDelivery: failingAfterAcquire,
-      })
-    ).rejects.toMatchObject({ code: "provider_unreachable" })
+    await expect(runtimeWith(failingAfterAcquire, log)).rejects.toThrow("provider unreachable")
     expect(released).toHaveBeenCalledOnce()
+  })
+
+  it("writes Effect's log calls to the process log, with annotations and a cause reduced to its class", async () => {
+    const { log, lines } = recorder()
+    const legacy = await startProcessRuntime({
+      db: fakeDb,
+      log,
+      associationDeliveryMode: "legacy",
+      associationDelivery: () => AssociationDelivery.layerFake(),
+    })
+    await legacy.runtime.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.logInfo("claimed", 3).pipe(Effect.annotateLogs({ mailId: "m1" }))
+        yield* Effect.logWarning("lease lost")
+        // Only strings and numbers of a message are written: an object may carry what the mail carried.
+        yield* Effect.logError("store failed", { to: "alice@example.org" }).pipe(Effect.annotateLogs({ code: "57P01" }))
+        yield* Effect.logError("send failed", Cause.fail(new RangeError("token=hunter2")))
+      })
+    )
+    expect(lines).toEqual([
+      { level: "info", message: "claimed 3", details: { mailId: "m1" } },
+      { level: "warn", message: "lease lost", details: {} },
+      { level: "error", message: "store failed", details: { code: "57P01" } },
+      {
+        level: "error",
+        message: "send failed",
+        details: { error: { errorClass: "RangeError", frames: expect.any(Array) } },
+      },
+    ])
+    expect(JSON.stringify(lines)).not.toMatch(/hunter2|example\.org/)
+    await legacy.runtime.dispose()
   })
 })

@@ -1,8 +1,8 @@
 import { createEnv } from "@t3-oss/env-core"
 import { z } from "zod"
+import { associationDeliveryModeEnv } from "@/associations/delivery/mode"
 import { booleanEnv, DATABASE_ENV } from "@/db/connection-env"
 import { DEFAULT_YEAR_SWITCH, parseYearSwitch } from "@/groups/ranking"
-import { ASSOCIATION_DELIVERY_MODES } from "@/runtime/modes"
 
 const PORT = 3000
 const NODE_ENV = z.enum(["development", "production", "test"])
@@ -138,8 +138,11 @@ export const env = createEnv({
     IDP_SNAPSHOT_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
 
     // Process lifecycle (src/runtime). The stop sequence must fit the deployment's termination grace period.
-    /** Which implementation drains the association mail outbox; see src/runtime/association-delivery.ts. */
-    ASSOCIATION_DELIVERY_MODE: z.enum(ASSOCIATION_DELIVERY_MODES).default("legacy"),
+    /**
+     * Which implementation drains the association mail outbox (src/associations/delivery/mode.ts): `legacy`, `paused`
+     * or `effect`. Any other value fails startup.
+     */
+    ASSOCIATION_DELIVERY_MODE: associationDeliveryModeEnv,
     /** Readiness is withdrawn this long before the server stops accepting requests, for traffic to move first. */
     SHUTDOWN_READINESS_DELAY_MS: z.coerce.number().int().min(0).max(60_000).default(0),
     /** How long a stop waits for requests and running jobs before aborting them. */

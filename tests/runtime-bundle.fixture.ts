@@ -4,12 +4,16 @@
  * Every event is a JSON line on stdout.
  */
 import * as Effect from "effect/Effect"
+import * as Layer from "effect/Layer"
+import { AssociationMailProvider } from "@/associations/delivery/provider"
+import { AssociationMailRecipients } from "@/associations/delivery/recipients"
 import { AssociationDelivery, associationDeliveryJob } from "@/runtime/association-delivery"
 import { stopServing, trackedFetch } from "@/runtime/http"
 import { launch, type ProcessHandle, type ProcessLog, resource } from "@/runtime/lifecycle"
 import { installProcessHandlers } from "@/runtime/process"
 import { startProcessRuntime } from "@/runtime/runtime"
 import { WorkTracker } from "@/runtime/work"
+import { memoryRepository } from "./fixtures/association-delivery-fakes"
 
 const scenario = process.env.SCENARIO ?? "boot"
 const number = (name: string, fallback: number) => Number(process.env[name] ?? fallback)
@@ -50,27 +54,42 @@ const program = Effect.gen(function* () {
       releaseTimeout: "1 hour",
     })
 
+  // The real delivery service on an in-memory outbox with one due mail, behind a provider call that never answers and
+  // ignores the abort.
+  const outbox = memoryRepository()
+  const delivery = Layer.effectDiscard(
+    outbox.insert({ id: "00000000-0000-4000-8000-000000000001", to: "r1@example.org", subject: "s", text: "t" })
+  ).pipe(
+    Layer.provideMerge(
+      AssociationDelivery.layerWithoutDependencies.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            outbox.layer,
+            Layer.succeed(AssociationMailRecipients, {
+              check: (claim) => Effect.succeed({ _tag: "Deliver" as const, mail: claim.mail }),
+            }),
+            AssociationMailProvider.layer((_mail, signal) => {
+              print({ event: "send started" })
+              signal.addEventListener("abort", () => print({ event: "send signal aborted" }))
+              return new Promise(() => {})
+            })
+          )
+        )
+      )
+    )
+  )
   const runtime = yield* resource({
     name: "effect runtime",
     acquire: () =>
       startProcessRuntime({
         db: {} as never,
         log,
-        mailer: { send: async () => ({}) },
         associationDeliveryMode: scenario === "hung-sender" ? "effect" : "legacy",
-        associationDelivery: AssociationDelivery.layerFake({
-          pending: () => 1,
-          // A provider call that never answers and ignores the abort.
-          send: (_row, signal) => {
-            print({ event: "send started" })
-            signal.addEventListener("abort", () => print({ event: "send signal aborted" }))
-            return new Promise(() => {})
-          },
-        }),
+        associationDelivery: () => delivery,
       }),
     release: async (runtime) => {
       await runtime.runtime.dispose()
-      print({ event: "closed", resource: "effect runtime" })
+      print({ event: "closed", resource: "effect runtime", outbox: [...outbox.rows.values()].map((row) => row.state) })
     },
   })
 

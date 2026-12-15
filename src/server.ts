@@ -6,7 +6,7 @@
 import * as Effect from "effect/Effect"
 import { env } from "./env"
 import { logger } from "./logger"
-import { AssociationDelivery, associationDeliveryJob } from "./runtime/association-delivery"
+import { associationDeliveryJob } from "./runtime/association-delivery"
 import { stopServing, trackedFetch } from "./runtime/http"
 import { ExitCode, launch, type Phase, type ProcessHandle, resource } from "./runtime/lifecycle"
 import { installProcessHandlers } from "./runtime/process"
@@ -101,14 +101,12 @@ const startup = Effect.gen(function* () {
   const runtime = yield* resource({
     name: "effect runtime",
     acquire: async () => {
-      const { sendAssociationEmail } = await import("./emails/mailer")
       return startProcessRuntime({
         db,
         log: logger,
-        mailer: { send: sendAssociationEmail },
         associationDeliveryMode: env.ASSOCIATION_DELIVERY_MODE,
-        // Replaced by the live layer of assignment A2. Until then `effect` mode fails startup.
-        associationDelivery: AssociationDelivery.layerUnavailable,
+        // Only `effect` mode loads and builds it: then it is the association mail outbox's only sender.
+        associationDelivery: async () => (await import("./associations")).AssociationDeliveryLive,
       })
     },
     release: (runtime) => runtime.runtime.dispose(),
@@ -182,10 +180,10 @@ const startup = Effect.gen(function* () {
   yield* resource({
     name: "cron",
     acquire: async () => {
-      const { cron } = await import("./cron")
+      const [{ cron }, associations] = await Promise.all([import("./cron"), import("./associations")])
       const associationDelivery = associationDeliveryJob({
         mode: env.ASSOCIATION_DELIVERY_MODE,
-        legacy: async () => (await import("./associations")).deliverAssociationMail(),
+        legacy: (mode) => associations.deliverAssociationMail(mode),
         runtime: () => runtime.associationDelivery,
         log: logger,
       })

@@ -16,7 +16,20 @@ afterAll(() => {
 })
 
 function start(scenario: string, env: Record<string, string> = {}) {
-  const process = Running.start([bundle], { env: { PATH: globalThis.process.env.PATH, SCENARIO: scenario, ...env } })
+  const process = Running.start([bundle], {
+    env: {
+      PATH: globalThis.process.env.PATH,
+      SCENARIO: scenario,
+      // The delivery service's modules read the environment; nothing connects to these.
+      NODE_ENV: "test",
+      LOG_LEVEL: "silent",
+      ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      DB_HOST: "127.0.0.1",
+      DB_USER: "unused",
+      DB_PASS: "unused",
+      ...env,
+    },
+  })
   running.push(process)
   return process
 }
@@ -85,6 +98,12 @@ describe("the production bundle", () => {
     expect(messages).toContain("[CRON] association mail drain interrupted")
     expect(messages).not.toContain("[PROCESS] work still running after abort: no longer waiting")
     expect(released(process)).toEqual(["http", "effect runtime", "redis", "db"])
+    // The service set the dispatched mail aside for an operator: it is never sent again automatically.
+    expect(messages).toContain("Association mail outcome unknown")
+    expect(process.lines.find((line) => line.resource === "effect runtime" && line.event === "closed")?.outbox).toEqual(
+      ["unknown"]
+    )
+    expect(process.raw.join("\n")).not.toContain("r1@example.org")
   }, 60_000)
 
   it("aborts the request's signal when the client disconnects", async () => {

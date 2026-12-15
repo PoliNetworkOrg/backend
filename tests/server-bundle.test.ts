@@ -169,13 +169,29 @@ describe.skipIf(!dbPort)("the server bundle", () => {
     expect(await request.response).toBe("")
   }, 120_000)
 
-  it("fails startup in effect mode until the live delivery layer is wired, releasing what it opened", async () => {
-    const { server } = await start({ ASSOCIATION_DELIVERY_MODE: "effect" })
+  it("boots in effect mode with the live delivery service on the process runtime, and stops cleanly", async () => {
+    const { server, port } = await start({ ASSOCIATION_DELIVERY_MODE: "effect" })
+    await server.waitFor(msg("[PROCESS] ready"), 90_000)
+    expect(await get(port, "/readyz")).toEqual({ status: 200, text: READY })
+    server.signal("SIGTERM")
+    expect(await server.exit()).toBe(0)
+    expect(released(server)).toEqual([
+      "cron",
+      "http",
+      "websocket",
+      "idp",
+      "effect runtime",
+      "telemetry",
+      "redis",
+      "database",
+    ])
+  }, 120_000)
+
+  it("fails startup on a mode that is not one, before acquiring anything", async () => {
+    const { server } = await start({ ASSOCIATION_DELIVERY_MODE: "efect" })
     expect(await server.exit(90_000)).toBe(1)
-    const failure = await server.waitFor(msg("[PROCESS] startup failed: released what was acquired"))
-    expect(failure.error).toMatchObject({ resource: "effect runtime", errorClass: "AssociationDeliveryError" })
-    expect(released(server)).toEqual(["telemetry", "redis", "database"])
-    expect(server.messages()).not.toContain("[CRON] scheduled")
+    expect(server.raw.join("\n")).toContain("ASSOCIATION_DELIVERY_MODE")
+    expect(server.messages().filter((m) => String(m).startsWith("[PROCESS]"))).toEqual([])
   }, 120_000)
 
   it("fails startup against an unreachable database without serving or scheduling", async () => {
