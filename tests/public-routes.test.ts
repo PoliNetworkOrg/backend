@@ -58,9 +58,10 @@ describe("public routes", () => {
     // Adding a public route means adding it here, on purpose.
     expect(setup().router.routes).toEqual(["POST /public/webhooks/github"])
     expect(PUBLIC_PREFIX).toBe("/public")
-    const server = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8")
-    const guard = server.indexOf('app.use("*", publicRoutes.guard)')
-    const firstRoute = server.search(/app\.(use|get|post|all|route)\((?!"\*", publicRoutes\.guard)/)
+    // The routes are declared in src/app.ts; src/server.ts serves them.
+    const app = readFileSync(new URL("../src/app.ts", import.meta.url), "utf8")
+    const guard = app.indexOf('app.use("*", publicRoutes.guard)')
+    const firstRoute = app.search(/app\.(use|get|post|all|route)\((?!"\*", publicRoutes\.guard)/)
     expect(guard).toBeGreaterThan(0)
     expect(guard).toBeLessThan(firstRoute)
   })

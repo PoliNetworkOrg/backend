@@ -7,11 +7,11 @@ import { describeActor } from "@/idp/actor-info"
 import { ACT_AS_SCOPE } from "@/idp/auth"
 import { botReadOrDashboard, dashboard } from "@/idp/policies"
 import { logger } from "@/logger"
-import { WSS } from "@/server"
 import { createTRPCRouter, policy } from "@/trpc"
 import { CountSchema, countRows } from "@/utils/count"
 import { activeGrantByUser, type Grant, grantWindowCondition, listGrants } from "@/utils/grants"
 import { decryptUser } from "@/utils/users"
+import { telegramBot } from "@/websocket/registry"
 
 const s = SCHEMA.TG
 
@@ -100,7 +100,7 @@ export default createTRPCRouter({
 
         if (input.sendTgLog) {
           const author = await describeActor(actor)
-          await WSS.logGrantCreate({
+          await telegramBot.logGrantCreate({
             userId: input.userId,
             actor: author,
             validSince: input.since,
@@ -171,7 +171,7 @@ export default createTRPCRouter({
 
         if (input.sendTgLog) {
           const author = await describeActor(actor)
-          await WSS.logGrantInterrupt({
+          await telegramBot.logGrantInterrupt({
             userId: input.userId,
             actor: author,
           })

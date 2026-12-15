@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
@@ -7,6 +7,7 @@ import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
 import { DecryptError } from "@/utils/cipher"
 import { messageContext, tgMessagesCipher } from "@/utils/messages"
+import { newestMessagesFirst } from "./messages-order"
 
 const s = SCHEMA.TG
 const message = z.object({
@@ -121,7 +122,7 @@ export default createTRPCRouter({
             : eq(s.messages.authorId, input.userId)
         )
         .leftJoin(SCHEMA.TG.groups, eq(s.messages.chatId, SCHEMA.TG.groups.telegramId))
-        .orderBy(desc(s.messages.timestamp))
+        .orderBy(newestMessagesFirst(Boolean(input.chatId)))
         .limit(input.limit)
 
       if (!res) return { messages: null, error: "NOT_FOUND" }
