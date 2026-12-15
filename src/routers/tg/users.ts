@@ -6,6 +6,7 @@ import { botReadOrDashboard, dashboard, SCOPE } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
 import { DecryptError } from "@/utils/cipher"
+import { CountSchema, countRows } from "@/utils/count"
 import { upsertMultipleSetSql } from "@/utils/db"
 import { decryptUser, encryptUser, normalizeTelegramUsername, TgUserSchema, usernameIndex } from "@/utils/users"
 
@@ -81,6 +82,14 @@ export default createTRPCRouter({
       return { error: "INTERNAL_SERVER_ERROR" }
     }
   }),
+
+  /**
+   * How many Telegram users are stored, readable or not: `getAll` leaves out those it cannot decrypt, so its length can
+   * be lower. Shown as "Stored Telegram users". Counts rows only, without reading or decrypting them.
+   */
+  storedCount: policy(dashboard("tg:users:read"))
+    .output(CountSchema)
+    .query(() => countRows(s.users)),
 
   /**
    * How many Telegram users were first stored on each day, from `created_at`, oldest day first. Days without new users
