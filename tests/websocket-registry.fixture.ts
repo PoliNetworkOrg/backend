@@ -90,6 +90,8 @@ try {
   assert.deepEqual(calls, ["second", "second", "third"])
   checked.push("a reconnecting bot takes over from the older connection")
 
+  // `connectedAt` has millisecond precision and a tie keeps the older socket: connect "short" in a later millisecond.
+  await sleep(5)
   const short = await bot("short", "short", calls)
   let cut = false
   short.on("disconnect", () => {
