@@ -263,36 +263,40 @@ try {
     for (const child of node.Plans ?? []) scans(child, found)
     return found
   }
+  /** EXPLAIN ANALYZE of the first statement a search sends, and the number of statements it sends. */
   const explain = async (mode: Mode, search: Search) => {
-    let captured: Query | undefined
+    const captured: Query[] = []
     const capture = {
       execute: (query: Query) => {
-        captured = query
+        captured.push(query)
         return DB.execute(query)
       },
     }
     await searchGroups(search, { db: capture as never, now, serving: { mode, percent: 100 } })
-    assert.ok(captured)
-    const [row] = (await DB.execute(sql`EXPLAIN (ANALYZE, FORMAT JSON) ${captured}`)) as unknown as Record<
+    const [row] = (await DB.execute(sql`EXPLAIN (ANALYZE, FORMAT JSON) ${captured[0]}`)) as unknown as Record<
       string,
       unknown
     >[]
     const json = row["QUERY PLAN"]
-    const plan = (typeof json === "string" ? JSON.parse(json) : json) as { Plan: PlanNode }[]
+    const plan = (typeof json === "string" ? JSON.parse(json) : json) as { Plan: PlanNode; JIT?: unknown }[]
     const nodes = scans(plan[0].Plan)
     const loops = (relations: string[]) =>
       nodes.filter((node) => relations.includes(node["Relation Name"] ?? "")).map((node) => node["Actual Loops"])
     return {
+      statements: captured.length,
       prepared: loops(["common_group_search_prepared"]),
       live: loops(["tg_group_label_relations", "wa_group_label_relations", "common_group_labels"]),
+      jit: plan[0].JIT !== undefined,
     }
   }
   const executed = (loops: number[]) => loops.length > 0 && loops.every((n) => n > 0)
   const skipped = (loops: number[]) => loops.length > 0 && loops.every((n) => n === 0)
-  const whenReady = await explain("prepared", web("informatica"))
-  assert.ok(executed(whenReady.prepared) && skipped(whenReady.live), JSON.stringify(whenReady))
+  // Ready: one statement, the prepared branch only, no live query in it at all (so its cost never triggers JIT).
+  const whenReady = await explain("prepared", web("ingegneria informatica"))
+  assert.ok(whenReady.statements === 1 && executed(whenReady.prepared), JSON.stringify(whenReady))
+  assert.ok(whenReady.live.length === 0 && !whenReady.jit, JSON.stringify(whenReady))
   const comparing = await explain("compare", web("informatica"))
-  assert.ok(executed(comparing.prepared) && executed(comparing.live), JSON.stringify(comparing))
+  assert.ok(comparing.statements === 1 && executed(comparing.prepared) && executed(comparing.live))
 
   // --- Hidden groups and invite links
   const hiddenTitles = [
@@ -313,7 +317,7 @@ try {
     WHERE table_name = 'common_group_search_prepared' ORDER BY ordinal_position`
   assert.ok(!columns.some((c: { column_name: string }) => /link|hide/.test(c.column_name)))
   checked.push(
-    "the gate runs one branch (both when comparing); hidden groups never come back, and invite links are never indexed"
+    "the gate runs the prepared branch only when ready (and the live one too when comparing); hidden groups never come back, and invite links are never indexed"
   )
 
   // --- Both procedures, served from the prepared text: the same keys, in the same order, as the live search maps
@@ -378,8 +382,9 @@ try {
     assert.equal(await titleOf(-1003), "Ingegneria Informatica")
     await writer.unsafe("COMMIT")
     assert.equal(await ready(), false)
+    // Not ready: the gate skips the prepared branch, and the live query follows as its own statement.
     const whenNotReady = await explain("prepared", web("informatica"))
-    assert.ok(skipped(whenNotReady.prepared) && executed(whenNotReady.live), JSON.stringify(whenNotReady))
+    assert.ok(whenNotReady.statements === 2 && skipped(whenNotReady.prepared), JSON.stringify(whenNotReady))
     await battery("fallback", churn)
     assert.equal(await titleOf(-1003), "Ingegneria Informatica Rinominata")
     assert.equal((await refreshOnce()).status, "refreshed")

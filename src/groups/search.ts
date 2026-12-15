@@ -222,19 +222,20 @@ export async function searchGroups(
   }
 
   const { matches, similarity } = wordConditions(search, tokens)
-  const statement = gatedSearch(preparedCandidates(search.platforms, matches, similarity), live, path === "compare")
+  const prepared = preparedCandidates(search.platforms, matches, similarity)
+  const compare = path === "compare"
   let result: ReturnType<typeof splitGated<GatedRow>>
   try {
-    result = splitGated((await db.execute(statement)) as unknown as GatedRow[])
+    result = splitGated((await db.execute(gatedSearch(prepared, compare ? live : undefined))) as unknown as GatedRow[])
   } catch (error) {
     // Only the SQLSTATE: the driver's message carries the statement's parameters, the query's words.
     countSearch("errors")
     logger.warn({ code: sqlState(error) }, "[groups] prepared search failed: running the live search alone")
     return served((await db.execute(live)) as unknown as Row[])
   }
-  if (path === "prepared") {
+  if (!compare) {
     countSearch(result.ready ? "prepared" : "fallback")
-    return served(result.ready ? result.prepared : result.live)
+    return served(result.ready ? result.prepared : ((await db.execute(live)) as unknown as Row[]))
   }
   if (!result.ready) {
     countSearch("notReady")

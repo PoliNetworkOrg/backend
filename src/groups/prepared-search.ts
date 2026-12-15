@@ -38,9 +38,9 @@ export function preparedEligible(
 }
 
 /**
- * How a search runs. `live`: the live query alone. `prepared`: one statement that reads the prepared text if it is ready
- * in the statement's snapshot, and runs the live query instead otherwise. `compare`: one statement that runs both, so
- * the live result is served and the prepared one is compared with it on the same snapshot.
+ * How a search runs. `live`: the live query alone. `prepared`: one statement that returns the prepared rows only if they
+ * are ready in its own snapshot; if they are not, the live query runs next, on its own. `compare`: one statement that
+ * runs both, so the live result is served and the prepared one is compared with it on the same snapshot.
  */
 export type SearchPath = "live" | "prepared" | "compare"
 
@@ -79,15 +79,18 @@ export function preparedCandidates(platforms: readonly GroupPlatform[], matches:
 
 /**
  * One statement, so the readiness check and the read share a snapshot: the prepared rows only if they are ready (built
- * in this format, and no invalidation since), the live rows only if they are not (`compare`: always), and a last `gate`
- * row with the readiness. PostgreSQL evaluates `gate` once and skips the branch whose one-time filter is false.
+ * in this format, and no invalidation since), the live rows too when comparing, and a last `gate` row with the
+ * readiness. PostgreSQL evaluates `gate` once, and skips the prepared branch when its one-time filter is false.
+ *
+ * To serve, the live query stays out of the statement: its estimated cost would count even unexecuted, and above
+ * `jit_above_cost` PostgreSQL would compile the whole plan on every search (about 40 ms). A search that finds the text
+ * not ready runs the live query next, which needs no readiness of its own.
  */
-export function gatedSearch(prepared: SQL, live: SQL, compare: boolean): SQL {
-  const ready = sql`(SELECT ready FROM gate)`
+export function gatedSearch(prepared: SQL, compareWith?: SQL): SQL {
   return sql`WITH gate AS MATERIALIZED (SELECT common_group_search_ready(${GROUP_SEARCH_FORMAT_VERSION}) AS ready)
-    SELECT 'prepared' AS source, NULL::boolean AS ready, prepared.* FROM (${prepared}) prepared WHERE ${ready}
-    UNION ALL
-    SELECT 'live', NULL::boolean, live.* FROM (${live}) live ${compare ? sql`` : sql`WHERE NOT ${ready}`}
+    SELECT 'prepared' AS source, NULL::boolean AS ready, prepared.* FROM (${prepared}) prepared
+    WHERE (SELECT ready FROM gate)
+    ${compareWith ? sql`UNION ALL SELECT 'live', NULL::boolean, live.* FROM (${compareWith}) live` : sql``}
     UNION ALL
     SELECT 'gate', ready, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM gate`
 }

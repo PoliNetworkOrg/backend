@@ -224,10 +224,14 @@ describe("searchGroups through the injected database", () => {
     expect((await searchGroups(search, { db: open.db, serving: prepared })).map((g) => g.id)).toEqual([2])
     expect(open.statements).toHaveLength(1)
     expect(open.statements[0].match(/common_group_search_ready\(/g)).toHaveLength(1)
-    expect(open.statements[0]).toContain("WHERE NOT (SELECT ready FROM gate)")
+    // The live query stays out of the served statement, so its cost never triggers JIT compilation.
+    expect(open.statements[0]).not.toContain("common_group_search_fold(")
 
-    const closed = fake(() => [{ source: "live", ready: null, ...row(3, "Analisi III") }, gate(false)])
+    const closed = fake((statement) =>
+      statement.includes("common_group_search_ready") ? [gate(false)] : [row(3, "Analisi III")]
+    )
     expect((await searchGroups(search, { db: closed.db, serving: prepared })).map((g) => g.id)).toEqual([3])
+    expect(closed.statements.map((statement) => statement.includes("common_group_search_ready"))).toEqual([true, false])
     expect(preparedSearchState().counters).toMatchObject({ prepared: 1, fallback: 1 })
   })
 
@@ -250,7 +254,8 @@ describe("searchGroups through the injected database", () => {
     ])
     const found = await searchGroups(search, { db: same.db, serving: { mode: "compare", percent: 0 } })
     expect(found.map((g) => g.id)).toEqual([1, 2])
-    expect(same.statements[0]).not.toContain("WHERE NOT (SELECT ready FROM gate)")
+    expect(same.statements).toHaveLength(1)
+    expect(same.statements[0]).toContain("common_group_search_fold(")
     expect(preparedSearchState()).toMatchObject({ counters: { compared: 1, mismatches: 0 }, breaker: null })
 
     const differing = fake(() => [
