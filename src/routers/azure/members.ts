@@ -8,6 +8,6 @@ import { createTRPCRouter, policy } from "@/trpc"
  */
 export default createTRPCRouter({
   getAll: policy(dashboard("azure:members:read")).query(async () => {
-    return await azureDirectory.getMembers()
+    return await azureDirectory.getMembers({ freshness: "display" })
   }),
 })

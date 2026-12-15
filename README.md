@@ -341,6 +341,11 @@ file) or `soci:write` (admit, findAccount, admitExisting, register, update, setN
 a time behind an in-process lock (`src/azure/member-writes.ts`), which also remembers numbers Entra's searches don't
 show yet. `azure.members` is read-only: admitting a socio and changing a member number go through `soci.members.*`.
 
+Directory reads go through `src/azure/graph-reads.ts`: at most 4 Graph requests at once, `Retry-After` honoured on
+429 and 503, backoff with jitter for GETs only, and 30 seconds per read. Pages that show the Soci group or the accounts
+(`members.list`, `get`, `unregistered`, `azure.members.getAll`) share a listing being read and reuse one read in the
+last 10 seconds, until the next Microsoft 365 write through the backend. Admission and numbering always read anew.
+
 ### Local CSV import preview
 
 `scripts/soci-import-preview.ts` normalizes a UTF-8 Libro Soci CSV **locally**, without a database, Microsoft 365,

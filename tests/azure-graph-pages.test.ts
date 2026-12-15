@@ -115,7 +115,7 @@ const FLOWS: Record<string, (s: Setup) => Promise<unknown>> = {
   "soci.members.register": ({ service }) => service.register(ACTOR, registerInput(UNREGISTERED)),
   "soci.members.admit": ({ service }) => service.admit(ACTOR, admitInput({ number: 5001 })),
   "soci.members.setNumber": ({ service }) => service.setNumber(ACTOR, { number: 1000, newNumber: 5002 }),
-  "azure.members.getAll": ({ directory }) => directory.getMembers(),
+  "azure.members.getAll": ({ directory }) => directory.getMembers({ freshness: "display" }),
   "3 overlapping soci.members.list": ({ service }) => Promise.all([service.list(), service.list(), service.list()]),
   "dashboard: list, get, unregistered": async ({ service }) => {
     await service.list()
@@ -134,8 +134,8 @@ const FLOWS: Record<string, (s: Setup) => Promise<unknown>> = {
   },
 }
 
-/** Pages per flow before shared directory reads (the baseline). */
-const EXPECTED_PAGES: Record<string, number> = {
+/** Pages per flow before shared directory reads, paging and `$top=999` on every listing: for comparison. */
+const BASELINE_PAGES: Record<string, number> = {
   "soci.members.list": 40,
   "soci.members.get": 3,
   "soci.members.unregistered": 2,
@@ -148,6 +148,26 @@ const EXPECTED_PAGES: Record<string, number> = {
   "3 overlapping soci.members.list": 120,
   "dashboard: list, get, unregistered": 45,
   "list, admitExisting, list": 84,
+  "jobs: runDaily, sendBirthdays, deliverPending": 0,
+}
+
+/** Pages per flow now. */
+const EXPECTED_PAGES: Record<string, number> = {
+  "soci.members.list": 5,
+  "soci.members.get": 3,
+  "soci.members.unregistered": 2,
+  "soci.members.findAccount": 4,
+  "soci.members.admitExisting": 4,
+  "soci.members.register": 4,
+  "soci.members.admit": 2,
+  "soci.members.setNumber": 2,
+  "azure.members.getAll": 5,
+  // One read of each listing, shared by all three.
+  "3 overlapping soci.members.list": 5,
+  // `get` and `unregistered` reuse the Soci group `list` read moments before; `get` still reads the account anew.
+  "dashboard: list, get, unregistered": 6,
+  // admitExisting reads the group anew, and its write makes the second list read everything again.
+  "list, admitExisting, list": 14,
   "jobs: runDaily, sendBirthdays, deliverPending": 0,
 }
 
@@ -166,7 +186,62 @@ describe("Graph pages per Soci action", () => {
       await flow(s)
       counts[name] = { pages: tenant.pages(), writes: tenant.writes() }
     }
-    if (process.env.PRINT_PAGE_COUNTS) console.table(counts)
+    if (process.env.PRINT_PAGE_COUNTS)
+      console.table(
+        Object.fromEntries(
+          Object.entries(counts).map(([name, c]) => [
+            name,
+            { before: BASELINE_PAGES[name], after: c.pages, writes: c.writes },
+          ])
+        )
+      )
     expect(Object.fromEntries(Object.entries(counts).map(([name, c]) => [name, c.pages]))).toEqual(EXPECTED_PAGES)
+  })
+})
+
+describe("Graph directory reads and writes", () => {
+  it("sends every read with a signal and without the Graph client's own retries", async () => {
+    const { tenant, service } = await setup()
+    await service.list()
+    await service.get({ number: 1000 })
+    const reads = tenant.calls.filter((c) => c.method === "GET")
+    expect(reads.length).toBeGreaterThan(0)
+    expect(reads.every((c) => c.signal instanceof AbortSignal && c.retries === "off")).toBe(true)
+  })
+
+  it("never lets anything retry creating an account", async () => {
+    const { tenant, service } = await setup()
+    await service.admit(ACTOR, admitInput({ number: 5001 }))
+    const create = tenant.calls.filter((c) => c.method === "POST" && c.path === "/users")
+    expect(create).toHaveLength(1)
+    expect(create[0].retries).toBe("off")
+  })
+
+  it("treats adding a user who is already in Soci as done, so retrying it is safe", async () => {
+    const { tenant, directory } = await setup()
+    await expect(directory.addToSoci("user-1")).resolves.toBeUndefined()
+    expect(tenant.soci.filter((id) => id === "user-1")).toHaveLength(1)
+  })
+
+  it("shows a write through the backend on the next page, even within the display TTL", async () => {
+    const { service } = await setup()
+    const before = await service.unregistered()
+    expect(before.some((m) => m.entraObjectId === OUTSIDER)).toBe(false)
+    await service.admitExisting(ACTOR, admitExistingInput(OUTSIDER, { number: 5000 }))
+    const list = await service.list()
+    expect(list.members.find((m) => m.entraObjectId === OUTSIDER)).toMatchObject({ number: 5000, inSoci: true })
+    expect(list.nextNumber).toBe(5001)
+  })
+
+  it("decides on admission with a fresh read of Soci, not a listing a page read moments before", async () => {
+    const { tenant, service } = await setup()
+    await service.list()
+    // Someone adds the account to Soci outside the backend, after the page was read.
+    tenant.soci.push(OUTSIDER)
+    tenant.reset()
+    await expect(service.admitExisting(ACTOR, admitExistingInput(OUTSIDER, { number: 5000 }))).rejects.toThrow(
+      "already in the Soci group"
+    )
+    expect(tenant.calls.some((c) => c.path.endsWith("/members/microsoft.graph.user"))).toBe(true)
   })
 })
