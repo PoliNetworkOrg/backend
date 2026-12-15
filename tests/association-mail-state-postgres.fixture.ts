@@ -19,7 +19,7 @@ Object.assign(process.env, {
   ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 })
 // The outbox as it is before the delivery states: these tests run it against the new columns.
-const { drainAssociationMail } = await import("@/associations/mail-outbox")
+const { drainAssociationMail } = await import("./fixtures/legacy-mail-outbox-v0.18")
 const store = { byInvitation: async () => null, get: async () => null }
 const mail = (id: string, text = "Ciao") => ({ id, to: `${id}@example.org`, subject: "Prova", text })
 
