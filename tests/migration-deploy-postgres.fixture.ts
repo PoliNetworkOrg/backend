@@ -204,7 +204,8 @@ const probeFolder = async (db: MigrationDatabase) => {
   await writeFile(
     join(folder, "0020_probe.sql"),
     `CREATE TABLE migration_probe AS SELECT current_setting('statement_timeout') AS statement_timeout,
-       current_setting('lock_timeout') AS lock_timeout, current_setting('application_name') AS application_name;`
+       current_setting('lock_timeout') AS lock_timeout, current_setting('application_name') AS application_name,
+       current_setting('client_connection_check_interval') AS client_check;`
   )
   return folder
 }
@@ -215,10 +216,12 @@ await withMigrationDatabase("deploy_timeouts_drizzle", async (db) => {
 })
 await withMigrationDatabase("deploy_timeouts_runner", async (db) => {
   await runMigrations(db.connection, { migrationsFolder: await probeFolder(db) })
-  const [probe] = await db.sql.unsafe("SELECT statement_timeout, lock_timeout, application_name FROM migration_probe")
+  const [probe] = await db.sql.unsafe(
+    "SELECT statement_timeout, lock_timeout, application_name, client_check FROM migration_probe"
+  )
   assert.deepEqual(
     { ...probe },
-    { statement_timeout: "15min", lock_timeout: "5s", application_name: "backend-migrate" }
+    { statement_timeout: "15min", lock_timeout: "5s", application_name: "backend-migrate", client_check: "5s" }
   )
   const [api] = await db.sql.unsafe(
     "SELECT current_setting('statement_timeout') AS statement_timeout, current_setting('lock_timeout') AS lock_timeout"

@@ -272,6 +272,12 @@ export async function runMigrations(
   const started = performance.now()
   const session = openMigrationSession(connection, settings, applicationName)
   try {
+    // A runner killed mid-statement (its pod evicted) should not leave its backend building an index, or holding the
+    // lock, until the statement ends: PostgreSQL 14+ then checks the client every 5 s and cancels it.
+    await session.unsafe(
+      `SELECT set_config('client_connection_check_interval', '5s', false)
+        WHERE current_setting('server_version_num')::int >= 140000`
+    )
     const lockWaitMs = await acquireMigrationLock(session, options.lockWaitMs ?? 10 * 60_000, log)
     try {
       const before = await checkSchemaCompatibility(session, migrations)
