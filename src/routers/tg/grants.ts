@@ -8,7 +8,8 @@ import { ACT_AS_SCOPE } from "@/idp/auth"
 import { botReadOrDashboard, dashboard } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
-import { activeGrantByUser, type Grant, listGrants } from "@/utils/grants"
+import { CountSchema, countRows } from "@/utils/count"
+import { activeGrantByUser, type Grant, grantWindowCondition, listGrants } from "@/utils/grants"
 import { decryptUser } from "@/utils/users"
 import { telegramBot } from "@/websocket/registry"
 
@@ -190,4 +191,9 @@ export default createTRPCRouter({
   getScheduled: policy(dashboard("tg:grants:read")).query(async () => {
     return { grants: await withUsers(await listGrants("scheduled")) }
   }),
+
+  /** How many grants `getOngoing` lists, without loading them or their users. */
+  activeCount: policy(dashboard("tg:grants:read"))
+    .output(CountSchema)
+    .query(() => countRows(s.grants, grantWindowCondition("active", new Date()))),
 })
