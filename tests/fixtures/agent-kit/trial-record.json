@@ -1,0 +1,13 @@
+{
+  "scenario": "people.listCourses",
+  "revision": { "sha": "8790e4f8c286d82b55ca6d127cb4578ecc038216", "dirty": false },
+  "seed": 42,
+  "variant": "control",
+  "concurrency": 4,
+  "callCount": 4,
+  "errors": 0,
+  "durationsMs": [38.1, 37.9, 36.4, 38.4],
+  "bytes": 18432,
+  "queryCount": 4,
+  "peakRssBytes": 104857600
+}
