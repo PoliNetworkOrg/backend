@@ -1,0 +1,8 @@
+export * from "./errors"
+export * from "./mode"
+export type { ClaimResult, DrainResult, ProviderOutcome, RecipientDecision } from "./model"
+export { emptyDrainResult } from "./model"
+export { AssociationMailProvider, type AssociationMailSender, classifyProviderError } from "./provider"
+export { AssociationMailRecipients, type RecipientSources } from "./recipients"
+export { AssociationMailRepository, type AssociationMailRepositoryShape } from "./repository"
+export { AssociationDelivery } from "./service"
