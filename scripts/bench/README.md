@@ -91,7 +91,8 @@ bun run bench -- ab A B --scenario admin.history --size full --churn 20 --skew  
   The A6 total budgets run once those procedures exist. Prepared-search parity belongs to lane A4's suite.
 
 `tests/bench-harness.test.ts` checks the record schema against `fixtures/trial-record.json`, the statistics and the
-report.
+report. `tests/agent-trial-record.test.ts` checks `checkTrialRecord`, the stricter check the agent kit uses: no unknown
+top-level field, one `bytes` entry per call, and a duration for every call that did not fail.
 
 ## Reading the numbers
 
