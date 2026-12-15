@@ -1,5 +1,6 @@
 import { trpcServer } from "@hono/trpc-server"
 import { ACTOR_HEADER } from "@polinetwork/auth-kit"
+import { sql } from "drizzle-orm"
 import { Hono } from "hono"
 import { logger as loggerMiddlware } from "hono/logger"
 import "./azure/blob"
@@ -22,8 +23,41 @@ import { publicRoutes } from "./public"
 import { redis } from "./redis"
 import { appRouter } from "./routers"
 import { limitRequestBody, withRequestBodyLimit } from "./serve-options"
+import {
+  loadTelemetryConfig,
+  metricsHandler,
+  readiness,
+  readinessResponse,
+  shutdown as shutdownTelemetry,
+  startMetricsServer,
+  startTelemetry,
+  telemetryRegistry,
+  withSpan,
+} from "./telemetry"
+import { traceHttp } from "./telemetry/http"
 import { WebSocketServer, engine as wssEngine } from "./websocket"
 import { registerTelegram } from "./websocket/registry"
+
+// [A8 telemetry hook] Telemetry starts before routes are mounted; every switch defaults to off (see
+// docs/operations/telemetry.md). A1 owns the lifecycle and may move this into the runtime composition.
+const telemetry = loadTelemetryConfig()
+if (telemetry.error)
+  logger.error(
+    { event: "telemetry_config", error: telemetry.error },
+    "[TELEMETRY] invalid configuration, telemetry off"
+  )
+await startTelemetry({ config: telemetry.config, logger })
+startMetricsServer()
+telemetryRegistry().gaugeCallback(
+  "pn_auth_snapshot_age_seconds",
+  "Seconds since the access snapshot last synced; permission checks deny past one hour.",
+  () => {
+    const lastSyncAt = idp?.snapshot?.status().lastSyncAt
+    return lastSyncAt ? (Date.now() - lastSyncAt) / 1000 : undefined
+  }
+)
+readiness.register("db", () => DB.execute(sql`select 1`), 1000)
+// [/A8 telemetry hook]
 
 export const WSS = new WebSocketServer({
   authenticate: (token) => authenticateSocket(token, idp?.verify ?? null, env.OAUTH_BOT_CLIENT_ID),
@@ -51,6 +85,8 @@ if (env.NODE_ENV === "development") {
 // response hasn't started by then: the caller sees the socket close ("fetch failed"). Procedures may run longer than
 // that (an import of the whole documents repository, a compile), so tRPC requests get Bun's maximum.
 const TRPC_IDLE_TIMEOUT_SECONDS = 255
+// [A8 telemetry hook] One server span and HTTP observation per request, before the body limit so 413s are counted.
+app.use(`${TRPC_PATH}/*`, traceHttp(`${TRPC_PATH}/{procedures}`))
 app.use(`${TRPC_PATH}/*`, async (c, next) => {
   server.timeout(c.req.raw, TRPC_IDLE_TIMEOUT_SECONDS)
   // Match the fetch adapter's order: trim slashes, decode the procedure path, then split batch calls.
@@ -81,10 +117,12 @@ app.use(
     router: appRouter,
     endpoint: TRPC_PATH,
     createContext: async (_opts, c) => ({
-      auth: await authenticateRequest({
-        authorization: c.req.header("authorization"),
-        actor: c.req.header(ACTOR_HEADER),
-      }),
+      auth: await withSpan("auth.authenticate", {}, () =>
+        authenticateRequest({
+          authorization: c.req.header("authorization"),
+          actor: c.req.header(ACTOR_HEADER),
+        })
+      ),
       access: idp?.snapshot ?? null,
       requestId: crypto.randomUUID(),
     }),
@@ -92,6 +130,11 @@ app.use(
 )
 
 app.get("/", (c) => c.text("hi"))
+// [A8 telemetry hook] Liveness is constant; readiness covers startup, draining and the database. Metrics need
+// METRICS_TOKEN here (or use METRICS_PORT); the public ingress guard keeps all three off the public route.
+app.get("/livez", (c) => c.text("ok"))
+app.get("/readyz", () => readinessResponse(readiness))
+app.get("/internal/metrics", (c) => metricsHandler(c.req.raw))
 app.route(
   "/internal/secret-santa/emails",
   secretSantaEmailRoutes({ token: env.LIVE_MAILER_TOKEN, publicUrl: env.LIVE_PUBLIC_URL, send: sendSecretSantaEmail })
@@ -132,11 +175,13 @@ const shutdown = async () => {
 
   isShuttingDown = true
   logger.info("[SERVER] Received shutdown signal, shutting down...")
+  readiness.markDraining() // [A8 telemetry hook]
 
   redis.quit()
   stopIdp()
 
   const err = await WSS.close()
+  await shutdownTelemetry() // [A8 telemetry hook] bounded flush, never throws
   if (err) {
     logger.error({ err }, "[SERVER] Shutdown error on WebSocketServer")
     process.exit(1)
@@ -166,5 +211,6 @@ await Promise.race([
   .catch(() => logger.error("DB not working!"))
 
 cron()
+readiness.markStarted() // [A8 telemetry hook]
 
 startIdp().catch((err) => logger.error({ err }, "[IDP] start failed"))
