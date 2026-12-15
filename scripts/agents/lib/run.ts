@@ -10,8 +10,11 @@ export type Step = {
   env?: Record<string, string>
   /** Steps in the same group run one after another, e.g. Vitest runs that share a cache or a database. */
   group?: string
-  /** Set when the step must not run; the status and note go into the report as they are. */
-  preset?: { status: Exclude<StepStatus, "pass" | "fail" | "timeout" | "interrupted">; note: string }
+  /**
+   * The step runs, but a pass is reported with this status and note instead: a suite whose PostgreSQL cases skip
+   * themselves still runs its other cases, and its missing coverage still shows.
+   */
+  degrade?: { status: "missing-db" | "skipped"; note: string }
 }
 
 export type StepResult = {
@@ -82,14 +85,6 @@ export async function runSteps(
   options.signal?.addEventListener("abort", onAbort, { once: true })
 
   const runOne = async (step: Step): Promise<StepResult> => {
-    if (step.preset)
-      return {
-        name: step.name,
-        command: step.command,
-        status: step.preset.status,
-        durationMs: 0,
-        note: step.preset.note,
-      }
     if (options.signal?.aborted)
       return { name: step.name, command: step.command, status: "interrupted", durationMs: 0, note: "not started" }
     await acquire()
@@ -157,6 +152,7 @@ export async function runSteps(
         log,
       }
       if (outcome.status !== "pass") result.diagnostic = firstDiagnostic(outcome.output)
+      else if (step.degrade) Object.assign(result, step.degrade)
       return result
     } finally {
       release()

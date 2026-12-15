@@ -283,6 +283,19 @@ describe("running steps", { timeout: 20_000 }, () => {
     expect(result?.status).toBe("interrupted")
   })
 
+  it("reports a passing suite without its database as missing coverage, and a failing one as a failure", async () => {
+    const degrade = { status: "missing-db" as const, note: "needs SEED_TEST_DB_PORT" }
+    const [passed, failed] = await runSteps(
+      [
+        { name: "db-pass", command: [node, "-e", ""], degrade },
+        { name: "db-fail", command: [node, "-e", "process.exit(1)"], degrade },
+      ],
+      { cwd: scratch, logDir: join(scratch, "logs-degrade"), concurrency: 2, timeoutMs: 10_000 }
+    )
+    expect(passed).toMatchObject({ status: "missing-db", note: "needs SEED_TEST_DB_PORT" })
+    expect(failed?.status).toBe("fail")
+  })
+
   it("finds the first actionable line", () => {
     expect(firstDiagnostic("RUN v4\n ✓ a\n FAIL  tests/a.test.ts > breaks\nAssertionError: x")).toBe(
       "FAIL  tests/a.test.ts > breaks"

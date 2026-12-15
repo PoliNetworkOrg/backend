@@ -48,7 +48,10 @@ const ARCHITECTURE = "scripts/agents/architecture-check.ts"
 /** Relative to the repository root, the steps' working directory, so plans and logs stay short. */
 const BIN = (_root: string, name: string) => join("node_modules", ".bin", name)
 
-/** The steps for a plan, with the database suites preset to `missing-db` when no test database is configured. */
+/**
+ * The steps for a plan. Without a test database the PostgreSQL suites still run their other cases, and a pass is
+ * reported as `missing-db` (a failure) or, with --allow-missing-db, `skipped`.
+ */
 export function buildSteps(
   plan: Plan,
   options: Pick<Options, "root" | "env" | "maxWorkers" | "allowMissingDb">
@@ -78,12 +81,15 @@ export function buildSteps(
     })
   if (plan.tests.length) steps.push({ name: "vitest", command: vitest(plan.tests), group: "vitest" })
 
-  const missing = (variable: string, suites: readonly string[]): Step["preset"] => ({
-    status: options.allowMissingDb ? "skipped" : "missing-db",
-    note:
-      `${suites.length} suite(s) need ${variable}: ${suites.join(", ")}. ` +
-      "Start a disposable database with `bun run agent:test-db -- --print-env` or rerun with --allow-missing-db.",
-  })
+  const missing = (variable: string, suites: readonly string[]): Step["degrade"] =>
+    options.allowMissingDb
+      ? { status: "skipped", note: `PostgreSQL cases skipped (--allow-missing-db, no ${variable})` }
+      : {
+          status: "missing-db",
+          note:
+            `${suites.length} suite(s) need ${variable}: ${suites.join(", ")}. Their other cases ran. ` +
+            "Rerun with a database: `bun run agent:test-db -- --run bun run check:changed`.",
+        }
   // The seed suite truncates tables: CI runs it on its own, before the other PostgreSQL suites.
   const seed = plan.seedDbTests.filter((test) => test === "tests/seed-db.test.ts")
   const otherDb = plan.seedDbTests.filter((test) => test !== "tests/seed-db.test.ts")
@@ -96,7 +102,7 @@ export function buildSteps(
       name,
       command: vitest(suites),
       group: "vitest",
-      ...(options.env.SEED_TEST_DB_PORT ? {} : { preset: missing("SEED_TEST_DB_PORT", suites) }),
+      ...(options.env.SEED_TEST_DB_PORT ? {} : { degrade: missing("SEED_TEST_DB_PORT", suites) }),
     })
   }
   if (plan.freshmanDbTests.length)
@@ -104,7 +110,7 @@ export function buildSteps(
       name: "vitest-freshman",
       command: vitest(plan.freshmanDbTests),
       group: "vitest",
-      ...(options.env.FRESHMAN_TEST_DB_PORT ? {} : { preset: missing("FRESHMAN_TEST_DB_PORT", plan.freshmanDbTests) }),
+      ...(options.env.FRESHMAN_TEST_DB_PORT ? {} : { degrade: missing("FRESHMAN_TEST_DB_PORT", plan.freshmanDbTests) }),
     })
   return steps
 }
@@ -226,8 +232,8 @@ export async function main(
     changes,
     reasons: plan.reasons,
     steps: steps.map((step) =>
-      step.preset
-        ? { ...step, status: step.preset.status, note: step.preset.note }
+      step.degrade
+        ? { ...step, status: step.degrade.status, note: step.degrade.note }
         : { ...step, status: "planned" as const }
     ) as Report["steps"],
     skippedSuites: plan.skipped,
