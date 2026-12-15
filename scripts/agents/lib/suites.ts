@@ -162,6 +162,7 @@ export const AREAS: readonly Area[] = [
     name: "agent kit",
     paths: ["scripts/agents/**", ".agents/**", ".claude/**"],
     tests: ["tests/agent-*.test.ts"],
+    contract: true,
   },
   { name: "docs", paths: ["**/*.md", "docs/**", "AGENTS.md", "CLAUDE.md"], tests: ["tests/agent-docs.test.ts"] },
   {

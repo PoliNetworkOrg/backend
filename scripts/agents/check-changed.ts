@@ -158,6 +158,8 @@ export function formatResults(report: Report, root: string): string {
   for (const step of report.steps) {
     if (step.status === "planned") continue
     const result = step as StepResult
+    // Passing steps were already printed as they finished.
+    if (okStatus(result.status) && !result.note) continue
     out.push(`  ${result.status.toUpperCase().padEnd(11)} ${result.name}  ${seconds(result.durationMs)}`)
     if (!okStatus(result.status)) {
       out.push(
