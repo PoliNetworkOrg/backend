@@ -564,6 +564,54 @@ on synthetic groups against PostgreSQL (`informatica` puts the current cohort fi
 together even when a context boost scores them apart, `analisi 1` excludes Analisi 2, `fisica` keeps cross-platform
 duplicates together and a past cohort's section down): run it after changing a weight or the clustering.
 
+### Prepared search
+
+Deriving every group's search text (labels, folded title, words) on each request costs most of a search. Migration
+`0076_group_search_prepared` keeps it in `common_group_search_prepared`, one row per group of both platforms, rebuilt by
+`common_group_search_refresh()` from the same SQL functions the live query uses (`common_group_search_fold`,
+`common_group_search_words`). Statement-level triggers append to `common_group_search_invalidations`, in the writer's
+transaction, every change that can alter a group's text: inserts, deletions, key, title and tag changes, label edits and
+relationship moves, cascades, bulk imports and truncation. Links, visibility and timestamps are read live and append
+nothing.
+
+`searchGroups` serves only **eligible** searches from it: no hidden groups, words to find, no label filters. The others
+(dashboard searches with `showHidden`, `requiredLabels`/`excludedLabels`, empty or punctuation-only queries) keep the live
+query. An eligible search sends one statement that calls `common_group_search_ready(1)` once and returns the prepared
+rows only if, in that statement's snapshot, the text was built in format 1 and no invalidation is pending. Otherwise the
+live query runs next, as its own statement. It is kept out of the first one because PostgreSQL counts the cost of even a
+skipped branch, and above `jit_above_cost` it would compile the plan on every search. Only the derived text comes from
+the prepared row; the title, tag, invite link and visibility come from the group's row on
+the same platform, and hidden groups are filtered there. The token matcher, similarity, ranking, `context` and limit are
+the live ones, and so are the procedures' outputs.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `GROUP_SEARCH_MODE` | `live` | `live`: the live query only. `compare`: serves the live result, and ranks the prepared one from the same statement (same snapshot) and compares every field, score and position. `prepared`: serves `GROUP_SEARCH_PERCENT` % of the eligible searches from the prepared text, and compares the others like `compare`. |
+| `GROUP_SEARCH_PERCENT` | `0` | 0-100. |
+| `GROUP_SEARCH_REFRESH` | `off` | `on` lets this process rebuild the prepared text. Serving it is separate: a process can serve text that another one refreshes. |
+
+A comparison records only counts and field names (never the query, a title, a label or an id), logged once at error
+level. The first difference stops the process from serving prepared text until it restarts. A failed statement is retried
+with the live query alone and logged by SQLSTATE only. `groupSearchStatus()` in `src/groups/prepared-search.ts` reports
+the switches, the process's counters (`live`, `prepared`, `fallback`, `compared`, `notReady`, `mismatches`, `errors`),
+the breaker, and from the database the readiness, the rows, the age of the text and the backlog of invalidations.
+
+**Refresh.** `refreshOnce()` in `src/groups/search-refresh.ts` rebuilds the text when it is not ready: in a REPEATABLE
+READ transaction, behind a transaction-scoped try-lock, with DELETE and INSERT (never TRUNCATE), deleting only the
+invalidations its snapshot saw. A write committed during a refresh keeps the text not ready until the next one. It
+returns `refreshed`, `clean`, `busy` (another worker holds the lock) or `conflict` (serialization failures after 3
+attempts) with the counts, age and backlog, and throws only unexpected errors. `groupSearchRefresher.tick()` wraps it for
+the scheduler: it never throws or overlaps, refreshes at most every 5 seconds, and backs off up to 5 minutes after
+failures. A single pending invalidation sends every eligible search to the live query until the next refresh. A
+burst of writes therefore costs the live search's latency for up to the refresh interval, and writes arriving faster than
+that interval keep it there. The full refresh of 2,000 groups takes about 0.1 s.
+
+**Rollout.** Turn `GROUP_SEARCH_REFRESH=on` (one process is enough), then `GROUP_SEARCH_MODE=compare` and watch
+`mismatches` stay 0. Then `prepared` with a rising `GROUP_SEARCH_PERCENT`. **Rollback:** `GROUP_SEARCH_MODE=live` serves
+the live query again at once. `GROUP_SEARCH_REFRESH=off` stops the writes to the prepared tables, whose invalidations then
+just accumulate. `scripts/group-search-replay.ts` measures both paths on synthetic data, and
+`tests/group-search-serving-postgres.fixture.ts` checks their parity and the races with writers.
+
 ### Reserved labels
 
 - `no-reco`: the group stays searchable but is demoted (−50) and never pulled up next to a group with its title or
