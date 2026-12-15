@@ -5,6 +5,7 @@ import { env } from "@/env"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
 import type { RequesterIdentity } from "./contract"
+import { AssociationDelivery } from "./delivery"
 import { type AssociationDeliveryMode, parseAssociationDeliveryMode } from "./delivery/mode"
 import { createEventService } from "./events"
 import { createEventStore } from "./events-pg"
@@ -40,6 +41,26 @@ export const associationEvents = createEventService(
   isUpload,
   associationIdentity
 )
+
+/**
+ * Association mail delivery with delivery states, for `ASSOCIATION_DELIVERY_MODE=effect`: the runtime builds this layer
+ * once and runs `AssociationDelivery.drain()` on the outbox's schedule, instead of `deliverAssociationMail`.
+ */
+export const AssociationDeliveryLive = AssociationDelivery.layer({
+  db: DB,
+  sources: { store: associationStore, resolveEventInvite: (invitation) => associationEvents.resolveInvite(invitation) },
+  sender: sendAssociationEmail,
+})
+export {
+  AssociationDelivery,
+  type AssociationDeliveryError,
+  AssociationMailStaleClaim,
+  AssociationMailStoreError,
+  AssociationRecipientCheckError,
+  type DrainResult,
+  emptyDrainResult,
+} from "./delivery"
+export { ASSOCIATION_DELIVERY_MODES, type AssociationDeliveryMode } from "./delivery/mode"
 
 let reportedMode: string | undefined
 /** `ASSOCIATION_DELIVERY_MODE`, read at each drain. A value that is not a mode pauses, and is logged once. */
