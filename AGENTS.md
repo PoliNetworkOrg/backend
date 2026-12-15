@@ -31,6 +31,7 @@ architecture checks and those suites. Add `--explain` to see the plan and why, `
 | Move code between modules | [architecture](docs/internals/architecture.md) | `bun scripts/agents/architecture-check.ts <files>` |
 | Change what clients receive or the npm package | [contracts](docs/internals/contracts.md#consumers), [consumer replay](scripts/consumers/README.md) | `bun run consumers:check` (minutes) |
 | Startup, shutdown, readiness or cron jobs | [README: Process lifecycle](README.md#process-lifecycle) | `bun run test tests/runtime-lifecycle.test.ts tests/cron-handles.test.ts` |
+| Deploy a release or change production settings | [production rollout](docs/operations/production-rollout.md), [migrations](docs/operations/migrations.md) | `bun run db:deploy --check` |
 | Metrics, traces, alerts or runbooks | [telemetry](docs/operations/telemetry.md) | `bun run test tests/telemetry-units.test.ts tests/telemetry-alerts.test.ts` |
 | Group search | [README: Search](README.md#search), [Prepared search](README.md#prepared-search) | `bun run test tests/groups-ranking.test.ts tests/group-search-serving.test.ts` |
 | People, Soci, e-signing | [README](README.md#people) | `bun run check:changed` |
