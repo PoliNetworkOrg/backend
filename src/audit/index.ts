@@ -132,7 +132,7 @@ function actorOf(auth: RequestAuth | undefined): AuditActor | null {
 }
 
 /** An error a handler returned instead of throwing, e.g. `{ error: "NOT_FOUND" }`, `{ success: false }` or `false`. */
-function returnedError(data: unknown): string | null {
+export function returnedError(data: unknown): string | null {
   if (data === false) return "Nothing changed"
   if (data === null || typeof data !== "object" || Array.isArray(data)) return null
   if ("error" in data && typeof data.error === "string") return data.error
