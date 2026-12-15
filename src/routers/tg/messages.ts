@@ -148,9 +148,10 @@ export default createTRPCRouter({
 
         return { messages, error: null }
       } catch (error) {
+        // The output schema drops any other key: callers receive `{ error }` alone, as before.
         if (error instanceof DecryptError) {
           logger.error(error, "error while decrypting a telegram message")
-          return { message: null, error: "DECRYPT_ERROR" }
+          return { error: "DECRYPT_ERROR" }
         }
 
         return { error: "INTERNAL_SERVER_ERROR" }

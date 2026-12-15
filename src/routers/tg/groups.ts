@@ -7,6 +7,7 @@ import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
+import { CountSchema, countRows } from "@/utils/count"
 import { lower } from "@/utils/db"
 import { telegramBot } from "@/websocket/registry"
 
@@ -49,6 +50,11 @@ export default createTRPCRouter({
     logger.warn({ queryMs: afterMs - beforeMs }, "Call to trpc.tg.groups.getAll, performance monitoring...")
     return results
   }),
+
+  /** How many groups `getAll` lists, hidden ones included: the dashboard's total, without loading them. */
+  count: policy(dashboard("admin:access"))
+    .output(CountSchema)
+    .query(() => countRows(GROUPS)),
 
   /** The bot's `/search`. Ranked by `searchGroups` (README.md, "Groups"); `context` is never logged. */
   search: policy({ service: { scope: [SCOPE.tgRead, SCOPE.publicRead] }, ...dashboard("admin:access") })
