@@ -8,17 +8,25 @@ import { env } from "./env"
 import { logger } from "./logger"
 import { AssociationDelivery, associationDeliveryJob } from "./runtime/association-delivery"
 import { stopServing, trackedFetch } from "./runtime/http"
-import { ExitCode, launch, type ProcessHandle, resource } from "./runtime/lifecycle"
+import { ExitCode, launch, type Phase, type ProcessHandle, resource } from "./runtime/lifecycle"
 import { installProcessHandlers } from "./runtime/process"
 import { startProcessRuntime } from "./runtime/runtime"
-import { noopTelemetry, registerTelemetry } from "./runtime/telemetry"
+import { registerTelemetry, type Telemetry } from "./runtime/telemetry"
 import { WorkTracker } from "./runtime/work"
+import type { ReadinessPhase } from "./telemetry/readiness"
 
 const DB_PROBE_TIMEOUT_MS = 5_000
 const REDIS_READY_WAIT_MS = 2_000
 const ABORT_GRACE_MS = 2_000
 /** What the stop sequence needs after draining: closing sockets, the runtime, telemetry, Redis and the database. */
 const RELEASE_RESERVE_MS = 8_000
+/** Queued spans and error events get this long to export at stop; what is left is dropped and counted. */
+const TELEMETRY_FLUSH_MS = 2_500
+const READINESS_DB_CHECK_MS = 1_000
+
+/** The readiness probes follow the process: ready only between a complete startup and the stop request. */
+const readinessPhase = (phase: Phase): ReadinessPhase =>
+  phase === "starting" ? "starting" : phase === "ready" ? "started" : "draining"
 
 const work = new WorkTracker()
 let handle: ProcessHandle | undefined
@@ -65,15 +73,29 @@ const startup = Effect.gen(function* () {
     releaseTimeout: "2 seconds",
   })
 
-  // A no-op until call telemetry (assignment A8) is wired; flushed after the runtime is disposed.
+  // Call telemetry (src/telemetry; every switch defaults to off, see docs/operations/telemetry.md). Its readiness
+  // follows this process's phase and checks the database. Flushed after the runtime is disposed, within its budget.
   yield* resource({
     name: "telemetry",
-    acquire: () => ({ telemetry: noopTelemetry, unregister: registerTelemetry(noopTelemetry) }),
+    acquire: async () => {
+      const [module, { sql }] = await Promise.all([import("./telemetry"), import("drizzle-orm")])
+      const { config, error } = module.loadTelemetryConfig()
+      if (error) logger.error({ event: "telemetry_config", error }, "[TELEMETRY] invalid configuration, telemetry off")
+      await module.startTelemetry({ config, logger })
+      module.startMetricsServer()
+      module.readiness.register("db", () => db.execute(sql`select 1`), READINESS_DB_CHECK_MS)
+      module.readiness.follow(() => readinessPhase(handle?.phase() ?? "starting"))
+      const telemetry: Telemetry = {
+        observeCall: module.observeCall,
+        shutdown: () => module.shutdown(TELEMETRY_FLUSH_MS),
+      }
+      return { telemetry, unregister: registerTelemetry(telemetry) }
+    },
     release: async ({ telemetry, unregister }, signal) => {
       unregister()
       await telemetry.shutdown(signal)
     },
-    releaseTimeout: "2 seconds",
+    releaseTimeout: TELEMETRY_FLUSH_MS + 500,
   })
 
   const runtime = yield* resource({
@@ -96,8 +118,16 @@ const startup = Effect.gen(function* () {
   yield* resource({
     name: "idp",
     acquire: async () => {
-      const idp = await import("./idp")
+      const [idp, { telemetryRegistry }] = await Promise.all([import("./idp"), import("./telemetry")])
       idp.startIdp().catch((err) => logger.error({ err }, "[IDP] start failed"))
+      telemetryRegistry().gaugeCallback(
+        "pn_auth_snapshot_age_seconds",
+        "Seconds since the access snapshot last synced; permission checks deny past one hour.",
+        () => {
+          const lastSyncAt = idp.idp?.snapshot?.status().lastSyncAt
+          return lastSyncAt ? (Date.now() - lastSyncAt) / 1000 : undefined
+        }
+      )
       return idp
     },
     release: (idp) => idp.stopIdp(),
@@ -127,12 +157,13 @@ const startup = Effect.gen(function* () {
   yield* resource({
     name: "http",
     acquire: async () => {
-      const [{ createApp, isSocketRequest }, { engine }, { withRequestBodyLimit }] = await Promise.all([
+      const [{ createApp, isSocketRequest }, { engine }, { withRequestBodyLimit }, { readiness }] = await Promise.all([
         import("./app"),
         import("./websocket"),
         import("./serve-options"),
+        import("./telemetry"),
       ])
-      const app = createApp({ isReady: () => handle?.isReady() ?? false })
+      const app = createApp({ readiness })
       const server: Bun.Server<unknown> = Bun.serve({
         port: env.PORT,
         ...withRequestBodyLimit(engine.handler()),

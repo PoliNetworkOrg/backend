@@ -254,6 +254,25 @@ describe("readiness", () => {
     expect(readiness.phase).toBe("draining")
   })
 
+  it("follows the process lifecycle instead of its marks while one is bound", async () => {
+    const readiness = createReadiness({ cacheMs: 0 })
+    readiness.register("db", () => true)
+    let phase: "starting" | "started" | "draining" = "starting"
+    const unfollow = readiness.follow(() => phase)
+    readiness.markStarted()
+    expect((await readiness.state()).status).toBe("starting")
+    phase = "started"
+    expect(await (await readinessResponse(readiness)).json()).toEqual({
+      status: "ready",
+      checks: [{ name: "db", ok: true }],
+    })
+    phase = "draining"
+    expect(readiness.phase).toBe("draining")
+    expect((await readinessResponse(readiness)).status).toBe(503)
+    unfollow()
+    expect(readiness.phase).toBe("started")
+  })
+
   it("times out a hung check and caches results between probes", async () => {
     let runs = 0
     const readiness = createReadiness({ cacheMs: 60_000 })

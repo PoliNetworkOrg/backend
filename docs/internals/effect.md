@@ -25,6 +25,14 @@ Plan lane A1 adds the dependency and one composition function under `src/runtime
 - Tests provide fake layers: a service test needs no environment, socket or database. Use ordinary Vitest with
   `effect/testing/TestClock`; `@effect/vitest@4.2.1` needs Vitest 5.
 
+## Tracing
+
+Effect's own spans (the names given to `Effect.fn`) are not exported yet. Effects run in three places: the process
+lifecycle (`Effect.runFork` in `src/runtime/lifecycle.ts`), the managed runtime (`src/runtime/runtime.ts`) and
+`src/azure/graph-reads.ts` at its module edge. A tracer would have to be provided in each. Bridge them once, with an
+Effect `Tracer` that maps onto the OpenTelemetry tracer of `src/telemetry/tracing.ts`, when association delivery runs
+on the managed runtime. Until then, wrap I/O worth tracing in `withSpan` from `@/telemetry` at the Promise boundary.
+
 ## Invariant
 
 No `Effect.run*` or `ManagedRuntime` outside a host, and no Effect import in routers, contracts or `src/index.ts`, so

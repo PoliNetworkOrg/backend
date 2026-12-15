@@ -108,10 +108,10 @@ One trace pipeline: the OpenTelemetry API (`@opentelemetry/api`) with the backen
   status messages are dropped.
 - Export: batches of up to 256 spans every 2 s, one in flight, 5 s timeout, one retry, then dropped and counted. The
   queue holds `TELEMETRY_TRACE_QUEUE` spans. An unreachable collector costs one counter increment per lost batch; it
-  never delays or fails a request. Shutdown flushes for up to 3 s.
+  never delays or fails a request. Shutdown flushes for up to 3 s by default; the server's stop sequence gives it 2.5 s.
 - Not yet instrumented (owners): SQL round trips and pool saturation (`src/db`, A3; Bun SQL's pool is opaque, so record
   round-trip time and in-flight queries), decryption, group-search ranking (A4), Graph and SMTP calls (A2), Effect
-  spans (A1 bridges once, onto this provider).
+  spans (not bridged yet: no single runtime runs every effect, see `docs/internals/effect.md`).
 
 ### Unexpected-error events
 
@@ -129,10 +129,11 @@ pipeline runs `sentry-cli sourcemaps inject` and `upload` on `dist/` (a release 
 ### Liveness and readiness
 
 - `GET /livez`: always `200 ok`. Restarting the process does not fix a dependency.
-- `GET /readyz`: `503` while starting and from the first moment of shutdown (`draining`), and while a registered
-  critical check fails. Only the database is registered (`select 1`, 1 s deadline, results cached 2 s): with a single
+- `GET /readyz` (and its alias `GET /ready`): `503` while starting and from the first moment of shutdown
+  (`draining`), and while a registered critical check fails. The phase is the process lifecycle's
+  (`src/runtime/lifecycle.ts`): `src/server.ts` makes readiness `follow` it, so there is one source of truth. Only the database is registered (`select 1`, 1 s deadline, results cached 2 s): with a single
   replica a failing check removes the only endpoint, so dependencies with a fallback (the access snapshot) stay out.
-- All three routes are cluster-internal: the public ingress guard (`src/public`) admits only `/public/...`.
+- All of these routes are cluster-internal: the public ingress guard (`src/public`) admits only `/public/...`.
 
 ## Privacy rules
 
@@ -176,7 +177,7 @@ import {
   memoryCallSink,     // tests: { calls, remove }
   startTelemetry,     // ({ config, logger, spanExporter?, fetch?, processMetrics? })
   shutdown,           // async, bounded (default 3 s), idempotent, never throws
-  readiness,          // register(name, check, timeoutMs), markStarted(), markDraining(), state()
+  readiness,          // register(name, check, timeoutMs), follow(phase), markStarted(), markDraining(), state()
   readinessResponse, metricsHandler, startMetricsServer,
   telemetryRegistry,  // counter / gauge / histogram / gaugeCallback for module metrics
   withSpan,           // (name, allowlisted attributes, fn)

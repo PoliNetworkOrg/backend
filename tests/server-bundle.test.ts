@@ -52,6 +52,7 @@ async function start(env: Record<string, string> = {}) {
 }
 
 const msg = (text: string) => (line: Line) => line.msg === text
+const READY = JSON.stringify({ status: "ready", checks: [{ name: "db", ok: true }] })
 const released = (server: Running) =>
   server.lines.filter((line) => line.msg === "[PROCESS] released").map((line) => line.resource)
 const upload = (port: number) =>
@@ -85,7 +86,9 @@ describe.skipIf(!dbPort)("the server bundle", () => {
   it("boots, drains the request in flight on SIGTERM and releases everything in reverse order", async () => {
     const { server, port } = await start()
     await server.waitFor(msg("[PROCESS] ready"), 90_000)
-    expect(await get(port, "/ready")).toEqual({ status: 200, text: "ready" })
+    expect(await get(port, "/readyz")).toEqual({ status: 200, text: READY })
+    expect(await get(port, "/ready")).toEqual({ status: 200, text: READY })
+    expect(await get(port, "/livez")).toEqual({ status: 200, text: "ok" })
     expect(await get(port, "/")).toEqual({ status: 200, text: "hi" })
 
     const request = upload(port)
@@ -117,6 +120,39 @@ describe.skipIf(!dbPort)("the server bundle", () => {
     expect(messages.indexOf("[CRON] stopped scheduling")).toBeLessThan(
       messages.indexOf("[PROCESS] draining work in progress")
     )
+  }, 120_000)
+
+  it("withdraws readiness when the stop begins, while still serving, and records calls when metrics are on", async () => {
+    const token = "t".repeat(32)
+    const { server, port } = await start({
+      SHUTDOWN_READINESS_DELAY_MS: "1500",
+      TELEMETRY_METRICS: "on",
+      METRICS_TOKEN: token,
+    })
+    await server.waitFor(msg("[PROCESS] ready"), 90_000)
+    expect(await get(port, "/readyz")).toEqual({ status: 200, text: READY })
+    // No token: the call is denied, and counted as such.
+    expect((await get(port, "/api/trpc/tg.groups.count")).status).toBe(401)
+    const scrape = await fetch(`http://127.0.0.1:${port}/internal/metrics`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const metrics = await scrape.text()
+    expect(metrics).toContain('pn_ready{release="unknown"} 1')
+    expect(metrics).toMatch(
+      /pn_rpc_calls_total\{procedure="tg\.groups\.count",caller="unauthenticated",outcome="denied"/
+    )
+    expect((await get(port, "/internal/metrics")).status).toBe(401)
+
+    server.signal("SIGTERM")
+    await server.waitFor(msg("[PROCESS] stopping: readiness withdrawn"))
+    // The readiness delay: still serving, no longer ready.
+    expect(await get(port, "/readyz")).toEqual({
+      status: 503,
+      text: JSON.stringify({ status: "draining", checks: [] }),
+    })
+    expect(await get(port, "/livez")).toEqual({ status: 200, text: "ok" })
+    expect(await server.exit()).toBe(0)
+    expect(released(server)).toContain("telemetry")
   }, 120_000)
 
   it("aborts what is still running at the drain deadline and exits within its budget", async () => {

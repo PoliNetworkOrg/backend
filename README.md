@@ -104,19 +104,26 @@ backups.
 ## Process lifecycle
 
 `src/server.ts` starts the backend one resource at a time and stops it in reverse order: the database (it runs the
-migrations, then checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background), the
-telemetry hook, the Effect runtime, the IdP client, the bot's socket server, HTTP and the cron jobs. When a step fails,
-what was already started is released and the process exits with code 1. It never serves requests or schedules jobs
-against a database it could not reach. `GET /ready` answers 200 while the backend serves and 503 once a stop begins.
-`GET /` stays the liveness check. The collab service (`src/collab.ts`) and the regulations worker are separate entry
-points and are unchanged.
+migrations, then checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
+telemetry ([docs/operations/telemetry.md](docs/operations/telemetry.md)), the Effect runtime, the IdP client, the bot's
+socket server, HTTP and the cron jobs. When a step fails, what was already started is released and the process exits
+with code 1. It never serves requests or schedules jobs against a database it could not reach.
+
+There is one readiness state. It follows this process: not ready while starting, ready once every resource has started,
+not ready again from the moment a stop begins. While ready, it also checks the database (`select 1`, 1 s deadline,
+results cached for 2 s). `GET /readyz` answers 200 with the check names, or 503 with `starting`, `draining` or the
+failed check. `GET /ready` gives the same answer and is kept as an alias. `GET /livez` (and `GET /`) always answer, for
+liveness. All of them, and `/internal/metrics`, are in-cluster only. The collab service (`src/collab.ts`) and the
+regulations worker are separate entry points and are unchanged.
 
 On SIGTERM or SIGINT, readiness is withdrawn first. After `SHUTDOWN_READINESS_DELAY_MS`, the cron jobs stop scheduling
 and the server stops accepting connections. It then waits up to `SHUTDOWN_DRAIN_MS` for the requests in progress
 (streamed responses included) and the running jobs. Whatever is still running then gets its `AbortSignal` aborted: the
 retention job cancels its statement on the database, which rolls the batch back. After a short wait the remaining
 connections are closed and the other resources released. A second signal changes nothing. If the whole stop takes longer
-than `SHUTDOWN_TIMEOUT_MS`, the process exits and logs the work still open.
+than `SHUTDOWN_TIMEOUT_MS`, the process exits and logs the work still open. Telemetry is flushed after the Effect runtime
+is disposed and before Redis and the database close, for at most 2.5 s; spans not exported by then are dropped and
+counted.
 
 | Exit code | Meaning                                                                                   |
 | --------- | ----------------------------------------------------------------------------------------- |
@@ -135,7 +142,7 @@ than `SHUTDOWN_TIMEOUT_MS`, the process exits and logs the work still open.
 | `UNHANDLED_REJECTION_POLICY`  | `log`    | as above for unexpected rejections; cancellations (`AbortError`, timeouts) are only logged  |
 
 In a deployment, the termination grace period must exceed `SHUTDOWN_TIMEOUT_MS`. Set `SHUTDOWN_READINESS_DELAY_MS` a
-little above the readiness probe's period times its failure threshold, and point the readiness probe at `/ready`. tRPC
+little above the readiness probe's period times its failure threshold, and point the readiness probe at `/readyz`. tRPC
 requests may run for up to 255 s (Bun's idle timeout), and those still running at the drain deadline are aborted. To let
 them finish, raise `SHUTDOWN_DRAIN_MS`, `SHUTDOWN_TIMEOUT_MS` and the grace period together. The server logs a warning
 at startup when the delay and drain do not fit in the timeout. Each process runs the cron jobs, and their overlap

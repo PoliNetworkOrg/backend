@@ -1,17 +1,14 @@
+import type { ObservedCall } from "@/telemetry"
+
 /**
- * The integration point for call telemetry (assignment A8 builds the implementation). The process acquires one
- * {@link Telemetry} at startup, registers it here for module-level callers such as tRPC middleware, and calls its
- * `shutdown` once, after the runtime is disposed and before Redis and the database close.
+ * The integration point for call telemetry. The process acquires one {@link Telemetry} at startup (src/server.ts
+ * starts the implementation in src/telemetry), registers it here for module-level callers, and calls its `shutdown`
+ * once, after the runtime is disposed and before Redis and the database close. The tRPC middleware records calls
+ * through src/telemetry directly; this interface is for process code that should not depend on it.
  */
 
 /** One server attempt of a procedure. Finite values only; no identifiers (they belong in traces, not metric labels). */
-export type CallObservation = {
-  readonly procedure: string
-  readonly caller: string
-  readonly outcome: string
-  readonly durationMs: number
-  readonly variant?: string
-}
+export type CallObservation = Readonly<ObservedCall>
 
 export type Telemetry = {
   readonly observeCall: (call: CallObservation) => void
