@@ -1,0 +1,493 @@
+import assert from "node:assert/strict"
+import { SQL } from "bun"
+import type { SQL as Query } from "drizzle-orm"
+import type { GroupSignals } from "@/groups/ranking"
+import type { Context } from "@/trpc"
+
+// The bot's router imports the WebSocket server for leaveChat, which would start the whole backend: search does not use it.
+Bun.plugin({
+  name: "no-server",
+  setup: (build) => {
+    build.module("@/server", () => ({ loader: "object", exports: { WSS: {} } }))
+  },
+})
+
+// A disposable database on the integration server, with the fixed test credentials used in CI.
+const config = { hostname: "127.0.0.1", port: Number(process.env.SEED_TEST_DB_PORT), username: "seed_test" }
+const password = "seed_test"
+const database = `group_search_serving_${process.pid}`
+const admin = new SQL({ ...config, password, database: "postgres" })
+await admin.unsafe(`CREATE DATABASE ${database}`)
+const connection = new SQL({ ...config, password, database })
+const checked: string[] = []
+let closeBackend: (() => Promise<void>) | undefined
+try {
+  Object.assign(process.env, {
+    NODE_ENV: "test",
+    LOG_LEVEL: "silent",
+    DB_HOST: config.hostname,
+    DB_PORT: String(config.port),
+    DB_USER: config.username,
+    DB_PASS: password,
+    DB_NAME: database,
+    ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    // The procedures below read the switches: every eligible search is served from the prepared text when ready.
+    GROUP_SEARCH_MODE: "prepared",
+    GROUP_SEARCH_PERCENT: "100",
+  })
+  const { DB } = await import("@/db") // Applies every migration.
+  closeBackend = () => DB.$client.close()
+  const { sql } = await import("drizzle-orm")
+  const { searchGroups } = await import("@/groups/search")
+  const { groupSearchStatus, preparedSearchState, resetPreparedSearch } = await import("@/groups/prepared-search")
+  const { refreshOnce } = await import("@/groups/search-refresh")
+
+  // --- Synthetic groups: accents, ligatures, camel-case tags, Roman numerals, short words, duplicates on both
+  // platforms, ids equal across platforms, hidden groups and invite links with distinctive fragments.
+  const COURSE = "didattica.ing-ind-inf.lt.ingegneria-informatica"
+  const labels = [
+    `${COURSE}.26-27`,
+    `${COURSE}.25-26`,
+    "didattica.ing-ind-inf.lt.ingegneria-gestionale",
+    "didattica.ing-ind-inf.lm.computer-science-and-engineering.26-27",
+    "leonardo",
+    "cremona",
+    "Città-Studi",
+    "ita",
+    "eng",
+    "no-reco",
+  ]
+  await connection`INSERT INTO common_group_labels ${connection(labels.map((label) => ({ label, created_by_sub: "serving-fixture" })))}`
+  const tg: [id: number, title: string, tag: string | null, hide?: boolean][] = [
+    [-1001, "Ingegneria Informatica 2026/2027", "IngInf2627"],
+    [-1002, "Ingegneria Informatica 25/26", null],
+    [-1003, "Ingegneria Informatica", "PoliInformatica_2526"],
+    [-1004, "Ingegneria Informatica 26/27 [OLD]", null, true],
+    [-1005, "Informatica A", null],
+    [-1006, "Informatica B", null],
+    [-1007, "Fondamenti di Informatica", null],
+    [-1010, "Basi di Dati", "basiDiDati"],
+    [-1011, "Basi di Dati - Sez. A-L", null],
+    [-1012, "Basi di Dati - Sez. M-Z", null],
+    [-1013, "Basi di Dati", null],
+    [-1020, "Analisi I", null],
+    [-1021, "Analisi Matematica 1 - Sez. A-K", null],
+    [-1022, "Analisi Matematica 2", null],
+    [-1023, "Analisi II", null],
+    [-1024, "Analisi e Geometria 1", null],
+    [-1030, "Lab Süd – Prof. Groß", null],
+    [-1031, "Studio Ægis ﬁnance", "PoliÆgis"],
+    [-1032, "Ingegneria Aerospaziale – Città Studi", null],
+    [-1033, "Fisica V", null],
+    [-1034, "Fisica C", null],
+    [-1040, "Gruppo Ufficiale", "PoliMeccanica"],
+    [-1041, "Computer Science and Engineering 26/27", "CSE_polimi"],
+    [-1042, "Gruppo Segreto Informatica", null, true],
+    [-1050, "???", null],
+    [7, "Basi di Dati", null],
+    [8, "Tutorato", null],
+  ]
+  for (let n = 1; n <= 60; n++) tg.push([-5000 - n, `Tutorato ${["A", "B", "C"][n % 3]} ${n % 7}`, null])
+  await connection`INSERT INTO tg_groups ${connection(
+    tg.map(([telegram_id, title, tag, hide]) => ({
+      telegram_id,
+      title,
+      tag,
+      hide: hide ?? false,
+      link: `https://t.me/+zqinvite${String(telegram_id).replace("-", "m")}`,
+    }))
+  )}`
+  const wa: [id: number, title: string, hide?: boolean][] = [
+    [1, "Ingegneria Informatica 2026/2027"],
+    [7, "Basi di Dati"],
+    [8, "Tutorato"],
+    [9, "Analisi I"],
+    [10, "Gruppo Nascosto Informatica", true],
+  ]
+  for (const [id, title, hide] of wa)
+    await connection`INSERT INTO wa_groups (group_id, title, link, hide) OVERRIDING SYSTEM VALUE
+      VALUES (${id}, ${title}, ${`https://chat.whatsapp.com/WAzqcode${id}`}, ${hide ?? false})`
+  const label = async (platform: "tg" | "wa", groupId: number, ...names: string[]) => {
+    for (const name of names)
+      await connection.unsafe(
+        `INSERT INTO ${platform}_group_label_relations (group_id, label_id) SELECT $1, id FROM common_group_labels WHERE label = $2`,
+        [groupId, name]
+      )
+  }
+  await label("tg", -1001, `${COURSE}.26-27`, "leonardo")
+  await label("tg", -1002, `${COURSE}.25-26`, "ita")
+  await label("tg", -1003, `${COURSE}.26-27`, "Città-Studi")
+  await label("tg", -1013, "no-reco", "cremona")
+  await label("tg", -1041, "didattica.ing-ind-inf.lm.computer-science-and-engineering.26-27", "eng")
+  await label("tg", 7, "didattica.ing-ind-inf.lt.ingegneria-gestionale", "cremona")
+  await label("wa", 7, "leonardo", "ita")
+  await label("wa", 1, `${COURSE}.26-27`, "leonardo")
+  for (let n = 1; n <= 60; n++) await label("tg", -5000 - n, n % 2 ? "leonardo" : "cremona", n % 3 ? "ita" : "eng")
+
+  // --- Helpers
+  const now = new Date("2026-12-11T12:00:00Z")
+  // Deterministic signals for some groups, so their part of the score is compared too.
+  const signals: GroupSignals = {
+    features: async (keys) =>
+      new Map(keys.filter((key) => /[13]$/.test(key)).map((key) => [key, { members: 120, activity: 3, clicks: 40 }])),
+  }
+  type Search = Parameters<typeof searchGroups>[0]
+  type Mode = "live" | "compare" | "prepared"
+  const run = (mode: Mode, search: Search) => searchGroups(search, { now, signals, serving: { mode, percent: 100 } })
+  const web = (query: string | undefined, extra: Partial<Search> = {}): Search => ({
+    query,
+    limit: 6,
+    includeHidden: false,
+    platforms: ["tg", "wa"],
+    ...extra,
+  })
+  const bot = (query: string | undefined, extra: Partial<Search> = {}): Search =>
+    web(query, { limit: 9, platforms: ["tg"], ...extra })
+  const counters = () => preparedSearchState().counters
+  /** Runs a search in every mode: the prepared and compared results must equal the live one, all fields and order. */
+  const parity = async (search: Search, served: "prepared" | "fallback" | "live") => {
+    const before = counters()
+    const live = await run("live", search)
+    const prepared = await run("prepared", search)
+    const compared = await run("compare", search)
+    assert.deepEqual(prepared, live, `prepared ${JSON.stringify(search)}`)
+    assert.deepEqual(compared, live, `compare ${JSON.stringify(search)}`)
+    const after = counters()
+    const delta = (key: keyof typeof after) => after[key] - before[key]
+    if (served === "live") assert.equal(delta("live"), 3, `live ${JSON.stringify(search)}`)
+    else {
+      assert.equal(delta(served), 1, `${served} ${JSON.stringify(search)}`)
+      assert.equal(delta(served === "prepared" ? "compared" : "notReady"), 1)
+    }
+    assert.equal(after.mismatches, 0)
+    return live
+  }
+  const QUERIES = [
+    // Case, accents and ligatures.
+    "informatica",
+    "INGEGNERIA informatica",
+    "citta studi",
+    "CITTÀ",
+    "Groß",
+    "gross",
+    "sud",
+    "Ægis",
+    "aegis finance",
+    "ﬁnance",
+    // Camel-case and underscored tags, labels.
+    "poli informatica",
+    "PoliInformatica",
+    "inf2627",
+    "basiDiDati",
+    "meccanica",
+    "cse",
+    "leonardo",
+    "gestionale",
+    // Roman numerals and numbers.
+    "analisi 1",
+    "analisi I",
+    "analisi ii",
+    "analisi 2",
+    "fisica v",
+    "26 27",
+    "2026",
+    // Short words and stop words.
+    "informatica b",
+    "fisica c",
+    "a",
+    "di",
+    "basi di dati",
+    "dati basi",
+    // Typos.
+    "informatca",
+    "ingegnria informatica",
+    "matematcia",
+    // Duplicates and ties.
+    "basi",
+    "tutorato",
+    "tutorato a",
+    "tutorato 3",
+    "zzzz",
+  ]
+  const shapes = (query: string) => [
+    web(query),
+    bot(query),
+    web(query, { limit: 20 }),
+    web(query, { context: { course: COURSE, campus: "cremona", language: "it" } }),
+    bot(query, { context: { campus: "leonardo", language: "en" } }),
+  ]
+  const battery = async (served: "prepared" | "fallback", queries = QUERIES) => {
+    for (const query of queries) for (const search of shapes(query)) await parity(search, served)
+  }
+  const ready = async () => (await groupSearchStatus()).ready
+
+  // --- Before the first refresh
+  const fresh = await groupSearchStatus()
+  assert.equal(fresh.ready, false)
+  assert.equal(fresh.formatVersion, null)
+  assert.ok(fresh.backlog >= 1 && fresh.ageMs === null)
+  await battery("fallback", QUERIES.slice(0, 8))
+  checked.push("before the first refresh, prepared mode serves the live result from the same statement")
+
+  // --- Refresh, then every query and shape
+  const refreshed = await refreshOnce()
+  assert.equal(refreshed.status, "refreshed")
+  assert.equal(refreshed.built, tg.length + wa.length)
+  assert.equal(refreshed.ready, true)
+  assert.equal(refreshed.backlog, 0)
+  assert.equal((await refreshOnce()).status, "clean")
+  assert.equal((await refreshOnce({ force: true })).status, "refreshed")
+  await battery("prepared")
+  checked.push(
+    "after a refresh, prepared and compared searches equal the live ones in every field, score and position: accents, camel case, Roman numerals, short words, typos, duplicates, ties, signals, context, limits 6, 9 and 20"
+  )
+
+  // --- Shapes the prepared text does not serve
+  for (const search of [
+    web(undefined),
+    web("???"),
+    web("@"),
+    web("informatica", { includeHidden: true }),
+    web("informatica", { requiredLabels: [`${COURSE}.26-27`] }),
+    web("basi", { excludedLabels: ["no-reco"] }),
+    bot("informatica", { includeHidden: true }),
+  ])
+    await parity(search, "live")
+  assert.deepEqual(await run("prepared", web("???")), [])
+  checked.push("empty, punctuation-only, hidden-inclusive and label-filtered searches keep the live query")
+
+  // --- The gate runs exactly one branch
+  type PlanNode = { "Relation Name"?: string; "Actual Loops": number; Plans?: PlanNode[] }
+  const scans = (node: PlanNode, found: PlanNode[] = []) => {
+    if (node["Relation Name"]) found.push(node)
+    for (const child of node.Plans ?? []) scans(child, found)
+    return found
+  }
+  const explain = async (mode: Mode, search: Search) => {
+    let captured: Query | undefined
+    const capture = {
+      execute: (query: Query) => {
+        captured = query
+        return DB.execute(query)
+      },
+    }
+    await searchGroups(search, { db: capture as never, now, serving: { mode, percent: 100 } })
+    assert.ok(captured)
+    const [row] = (await DB.execute(sql`EXPLAIN (ANALYZE, FORMAT JSON) ${captured}`)) as unknown as Record<
+      string,
+      unknown
+    >[]
+    const json = row["QUERY PLAN"]
+    const plan = (typeof json === "string" ? JSON.parse(json) : json) as { Plan: PlanNode }[]
+    const nodes = scans(plan[0].Plan)
+    const loops = (relations: string[]) =>
+      nodes.filter((node) => relations.includes(node["Relation Name"] ?? "")).map((node) => node["Actual Loops"])
+    return {
+      prepared: loops(["common_group_search_prepared"]),
+      live: loops(["tg_group_label_relations", "wa_group_label_relations", "common_group_labels"]),
+    }
+  }
+  const executed = (loops: number[]) => loops.length > 0 && loops.every((n) => n > 0)
+  const skipped = (loops: number[]) => loops.length > 0 && loops.every((n) => n === 0)
+  const whenReady = await explain("prepared", web("informatica"))
+  assert.ok(executed(whenReady.prepared) && skipped(whenReady.live), JSON.stringify(whenReady))
+  const comparing = await explain("compare", web("informatica"))
+  assert.ok(executed(comparing.prepared) && executed(comparing.live), JSON.stringify(comparing))
+
+  // --- Hidden groups and invite links
+  const hiddenTitles = [
+    "Ingegneria Informatica 26/27 [OLD]",
+    "Gruppo Segreto Informatica",
+    "Gruppo Nascosto Informatica",
+  ]
+  for (const search of [web("informatica", { limit: 20 }), bot("informatica", { limit: 20 }), web("gruppo segreto")]) {
+    const found = await run("prepared", search)
+    assert.ok(found.every((group) => !group.hide && !hiddenTitles.includes(group.title)))
+  }
+  for (const fragment of ["zqinvite", "zqinvitem1001", "WAzqcode7", "chat whatsapp", "t me"])
+    assert.deepEqual(await run("prepared", web(fragment, { limit: 20 })), [], fragment)
+  const [{ leaked }] = await connection`SELECT count(*)::int AS leaked FROM common_group_search_prepared
+    WHERE words ~* 'zqinvite|zqcode|whatsapp' OR array_to_string(other_words, ' ') ~* 'zqinvite|zqcode|whatsapp'`
+  assert.equal(leaked, 0)
+  const columns = await connection`SELECT column_name FROM information_schema.columns
+    WHERE table_name = 'common_group_search_prepared' ORDER BY ordinal_position`
+  assert.ok(!columns.some((c: { column_name: string }) => /link|hide/.test(c.column_name)))
+  checked.push(
+    "the gate runs one branch (both when comparing); hidden groups never come back, and invite links are never indexed"
+  )
+
+  // --- Both procedures, served from the prepared text: the same keys, in the same order, as the live search maps
+  const { search: websiteRouter } = await import("@/routers/groups/search")
+  const botRouter = (await import("@/routers/tg/groups")).default
+  const website = websiteRouter.createCaller({
+    auth: { kind: "token", actor: { kind: "service", client: "website" }, scopes: new Set(["backend:public:read"]) },
+  } satisfies Context)
+  const telegram = botRouter.createCaller({
+    auth: {
+      kind: "token",
+      actor: { kind: "service", client: "telegram-bot" },
+      scopes: new Set(["backend:tg:read", "backend:public:read"]),
+    },
+  } satisfies Context)
+  const servedBefore = counters().prepared
+  const site = await website.search({ query: "informatica", showHidden: true })
+  const liveSite = await searchGroups(web("informatica"), { serving: { mode: "live", percent: 0 } })
+  assert.deepEqual(
+    site,
+    {
+      groups: liveSite.map((g) => ({
+        telegramId: g.id,
+        title: g.title,
+        type: g.type,
+        link: g.link,
+        hide: g.hide,
+        labels: g.labels,
+      })),
+      count: liveSite.length,
+    },
+    "website"
+  )
+  for (const group of site.groups)
+    assert.deepEqual(Object.keys(group), ["telegramId", "title", "type", "link", "hide", "labels"])
+  assert.deepEqual(Object.keys(site), ["groups", "count"])
+  const botResult = await telegram.search({ query: "informatica", limit: 9, showHidden: true })
+  const liveBot = await searchGroups(bot("informatica"), { serving: { mode: "live", percent: 0 } })
+  assert.deepEqual(botResult, {
+    groups: liveBot.map((g) => ({ telegramId: g.id, title: g.title, tag: g.tag, link: g.link, hide: g.hide })),
+    count: liveBot.length,
+  })
+  for (const group of botResult.groups)
+    assert.deepEqual(Object.keys(group), ["telegramId", "title", "tag", "link", "hide"])
+  assert.ok([...site.groups, ...botResult.groups].every((group) => !group.hide))
+  assert.equal(counters().prepared - servedBefore, 2)
+  checked.push("both procedures served from the prepared text keep their output keys, key order and hidden-group rules")
+
+  // --- Writers and the refresh on two connections
+  const writer = await connection.reserve()
+  const second = await connection.reserve()
+  const worker = await connection.reserve()
+  const churn = ["informatica", "basi di dati", "analisi 1", "tutorato a", "poli informatica", "citta studi"]
+  const titleOf = async (id: number) =>
+    (await run("prepared", web("informatica", { limit: 20 }))).find((g) => g.id === id)?.title
+  try {
+    // An uncommitted rename is invisible, and the prepared text stays ready until it commits.
+    await writer.unsafe("BEGIN")
+    await writer`UPDATE tg_groups SET title = 'Ingegneria Informatica Rinominata' WHERE telegram_id = -1003`
+    assert.equal(await ready(), true)
+    await battery("prepared", churn)
+    assert.equal(await titleOf(-1003), "Ingegneria Informatica")
+    await writer.unsafe("COMMIT")
+    assert.equal(await ready(), false)
+    const whenNotReady = await explain("prepared", web("informatica"))
+    assert.ok(skipped(whenNotReady.prepared) && executed(whenNotReady.live), JSON.stringify(whenNotReady))
+    await battery("fallback", churn)
+    assert.equal(await titleOf(-1003), "Ingegneria Informatica Rinominata")
+    assert.equal((await refreshOnce()).status, "refreshed")
+    await battery("prepared", churn)
+    assert.equal(await titleOf(-1003), "Ingegneria Informatica Rinominata")
+    checked.push("a rename is served live once committed and prepared again after the refresh, never in between")
+
+    // Out-of-order commits: the first writer commits after the second one and after a refresh.
+    await writer.unsafe("BEGIN")
+    await writer`UPDATE tg_groups SET title = 'Fondamenti di Informatica (prima)' WHERE telegram_id = -1007`
+    await second.unsafe("BEGIN")
+    await second`DELETE FROM tg_group_label_relations WHERE group_id = -1002`
+    await second.unsafe("COMMIT")
+    await battery("fallback", churn)
+    assert.equal((await refreshOnce()).status, "refreshed")
+    await battery("prepared", churn)
+    await writer.unsafe("COMMIT")
+    assert.equal(await ready(), false)
+    await battery("fallback", churn)
+    assert.equal((await refreshOnce()).status, "refreshed")
+    await battery("prepared", churn)
+    // A rolled-back write changes nothing.
+    await writer.unsafe("BEGIN")
+    await writer`UPDATE tg_groups SET title = 'Annullato' WHERE telegram_id = -1001`
+    await writer`DELETE FROM wa_groups WHERE group_id = 1`
+    await writer.unsafe("ROLLBACK")
+    assert.equal(await ready(), true)
+    await battery("prepared", churn)
+    checked.push(
+      "out-of-order commits and rollbacks: a write committed after the refresh's snapshot keeps it not ready"
+    )
+
+    // Writes committed while a refresh is running: deletion, untagging and a label rename.
+    await worker.unsafe("BEGIN ISOLATION LEVEL REPEATABLE READ")
+    const [{ result: running }] = await worker`SELECT common_group_search_refresh() AS result`
+    assert.equal(running.status, "refreshed")
+    assert.equal((await refreshOnce({ force: true })).status, "busy")
+    await writer`DELETE FROM tg_groups WHERE telegram_id = -1012`
+    await writer`DELETE FROM wa_group_label_relations WHERE group_id = 7`
+    await writer`UPDATE common_group_labels SET label = 'leonardo-campus' WHERE label = 'leonardo'`
+    await battery("fallback", churn)
+    await worker.unsafe("COMMIT")
+    assert.equal(await ready(), false)
+    await battery("fallback", churn)
+    const after = await refreshOnce()
+    assert.equal(after.status, "refreshed")
+    assert.ok((after.cleared ?? 0) >= 3)
+    await battery("prepared", [...churn, "leonardo", "leonardo campus", "sez"])
+    assert.ok(!(await run("prepared", web("basi", { limit: 20 }))).some((g) => g.id === -1012))
+    checked.push("writes committed during a refresh survive it: busy for a second worker, live until the next refresh")
+
+    // Hiding is read live: no invalidation, and the group disappears from prepared results at once.
+    await writer`UPDATE tg_groups SET hide = true WHERE telegram_id = -1001`
+    await writer`UPDATE wa_groups SET hide = true WHERE group_id = 1`
+    assert.equal(await ready(), true)
+    await battery("prepared", ["informatica", "ingegneria informatica 2026"])
+    const hiddenNow = await run("prepared", web("ingegneria informatica", { limit: 20 }))
+    assert.ok(!hiddenNow.some((g) => (g.type === "tg" && g.id === -1001) || (g.type === "wa" && g.id === 1)))
+    await writer`UPDATE tg_groups SET hide = false WHERE telegram_id = -1001`
+    await writer`UPDATE wa_groups SET hide = false WHERE group_id = 1`
+    assert.ok((await run("prepared", web("ingegneria informatica", { limit: 20 }))).some((g) => g.id === -1001))
+    // A new invite link is read live too.
+    await writer`UPDATE tg_groups SET link = 'https://t.me/+zqrotated' WHERE telegram_id = -1001`
+    assert.equal(await ready(), true)
+    const rotated = await run("prepared", web("ingegneria informatica 2026", { limit: 20 }))
+    assert.equal(rotated.find((g) => g.id === -1001)?.link, "https://t.me/+zqrotated")
+    checked.push("hiding and new invite links are read live from the group's row, without invalidating")
+
+    // A reader that took its snapshot before a refresh keeps reading the rows of that snapshot: DELETE, not TRUNCATE.
+    await writer`INSERT INTO tg_groups (telegram_id, title) SELECT -20000 - n, 'Importato ' || n FROM generate_series(1, 400) n`
+    await worker.unsafe("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    const [{ n: seen }] = await worker`SELECT count(*)::int AS n FROM common_group_search_prepared`
+    assert.equal((await refreshOnce()).status, "refreshed")
+    const [{ n: stillSeen }] = await worker`SELECT count(*)::int AS n FROM common_group_search_prepared`
+    await worker.unsafe("COMMIT")
+    assert.equal(stillSeen, seen)
+    await battery("prepared", ["importato", "importato 12", ...churn])
+    checked.push("a bulk import is served live until refreshed, and the refresh never truncates under a reader")
+  } finally {
+    writer.release()
+    second.release()
+    worker.release()
+  }
+
+  // --- A mismatch is recorded without data and stops prepared reads at once
+  await connection`UPDATE common_group_search_prepared SET search_title = 'manomesso', other_words = '{}'
+    WHERE platform = 'tg' AND source_id = -1003`
+  assert.equal(await ready(), true)
+  const liveNow = await run("live", web("informatica"))
+  assert.deepEqual(await run("compare", web("informatica")), liveNow)
+  const { counters: tripped, breaker, lastDifference } = preparedSearchState()
+  assert.ok(tripped.mismatches >= 1 && breaker?.reason === "mismatch")
+  assert.ok(lastDifference && lastDifference.changed + lastDifference.missing + lastDifference.extra >= 1)
+  assert.doesNotMatch(JSON.stringify(lastDifference), /informatica|manomesso|ingegneria|-1003|zq/i)
+  const servedPrepared = counters().prepared
+  assert.deepEqual(await run("prepared", web("informatica")), liveNow)
+  assert.equal(counters().prepared, servedPrepared, "no prepared read after a mismatch")
+  resetPreparedSearch()
+  assert.equal((await refreshOnce({ force: true })).status, "refreshed")
+  await parity(web("informatica"), "prepared")
+  checked.push("a difference is recorded as counts only and stops this process's prepared reads at once")
+
+  console.log(JSON.stringify({ checked }))
+} finally {
+  try {
+    await Promise.all([closeBackend?.(), connection.close()])
+  } finally {
+    await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`)
+    await admin.close()
+  }
+}
