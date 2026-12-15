@@ -147,6 +147,34 @@
       },
       "type": "mutation"
     },
+    "associationPortal.delivery.overview": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "associations:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.delivery.resolve": {
+      "audit": {
+        "capture": "full",
+        "fields": ["attemptId", "id", "resend", "resolution"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "associations:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "associationPortal.directory": {
       "audit": null,
       "input": null,
