@@ -3468,6 +3468,18 @@
       },
       "type": "mutation"
     },
+    "tg.grants.activeCount": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:grants:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "tg.grants.checkUser": {
       "audit": null,
       "input": {
@@ -3572,6 +3584,18 @@
         }
       },
       "type": "mutation"
+    },
+    "tg.groups.count": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
     },
     "tg.groups.create": {
       "audit": {
@@ -4051,6 +4075,18 @@
       "type": "query"
     },
     "tg.users.getCreationHistory": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:users:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.users.storedCount": {
       "audit": null,
       "input": null,
       "output": null,
@@ -5460,6 +5496,18 @@
       "type": "mutation"
     },
     "web.reports.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:reports:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.reports.pendingCount": {
       "audit": null,
       "input": null,
       "output": null,
