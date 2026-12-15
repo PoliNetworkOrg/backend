@@ -33,4 +33,11 @@ export const ONLINE_INDEXES: readonly OnlineIndex[] = [
     using: 'btree (author_id, "timestamp" DESC)',
     migration: "0074_tg_messages_author_timestamp",
   },
+  {
+    // A user's moderation history and the retention sweep's revocation lookups (lane A6).
+    name: "tg_audit_log_target_type_idx",
+    table: "tg_audit_log",
+    using: "btree (target_id, type)",
+    migration: "0077_tg_audit_log_target_type",
+  },
 ]
