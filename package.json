@@ -30,6 +30,7 @@
     "typecheck": "bun check --no-script",
     "check": "biome check",
     "check:fix": "biome check --write --unsafe",
+    "consumers:check": "bun ./scripts/consumers/cli.ts",
     "seed:db": "bun ./scripts/seed-db.ts"
   },
   "overrides": {
