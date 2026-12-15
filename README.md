@@ -527,13 +527,29 @@ nothing.
 
 `searchGroups` serves only **eligible** searches from it: no hidden groups, words to find, no label filters. The others
 (dashboard searches with `showHidden`, `requiredLabels`/`excludedLabels`, empty or punctuation-only queries) keep the live
-query. An eligible search sends one statement that calls `common_group_search_ready(1)` once and returns the prepared
-rows only if, in that statement's snapshot, the text was built in format 1 and no invalidation is pending. Otherwise the
-live query runs next, as its own statement. It is kept out of the first one because PostgreSQL counts the cost of even a
-skipped branch, and above `jit_above_cost` it would compile the plan on every search. Only the derived text comes from
-the prepared row; the title, tag, invite link and visibility come from the group's row on
-the same platform, and hidden groups are filtered there. The token matcher, similarity, ranking, `context` and limit are
-the live ones, and so are the procedures' outputs.
+query. Only the derived text comes from the prepared row; the title, tag, invite link and visibility come from the
+group's row on the same platform, and hidden groups are filtered there. The token matcher, similarity, ranking, `context`
+and limit are the live ones, and so are the procedures' outputs.
+
+**Readiness per group.** An eligible search sends one statement (`gatedSearch` in `src/groups/prepared-search.ts`). In
+that statement's snapshot it reads the pending invalidations of the platforms it searches, and serves when the text was
+built in format 1 and none of them covers a whole platform (`platform` or `source_id` null). Groups that a pending
+invalidation names, and groups without a prepared row, are derived live in the same statement, one at a time, from
+`common_group_search_source`, the view the refresh itself builds from. Every other group reads its prepared row. This is
+exact in every snapshot: a change appends an invalidation naming its group in the writer's transaction, and the refresh
+deletes only the invalidations its snapshot saw, so an unnamed group still has the text of the last refresh visible to
+that snapshot. A label rename names the groups carrying the label when its trigger runs; a relation to that label added
+meanwhile waits for the rename to commit (the label is unique, so the rename locks its row against the relation's
+foreign key check) and names its group itself.
+
+The live query runs next, as its own statement, when the text is in another format, when an invalidation covers a whole
+searched platform (a truncation, or the migration's marker), or beyond the limits: more than 5,000 pending invalidations
+of any platform (`PENDING_LIMIT`, duplicates included; the search reads no more) or more than 1,000 groups to derive
+(`DERIVED_LIMIT`). The live query stays out of
+the first statement because PostgreSQL counts the cost of even a skipped branch, and above `jit_above_cost` it would
+compile the plan on every search. The groups derived inside it are read through CTEs capped at those limits, so its
+estimated cost stays bounded (about 50,000 with 20,000 groups and 1,000 groups to derive) and below `jit_above_cost`
+(100,000) at any backlog. No `SET LOCAL jit = off` is needed.
 
 | Setting | Default | |
 | --- | --- | --- |
@@ -544,18 +560,20 @@ the live ones, and so are the procedures' outputs.
 A comparison records only counts and field names (never the query, a title, a label or an id), logged once at error
 level. The first difference stops the process from serving prepared text until it restarts. A failed statement is retried
 with the live query alone and logged by SQLSTATE only. `groupSearchStatus()` in `src/groups/prepared-search.ts` reports
-the switches, the process's counters (`live`, `prepared`, `fallback`, `compared`, `notReady`, `mismatches`, `errors`),
-the breaker, and from the database the readiness, the rows, the age of the text and the backlog of invalidations.
+the switches, the process's counters (`live`, `prepared`, `partial`, `fallback`, `compared`, `notReady`, `mismatches`,
+`errors`; `partial` counts the searches that derived some groups live), the breaker, and from the database `ready` (no
+invalidation left), `servable` (searches of both platforms are served now), `stale` (the groups they derive live), the
+rows, the age of the text and the backlog of invalidations.
 
 **Refresh.** `refreshOnce()` in `src/groups/search-refresh.ts` rebuilds the text when it is not ready: in a REPEATABLE
 READ transaction, behind a transaction-scoped try-lock, with DELETE and INSERT (never TRUNCATE), deleting only the
-invalidations its snapshot saw. A write committed during a refresh keeps the text not ready until the next one. It
+invalidations its snapshot saw. A write committed during a refresh keeps naming its group until the next one. It
 returns `refreshed`, `clean`, `busy` (another worker holds the lock) or `conflict` (serialization failures after 3
 attempts) with the counts, age and backlog, and throws only unexpected errors. `groupSearchRefresher.tick()` wraps it for
 the scheduler: it never throws or overlaps, refreshes at most every 5 seconds, and backs off up to 5 minutes after
-failures. A single pending invalidation sends every eligible search to the live query until the next refresh. A
-burst of writes therefore costs the live search's latency for up to the refresh interval, and writes arriving faster than
-that interval keep it there. The full refresh of 2,000 groups takes about 0.1 s.
+failures. Between refreshes, searches derive the changed groups live: each costs about as much as one group of the live
+query, so a burst of writes costs little, and only a backlog beyond the limits (or a truncation) costs the live search's
+latency until the next refresh. The full refresh of 2,000 groups takes about 0.1 s.
 
 **Rollout.** Turn `GROUP_SEARCH_REFRESH=on` (one process is enough), then `GROUP_SEARCH_MODE=compare` and watch
 `mismatches` stay 0. Then `prepared` with a rising `GROUP_SEARCH_PERCENT`. **Rollback:** `GROUP_SEARCH_MODE=live` serves
