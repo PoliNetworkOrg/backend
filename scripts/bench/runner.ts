@@ -162,7 +162,7 @@ export async function prepareTemplate(
   })
 }
 
-type Host = { base: string; procedures: Set<string>; startupMs: number; stop: () => Promise<void> }
+type Host = { base: string; pid: number; procedures: Set<string>; startupMs: number; stop: () => Promise<void> }
 
 async function startHost(pg: Pg, checkout: Checkout, database: string, encryptionKey: string): Promise<Host> {
   const started = performance.now()
@@ -196,6 +196,7 @@ async function startHost(pg: Pg, checkout: Checkout, database: string, encryptio
         })().catch(() => {})
         return {
           base: `http://127.0.0.1:${ready.port}`,
+          pid: proc.pid,
           procedures: new Set(ready.procedures),
           startupMs: performance.now() - started,
           stop,
@@ -207,6 +208,17 @@ async function startHost(pg: Pg, checkout: Checkout, database: string, encryptio
     throw error
   } finally {
     clearTimeout(deadline)
+  }
+}
+
+/** Resident set size of a process from /proc (Linux), without asking the process; null elsewhere. */
+async function rssOf(pid: number): Promise<number | null> {
+  try {
+    const status = await Bun.file(`/proc/${pid}/status`).text()
+    const kb = /^VmRSS:\s+(\d+) kB/m.exec(status)?.[1]
+    return kb ? Number(kb) * 1024 : null
+  } catch {
+    return null
   }
 }
 
@@ -380,7 +392,14 @@ export async function runTrial(pg: Pg, checkout: Checkout, template: string, enc
       stopChurn = resolve
     })
     const background = churn(pg, database, host.base, t.scenario, t.shape, t.churn, t.timeoutMs, churnDone)
+    // The process peak includes start-up; sample the RSS of the measured calls separately.
+    let measuredRss = await rssOf(host.pid)
+    const sampler = setInterval(async () => {
+      const rss = await rssOf(host.pid)
+      if (rss !== null) measuredRss = Math.max(measuredRss ?? 0, rss)
+    }, 100)
     const measured = await measure(host.base, plan, t.calls, t.concurrency, t.arrival, t.timeoutMs)
+    clearInterval(sampler)
     stopChurn()
     const churned = await background
     const statements = await readStatements(pg, oid)
@@ -438,6 +457,7 @@ export async function runTrial(pg: Pg, checkout: Checkout, template: string, enc
         wallMs: Math.round(measured.wallMs),
         throughputPerSecond: Math.round((completed.length / measured.wallMs) * 1000 * 100) / 100,
         churn: churned,
+        measuredPeakRssBytes: measuredRss,
         walBytes: statements.walBytes,
         rowsTouched: statements.rows,
         sharedBlocks: statements.sharedBlksHit + statements.sharedBlksRead,

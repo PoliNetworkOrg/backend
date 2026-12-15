@@ -50,7 +50,9 @@ users, so the overview is not a like-for-like gain.
 
 A record keeps the client time of each call, from start through decode, and the bytes of each response. It also keeps
 the statements the app role ran (`pg_stat_statements`, top level, `BEGIN`/`COMMIT` included), the host's peak RSS, WAL
-bytes, errors and timeouts. Under `meta` it records the revision with `-dirty` for local changes, the Bun and PostgreSQL
+bytes, errors and timeouts. The frozen `peakRssBytes` is the process peak, and loading the bundle dominates it (about
+500 MiB). `meta.measuredPeakRssBytes` samples the RSS from `/proc` during the measured calls only, and the report shows
+both. Under `meta` it records the revision with `-dirty` for local changes, the Bun and PostgreSQL
 versions, image digest, container limits, host CPU, seed, row counts, arrival mode, warm-up, start-up time, offered,
 dropped and completed calls, the maximum calls in flight and throughput. Each revision keeps its default connection
 pool.

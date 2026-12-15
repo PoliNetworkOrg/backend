@@ -17,6 +17,8 @@ export type ArmReport = {
   bytesMedian: number | null
   queriesPerCall: number | null
   peakRssBytes: number | null
+  /** Highest RSS sampled during the measured calls (start-up excluded). */
+  measuredRssBytes: number | null
   walBytesPerCall: number | null
   throughputPerSecond: number | null
   dropped: number
@@ -44,6 +46,7 @@ function arm(variant: string, records: TrialRecord[]): ArmReport {
   const queries = records.map((r) => r.queryCount).filter((q): q is number => q !== null)
   const wal = records.map((r) => num(r.meta.walBytes)).filter((w): w is number => w !== null)
   const rss = records.map((r) => r.peakRssBytes).filter((v): v is number => v !== null)
+  const measuredRss = records.map((r) => num(r.meta.measuredPeakRssBytes)).filter((v): v is number => v !== null)
   const throughput = records.map((r) => num(r.meta.throughputPerSecond)).filter((v): v is number => v !== null)
   return {
     variant,
@@ -56,6 +59,7 @@ function arm(variant: string, records: TrialRecord[]): ArmReport {
     bytesMedian: median(bytes),
     queriesPerCall: queries.length === records.length && calls ? queries.reduce((s, q) => s + q, 0) / calls : null,
     peakRssBytes: rss.length ? Math.max(...rss) : null,
+    measuredRssBytes: measuredRss.length ? Math.max(...measuredRss) : null,
     walBytesPerCall: wal.length === records.length && calls ? wal.reduce((s, w) => s + w, 0) / calls : null,
     throughputPerSecond: median(throughput),
     dropped: records.reduce((s, r) => s + (num(r.meta.dropped) ?? 0), 0),
@@ -141,13 +145,13 @@ const mib = (bytes: number | null) => (bytes === null ? "–" : (bytes / 1024 / 
 /** A Markdown report of the groups, absolute figures first, then the paired ratios. */
 export function formatReport(groups: GroupReport[]): string {
   const lines = [
-    "| scenario | conc | arrival | arm | revision | calls | p50 ms | p95 ms | p99 ms | errors | bytes/call | queries/call | WAL B/call | peak RSS MiB |",
+    "| scenario | conc | arrival | arm | revision | calls | p50 ms | p95 ms | p99 ms | errors | bytes/call | queries/call | WAL B/call | RSS MiB (calls / process) |",
     "|---|--:|---|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|",
   ]
   for (const g of groups)
     for (const a of g.arms)
       lines.push(
-        `| ${g.scenario} | ${g.concurrency} | ${g.arrival} | ${a.variant} | ${a.revisions.map((r) => r.slice(0, 7) + (r.endsWith("-dirty") ? "+" : "")).join(",")} | ${a.calls} | ${ms(a.latency.p50)} | ${ms(a.latency.p95)} | ${ms(a.latency.p99)} | ${a.errors}${a.dropped ? ` (+${a.dropped} dropped)` : ""} | ${a.bytesMedian ?? "–"} | ${a.queriesPerCall?.toFixed(2) ?? "–"} | ${a.walBytesPerCall?.toFixed(0) ?? "–"} | ${mib(a.peakRssBytes)} |`
+        `| ${g.scenario} | ${g.concurrency} | ${g.arrival} | ${a.variant} | ${a.revisions.map((r) => r.slice(0, 7) + (r.endsWith("-dirty") ? "+" : "")).join(",")} | ${a.calls} | ${ms(a.latency.p50)} | ${ms(a.latency.p95)} | ${ms(a.latency.p99)} | ${a.errors}${a.dropped ? ` (+${a.dropped} dropped)` : ""} | ${a.bytesMedian ?? "–"} | ${a.queriesPerCall?.toFixed(2) ?? "–"} | ${a.walBytesPerCall?.toFixed(0) ?? "–"} | ${mib(a.measuredRssBytes)} / ${mib(a.peakRssBytes)} |`
       )
   const paired = groups.filter((g) => g.ratios)
   if (paired.length) {
