@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { SQL } from "bun"
 import type { Context } from "@/trpc"
+import { migratedDb } from "./fixtures/migrated-db"
 
 // A disposable database on the integration server, with the fixed test credentials used in CI.
 const config = { hostname: "127.0.0.1", port: Number(process.env.SEED_TEST_DB_PORT), username: "seed_test" }
@@ -22,7 +23,7 @@ try {
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   })
-  const { DB } = await import("@/db") // Applies every migration, the FAQ positions included.
+  const { DB } = await migratedDb() // Applies every migration first, the FAQ positions included.
   closeBackend = () => DB.$client.close()
 
   const faqs = (await import("@/routers/web/faqs")).default

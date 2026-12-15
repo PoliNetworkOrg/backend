@@ -2,7 +2,7 @@
  * The process under test. The harness bundles this file inside the checkout of each revision (build.ts), so every
  * `@/` import is that revision's code, and runs it with NODE_ENV=production: no development delay, production bundle.
  *
- *   bun host.js prepare <dataset> <shape-json>   migrate (on import) and seed an empty database, then exit
+ *   bun host.js prepare <dataset> <shape-json>   migrate and seed an empty database, then exit
  *   bun host.js serve                            serve the app router on 127.0.0.1, print a ready line, run until killed
  *
  * Identities are synthetic and hold every permission (like the study): the benchmark measures work, not policy.
@@ -10,6 +10,7 @@
  */
 import type { Actor } from "@polinetwork/auth-kit"
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch"
+import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { DB, SCHEMA } from "@/db"
 import { SCOPE } from "@/idp/policies"
 import { appRouter } from "@/routers"
@@ -50,6 +51,10 @@ const procedures = Object.keys((appRouter as unknown as { _def: { procedures: ob
 const [mode, dataset, shapeJson] = process.argv.slice(2)
 
 if (mode === "prepare") {
+  // A revision that migrates on import (before the pre-deploy migration) has already migrated; a later one has not.
+  // Drizzle's migrator keeps the same bookkeeping as the backend's runner and runs every revision's ./drizzle (the cwd
+  // is the checkout), so it is a no-op on the first and migrates the second.
+  await migrate(DB, { migrationsFolder: "./drizzle" })
   const client = DB.$client
   await seedDataset(
     {

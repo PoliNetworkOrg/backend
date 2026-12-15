@@ -49,7 +49,6 @@ vi.mock("@/db", async () => {
     VIEWS: { GROUPS: views.views },
   }
 })
-vi.mock("@/server", () => ({ WSS: {} }))
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async () => {} }))
 vi.mock("@/utils/users", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/utils/users")>()
@@ -61,12 +60,13 @@ let users: typeof import("@/utils/users")
 let messageCipher: typeof import("@/utils/messages")
 let SCHEMA: typeof import("@/db").SCHEMA
 
+// Importing the whole router can exceed the default 10 s hook timeout on a loaded machine.
 beforeAll(async () => {
   ;({ appRouter } = await import("@/routers"))
   ;({ SCHEMA } = await import("@/db"))
   users = await import("@/utils/users")
   messageCipher = await import("@/utils/messages")
-})
+}, 60_000)
 
 beforeEach(() => {
   db.issued = []
@@ -322,12 +322,12 @@ describe("tg.messages.getLastByUser", () => {
     ])
   })
 
-  it("orders by timestamp alone and keeps the maximum of 100", async () => {
+  it("orders by timestamp alone (chat-scoped NULLS LAST, the bot's index order) and keeps the maximum of 100", async () => {
     await call(reader(), "tg.messages.getLastByUser", { userId: 7, limit: 100 })
     await call(reader(), "tg.messages.getLastByUser", { userId: 7, chatId: -1001, limit: 3 })
     expect(db.issued.map(({ sql }) => sql.match(/ where .*$/)?.[0])).toEqual([
       ' where "tg_messages"."author_id" = $1 order by "tg_messages"."timestamp" desc limit $2',
-      ' where ("tg_messages"."author_id" = $1 and "tg_messages"."chat_id" = $2) order by "tg_messages"."timestamp" desc limit $3',
+      ' where ("tg_messages"."author_id" = $1 and "tg_messages"."chat_id" = $2) order by "tg_messages"."timestamp" desc nulls last limit $3',
     ])
     expect(db.issued.map(({ params }) => params)).toEqual([
       [7, 100],

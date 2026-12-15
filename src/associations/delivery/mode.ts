@@ -1,3 +1,5 @@
+import { z } from "zod"
+
 /**
  * Which implementation sends association mail, from `ASSOCIATION_DELIVERY_MODE`. Exactly one runs per queue:
  * - `legacy` (the default): the outbox in `mail-outbox.ts`. It never claims a row being dispatched or of unknown outcome.
@@ -10,15 +12,11 @@ export const ASSOCIATION_DELIVERY_MODES = ["legacy", "paused", "effect"] as cons
 export type AssociationDeliveryMode = (typeof ASSOCIATION_DELIVERY_MODES)[number]
 
 /**
- * Unset or empty means `legacy`. Any other value that is not a mode means `paused`: a typo must never start a second
- * sender, nor silently keep the wrong one. `valid` is false then, for the caller to log.
+ * The environment variable's schema, used by `src/env.ts`. Unset or blank means `legacy`; case and surrounding spaces are
+ * ignored. Any other value fails the environment's validation, so the process does not start: a typo must never start a
+ * second sender, nor silently keep the wrong one (during a rollout the previous pods keep serving).
  */
-export function parseAssociationDeliveryMode(value: string | undefined): {
-  mode: AssociationDeliveryMode
-  valid: boolean
-} {
-  const trimmed = value?.trim().toLowerCase()
-  if (!trimmed) return { mode: "legacy", valid: true }
-  const mode = ASSOCIATION_DELIVERY_MODES.find((m) => m === trimmed)
-  return mode ? { mode, valid: true } : { mode: "paused", valid: false }
-}
+export const associationDeliveryModeEnv = z.preprocess(
+  (value) => (typeof value === "string" ? value.trim().toLowerCase() || undefined : value),
+  z.enum(ASSOCIATION_DELIVERY_MODES).default("legacy")
+)

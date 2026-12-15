@@ -17,11 +17,16 @@ export type ReadinessState = {
 
 type Check = { name: string; run: () => unknown; timeoutMs: number }
 
+export type ReadinessPhase = "starting" | "started" | "draining"
+
 export function createReadiness(options: { cacheMs?: number; now?: () => number } = {}) {
   const cacheMs = options.cacheMs ?? 2000
   const now = options.now ?? (() => performance.now())
   const checks = new Map<string, Check>()
-  let phase: "starting" | "started" | "draining" = "starting"
+  let marked: ReadinessPhase = "starting"
+  // The process lifecycle (src/runtime/lifecycle.ts), when one owns the phase: readiness then reads it instead of marks.
+  let lifecycle: (() => ReadinessPhase) | undefined
+  const currentPhase = () => lifecycle?.() ?? marked
   let cached: { at: number; results: CheckResult[] } | undefined
   let running: Promise<CheckResult[]> | undefined
 
@@ -65,20 +70,31 @@ export function createReadiness(options: { cacheMs?: number; now?: () => number 
       cached = undefined
     },
     markStarted() {
-      if (phase === "starting") phase = "started"
+      if (marked === "starting") marked = "started"
     },
     /** Called first on shutdown: the load balancer stops sending new requests while in-flight ones finish. */
     markDraining() {
-      phase = "draining"
+      marked = "draining"
     },
-    get phase() {
-      return phase
+    /**
+     * Takes the phase from the process lifecycle instead of `markStarted`/`markDraining`, so that the server keeps one
+     * source of truth for "started and not stopping". Returns the function that hands the phase back to the marks.
+     */
+    follow(source: () => ReadinessPhase) {
+      lifecycle = source
+      return () => {
+        if (lifecycle === source) lifecycle = undefined
+      }
+    },
+    get phase(): ReadinessPhase {
+      return currentPhase()
     },
     /** The latest check results (refreshed by each probe), for metrics; empty before the first probe. */
     get lastChecks(): CheckResult[] {
       return cached?.results ?? []
     },
     async state(): Promise<ReadinessState> {
+      const phase = currentPhase()
       if (phase === "starting") return { status: "starting", checks: [] }
       if (phase === "draining") return { status: "draining", checks: [] }
       const checked = await results()

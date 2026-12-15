@@ -21,9 +21,10 @@ A caller reports a slow action, a change claims to be faster, or `bun run typech
 2. Runtime: write a test that counts queries or payload bytes for the call on synthetic data, and make it fail on the
    regression (an extra query, an oversized response). Run it with `bun run agent:test-db -- <test>` when it needs
    PostgreSQL.
-3. Compare the two commits on one machine with alternating rounds: `bun run bench -- ab` (plan lane A9, pending).
-   Until it lands, run the same script on both commits A B B A and keep the raw samples.
-4. Each trial writes one record that passes `checkTrialRecord` in `scripts/agents/lib/trial-record.ts`.
+3. Compare the two commits on one machine with alternating rounds: `bun run bench -- ab <base> <candidate>`
+   (`scripts/bench/README.md`). It reports statements per call, bytes and parity, which stay trustworthy on a busy
+   machine, besides p50/p95/p99.
+4. Each trial writes one record that passes `checkTrialRecord` in `scripts/bench/record.ts`.
 5. Types: time `bun run typecheck` and `bun run build:npm` on both commits. Look for large inferred types in exported
    signatures and add explicit return types at module boundaries.
 6. `bun run check:changed`.

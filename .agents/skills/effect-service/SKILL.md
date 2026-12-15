@@ -20,8 +20,10 @@ pure logic stay plain TypeScript.
 1. `bun run effect:guide -- Service` prints the installed Effect version, its own guides (`AGENTS.md`,
    `ai-docs/src/index.md`), the source for the topic, and local services with their tests. Read the installed
    source, not memory: the API differs between versions.
-2. Follow the conventions in [effect](../../../docs/internals/effect.md). Start from the reference service under
-   `src/runtime/` (plan lane A2's `AssociationDelivery`) and its test.
+2. Follow the conventions in [effect](../../../docs/internals/effect.md). Start from the reference service,
+   `AssociationDelivery` in [`src/associations/delivery/service.ts`](../../../src/associations/delivery/service.ts),
+   and its test [`tests/association-delivery.test.ts`](../../../tests/association-delivery.test.ts). Its cron boundary
+   on the process runtime is [`src/runtime/association-delivery.ts`](../../../src/runtime/association-delivery.ts).
 3. Test with a fake layer and `effect/testing/TestClock`: no environment, socket or database.
 4. `bun scripts/agents/architecture-check.ts <files>` rejects `Effect.run*` outside hosts, Effect in routers or
    contracts, unbounded retries and retries around writes.

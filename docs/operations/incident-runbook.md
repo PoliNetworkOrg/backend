@@ -105,14 +105,15 @@ previous release; check for large result sets or uploads. The kernel kills the p
 
 ## Delivery unknown
 
-`BackendDeliveryUnknownOutcomes` (critical, once the delivery worker exports `pn_delivery_unknown_outcomes`):
+`BackendDeliveryUnknownOutcomes` (critical; `pn_delivery_unknown_outcomes`, read by the association mail job every
+minute):
 association e-mails whose provider outcome is unknown. **Do not resend.** Follow
 [delivery-recovery.md](delivery-recovery.md).
 
 ## Job age
 
-`BackendJobAgeGrowing` (warning, once workers export `pn_job_oldest_age_seconds`): the oldest pending job is older
-than 30 minutes and still growing. Check the worker's logs and the provider; if every claim fails, pause claims and
+`BackendJobAgeGrowing` (warning): the oldest pending job of a queue (`people_commands`, `people_mail`, and
+`association_mail` once the delivery worker exports it) is older than 30 minutes and still growing. Check the worker's logs and the provider; if every claim fails, pause claims and
 open an incident rather than letting attempts run out.
 
 ## After the incident

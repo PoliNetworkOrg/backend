@@ -201,12 +201,17 @@ try {
     locked()
     await released
   })
-  await isLocked
-  const [{ held }] = await client`select count(*)::int as held from pg_locks
-    where locktype = 'advisory' and classid = 198074 and objid = 1 and granted and pid <> pg_backend_pid()`
-  assert.equal(held, 1)
-  const waiting = old.listCourses(hr)
+  let waiting: ReturnType<typeof old.listCourses> | undefined
+  // Released whatever fails from here on: the holder's open transaction would keep holder.close() waiting forever.
   try {
+    // A holder that cannot connect or lock rejects here rather than leaving isLocked pending.
+    await Promise.race([isLocked, holding])
+    // pg_locks lists the whole server's locks, and the other People fixtures take this key in their own databases.
+    const [{ held }] = await client`select count(*)::int as held from pg_locks
+      where locktype = 'advisory' and classid = 198074 and objid = 1 and granted and pid <> pg_backend_pid()
+        and database = (select oid from pg_database where datname = current_database())`
+    assert.equal(held, 1)
+    waiting = old.listCourses(hr)
     assert.deepEqual(await timeout(direct.listCourses(hr), 5000, "Listing courses under People's lock"), expected)
     // The register's read waits for the lock: the direct one didn't merely win a race.
     assert.equal(await settledWithin(waiting, 300), false)
@@ -226,8 +231,9 @@ try {
 
   console.log(JSON.stringify({ checked }))
 } finally {
-  await holder.close()
-  await client.close()
+  // Bounded: a session still in a query must not keep the error above from being reported. DROP ... FORCE ends it.
+  await holder.close({ timeout: 5 })
+  await client.close({ timeout: 5 })
   await admin.unsafe(`DROP DATABASE ${databaseName} WITH (FORCE)`)
   await admin.close()
 }

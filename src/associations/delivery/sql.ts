@@ -116,7 +116,7 @@ export const pause = (db: Database, c: Claim) =>
   )
 
 /** A definite failure: back to `pending` after the backoff, or closed as undeliverable on the last attempt. */
-async function retry(db: Database, attempts: number, fence: SQL | undefined): Promise<RetryResult> {
+async function retryLater(db: Database, attempts: number, fence: SQL | undefined): Promise<RetryResult> {
   const last = attempts >= MAX_ATTEMPTS
   const rows = await db
     .update(t)
@@ -131,7 +131,7 @@ async function retry(db: Database, attempts: number, fence: SQL | undefined): Pr
 }
 
 /** A check before the dispatch failed: nothing was sent. */
-export const retryClaim = (db: Database, c: Claim) => retry(db, c.attempts, claimFence(c))
+export const retryClaim = (db: Database, c: Claim) => retryLater(db, c.attempts, claimFence(c))
 
 /**
  * The dispatch marker, written before the provider is called: from here a crash leaves the outcome unknown, and the
@@ -150,7 +150,7 @@ export const recordAccepted = (db: Database, d: Dispatch) =>
   changed(db.update(t).set(close("delivered", "Delivered")).where(dispatchFence(d)).returning({ id: t.id }))
 
 /** The provider certainly did not take it: the current retry policy applies. */
-export const recordRejected = (db: Database, d: Dispatch) => retry(db, d.attempts, dispatchFence(d))
+export const recordRejected = (db: Database, d: Dispatch) => retryLater(db, d.attempts, dispatchFence(d))
 
 /** The outcome of this dispatch is unknown: set aside, unresolved, for an operator. */
 export const recordUnknown = (db: Database, d: Dispatch) =>

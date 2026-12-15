@@ -6,6 +6,7 @@ import { SQL } from "bun"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import type { Context } from "@/trpc"
+import { migratedDb } from "./migrated-db"
 
 // Only the explicit disposable test port is accepted; application database configuration is never used.
 const port = Number(process.env.FRESHMAN_TEST_DB_PORT)
@@ -50,7 +51,7 @@ try {
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   })
-  const { DB } = await import("@/db") // Runs the new migration through the actual application entry point.
+  const { DB } = await migratedDb() // Runs the new migration through the runner the API starts with.
   closeBackend = () => DB.$client.close()
   const freshman = (await import("@/routers/web/freshman")).default
   const faqs = (await import("@/routers/web/faqs")).default

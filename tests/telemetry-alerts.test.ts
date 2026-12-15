@@ -5,6 +5,8 @@ import {
   observeHttp,
   readiness,
   recordAuditWriteFailure,
+  recordDeliveryUnknownOutcomes,
+  recordJobAge,
   shutdown,
   startTelemetry,
   telemetryRegistry,
@@ -156,7 +158,7 @@ describe("the generated rules", () => {
 describe("metric names in rules and dashboard", () => {
   afterAll(() => shutdown())
 
-  it("exist in what the process exports (except the delivery worker's, not wired yet)", async () => {
+  it("exist in what the process exports", async () => {
     await startTelemetry({
       config: {
         metrics: { enabled: true, token: "x".repeat(32) },
@@ -173,6 +175,11 @@ describe("metric names in rules and dashboard", () => {
     observeCall({ procedure: "p", caller: "c", outcome: "ok", durationMs: 1 })
     observeHttp({ route: "/r", method: "GET", status: 200, durationMs: 1, bytes: 10 })
     recordAuditWriteFailure()
+    // As the People outbox job records it (src/cron.ts).
+    recordJobAge("people_mail", 1000)
+    // As the association mail job records it (src/runtime/association-delivery.ts).
+    recordJobAge("association_mail", 0)
+    recordDeliveryUnknownOutcomes(0)
     readiness.register("db", () => true)
     readiness.markStarted()
     await readiness.state()
@@ -198,7 +205,6 @@ describe("metric names in rules and dashboard", () => {
     const referenced = new Set(
       [...sources.matchAll(/\b((?:pn|process)_[a-z_]+?)(?:_bucket)?\b(?=[{[ (),]|$)/g)].map((m) => m[1] as string)
     )
-    const pending = ["pn_delivery_unknown_outcomes", "pn_job_oldest_age_seconds"]
-    for (const name of referenced) if (!pending.includes(name)) expect(exported, name).toContain(name)
+    for (const name of referenced) expect(exported, name).toContain(name)
   })
 })

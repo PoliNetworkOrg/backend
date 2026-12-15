@@ -287,6 +287,55 @@ await withMigrationDatabase("association_delivery", async (db) => {
   assert.deepEqual(await Sql.housekeeping(orm), { expired: 0 })
   checked.push("closing scrubs the row as the legacy outbox does, and unknown outcomes expire on time")
 
+  // Paused and legacy (after a rollback): unknown and dispatching mail still expires, and a dispatch whose lease is
+  // live, an `effect` worker's during the rollout overlap, is left to its worker.
+  for (const claims of [false, true]) {
+    await clear()
+    const ids = {
+      closed: randomUUID(),
+      oldUnknown: randomUUID(),
+      oldDispatching: randomUUID(),
+      weekUnknown: randomUUID(),
+      recentUnknown: randomUUID(),
+      staleDispatching: randomUUID(),
+      liveDispatching: randomUUID(),
+    }
+    const sealed = (id: string) => JSON.stringify(mail(id, { sealedAction: "sealed" }))
+    const liveAttempt = randomUUID()
+    await sql`INSERT INTO web_association_mail (id, mail, attempts, sent_at, state)
+      VALUES (${ids.closed}, ${JSON.stringify(mail(ids.closed, { text: "Delivered" }))}::text::jsonb, 1,
+        now() - interval '31 days', 'delivered')`
+    for (const [id, state, dispatched, lease, attemptId] of [
+      [ids.oldUnknown, "unknown", "40 days", "40 days", randomUUID()],
+      [ids.oldDispatching, "dispatching", "40 days", "40 days", randomUUID()],
+      [ids.weekUnknown, "unknown", "8 days", "8 days", randomUUID()],
+      [ids.recentUnknown, "unknown", "1 hour", "55 minutes", randomUUID()],
+      [ids.staleDispatching, "dispatching", "10 minutes", "5 minutes", randomUUID()],
+      [ids.liveDispatching, "dispatching", "0 seconds", "-5 minutes", liveAttempt],
+    ])
+      await sql`INSERT INTO web_association_mail (id, mail, attempts, state, attempt_id, dispatched_at, next_attempt)
+        VALUES (${id}, ${sealed(id)}::text::jsonb, 1, ${state}, ${attemptId}, now() - ${dispatched}::interval,
+          date_trunc('milliseconds', now() - ${lease}::interval))`
+    const resent: string[] = []
+    await drainAssociationMail(orm as never, store, async (m) => void resent.push(m.id), undefined, { claims })
+    const mode = claims ? "legacy" : "paused"
+    assert.deepEqual(resent, [], mode)
+    for (const id of [ids.closed, ids.oldUnknown, ids.oldDispatching]) assert.equal(await row(id), undefined, mode)
+    assert.deepEqual((await row(ids.weekUnknown)).mail, { id: ids.weekUnknown, to: "", subject: "", text: "Unknown" })
+    for (const [id, state] of [
+      [ids.recentUnknown, "unknown"],
+      [ids.staleDispatching, "unknown"],
+      [ids.liveDispatching, "dispatching"],
+    ]) {
+      const kept = await row(id)
+      assert.deepEqual([kept.state, kept.attempts, kept.mail], [state, 1, JSON.parse(sealed(id))], `${mode} ${id}`)
+    }
+    assert.equal(await Sql.recordAccepted(orm, { id: ids.liveDispatching, attemptId: liveAttempt, attempts: 1 }), true)
+  }
+  checked.push(
+    "paused and legacy sweep expired dispatches and expire unknown mail, leaving a live dispatch to its worker"
+  )
+
   // The operator's view and decisions.
   await clear()
   const operator = createDeliveryOperator(orm)

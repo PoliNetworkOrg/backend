@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { SQL } from "bun"
+import { migratedDb } from "./fixtures/migrated-db"
 
 // A disposable database on the integration server, with the fixed test credentials used in CI.
 const config = { hostname: "127.0.0.1", port: Number(process.env.SEED_TEST_DB_PORT), username: "seed_test" }
@@ -26,7 +27,7 @@ try {
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     LOG_LEVEL: "silent",
   })
-  const { DB } = await import("@/db") // Applies every migration, the exam catalogue's tables included.
+  const { DB } = await migratedDb() // Applies every migration first, the exam catalogue's tables included.
   closeBackend = () => DB.$client.close()
   const { buildExamFile, examsMigrationSql, mergeLanguages, parseManifesto } = await import("@/polimi/exams")
   type Manifesto = ReturnType<typeof parseManifesto>

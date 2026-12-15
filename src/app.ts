@@ -19,6 +19,9 @@ import { publicRoutes } from "./public"
 import { redis } from "./redis"
 import { appRouter } from "./routers"
 import { limitRequestBody } from "./serve-options"
+import { metricsHandler, readinessResponse, withSpan } from "./telemetry"
+import { traceHttp } from "./telemetry/http"
+import type { Readiness } from "./telemetry/readiness"
 import { engine as wssEngine } from "./websocket"
 
 /** What `server.ts` passes with each request: the Bun server, and the request's signal (client gone or shutdown). */
@@ -32,8 +35,11 @@ export const TRPC_IDLE_TIMEOUT_SECONDS = 255
 /** The bot's socket.io requests: the socket server closes them at shutdown, so they are not drained. */
 export const isSocketRequest = (req: Request) => new URL(req.url).pathname.startsWith(`${WS_PATH}/`)
 
-/** The backend's HTTP routes. Importing this module loads the routers: start the database first. */
-export function createApp(options: { readonly isReady: () => boolean }) {
+/**
+ * The backend's HTTP routes. Importing this module loads the routers: start the database first. `readiness` answers
+ * the readiness probes; `server.ts` passes the telemetry readiness, which follows the process lifecycle.
+ */
+export function createApp(options: { readonly readiness: Readiness }) {
   const app = new Hono<{ Bindings: AppBindings }>()
   // The only routes reachable from outside the cluster (`/public/...`, see src/public): checked before everything else.
   app.use("*", publicRoutes.guard)
@@ -43,6 +49,8 @@ export function createApp(options: { readonly isReady: () => boolean }) {
     app.use(loggerMiddlware((msg) => logger.debug(msg.replace(/\?[^\s]*/g, ""))))
   }
 
+  // One server span and HTTP observation per request, before the body limit so that 413s are counted.
+  app.use(`${TRPC_PATH}/*`, traceHttp(`${TRPC_PATH}/{procedures}`))
   app.use(`${TRPC_PATH}/*`, async (c, next) => {
     c.env.server.timeout(c.req.raw, TRPC_IDLE_TIMEOUT_SECONDS)
     // Match the fetch adapter's order: trim slashes, decode the procedure path, then split batch calls.
@@ -75,10 +83,12 @@ export function createApp(options: { readonly isReady: () => boolean }) {
       router: appRouter,
       endpoint: TRPC_PATH,
       createContext: async (_opts, c) => ({
-        auth: await authenticateRequest({
-          authorization: c.req.header("authorization"),
-          actor: c.req.header(ACTOR_HEADER),
-        }),
+        auth: await withSpan("auth.authenticate", {}, () =>
+          authenticateRequest({
+            authorization: c.req.header("authorization"),
+            actor: c.req.header(ACTOR_HEADER),
+          })
+        ),
         access: idp?.snapshot ?? null,
         requestId: crypto.randomUUID(),
       }),
@@ -86,8 +96,13 @@ export function createApp(options: { readonly isReady: () => boolean }) {
   )
 
   app.get("/", (c) => c.text("hi"))
-  // Readiness: false while starting, and from the moment a stop begins. In-cluster only (see the public guard).
-  app.get("/ready", (c) => (options.isReady() ? c.text("ready") : c.text("not ready", 503)))
+  // Liveness is constant. Readiness is 503 while starting, from the moment a stop begins, and while the database check
+  // fails (README.md, "Process lifecycle"). `/ready` is the same answer under the path the A1 docs used. Metrics need
+  // METRICS_TOKEN here (or use METRICS_PORT). All of them are in-cluster only (see the public guard).
+  app.get("/livez", (c) => c.text("ok"))
+  app.get("/readyz", () => readinessResponse(options.readiness))
+  app.get("/ready", () => readinessResponse(options.readiness))
+  app.get("/internal/metrics", (c) => metricsHandler(c.req.raw))
   app.route(
     "/internal/secret-santa/emails",
     secretSantaEmailRoutes({ token: env.LIVE_MAILER_TOKEN, publicUrl: env.LIVE_PUBLIC_URL, send: sendSecretSantaEmail })

@@ -7,6 +7,7 @@ import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { violatedUnique } from "@/utils/db"
 import { freeSlug, projectSlugFromTitle } from "@/utils/slug"
+import { migratedDb } from "./migrated-db"
 
 const port = process.env.SEED_TEST_DB_PORT
 if (!port) throw new Error("Set SEED_TEST_DB_PORT to a disposable PostgreSQL server")
@@ -64,7 +65,7 @@ try {
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   })
-  const { DB, SCHEMA } = await import("@/db") // Applies the slugs migration to the projects above
+  const { DB, SCHEMA } = await migratedDb() // Applies the slugs migration to the projects above
   closeBackend = () => DB.$client.close()
 
   // The migration's SQL agrees with projectSlugFromTitle and freeSlug, giving each project in id order a free slug

@@ -60,8 +60,9 @@ Replace the TCP probes, which pass as soon as the socket listens even when nothi
 within 1 s. Liveness never checks dependencies. With one replica a failing readiness probe leaves no endpoint, which is
 why only the database is a readiness dependency.
 
-`terminationGracePeriodSeconds`: keep the current value until A1 measures drain time (the longest tRPC request may run
-255 s); the backend now withdraws readiness at SIGTERM and flushes telemetry within 3 s.
+`terminationGracePeriodSeconds`: above `SHUTDOWN_TIMEOUT_MS` (default 25 s; README.md, "Process lifecycle"). The
+backend withdraws readiness at SIGTERM, waits `SHUTDOWN_READINESS_DELAY_MS`, drains for `SHUTDOWN_DRAIN_MS` (the
+longest tRPC request may run 255 s), then flushes telemetry for at most 2.5 s. `/ready` answers the same as `/readyz`.
 
 ## 3. NetworkPolicy (`apps/backend/network-policy.yaml`)
 

@@ -51,5 +51,23 @@ export function parseTrialRecords(text: string): TrialRecord[] {
   return records
 }
 
+/**
+ * Problems with one record, or none: the schema, no unknown top-level field (extra data goes under `meta`), and counts
+ * that agree with the samples. Every measured call has a `bytes` entry; only a call that failed has no duration.
+ */
+export function checkTrialRecord(value: unknown): string[] {
+  const parsed = trialRecordSchema.safeParse(value)
+  if (!parsed.success)
+    return parsed.error.issues.map((issue) => `${issue.path.join(".") || "(record)"}: ${issue.message}`)
+  const unknown = Object.keys(value as object).filter((key) => !(key in trialRecordSchema.shape))
+  if (unknown.length) return unknown.map((key) => `${key}: unknown field, put it under meta`)
+  const { callCount, errors, durationsMs, bytes } = parsed.data
+  const problems: string[] = []
+  if (bytes.length !== callCount) problems.push(`bytes has ${bytes.length} entries for ${callCount} calls`)
+  if (durationsMs.length > callCount || durationsMs.length < callCount - errors)
+    problems.push(`durationsMs has ${durationsMs.length} samples for ${callCount} calls with ${errors} errors`)
+  return problems
+}
+
 /** Path of the tiny checked-in example record, for schema checks (lane A10). */
 export const TRIAL_RECORD_FIXTURE = new URL("./fixtures/trial-record.json", import.meta.url)

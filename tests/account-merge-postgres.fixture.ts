@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { SQL } from "bun"
 import { eq } from "drizzle-orm"
+import { migratedDb } from "./fixtures/migrated-db"
 
 const port = Number(process.env.SEED_TEST_DB_PORT)
 const admin = new SQL({
@@ -13,7 +14,7 @@ const admin = new SQL({
 })
 const databaseName = `account_merge_test_${process.pid}`
 await admin.unsafe(`CREATE DATABASE ${databaseName}`)
-// `@/db` connects to, and migrates, the database the environment names when it is first imported.
+// `migratedDb()` migrates the database the environment names, then `@/db` connects to it.
 Object.assign(process.env, {
   DB_HOST: "127.0.0.1",
   DB_PORT: String(port),
@@ -23,7 +24,7 @@ Object.assign(process.env, {
   ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   LOG_LEVEL: "silent",
 })
-const { DB } = await import("@/db")
+const { DB } = await migratedDb()
 const { schema } = await import("@/db/schema")
 const { applyAccountMerge } = await import("@/idp/account-merge")
 const { createAssociationStore } = await import("@/associations/store-pg")

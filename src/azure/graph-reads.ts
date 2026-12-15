@@ -315,8 +315,7 @@ export function createGraphReads(
         }
         reject(signal?.reason ?? new DOMException("The read was cancelled", "AbortError"))
       }
-      if (signal?.aborted) return onAbort()
-      signal?.addEventListener("abort", onAbort, { once: true })
+      // Handled before a signal that already aborted cancels the read: its rejection must not go unhandled.
       flight.promise.then(
         (value) => {
           // Each caller gets its own copy: one caller changing its result can't change another's.
@@ -326,6 +325,8 @@ export function createGraphReads(
           if (leave()) reject(error)
         }
       )
+      if (signal?.aborted) return onAbort()
+      signal?.addEventListener("abort", onAbort, { once: true })
     })
   }
 

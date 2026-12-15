@@ -19,7 +19,7 @@ const MARKDOWN = [
   ...SKILLS.map((name) => `.agents/skills/${name}/SKILL.md`),
 ]
 /** Commands the docs may name before their owning lane lands them. Remove an entry once the script exists. */
-const PENDING: Record<string, string> = { "db:verify": "plan lane A3", bench: "plan lane A9" }
+const PENDING: Record<string, string> = {}
 
 describe("agent instructions", () => {
   it("keep CLAUDE.md a link to AGENTS.md", () => {

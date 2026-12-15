@@ -297,6 +297,26 @@ describe("searchGroups through the injected database", () => {
     })
   })
 
+  it("names the text that served each search as the call's telemetry variant", async () => {
+    const variants: string[] = []
+    const observe = { setVariant: (variant: string) => void variants.push(variant) }
+    const live = fake(() => [row(1, "Analisi I")])
+    await searchGroups(search, { db: live.db, serving: { mode: "live", percent: 100 }, observe })
+    const open = fake(() => [{ source: "prepared", ready: null, ...row(2, "Analisi II") }, gate(true)])
+    await searchGroups(search, { db: open.db, serving: prepared, observe })
+    const closed = fake((statement) =>
+      statement.includes("common_group_search_ready") ? [gate(false)] : [row(3, "Analisi III")]
+    )
+    await searchGroups(search, { db: closed.db, serving: prepared, observe })
+    const compared = fake(() => [{ source: "live", ready: null, ...row(1, "Analisi I") }, gate(false)])
+    await searchGroups(search, { db: compared.db, serving: { mode: "compare", percent: 0 }, observe })
+    const failing = fake((statement) =>
+      statement.includes("common_group_search_ready") ? new Error("boom") : [row(1, "Analisi I")]
+    )
+    await searchGroups(search, { db: failing.db, serving: prepared, observe })
+    expect(variants).toEqual(["live", "prepared", "fallback", "compare", "fallback"])
+  })
+
   it("retries with the live query alone when the statement fails, logging only the SQLSTATE", async () => {
     const failure = Object.assign(new Error("Failed query: ... params: analisi"), {
       cause: Object.assign(new Error('relation "common_group_search_source" does not exist'), { errno: "42P01" }),

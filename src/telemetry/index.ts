@@ -218,6 +218,17 @@ export async function startTelemetry(options: StartOptions): Promise<void> {
       ["check"]
     )
     registry.gaugeCallback("pn_draining", "1 once shutdown has begun.", () => (readiness.phase === "draining" ? 1 : 0))
+    registry.gaugeCallback(
+      "pn_job_oldest_age_seconds",
+      "Age of the oldest item waiting in each worker queue, as the worker's latest run found it; 0 when none waits.",
+      () => [...jobAges].map(([queue, value]) => ({ labels: { queue }, value })),
+      ["queue"]
+    )
+    registry.gaugeCallback(
+      "pn_delivery_unknown_outcomes",
+      "Association mail sent or possibly sent without a recorded outcome, waiting for an operator, as the worker's latest run found it.",
+      () => deliveryUnknownOutcomes
+    )
     if (options.processMetrics !== false) next.stops.push(startProcessMetrics(registry))
     if (!config.metrics.token && !config.metrics.port)
       logger.warn(
@@ -290,6 +301,29 @@ export async function shutdown(timeoutMs = 3000): Promise<void> {
 export const telemetryRegistry = () => state.registry
 
 export const telemetryConfig = () => state.config
+
+const jobAges = new Map<string, number>()
+
+/**
+ * Records how long the oldest item of a worker queue had waited when the worker's run started (`null`: nothing
+ * waited), for `pn_job_oldest_age_seconds{queue}`. Queue names are fixed code words, e.g. `people_mail`.
+ */
+export function recordJobAge(queue: string, ageMs: number | null) {
+  const value = finiteNonNegative(ageMs ?? 0)
+  if (value !== null) jobAges.set(safeLabel(queue), value / 1000)
+}
+
+let deliveryUnknownOutcomes: number | undefined
+
+/**
+ * Records how many association mails have an unknown delivery outcome that no operator has settled yet, for
+ * `pn_delivery_unknown_outcomes` (alert `BackendDeliveryUnknownOutcomes`). The association mail job reads it from the
+ * queue at every run, in every mode. No series until the first run.
+ */
+export function recordDeliveryUnknownOutcomes(count: number) {
+  const value = finiteNonNegative(count)
+  if (value !== null) deliveryUnknownOutcomes = value
+}
 
 /** Logs, counts and (with a DSN) sends one unexpected error. A no-op before `startTelemetry`. */
 export function reportUnexpected(event: Omit<ErrorEvent, "release">) {

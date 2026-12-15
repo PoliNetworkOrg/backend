@@ -5,13 +5,17 @@ launcher: A3 (see the plan). This runbook describes the safe order; it does not 
 
 ## Today
 
-- `src/db/db.ts` runs every pending Drizzle migration **at import**, in every process that imports `@/db`, before the
-  server listens. A failing migration stops the new pod; with `maxUnavailable: 0` the old pod keeps serving.
-- During a rollout two pods can run at once (one replica plus one surge). Both may attempt migrations; Drizzle's
-  migrator records applied ones in its journal table, but a long migration can still overlap the old pod's traffic.
+- Importing `@/db` never migrates. The server's startup (`src/server.ts`, the `database` step) applies the pending
+  migrations while `DB_MIGRATE_ON_START` is true (the transitional default), through the runner of
+  [migrations.md](migrations.md): under an advisory lock, online indexes first. A failing migration stops the new pod;
+  with `maxUnavailable: 0` the old pod keeps serving.
+- In every mode the startup then checks that the database has every migration of the build
+  (`assertSchemaCompatible`) and fails before readiness if not.
+- During a rollout two pods can run at once (one replica plus one surge). The lock makes one of them migrate; the
+  other finds nothing pending.
 
-Target (A3): one versioned pre-deploy migration job, schema compatibility checked at startup, the server never migrating
-on import.
+Target: the versioned pre-deploy step (`db/deploy.js`) as an init container, with `DB_MIGRATE_ON_START=false` on the
+API ([migrations.md](migrations.md#cutover)).
 
 ## Rules for a change
 

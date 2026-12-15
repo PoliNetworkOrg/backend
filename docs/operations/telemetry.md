@@ -80,6 +80,8 @@ Each metric holds at most 2000 label sets; more fold into one `(overflow)` serie
 | `pn_error_events_total` | counter | destination: `log`, `sentry`, `suppressed`, `dropped` |
 | `pn_audit_write_failures_total` | counter | — |
 | `pn_auth_snapshot_age_seconds` | gauge | — |
+| `pn_job_oldest_age_seconds` | gauge | queue: `people_commands`, `people_mail`, `association_mail` |
+| `pn_delivery_unknown_outcomes` | gauge | — |
 | `pn_ready`, `pn_draining`, `pn_readiness_check_ok` | gauge | check |
 | `pn_telemetry_dropped_total` | counter | pipeline (`traces`, `calls`), reason |
 | `pn_telemetry_export_failures_total` | counter | pipeline (`traces`, `errors`) |
@@ -88,8 +90,12 @@ Each metric holds at most 2000 label sets; more fold into one `(overflow)` serie
 | `process_resident_memory_bytes`, `pn_process_heap_used_bytes`, `process_cpu_*_seconds_total`, `process_start_time_seconds` | gauge | — |
 | `pn_build_info` | gauge | runtime |
 
-Every series also carries `release`. Other modules register their own metrics on `telemetryRegistry()`; the alert rules
-already expect `pn_delivery_unknown_outcomes` and `pn_job_oldest_age_seconds{queue}` from the delivery worker.
+Every series also carries `release`. Other modules register their own metrics on `telemetryRegistry()`. Workers report
+their oldest waiting item with `recordJobAge(queue, ageMs)`, as found at the start of each minute's run: the People
+outbox job (`src/cron.ts`) and the association mail job (`src/runtime/association-delivery.ts`, queue
+`association_mail`, the oldest due mail in every mode). The association mail job also records
+`recordDeliveryUnknownOutcomes(count)`: the unknown outcomes no operator has settled, for
+`BackendDeliveryUnknownOutcomes`. Both read one statement over the open rows; no id or address leaves it.
 
 ### Traces
 
@@ -108,10 +114,11 @@ One trace pipeline: the OpenTelemetry API (`@opentelemetry/api`) with the backen
   status messages are dropped.
 - Export: batches of up to 256 spans every 2 s, one in flight, 5 s timeout, one retry, then dropped and counted. The
   queue holds `TELEMETRY_TRACE_QUEUE` spans. An unreachable collector costs one counter increment per lost batch; it
-  never delays or fails a request. Shutdown flushes for up to 3 s.
+  never delays or fails a request. Shutdown flushes for up to 3 s by default; the server's stop sequence gives it 2.5 s.
 - Not yet instrumented (owners): SQL round trips and pool saturation (`src/db`, A3; Bun SQL's pool is opaque, so record
-  round-trip time and in-flight queries), decryption, group-search ranking (A4), Graph and SMTP calls (A2), Effect
-  spans (A1 bridges once, onto this provider).
+  round-trip time and in-flight queries), decryption, group-search ranking (A4), Effect spans (not bridged yet: no
+  single runtime runs every effect, see `docs/internals/effect.md`). The association mail provider call is a span,
+  `association_mail.send` with `pn.dependency` = `graph` or `smtp`, in both outboxes (`src/associations/index.ts`).
 
 ### Unexpected-error events
 
@@ -129,10 +136,11 @@ pipeline runs `sentry-cli sourcemaps inject` and `upload` on `dist/` (a release 
 ### Liveness and readiness
 
 - `GET /livez`: always `200 ok`. Restarting the process does not fix a dependency.
-- `GET /readyz`: `503` while starting and from the first moment of shutdown (`draining`), and while a registered
-  critical check fails. Only the database is registered (`select 1`, 1 s deadline, results cached 2 s): with a single
+- `GET /readyz` (and its alias `GET /ready`): `503` while starting and from the first moment of shutdown
+  (`draining`), and while a registered critical check fails. The phase is the process lifecycle's
+  (`src/runtime/lifecycle.ts`): `src/server.ts` makes readiness `follow` it, so there is one source of truth. Only the database is registered (`select 1`, 1 s deadline, results cached 2 s): with a single
   replica a failing check removes the only endpoint, so dependencies with a fallback (the access snapshot) stay out.
-- All three routes are cluster-internal: the public ingress guard (`src/public`) admits only `/public/...`.
+- All of these routes are cluster-internal: the public ingress guard (`src/public`) admits only `/public/...`.
 
 ## Privacy rules
 
@@ -176,9 +184,11 @@ import {
   memoryCallSink,     // tests: { calls, remove }
   startTelemetry,     // ({ config, logger, spanExporter?, fetch?, processMetrics? })
   shutdown,           // async, bounded (default 3 s), idempotent, never throws
-  readiness,          // register(name, check, timeoutMs), markStarted(), markDraining(), state()
+  readiness,          // register(name, check, timeoutMs), follow(phase), markStarted(), markDraining(), state()
   readinessResponse, metricsHandler, startMetricsServer,
   telemetryRegistry,  // counter / gauge / histogram / gaugeCallback for module metrics
+  recordJobAge,       // (queue, ageMs | null): pn_job_oldest_age_seconds{queue}
+  recordDeliveryUnknownOutcomes, // (count): pn_delivery_unknown_outcomes
   withSpan,           // (name, allowlisted attributes, fn)
 } from "@/telemetry"
 ```

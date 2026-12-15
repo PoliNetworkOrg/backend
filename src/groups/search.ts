@@ -65,7 +65,15 @@ export type GroupSearchOptions = {
   serving?: GroupSearchServing
   /** Picks the share of searches served from the prepared text; `Math.random` unless given. */
   random?: () => number
+  /** Told which text served the search, for the call's telemetry: the routers pass `ctx.observe`. */
+  observe?: { setVariant: (variant: GroupSearchVariant) => void }
 }
+
+/**
+ * What served a search: the live query (`live`), the prepared text (`prepared`), the live query after the prepared
+ * text was not ready or its statement failed (`fallback`), or the live query compared with the prepared text (`compare`).
+ */
+export type GroupSearchVariant = "live" | "prepared" | "fallback" | "compare"
 
 export type FoundGroup = RankableGroup & { link: string | null; hide: boolean }
 
@@ -216,8 +224,10 @@ export async function searchGroups(
     options.serving ?? groupSearchServing(),
     options.random ?? Math.random
   )
+  const variant = (value: GroupSearchVariant) => options.observe?.setVariant(value)
   if (path === "live") {
     countSearch("live")
+    variant("live")
     return served((await db.execute(live)) as unknown as Row[])
   }
 
@@ -232,10 +242,12 @@ export async function searchGroups(
   } catch (error) {
     // Only the SQLSTATE: the driver's message carries the statement's parameters, the query's words.
     countSearch("errors")
+    variant("fallback")
     logger.warn({ code: sqlState(error) }, "[groups] prepared search failed: running the live search alone")
     return served((await db.execute(live)) as unknown as Row[])
   }
   if (result.ready && result.stale > 0) countSearch("partial")
+  variant(compare ? "compare" : result.ready ? "prepared" : "fallback")
   if (!compare) {
     countSearch(result.ready ? "prepared" : "fallback")
     return served(result.ready ? result.prepared : ((await db.execute(live)) as unknown as Row[]))

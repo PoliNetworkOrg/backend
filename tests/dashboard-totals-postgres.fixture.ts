@@ -1,14 +1,7 @@
 import assert from "node:assert/strict"
 import { SQL } from "bun"
 import type { Context } from "@/trpc"
-
-// The Telegram routers import the WebSocket server, which would start the whole backend: these reads do not use it.
-Bun.plugin({
-  name: "no-server",
-  setup: (build) => {
-    build.module("@/server", () => ({ loader: "object", exports: { WSS: {} } }))
-  },
-})
+import { migratedDb } from "./fixtures/migrated-db"
 
 // A disposable database on the integration server, with the fixed test credentials used in CI. Synthetic data only.
 const config = { hostname: "127.0.0.1", port: Number(process.env.SEED_TEST_DB_PORT), username: "seed_test" }
@@ -30,7 +23,7 @@ try {
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     LOG_LEVEL: "silent",
   })
-  const { DB, SCHEMA } = await import("@/db") // Applies every migration.
+  const { DB, SCHEMA } = await migratedDb() // Applies every migration first.
   closeBackend = () => DB.$client.close()
   const { encryptUser } = await import("@/utils/users")
   const { countRows } = await import("@/utils/count")

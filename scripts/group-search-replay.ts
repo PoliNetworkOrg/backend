@@ -64,7 +64,8 @@ try {
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   })
-  const { DB } = await import("@/db") // Applies every migration.
+  await (await import("@/db/migrations")).runMigrations({ applicationName: "group-search-replay" })
+  const { DB } = await import("@/db")
   closeBackend = () => DB.$client.close()
   const { sql } = await import("drizzle-orm")
   const dialect = new (await import("drizzle-orm/pg-core")).PgDialect()

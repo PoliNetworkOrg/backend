@@ -393,6 +393,23 @@ describe("Graph reads: shared reads, kept listings and writes", () => {
     expect(await c).toEqual([{ id: "a" }])
   })
 
+  it("rejects a caller whose signal had already aborted, and leaves no cancelled read unhandled", async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason)
+    process.on("unhandledRejection", onUnhandled)
+    try {
+      const fake = transport()
+      const reads = createGraphReads(fake.get)
+      const signal = AbortSignal.abort()
+      await expect(reads.one("soci.member", "/soci/a", {}, { signal })).rejects.toThrow()
+      await expect(reads.list("soci.members", "/soci", {}, { freshness: "display", signal })).rejects.toThrow()
+      for (let i = 0; i < 5; i++) await tick()
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off("unhandledRejection", onUnhandled)
+    }
+  })
+
   it("rejects every caller of a failed read, and keeps nothing", async () => {
     const fake = transport([{ fail: { statusCode: 403 } }, page(["a"])])
     const reads = createGraphReads(fake.get)

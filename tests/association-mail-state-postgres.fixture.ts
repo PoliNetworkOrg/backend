@@ -162,13 +162,24 @@ await withMigrationDatabase("association_mail_state", async (db) => {
     SELECT gen_random_uuid(), jsonb_build_object('text', 'Delivered'), 1, now() - n * interval '1 minute', now() - n * interval '1 minute', 'delivered'
     FROM generate_series(1, 20000) n`
   await sql`VACUUM ANALYZE web_association_mail`
-  const [plan] = await sql.unsafe(`
-    EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-    SELECT * FROM web_association_mail WHERE sent_at IS NULL AND next_attempt <= now()
-    ORDER BY next_attempt, id LIMIT 1 FOR UPDATE SKIP LOCKED`)
+  const [{ pages }] = await sql`SELECT relpages AS pages FROM pg_class WHERE relname = 'web_association_mail'`
+  // The plan's shape, not the planner's cost model, is what this proves: that the claim's predicate matches the partial
+  // index, so the claim can read the open rows alone. A sequential scan is disabled for this one statement, so that a
+  // busy test server cannot make the result depend on timing; were the index unusable for the claim, the plan would
+  // still be a (disabled) sequential scan and fail. The buffers it reads show it never walks the closed rows.
+  const [plan] = await sql.begin(async (tx) => {
+    await tx`SET LOCAL enable_seqscan = off`
+    return tx.unsafe(`
+      EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+      SELECT * FROM web_association_mail WHERE sent_at IS NULL AND next_attempt <= now()
+      ORDER BY next_attempt, id LIMIT 1 FOR UPDATE SKIP LOCKED`)
+  })
   const root = (typeof plan["QUERY PLAN"] === "string" ? JSON.parse(plan["QUERY PLAN"]) : plan["QUERY PLAN"])[0]
   assert.match(JSON.stringify(root.Plan), /"Index Name":"web_association_mail_open_idx"/)
-  measured.claimOn20000Closed = { ms: root["Execution Time"], buffers: root.Plan["Shared Hit Blocks"] }
+  assert.doesNotMatch(JSON.stringify(root.Plan), /"Node Type":"Seq Scan"/)
+  const buffers = root.Plan["Shared Hit Blocks"] + root.Plan["Shared Read Blocks"]
+  assert.ok(pages > 200 && buffers < 20, `the claim read ${buffers} buffers of a ${pages}-page table`)
+  measured.claimOn20000Closed = { ms: root["Execution Time"], buffers, tablePages: pages }
   checked.push("the claim reads only open rows, from their index")
 })
 

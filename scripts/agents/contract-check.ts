@@ -30,7 +30,16 @@ const USAGE = `usage: bun run contract:check [--update] [--write <file>] [--path
        bun run contract:check diff <a.json> <b.json>`
 
 export const BASELINE = "scripts/agents/contract/baseline.json"
-export const PINS = "scripts/agents/contract/consumers.json"
+/** The consumer pins `bun run consumers:check` replays (scripts/consumers/README.md): one file for both tools. */
+export const PINS = "scripts/consumers/consumers.json"
+
+/** The pins of `PINS`, as the source scan reads them: each consumer's commit and source directories. */
+export function readPins(text: string): ConsumerPin[] {
+  const { consumers } = JSON.parse(text) as {
+    consumers: Array<{ name: string; repo: string; sha: string; sourceDirs: string[] }>
+  }
+  return consumers.map(({ name, repo, sha, sourceDirs }) => ({ name, repo, sha, include: sourceDirs }))
+}
 
 export type CheckResult = {
   ok: boolean
@@ -195,7 +204,7 @@ export async function main(argv: readonly string[], write = (text: string) => pr
   const result = check(baseline, manifest)
   const consumersDir = (parsed.flags.consumers as string | undefined) ?? process.env.CONTRACT_CONSUMERS_DIR
   if (consumersDir) {
-    const pins = JSON.parse(readFileSync(join(root, PINS), "utf8")) as ConsumerPin[]
+    const pins = readPins(readFileSync(join(root, PINS), "utf8"))
     const procedures = new Set(Object.keys(manifest.procedures))
     result.consumers = pins.map((pin) =>
       existsSync(join(consumersDir, pin.name))

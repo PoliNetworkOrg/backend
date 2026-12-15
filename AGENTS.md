@@ -29,7 +29,10 @@ architecture checks and those suites. Add `--explain` to see the plan and why, `
 | Write or fix tests | [testing](docs/internals/testing.md) | `bun run test <file>` |
 | Run the backend or a database locally | [CONTRIBUTING.md](CONTRIBUTING.md), skill [backend-sandbox](.agents/skills/backend-sandbox/SKILL.md) | `bun run agent:doctor` |
 | Move code between modules | [architecture](docs/internals/architecture.md) | `bun scripts/agents/architecture-check.ts <files>` |
-| Group search | [README: Search](README.md#search) | `bun run test tests/groups-ranking.test.ts` |
+| Change what clients receive or the npm package | [contracts](docs/internals/contracts.md#consumers), [consumer replay](scripts/consumers/README.md) | `bun run consumers:check` (minutes) |
+| Startup, shutdown, readiness or cron jobs | [README: Process lifecycle](README.md#process-lifecycle) | `bun run test tests/runtime-lifecycle.test.ts tests/cron-handles.test.ts` |
+| Metrics, traces, alerts or runbooks | [telemetry](docs/operations/telemetry.md) | `bun run test tests/telemetry-units.test.ts tests/telemetry-alerts.test.ts` |
+| Group search | [README: Search](README.md#search), [Prepared search](README.md#prepared-search) | `bun run test tests/groups-ranking.test.ts tests/group-search-serving.test.ts` |
 | People, Soci, e-signing | [README](README.md#people) | `bun run check:changed` |
 | Telegram encryption | [telegram-encryption](docs/telegram-encryption.md) | `bun run test tests/cipher.test.ts` |
 | Regulations | [regulations-dev](docs/regulations-dev.md) | `bun run check:changed` |

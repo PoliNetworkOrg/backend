@@ -1,9 +1,13 @@
 import { drizzle } from "drizzle-orm/bun-sql"
 import { env } from "@/env"
-import { logger } from "@/logger"
-import { runMigrations } from "./migrations"
 import { schema } from "./schema"
 
+/**
+ * The backend's Drizzle handle on its one PostgreSQL pool. Importing it connects lazily and never migrates: the API
+ * migrates at startup while `DB_MIGRATE_ON_START` is true, and checks the schema in every mode (src/server.ts, with
+ * `migrateOnStart` and `assertSchemaCompatible` from ./migrations). Scripts and test fixtures that need a migrated
+ * database call `runMigrations` from ./migrations first, or run `bun run db:deploy`.
+ */
 export const db = drizzle({
   connection: {
     database: env.DB_NAME,
@@ -15,25 +19,3 @@ export const db = drizzle({
   },
   schema,
 })
-
-// Transitional: until the deployment runs the pre-deploy migration (db/deploy.js, docs/operations/migrations.md),
-// importing the database migrates it, as before, but through the runner: under the migration lock, with the online
-// indexes built first. DB_MIGRATE_ON_START=false leaves it to the pre-deploy step; the API then only checks the schema
-// (assertSchemaCompatible in ./migrations). Tests and scripts that import the database rely on the default.
-if (env.DB_MIGRATE_ON_START) {
-  await runMigrations({ applicationName: "backend-migrate-on-start" })
-    .then((report) =>
-      logger.info(
-        {
-          applied: report.applied,
-          indexes: report.indexes.map(({ name, outcome, durationMs }) => ({ name, outcome, durationMs })),
-          ms: report.durationMs,
-        },
-        "[DB] Migration completed"
-      )
-    )
-    .catch((err) => {
-      logger.error({ err }, "[DB] Migration error")
-      throw err
-    })
-}

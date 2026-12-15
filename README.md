@@ -109,20 +109,30 @@ backups.
 
 ## Process lifecycle
 
-`src/server.ts` starts the backend one resource at a time and stops it in reverse order: the database (it runs the
-migrations, then checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background), the
-telemetry hook, the Effect runtime, the IdP client, the bot's socket server, HTTP and the cron jobs. When a step fails,
-what was already started is released and the process exits with code 1. It never serves requests or schedules jobs
-against a database it could not reach. `GET /ready` answers 200 while the backend serves and 503 once a stop begins.
-`GET /` stays the liveness check. The collab service (`src/collab.ts`) and the regulations worker are separate entry
-points and are unchanged.
+`src/server.ts` starts the backend one resource at a time and stops it in reverse order: the database (it applies the
+pending migrations while `DB_MIGRATE_ON_START` is true, checks that the schema has every migration of this build, then
+checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
+telemetry ([docs/operations/telemetry.md](docs/operations/telemetry.md)), the Effect runtime, the IdP client, the bot's
+socket server, HTTP and the cron jobs. When a step fails, what was already started is released and the process exits
+with code 1. It never serves requests or schedules jobs against a database it could not reach, nor against one that
+lacks a migration of this build (`SchemaIncompatibleError`): the previous release keeps serving until the pre-deploy
+migration has run ([docs/operations/migrations.md](docs/operations/migrations.md)). Importing `@/db` never migrates.
+
+There is one readiness state. It follows this process: not ready while starting, ready once every resource has started,
+not ready again from the moment a stop begins. While ready, it also checks the database (`select 1`, 1 s deadline,
+results cached for 2 s). `GET /readyz` answers 200 with the check names, or 503 with `starting`, `draining` or the
+failed check. `GET /ready` gives the same answer and is kept as an alias. `GET /livez` (and `GET /`) always answer, for
+liveness. All of them, and `/internal/metrics`, are in-cluster only. The collab service (`src/collab.ts`) and the
+regulations worker are separate entry points and are unchanged.
 
 On SIGTERM or SIGINT, readiness is withdrawn first. After `SHUTDOWN_READINESS_DELAY_MS`, the cron jobs stop scheduling
 and the server stops accepting connections. It then waits up to `SHUTDOWN_DRAIN_MS` for the requests in progress
 (streamed responses included) and the running jobs. Whatever is still running then gets its `AbortSignal` aborted: the
 retention job cancels its statement on the database, which rolls the batch back. After a short wait the remaining
 connections are closed and the other resources released. A second signal changes nothing. If the whole stop takes longer
-than `SHUTDOWN_TIMEOUT_MS`, the process exits and logs the work still open.
+than `SHUTDOWN_TIMEOUT_MS`, the process exits and logs the work still open. Telemetry is flushed after the Effect runtime
+is disposed and before Redis and the database close, for at most 2.5 s; spans not exported by then are dropped and
+counted.
 
 | Exit code | Meaning                                                                                   |
 | --------- | ----------------------------------------------------------------------------------------- |
@@ -133,7 +143,8 @@ than `SHUTDOWN_TIMEOUT_MS`, the process exits and logs the work still open.
 
 | Variable                      | Default  | Effect                                                                                     |
 | ----------------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `ASSOCIATION_DELIVERY_MODE`   | `legacy` | `legacy`: the association mail outbox as before. `paused`: claims nothing. `effect`: the Effect delivery service (startup fails until its live layer ships). |
+| `ASSOCIATION_DELIVERY_MODE`   | `legacy` | `legacy`: the association mail outbox as before. `paused`: claims nothing; closed and unknown mail still expire, and expired dispatches become unknown, as in every mode. `effect`: `AssociationDelivery.drain()` (src/associations/delivery) on the process runtime, the only sender. Any other value fails startup. |
+| `DB_MIGRATE_ON_START`         | `true`   | the database step applies pending migrations first. `false` once the deployment runs `db/deploy.js` before the API; the schema check runs either way |
 | `SHUTDOWN_READINESS_DELAY_MS` | `0`      | time between withdrawing readiness and refusing connections, for the load balancer to move traffic |
 | `SHUTDOWN_DRAIN_MS`           | `15000`  | how long a stop waits for requests and jobs before aborting them                           |
 | `SHUTDOWN_TIMEOUT_MS`         | `25000`  | the whole stop; keep it below the deployment's termination grace period                    |
@@ -141,7 +152,7 @@ than `SHUTDOWN_TIMEOUT_MS`, the process exits and logs the work still open.
 | `UNHANDLED_REJECTION_POLICY`  | `log`    | as above for unexpected rejections; cancellations (`AbortError`, timeouts) are only logged  |
 
 In a deployment, the termination grace period must exceed `SHUTDOWN_TIMEOUT_MS`. Set `SHUTDOWN_READINESS_DELAY_MS` a
-little above the readiness probe's period times its failure threshold, and point the readiness probe at `/ready`. tRPC
+little above the readiness probe's period times its failure threshold, and point the readiness probe at `/readyz`. tRPC
 requests may run for up to 255 s (Bun's idle timeout), and those still running at the drain deadline are aborted. To let
 them finish, raise `SHUTDOWN_DRAIN_MS`, `SHUTDOWN_TIMEOUT_MS` and the grace period together. The server logs a warning
 at startup when the delay and drain do not fit in the timeout. Each process runs the cron jobs, and their overlap
@@ -618,7 +629,9 @@ with the live query alone and logged by SQLSTATE only. `groupSearchStatus()` in 
 the switches, the process's counters (`live`, `prepared`, `partial`, `fallback`, `compared`, `notReady`, `mismatches`,
 `errors`; `partial` counts the searches that derived some groups live), the breaker, and from the database `ready` (no
 invalidation left), `servable` (searches of both platforms are served now), `stale` (the groups they derive live), the
-rows, the age of the text and the backlog of invalidations.
+rows, the age of the text and the backlog of invalidations. Each search also names what served it as its call's telemetry
+variant (`live`, `prepared`, `fallback` or `compare`), so `pn_rpc_calls_total` and `pn_rpc_call_duration_seconds` split
+`groups.search.search` and `tg.groups.search` by path.
 
 **Refresh.** `refreshOnce()` in `src/groups/search-refresh.ts` rebuilds the text when it is not ready: in a REPEATABLE
 READ transaction, behind a transaction-scoped try-lock, with DELETE and INSERT (never TRUNCATE), deleting only the
@@ -626,9 +639,10 @@ invalidations its snapshot saw. A write committed during a refresh keeps naming 
 returns `refreshed`, `clean`, `busy` (another worker holds the lock) or `conflict` (serialization failures after 3
 attempts) with the counts, age and backlog, and throws only unexpected errors. `groupSearchRefresher.tick()` wraps it for
 the scheduler: it never throws or overlaps, refreshes at most every 5 seconds, and backs off up to 5 minutes after
-failures. Between refreshes, searches derive the changed groups live: each costs about as much as one group of the live
-query, so a burst of writes costs little, and only a backlog beyond the limits (or a truncation) costs the live search's
-latency until the next refresh. The full refresh of 2,000 groups takes about 0.1 s.
+failures. With `GROUP_SEARCH_REFRESH=on` the cron job `group-search-refresh` ticks it every 2 seconds (`protect: true`);
+without it the job is not scheduled. Between refreshes, searches derive the changed groups live: each costs about as much
+as one group of the live query, so a burst of writes costs little, and only a backlog beyond the limits (or a truncation)
+costs the live search's latency until the next refresh. The full refresh of 2,000 groups takes about 0.1 s.
 
 **Rollout.** Turn `GROUP_SEARCH_REFRESH=on` (one process is enough), then `GROUP_SEARCH_MODE=compare` and watch
 `mismatches` stay 0. Then `prepared` with a rising `GROUP_SEARCH_PERCENT`. **Rollback:** `GROUP_SEARCH_MODE=live` serves
@@ -688,9 +702,10 @@ replacing the sample FAQ catalog.
 The association portal queues its emails in `web_association_mail`; a cron sweep sends them. `ASSOCIATION_DELIVERY_MODE`
 picks the sender for the whole queue, and every pod must use the same one:
 
-- `legacy` (default): the outbox of `src/associations/mail-outbox.ts`, which leaves `dispatching` and `unknown` mail
-  alone.
-- `paused`: nothing is claimed or sent; old rows are still cleaned up. An unrecognised value pauses too.
+- `legacy` (default): the outbox of `src/associations/mail-outbox.ts`, which never claims `dispatching` or `unknown`
+  mail.
+- `paused`: nothing is claimed or sent; old rows are still cleaned up. Any value that is not a mode fails startup, so a
+  typo never changes the sender silently.
 - `effect`: `AssociationDelivery` (`src/associations/delivery`). It claims up to 20 mails a sweep, one at a time, each
   for five minutes, and counts the attempt before sending. Just before sending it checks the invitation, the
   representation, suspensions and the recipient again, then marks the mail `dispatching`. An acceptance within 60
@@ -707,7 +722,14 @@ provider's message trace for its Message-ID (`<association-{id}@polinetwork.org>
 sent again (`resend: true`) within seven days. The resend needs permissions read from a fresh access snapshot and gets
 one more attempt. After seven days an unknown mail keeps only its id, and it is deleted after 30 days, like closed mail.
 
+Every sweep, in every mode, also exports the queue's state: `pn_job_oldest_age_seconds{queue="association_mail"}` (how
+long the oldest due mail has waited) and `pn_delivery_unknown_outcomes` (unknown outcomes no operator has settled),
+counts and ages only. The provider call is traced as `association_mail.send` with the transport, never the recipient.
+The `effect` sweep runs on the process runtime (src/runtime/association-delivery.ts); its log lines go to the process
+log.
+
 Switching implementation: pause first (`paused` everywhere), wait for the sweeps in progress to end, then choose the
-new mode. To roll back from `effect`, pause, then return to `legacy`: unknown and dispatching rows stay as they are,
-for the operator, until `effect` is enabled again. Never run two modes on one queue at once. An older release whose
+new mode. To roll back from `effect`, pause, then return to `legacy`: unknown and dispatching rows are never sent
+again, and stay for the operator until their expiry, which every mode applies: a dispatching row whose lease expired
+becomes unknown, and unknown mail keeps only its id after seven days and is deleted after 30. Never run two modes on one queue at once. An older release whose
 outbox does not know the new states must not run next to `effect`.

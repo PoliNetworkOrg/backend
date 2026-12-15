@@ -20,9 +20,10 @@ fills at startup. The public route guard runs before every other route.
 
 ## Where it is enforced
 
-- `bun scripts/agents/architecture-check.ts` rejects new entry-point imports. The two existing ones, in
-  `src/routers/tg/groups.ts` and `src/routers/tg/grants.ts`, are recorded in
-  [`exceptions.json`](../../scripts/agents/architecture/exceptions.json) with an owner and may not grow.
+- `bun scripts/agents/architecture-check.ts` rejects entry-point imports; there are none left (the TG groups and
+  grants routers reach the bot through the registry). Findings of other rules that a lane kept on purpose are recorded
+  in [`exceptions.json`](../../scripts/agents/architecture/exceptions.json) with an owner and a reason, and may not
+  grow.
 - [`tests/public-routes.test.ts`](../../tests/public-routes.test.ts) fails when a route is registered before the guard.
 - [`tests/agent-architecture.test.ts`](../../tests/agent-architecture.test.ts) tests each rule on seeded violations.
 

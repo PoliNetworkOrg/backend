@@ -20,7 +20,13 @@ function hold(h: ReturnType<typeof harness>, fn: Parameters<typeof h.store.trans
     entered()
     await released
   })
-  return { holding, release: () => (release(), done) }
+  return {
+    holding,
+    release: () => {
+      release()
+      return done
+    },
+  }
 }
 
 describe("the role revision", () => {

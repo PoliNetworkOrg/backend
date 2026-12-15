@@ -52,6 +52,7 @@ async function start(env: Record<string, string> = {}) {
 }
 
 const msg = (text: string) => (line: Line) => line.msg === text
+const READY = JSON.stringify({ status: "ready", checks: [{ name: "db", ok: true }] })
 const released = (server: Running) =>
   server.lines.filter((line) => line.msg === "[PROCESS] released").map((line) => line.resource)
 const upload = (port: number) =>
@@ -79,13 +80,18 @@ describe.skipIf(!dbPort)("the server bundle", () => {
 
   afterAll(async () => {
     for (const server of running) server.child.kill("SIGKILL")
-    if (dbPort) await admin(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
+    if (dbPort) {
+      await admin(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
+      await admin(`DROP DATABASE IF EXISTS ${database}_behind WITH (FORCE)`)
+    }
   }, 60_000)
 
   it("boots, drains the request in flight on SIGTERM and releases everything in reverse order", async () => {
     const { server, port } = await start()
     await server.waitFor(msg("[PROCESS] ready"), 90_000)
-    expect(await get(port, "/ready")).toEqual({ status: 200, text: "ready" })
+    expect(await get(port, "/readyz")).toEqual({ status: 200, text: READY })
+    expect(await get(port, "/ready")).toEqual({ status: 200, text: READY })
+    expect(await get(port, "/livez")).toEqual({ status: 200, text: "ok" })
     expect(await get(port, "/")).toEqual({ status: 200, text: "hi" })
 
     const request = upload(port)
@@ -95,7 +101,11 @@ describe.skipIf(!dbPort)("the server bundle", () => {
     await server.waitFor(msg("[PROCESS] stopping: readiness withdrawn"))
     server.signal("SIGTERM")
     const draining = await server.waitFor(msg("[PROCESS] draining work in progress"))
-    expect(draining.open).toEqual([{ kind: "http", ageMs: expect.any(Number) }])
+    // The request in flight; a job whose tick was already running when scheduling stopped is drained with it
+    // (regulations-reconcile ticks right after boot, so on a slow runner its first tick can still be open).
+    const open = draining.open as { kind: string }[]
+    expect(open.filter(({ kind }) => kind === "http")).toEqual([{ kind: "http", ageMs: expect.any(Number) }])
+    expect(open.filter(({ kind }) => kind !== "http" && !kind.startsWith("cron:"))).toEqual([])
     expect(await get(port, "/ready")).toMatchObject({ status: 0 })
     // The client finishes its body: the call completes and is answered (no token: refused).
     request.socket.write("-".repeat(1900))
@@ -119,6 +129,39 @@ describe.skipIf(!dbPort)("the server bundle", () => {
     )
   }, 120_000)
 
+  it("withdraws readiness when the stop begins, while still serving, and records calls when metrics are on", async () => {
+    const token = "t".repeat(32)
+    const { server, port } = await start({
+      SHUTDOWN_READINESS_DELAY_MS: "1500",
+      TELEMETRY_METRICS: "on",
+      METRICS_TOKEN: token,
+    })
+    await server.waitFor(msg("[PROCESS] ready"), 90_000)
+    expect(await get(port, "/readyz")).toEqual({ status: 200, text: READY })
+    // No token: the call is denied, and counted as such.
+    expect((await get(port, "/api/trpc/tg.groups.count")).status).toBe(401)
+    const scrape = await fetch(`http://127.0.0.1:${port}/internal/metrics`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const metrics = await scrape.text()
+    expect(metrics).toContain('pn_ready{release="unknown"} 1')
+    expect(metrics).toMatch(
+      /pn_rpc_calls_total\{procedure="tg\.groups\.count",caller="unauthenticated",outcome="denied"/
+    )
+    expect((await get(port, "/internal/metrics")).status).toBe(401)
+
+    server.signal("SIGTERM")
+    await server.waitFor(msg("[PROCESS] stopping: readiness withdrawn"))
+    // The readiness delay: still serving, no longer ready.
+    expect(await get(port, "/readyz")).toEqual({
+      status: 503,
+      text: JSON.stringify({ status: "draining", checks: [] }),
+    })
+    expect(await get(port, "/livez")).toEqual({ status: 200, text: "ok" })
+    expect(await server.exit()).toBe(0)
+    expect(released(server)).toContain("telemetry")
+  }, 120_000)
+
   it("aborts what is still running at the drain deadline and exits within its budget", async () => {
     const { server, port } = await start({ SHUTDOWN_DRAIN_MS: "300" })
     await server.waitFor(msg("[PROCESS] ready"), 90_000)
@@ -133,13 +176,42 @@ describe.skipIf(!dbPort)("the server bundle", () => {
     expect(await request.response).toBe("")
   }, 120_000)
 
-  it("fails startup in effect mode until the live delivery layer is wired, releasing what it opened", async () => {
-    const { server } = await start({ ASSOCIATION_DELIVERY_MODE: "effect" })
+  it("boots in effect mode with the live delivery service on the process runtime, and stops cleanly", async () => {
+    const { server, port } = await start({ ASSOCIATION_DELIVERY_MODE: "effect" })
+    await server.waitFor(msg("[PROCESS] ready"), 90_000)
+    expect(await get(port, "/readyz")).toEqual({ status: 200, text: READY })
+    server.signal("SIGTERM")
+    expect(await server.exit()).toBe(0)
+    expect(released(server)).toEqual([
+      "cron",
+      "http",
+      "websocket",
+      "idp",
+      "effect runtime",
+      "telemetry",
+      "redis",
+      "database",
+    ])
+  }, 120_000)
+
+  it("fails startup on a mode that is not one, before acquiring anything", async () => {
+    const { server } = await start({ ASSOCIATION_DELIVERY_MODE: "efect" })
+    expect(await server.exit(90_000)).toBe(1)
+    expect(server.raw.join("\n")).toContain("ASSOCIATION_DELIVERY_MODE")
+    expect(server.messages().filter((m) => String(m).startsWith("[PROCESS]"))).toEqual([])
+  }, 120_000)
+
+  it("never reports ready on a database without this build's migrations when it does not migrate itself", async () => {
+    await admin(`CREATE DATABASE ${database}_behind`)
+    const { server } = await start({ DB_NAME: `${database}_behind`, DB_MIGRATE_ON_START: "false" })
     expect(await server.exit(90_000)).toBe(1)
     const failure = await server.waitFor(msg("[PROCESS] startup failed: released what was acquired"))
-    expect(failure.error).toMatchObject({ resource: "effect runtime", errorClass: "AssociationDeliveryError" })
-    expect(released(server)).toEqual(["telemetry", "redis", "database"])
-    expect(server.messages()).not.toContain("[CRON] scheduled")
+    expect(failure.error).toMatchObject({ resource: "database", errorClass: "SchemaIncompatibleError" })
+    expect(released(server)).toEqual([])
+    const messages = server.messages()
+    expect(messages).not.toContain("[DB] Migration completed")
+    expect(messages).not.toContain("[CRON] scheduled")
+    expect(messages.some((m) => String(m).startsWith("Server running"))).toBe(false)
   }, 120_000)
 
   it("fails startup against an unreachable database without serving or scheduling", async () => {

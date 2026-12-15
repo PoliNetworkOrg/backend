@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { SQL } from "bun"
 import { PDFDocument } from "pdf-lib"
 import type { Context } from "@/trpc"
+import { migratedDb } from "./fixtures/migrated-db"
 
 // A disposable database on the integration server, with the fixed test credentials used in CI.
 const config = { hostname: "127.0.0.1", port: Number(process.env.SEED_TEST_DB_PORT), username: "seed_test" }
@@ -22,7 +23,7 @@ try {
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   })
-  const { DB } = await import("@/db") // Applies every migration, the documents tables included.
+  const { DB } = await migratedDb() // Applies every migration first, the documents tables included.
   closeBackend = () => DB.$client.close()
 
   // Keep uploads in memory instead of Azure.
@@ -452,8 +453,10 @@ try {
       const deadline = Date.now() + 5_000
       let waiting = 0
       while (Date.now() < deadline) {
+        // Only this database's waiters: pg_locks lists the whole server's, other fixtures' included.
         const [row] = await connection`SELECT count(*)::int AS count FROM pg_locks
-          WHERE locktype = 'advisory' AND objid = ${key} AND NOT granted`
+          WHERE locktype = 'advisory' AND objid = ${key} AND NOT granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`
         waiting = row.count
         if (waiting === 2) break
         await Bun.sleep(10)
