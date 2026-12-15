@@ -26,23 +26,40 @@ const scrub = (mail: QueuedMail, text: string) => ({
   // another about the same applicant.
 })
 
-/** Claims count as attempts, even if a process crashes before it can record the result. */
+/**
+ * The rows this outbox may claim: those the delivery-state worker (`./delivery`) is not dispatching and has not set aside
+ * as of unknown outcome. Sending one of those again could deliver it twice; the database refuses that claim anyway.
+ */
+const LEGACY_STATES = ["pending", "leased"] as const
+
+/**
+ * Claims count as attempts, even if a process crashes before it can record the result. With `claims: false`
+ * (`ASSOCIATION_DELIVERY_MODE` is `paused`, or another implementation sends), it only deletes expired closed mail.
+ */
 export async function drainAssociationMail(
   db: typeof DB,
   store: Pick<Store, "byInvitation" | "get">,
   send: (mail: Mail, signal: AbortSignal) => Promise<unknown>,
-  resolveEventInvite?: (invitation: EventInvite) => Promise<string | null | { paused: true }>
+  resolveEventInvite?: (invitation: EventInvite) => Promise<string | null | { paused: true }>,
+  { claims = true }: { claims?: boolean } = {}
 ) {
   await db
     .delete(associationMail)
     .where(and(isNotNull(associationMail.sentAt), lte(associationMail.sentAt, new Date(Date.now() - RETENTION_MS))))
+  if (!claims) return
   for (let n = 0; n < 20; n++) {
     const row = await db.transaction(async (tx) => {
       const now = new Date()
       const [claimed] = await tx
         .select()
         .from(associationMail)
-        .where(and(isNull(associationMail.sentAt), lte(associationMail.nextAttempt, now)))
+        .where(
+          and(
+            isNull(associationMail.sentAt),
+            lte(associationMail.nextAttempt, now),
+            inArray(associationMail.state, LEGACY_STATES)
+          )
+        )
         .orderBy(associationMail.nextAttempt, associationMail.id)
         .limit(1)
         .for("update", { skipLocked: true })
@@ -66,7 +83,8 @@ export async function drainAssociationMail(
       eq(associationMail.id, row.id),
       eq(associationMail.attempts, row.attempts),
       eq(associationMail.nextAttempt, row.lease),
-      isNull(associationMail.sentAt)
+      isNull(associationMail.sentAt),
+      inArray(associationMail.state, LEGACY_STATES)
     )
     const close = async (result: string) => {
       await db

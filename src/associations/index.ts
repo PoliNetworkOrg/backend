@@ -5,6 +5,7 @@ import { env } from "@/env"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
 import type { RequesterIdentity } from "./contract"
+import { type AssociationDeliveryMode, parseAssociationDeliveryMode } from "./delivery/mode"
 import { createEventService } from "./events"
 import { createEventStore } from "./events-pg"
 import { drainAssociationMail } from "./mail-outbox"
@@ -40,8 +41,25 @@ export const associationEvents = createEventService(
   associationIdentity
 )
 
-export function deliverAssociationMail() {
-  return drainAssociationMail(DB, associationStore, sendAssociationEmail, associationEvents.resolveInvite)
+let reportedMode: string | undefined
+/** `ASSOCIATION_DELIVERY_MODE`, read at each drain. A value that is not a mode pauses, and is logged once. */
+export function associationDeliveryMode(value = process.env.ASSOCIATION_DELIVERY_MODE): AssociationDeliveryMode {
+  const { mode, valid } = parseAssociationDeliveryMode(value)
+  if (!valid && reportedMode !== value) {
+    reportedMode = value
+    logger.error({ value }, "ASSOCIATION_DELIVERY_MODE is not legacy, paused or effect: association mail is paused")
+  }
+  return mode
+}
+
+/**
+ * The legacy outbox. It claims only in `legacy` mode: `paused` sends nothing, and in `effect` mode the
+ * `AssociationDelivery` service is the only sender. It never claims a row being dispatched or of unknown outcome.
+ */
+export function deliverAssociationMail(mode = associationDeliveryMode()) {
+  return drainAssociationMail(DB, associationStore, sendAssociationEmail, associationEvents.resolveInvite, {
+    claims: mode === "legacy",
+  })
 }
 
 const IDENTITY_TTL_MS = 60_000
