@@ -6,9 +6,9 @@ import { searchContextSchema, searchGroups } from "@/groups/search"
 import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
 import { logger } from "@/logger"
-import { WSS } from "@/server"
 import { createTRPCRouter, policy } from "@/trpc"
 import { lower } from "@/utils/db"
+import { telegramBot } from "@/websocket/registry"
 
 const GROUPS = SCHEMA.TG.groups
 const LABEL_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
@@ -271,7 +271,7 @@ export default createTRPCRouter({
       const performer = await describeActor(ctx.actor)
       const [group] = await DB.select().from(GROUPS).where(eq(GROUPS.telegramId, input.chatId)).limit(1)
       ctx.audit.set({ target: { type: "tg.group", id: input.chatId, label: group?.title }, before: group })
-      const left = await WSS.leaveChat({
+      const left = await telegramBot.leaveChat({
         chatId: input.chatId,
         performer,
       })
