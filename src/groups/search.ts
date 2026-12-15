@@ -2,6 +2,20 @@ import { not, type SQL, sql } from "drizzle-orm"
 import { z } from "zod"
 import { DB, SCHEMA } from "@/db"
 import { env } from "@/env"
+import { logger } from "@/logger"
+import {
+  compareSearches,
+  countSearch,
+  type GroupSearchServing,
+  gatedSearch,
+  groupSearchServing,
+  preparedCandidates,
+  preparedEligible,
+  recordDifference,
+  searchPath,
+  splitGated,
+  sqlState,
+} from "./prepared-search"
 import {
   currentAcademicYear,
   type GroupPlatform,
@@ -47,6 +61,10 @@ export type GroupSearchOptions = {
   now?: Date
   signals?: GroupSignals
   db?: Pick<typeof DB, "execute">
+  /** `GROUP_SEARCH_MODE` and `GROUP_SEARCH_PERCENT` unless given; tests and the replay set them. */
+  serving?: GroupSearchServing
+  /** Picks the share of searches served from the prepared text; `Math.random` unless given. */
+  random?: () => number
 }
 
 export type FoundGroup = RankableGroup & { link: string | null; hide: boolean }
@@ -145,9 +163,26 @@ type Row = {
   search_other_words: string[] | null
 }
 
+type GatedRow = Row & { source: "prepared" | "live" | "gate"; ready: boolean | null }
+
+const toGroup = (row: Row): FoundGroup => ({
+  id: Number(row.id),
+  type: row.type,
+  title: row.title,
+  tag: row.tag,
+  link: row.link,
+  hide: row.hide,
+  labels: row.labels ?? [],
+  similarity: Number(row.similarity),
+  searchText:
+    row.search_title != null && row.search_other_words != null
+      ? { title: row.search_title, otherWords: row.search_other_words }
+      : undefined,
+})
+
 /**
  * Ranked group search, shared by `groups.search.search` (both platforms) and `tg.groups.search` (Telegram only).
- * README.md, "Groups", describes the ranking.
+ * README.md, "Groups", describes the ranking, and "Prepared search" when the prepared text replaces the live query.
  */
 export async function searchGroups(
   search: GroupSearch,
@@ -163,25 +198,58 @@ export async function searchGroups(
     query = folded.query
     tokens = queryTokens(query)
   }
-  const rows = (await db.execute(groupSearchQuery(search, tokens))) as unknown as Row[]
-  const groups: FoundGroup[] = rows.map((row) => ({
-    id: Number(row.id),
-    type: row.type,
-    title: row.title,
-    tag: row.tag,
-    link: row.link,
-    hide: row.hide,
-    labels: row.labels ?? [],
-    similarity: Number(row.similarity),
-    searchText:
-      row.search_title != null && row.search_other_words != null
-        ? { title: row.search_title, otherWords: row.search_other_words }
-        : undefined,
-  }))
-  const features = await (options.signals ?? noSignals).features(groups.map(groupKey))
-  return rankGroups(groups, query, {
-    academicYear: currentAcademicYear(options.now, env.GROUPS_ACADEMIC_YEAR_SWITCH),
-    context: search.context,
-    features,
-  }).slice(0, search.limit)
+  const signals = options.signals ?? noSignals
+  const rank = (groups: FoundGroup[], features: Awaited<ReturnType<GroupSignals["features"]>>) =>
+    rankGroups(groups, query, {
+      academicYear: currentAcademicYear(options.now, env.GROUPS_ACADEMIC_YEAR_SWITCH),
+      context: search.context,
+      features,
+    })
+  const served = async (rows: readonly Row[]) => {
+    const groups = rows.map(toGroup)
+    return rank(groups, await signals.features(groups.map(groupKey))).slice(0, search.limit)
+  }
+
+  const live = groupSearchQuery(search, tokens)
+  const path = searchPath(
+    preparedEligible(search, tokens.length),
+    options.serving ?? groupSearchServing(),
+    options.random ?? Math.random
+  )
+  if (path === "live") {
+    countSearch("live")
+    return served((await db.execute(live)) as unknown as Row[])
+  }
+
+  const { matches, similarity } = wordConditions(search, tokens)
+  const statement = gatedSearch(preparedCandidates(search.platforms, matches, similarity), live, path === "compare")
+  let result: ReturnType<typeof splitGated<GatedRow>>
+  try {
+    result = splitGated((await db.execute(statement)) as unknown as GatedRow[])
+  } catch (error) {
+    // Only the SQLSTATE: the driver's message carries the statement's parameters, the query's words.
+    countSearch("errors")
+    logger.warn({ code: sqlState(error) }, "[groups] prepared search failed: running the live search alone")
+    return served((await db.execute(live)) as unknown as Row[])
+  }
+  if (path === "prepared") {
+    countSearch(result.ready ? "prepared" : "fallback")
+    return served(result.ready ? result.prepared : result.live)
+  }
+  if (!result.ready) {
+    countSearch("notReady")
+    return served(result.live)
+  }
+  // Both on one snapshot, ranked with the same signals: any difference is a fault of the prepared text.
+  countSearch("compared")
+  const liveGroups = result.live.map(toGroup)
+  const preparedGroups = result.prepared.map(toGroup)
+  const features = await signals.features([...new Set([...liveGroups, ...preparedGroups].map(groupKey))])
+  const ranked = rank(liveGroups, features)
+  const difference = compareSearches(ranked, rank(preparedGroups, features), {
+    platforms: search.platforms,
+    limit: search.limit,
+  })
+  if (difference) recordDifference(difference)
+  return ranked.slice(0, search.limit)
 }
