@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
-import { and, asc, count, desc, eq, inArray, max, ne, type SQL, sql } from "drizzle-orm"
+import { and, asc, count, desc, eq, inArray, max, ne, notInArray, type SQL, sql } from "drizzle-orm"
 import { imageKind, normalizeLogo } from "@/associations/router"
 import type { DB } from "@/db"
+import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { projectOwners, projectRequests } from "@/db/schema/web/project-portal"
 import { projectResources, projects } from "@/db/schema/web/projects"
+import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { logger } from "@/logger"
 import { violatedUnique } from "@/utils/db"
 import { ReasonError } from "@/utils/reason"
@@ -303,7 +305,15 @@ const withoutLogo = sql`jsonb_set(${projectRequests.content}, '{logo}', 'null'::
  * first, as every writer here does, so the project and then its requests are always locked in that order.
  */
 export async function closeProjectRequests(tx: Tx, projectId: number, actor: string) {
+  // Its requests are rows an account merge also moves: wait for one running, as every writer here does.
+  await lockAccountMerge(tx, "shared")
   const now = new Date()
+  // The decided ones keep their outcome, but lose their project when it goes: a change their requester reads. Before
+  // the open ones close, so that each request's revision rises once.
+  await tx
+    .update(projectRequests)
+    .set({ updatedAt: now, revision: sql`${projectRequests.revision} + 1` })
+    .where(and(eq(projectRequests.projectId, projectId), notInArray(projectRequests.status, OPEN_STATUSES)))
   const open = and(eq(projectRequests.projectId, projectId), inArray(projectRequests.status, OPEN_STATUSES))
   // The logos uploaded for its open proposal go with it: `discardLogos` deletes them once the deletion is saved.
   const logos = await tx
@@ -430,6 +440,22 @@ export function createProjectPortalService(deps: {
       .from(projectRequests)
       .where(and(...conditions))
     return new Map(rows.map((row) => [row.projectId, { id: row.id, revision: row.revision }]))
+  }
+
+  /**
+   * Every write here first waits for an account merge running (`applyProjectMerge`) and holds it off until it commits,
+   * so no row is written under a subject a merge has just retired. `subs` must not be one: the viewer's own
+   * (its session predates the merge) or an account the IT Lead names.
+   */
+  const awaitMerges = async (tx: Tx, ...subs: string[]) => {
+    await lockAccountMerge(tx, "shared")
+    if (!subs.length) return
+    const [alias] = await tx
+      .select({ sub: mergedSubjects.sub })
+      .from(mergedSubjects)
+      .where(inArray(mergedSubjects.sub, subs))
+    if (alias)
+      throw new TRPCError({ code: "CONFLICT", message: "This account was merged. Sign in again before continuing." })
   }
 
   /** Locks a project for a write that changes its owners or decides one of its requests. */
@@ -659,6 +685,7 @@ export function createProjectPortalService(deps: {
       const { verification } = input
       return db
         .transaction(async (tx) => {
+          await awaitMerges(tx, viewer.sub)
           // Shared with other claims, exclusive with deletions, decisions and changes of owners.
           const project = await lockProject(tx, input.projectId, "key share")
           await checkContact(tx, verification)
@@ -699,6 +726,7 @@ export function createProjectPortalService(deps: {
      */
     async withdraw(viewer: Viewer, input: { id: string; revision: number }) {
       const outcome = await db.transaction(async (tx) => {
+        await awaitMerges(tx, viewer.sub)
         const { row, project } = await lockOwn(tx, viewer, input.id)
         const open = row.kind === "claim" ? row.status === "submitted" : OPEN_STATUSES.includes(row.status)
         if (!open) fail("REQUEST_DECIDED")
@@ -744,6 +772,7 @@ export function createProjectPortalService(deps: {
       const verification = input.verification ?? null
       const save = () =>
         db.transaction(async (tx) => {
+          await awaitMerges(tx, viewer.sub)
           const [row] = await tx.select().from(projectRequests).where(eq(projectRequests.id, input.id)).for("update")
           if (row && (row.requesterSub !== viewer.sub || row.kind !== "creation")) fail("REQUEST_NOT_FOUND")
           // A retry of a save that went through: nothing to change.
@@ -817,6 +846,7 @@ export function createProjectPortalService(deps: {
     ) {
       const content = published(input.content)
       const outcome = await db.transaction(async (tx) => {
+        await awaitMerges(tx, viewer.sub)
         // Exclusive: two owners' saves, a decision and a change of owners wait for each other.
         const project = await lockProject(tx, input.projectId)
         if (!(await owns(tx, project.id, viewer.sub))) fail("NOT_OWNER")
@@ -879,6 +909,7 @@ export function createProjectPortalService(deps: {
      */
     async submit(viewer: Viewer, input: { id: string; revision: number }) {
       return db.transaction(async (tx) => {
+        await awaitMerges(tx, viewer.sub)
         const { row, project } = await lockOwn(tx, viewer, input.id)
         draftOnly(row)
         if (row.revision !== input.revision) fail("STALE_REVISION")
@@ -938,6 +969,7 @@ export function createProjectPortalService(deps: {
       const { url } = await storage.upload(normalized.bytes, normalized.extension, file.type)
       const outcome = await db
         .transaction(async (tx) => {
+          await awaitMerges(tx, viewer.sub)
           const { row, project } = await lockOwn(tx, viewer, input.requestId)
           draftOnly(row)
           const content = row.content ?? fail("REQUEST_NOT_FOUND")
@@ -968,6 +1000,7 @@ export function createProjectPortalService(deps: {
     /** The viewer stops managing a project at once; the last owner may leave too. */
     async leave(viewer: Viewer, projectId: number) {
       return db.transaction(async (tx) => {
+        await awaitMerges(tx, viewer.sub)
         const project = await lockProject(tx, projectId)
         const [removed] = await tx
           .delete(projectOwners)
@@ -1092,6 +1125,7 @@ export function createProjectPortalService(deps: {
       async approve(viewer: Viewer, input: { id: string; revision: number; slug?: string }) {
         return db
           .transaction(async (tx) => {
+            await awaitMerges(tx)
             const { row, project } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
             if (row.status !== "submitted") fail("REQUEST_DECIDED")
             if (row.revision !== input.revision) fail("STALE_REVISION")
@@ -1190,6 +1224,7 @@ export function createProjectPortalService(deps: {
        */
       async reject(viewer: Viewer, input: { id: string; revision: number; reason: string }) {
         const outcome = await db.transaction(async (tx) => {
+          await awaitMerges(tx)
           const { row, project } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
           if (row.status !== "submitted") fail("REQUEST_DECIDED")
           if (row.revision !== input.revision) fail("STALE_REVISION")
@@ -1215,6 +1250,7 @@ export function createProjectPortalService(deps: {
        */
       async markDuplicate(viewer: Viewer, input: { id: string; revision: number; projectId: number }) {
         const outcome = await db.transaction(async (tx) => {
+          await awaitMerges(tx)
           // A creation has no project of its own: lock the existing one first, then the request.
           const project = await lockProject(tx, input.projectId)
           const { row } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
@@ -1311,6 +1347,7 @@ export function createProjectPortalService(deps: {
         const account = await findAccount(input.email)
         if (!account) fail("ACCOUNT_NOT_FOUND")
         return db.transaction(async (tx) => {
+          await awaitMerges(tx, account.sub)
           const project = await lockProject(tx, input.projectId)
           if (!(await addOwner(tx, project.id, account.sub, "operator", viewer.sub))) fail("ALREADY_OWNER")
           const now = new Date()
@@ -1344,6 +1381,7 @@ export function createProjectPortalService(deps: {
 
       async remove(input: { projectId: number; sub: string }) {
         return db.transaction(async (tx) => {
+          await awaitMerges(tx)
           const project = await lockProject(tx, input.projectId)
           const [removed] = await tx
             .delete(projectOwners)

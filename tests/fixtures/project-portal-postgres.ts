@@ -321,7 +321,12 @@ try {
   const closed = await carol.request({ id: open.id })
   assert.deepEqual([closed.status, closed.projectId, closed.revision], ["closed", null, 1])
   assert.ok(closed.decisionReason)
-  assert.equal((await bob.request({ id: again.id })).status, "rejected")
+  // A decided request keeps its outcome, but losing its project is a change: its revision rises.
+  const afterDeletion = await bob.request({ id: again.id })
+  assert.deepEqual(
+    [afterDeletion.status, afterDeletion.projectId, afterDeletion.revision],
+    ["rejected", null, rejected.revision + 1]
+  )
   assert.ok(!(await carol.directory()).some((p) => p.id === app.id))
   assert.equal(await reason(lead.review.approve({ id: open.id, revision: 1 })), "REQUEST_DECIDED")
   assert.equal(await reason(carol.get({ projectId: app.id })), "PROJECT_NOT_FOUND")
