@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server"
 import { associationAccount, associationIdentity, reserveLogoUpload } from "@/associations"
 import { uploadedImages } from "@/associations/uploads"
 import { deleteBlob, uploadBlob } from "@/azure/blob"
@@ -16,7 +17,18 @@ export const projectSupportContacts = createProjectSupportContactStore(DB)
 export const projectPortal = createProjectPortalService({
   db: DB,
   identity: associationIdentity,
-  findAccount: associationAccount,
+  findAccount: (email) =>
+    associationAccount(email).catch((error: unknown) => {
+      // The associations' message suggests an invitation, which projects do not have.
+      if (error instanceof TRPCError && error.code === "CONFLICT")
+        throw new TRPCError({
+          code: "CONFLICT",
+          message:
+            "More than one account uses this address: ask the person to claim the project from the portal, then approve their request",
+          cause: error,
+        })
+      throw error
+    }),
   contacts: projectSupportContacts,
   isUpload: uploadedImages(env.AZURE_BLOB_STORAGE_ACCOUNT, env.AZURE_BLOB_STORAGE_CONTAINER),
   storage: {
