@@ -107,7 +107,11 @@ export const projectVerificationSchema = z.discriminatedUnion("method", [
         return digits >= 6 && digits <= 15
       }),
   }),
-  z.object({ method: z.literal("message"), channel: z.enum(["email", "whatsapp"]), to: z.string().trim().max(320) }),
+  z.object({
+    method: z.literal("message"),
+    channel: z.enum(["email", "whatsapp"]),
+    to: storedText(z.string().trim().max(320)),
+  }),
 ])
 export type ProjectVerification = z.infer<typeof projectVerificationSchema>
 

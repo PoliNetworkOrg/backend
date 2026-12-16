@@ -194,6 +194,8 @@ describe("Progetti portal policies", () => {
       { ...valid, message: " " },
       { ...valid, message: "x".repeat(1001) },
       { ...valid, verification: { method: "phone", phone: "abc" } },
+      { ...valid, verification: { method: "message", channel: "whatsapp", to: "+39 300\u0000 000 0000" } },
+      { ...valid, verification: { method: "message", channel: "email", to: "progetti@example.org\ud800" } },
     ])
       await expect(caller.claim(input as never)).rejects.toMatchObject({ code: "BAD_REQUEST" })
     expect(calls).toEqual([])
@@ -216,10 +218,10 @@ describe("Progetti portal policies", () => {
     })
     expect(JSON.stringify(audited[0])).not.toContain("progetti@example.org")
     expect(JSON.stringify(audited[0])).not.toContain("300 000")
-    // The same contacts again change nothing and record nothing.
+    // The same contacts again are saved again (who and when), so they are recorded too.
     await lead.review.setSupportContacts(contacts)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(audited).toHaveLength(1)
+    await vi.waitFor(() => expect(audited).toHaveLength(2))
+    expect(audited[1]).toMatchObject({ before: { emails: 1, whatsapp: 1 }, after: { emails: 1, whatsapp: 1 } })
     expect(await someone.supportContacts()).toEqual(contacts)
     for (const invalid of [
       { emails: [], whatsapp: ["300 000 0000"] },
