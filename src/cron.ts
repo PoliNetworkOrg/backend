@@ -126,6 +126,20 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
     // ASSOCIATION_DELIVERY_MODE chooses the implementation (src/runtime/association-delivery.ts).
     { name: "association-mail", pattern: "0 * * * * *", options: { protect: true }, run: deps.associationDelivery },
     {
+      // The Progetti portal's outcome emails (src/projects/mail-outbox.ts), queued with each decision.
+      name: "project-mail",
+      pattern: "0 * * * * *",
+      options: { protect: true },
+      run: async () => {
+        try {
+          const { deliverProjectMail } = await import("./projects")
+          await deliverProjectMail()
+        } catch (err) {
+          logger.error(err, "[CRON] Project mail outbox")
+        }
+      },
+    },
+    {
       // A run that takes longer than a minute (many role commands for Auth) is never overlapped by the next one.
       name: "people-mail",
       pattern: "0 * * * * *",

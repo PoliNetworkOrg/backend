@@ -2,7 +2,11 @@ import { associationAccount, associationIdentity, reserveLogoUpload } from "@/as
 import { uploadedImages } from "@/associations/uploads"
 import { deleteBlob, uploadBlob } from "@/azure/blob"
 import { DB } from "@/db"
+import { sendProjectEmail } from "@/emails/mailer"
 import { env } from "@/env"
+import { idp } from "@/idp"
+import { withSpan } from "@/telemetry"
+import { drainProjectMail } from "./mail-outbox"
 import { createProjectPortalRouter } from "./router"
 import { createProjectPortalService } from "./service"
 import { createProjectSupportContactStore } from "./support-contacts"
@@ -15,6 +19,7 @@ export const projectSupportContacts = createProjectSupportContactStore(DB)
  */
 export const projectPortal = createProjectPortalService({
   db: DB,
+  dashboardUrl: env.ESIGN_DASHBOARD_URL,
   identity: associationIdentity,
   findAccount: associationAccount,
   contacts: projectSupportContacts,
@@ -26,3 +31,24 @@ export const projectPortal = createProjectPortalService({
   reserveUpload: reserveLogoUpload,
 })
 export const projectPortalRouter = createProjectPortalRouter(projectPortal, projectSupportContacts)
+
+const transport = env.NODE_ENV === "development" && env.USE_DEV_MAILER ? "smtp" : "graph"
+
+/**
+ * Sends the portal's queued emails (the `project-mail` cron job). Addresses come from PoliNetwork Auth's directory, read
+ * fresh once per run that has something to send; without a directory nothing is sent and the emails wait.
+ */
+export function deliverProjectMail() {
+  return drainProjectMail(DB, {
+    send: (mail, signal) =>
+      withSpan("project_mail.send", { "pn.dependency": transport, "pn.operation": "send_mail" }, () =>
+        sendProjectEmail(mail, signal)
+      ),
+    addresses: async () => {
+      const directory = idp?.directory
+      if (!directory) throw new Error("The account directory is unavailable")
+      const accounts = new Map((await directory()).map((account) => [account.sub, account.email ?? null]))
+      return (sub) => accounts.get(sub) ?? null
+    },
+  })
+}

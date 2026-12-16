@@ -5,6 +5,7 @@ import { sendEmail as azureSendEmail, type EmailAttachment, type EmailOptions } 
 import { env } from "@/env"
 import type { RequestUpdate } from "@/esign/service"
 import { logger } from "@/logger"
+import type { ProjectMailMessage } from "@/projects/mail-outbox"
 import type { FeeMailKind, SociMail } from "@/soci/types"
 import type { ProblemReport } from "./problem-report-routes"
 import { renderEmail } from "./render"
@@ -19,6 +20,7 @@ import FeeReminderEmail, { feeReminderSubject } from "./templates/fee-reminder"
 import MemberNumberChanged, { memberNumberChangedSubject } from "./templates/member-number-changed"
 import PeopleInviteEmail from "./templates/people-invite"
 import ProblemReportEmail from "./templates/problem-report"
+import ProjectUpdateEmail from "./templates/project-update"
 import RegulationDelegaEmail, { delegaSubject, type RegulationDelegaProps } from "./templates/regulation-delega"
 import RegulationEmanatedEmail, { type RegulationEmanatedProps } from "./templates/regulation-emanated"
 import RequestUpdateEmail, { requestUpdateSubject } from "./templates/request-update"
@@ -279,6 +281,26 @@ export async function sendAssociationEmail(mail: AssociationMail, signal: AbortS
     {
       throwOnError: true,
       messageId: `<association-${mail.id}@polinetwork.org>`,
+      noRetry: true,
+      logDelivery: false,
+      signal,
+    }
+  )
+}
+
+/**
+ * The Progetti portal's outbox: throws on failure without retrying (the outbox retries), logs nothing about the
+ * recipient, and gives each email a stable Message-ID from its id.
+ */
+export async function sendProjectEmail(mail: ProjectMailMessage, signal: AbortSignal) {
+  return sendEmail(
+    mail.to,
+    makeSubject(mail.subject),
+    <ProjectUpdateEmail subject={mail.subject} text={mail.text} action={mail.action} outcome={mail.outcome} />,
+    [],
+    {
+      throwOnError: true,
+      messageId: `<project-${mail.id}@polinetwork.org>`,
       noRetry: true,
       logDelivery: false,
       signal,

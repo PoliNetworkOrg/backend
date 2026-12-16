@@ -53,6 +53,7 @@ try {
   const contacts = createProjectSupportContactStore(DB)
   const service = createProjectPortalService({
     db: DB,
+    dashboardUrl: "https://admin.example.org",
     identity: async (sub) => ({ name: `Nome ${sub}`, email: `${sub}@accounts.example.org` }),
     findAccount: async () => null,
     contacts,

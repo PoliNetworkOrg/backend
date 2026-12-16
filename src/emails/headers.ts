@@ -23,6 +23,9 @@ export const EMAIL_HEADERS = {
   "association-event-comment": "Nuovo commento",
   "association-event-cancelled": "Evento annullato",
   "association-event-deleted": "Evento eliminato",
+  "project-request-approved": "Richiesta approvata",
+  "project-request-rejected": "Richiesta respinta",
+  "project-request-update": "Aggiornamento richiesta",
 } as const
 
 export type EmailHeaderKind = keyof typeof EMAIL_HEADERS
