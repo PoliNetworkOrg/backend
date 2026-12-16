@@ -101,7 +101,8 @@ is unknown is a mutation, `associationPortal.delivery.resolve`, recorded in full
 resolution and whether it is sent again, with the state before and after, never a recipient or a mail.
 
 The Progetti portal's outbox (`deliverProjectMail`, the `project-mail` cron job) runs outside tRPC too: each row of
-`web_project_mail` keeps its attempts and delivery time, and is queued by a decision that is itself recorded.
+`web_project_mail` keeps its attempts and delivery time, and is queued by a decision or an invitation that is itself
+recorded.
 
 ## Telegram data encryption
 
