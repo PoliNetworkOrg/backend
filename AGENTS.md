@@ -38,7 +38,7 @@ architecture checks and those suites. Add `--explain` to see the plan and why, `
 | Telegram encryption | [telegram-encryption](docs/telegram-encryption.md) | `bun run test tests/cipher.test.ts` |
 | Regulations | [regulations-dev](docs/regulations-dev.md) | `bun run check:changed` |
 | Associations | [associations](docs/associations/README.md) | `bun run check:changed` |
-| Progetti portal (project owners, claims) | [projects](docs/projects/README.md) | `bun run test tests/project-portal-router.test.ts` |
+| Progetti portal (owners, claims, new projects, proposals) | [projects](docs/projects/README.md) | `bun run test tests/project-portal-router.test.ts` |
 
 ## Rules for every change
 
