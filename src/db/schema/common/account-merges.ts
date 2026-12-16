@@ -10,6 +10,8 @@ export type AccountMergeSummary = {
   esign: { profile: "copied" | "kept" | "none"; signers: number; jobs: number }
   /** Association records that named `from`; absent on merges applied before the portal. */
   associations?: number
+  /** Projects `from` managed and requests it sent; absent on merges applied before the Progetti portal. */
+  projects?: { owners: number; requests: number; closedClaims: number }
 }
 
 /**
