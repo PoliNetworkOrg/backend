@@ -5,6 +5,10 @@ import { z } from "zod"
 export const PROJECT_REVIEW_PERMISSION = "projects:review"
 /** Owners per project; phase 6 counts open invitations too. */
 export const MAX_PROJECT_OWNERS = 10
+/** New projects an account may have open at once, drafts and waiting ones together. */
+export const MAX_OPEN_CREATIONS = 10
+/** An owner-uploaded logo: PNG or JPEG only, checked by its bytes. */
+export const MAX_PROJECT_LOGO_BYTES = 1024 * 1024
 
 /**
  * Why a call failed, in `error.data.reason`; the message says the same in English. Clients map the reason to their own
@@ -30,6 +34,27 @@ export const PROJECT_PORTAL_REASONS = [
   "UNLISTED_CONTACT",
   /** No PoliNetwork account uses the address given to add an owner. */
   "ACCOUNT_NOT_FOUND",
+  /** Another project already uses the slug. */
+  "DUPLICATE_SLUG",
+  /** The logo is not a PNG or JPEG image (by its bytes, whatever its declared type), or cannot be read. */
+  "INVALID_LOGO_TYPE",
+  /** The logo is larger than 1 MiB. */
+  "LOGO_TOO_LARGE",
+  /**
+   * The content names a logo that is neither one uploaded for this request (`uploadLogo`) nor, for a change, the
+   * project's current one.
+   */
+  "LOGO_NOT_UPLOADED",
+  /** The request was sent to the IT Lead: a change is withdrawn back to a draft before it is edited again. */
+  "REQUEST_SUBMITTED",
+  /** A new project is sent without a verification. */
+  "VERIFICATION_REQUIRED",
+  /** A new project is sent without a message for the IT Lead. */
+  "MESSAGE_REQUIRED",
+  /** The proposal changes nothing of what the website shows. */
+  "NO_CHANGES",
+  /** The account already has as many new projects open (drafts or waiting) as it may. */
+  "OPEN_REQUEST_LIMIT",
 ] as const
 export const projectPortalReasonSchema = z.enum(PROJECT_PORTAL_REASONS)
 export type ProjectPortalReason = z.infer<typeof projectPortalReasonSchema>
@@ -121,12 +146,24 @@ export const projectResourceSchema = z.object({
 })
 
 /**
+ * A project's address on the website, `/progetti/<slug>`: lowercase kebab-case with at least one letter. The same rule
+ * as `projectSlugSchema` in `src/utils/slug.ts`.
+ */
+export const projectSlugSchema = z
+  .string()
+  .max(100)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase kebab-case")
+  .regex(/[a-z]/, "Use at least one letter")
+
+/**
  * What a creation or a change proposes (phase 3, PoliNetworkOrg/backend#249): never the category or the order, which
- * only Web › Projects sets. `slug` only for a new project.
+ * only Web › Projects sets. `slug` only for a new project, a suggestion the IT Lead may replace; left out, it is
+ * generated from the title on approval. `logo` is an image uploaded with `uploadLogo` for the request, or for a change
+ * the project's current logo.
  */
 export const projectContentSchema = z.object({
   title: storedText(z.string().trim().min(1).max(200)),
-  slug: z.string().max(100).optional(),
+  slug: projectSlugSchema.optional(),
   descriptionIt: storedText(z.string().trim().max(20000)),
   descriptionEn: storedText(z.string().trim().max(20000)),
   link: httpUrl.nullable(),
@@ -203,6 +240,8 @@ export const myRequestSchema = z.object({
   /** Null for a creation not yet approved, and once the project is deleted. */
   projectId: z.number().int().nullable(),
   projectTitle: z.string().nullable(),
+  /** The title a creation or a change proposes; null for a claim. */
+  proposedTitle: z.string().nullable(),
   message: z.string(),
   verification: projectVerificationSchema.nullable(),
   /** The IT Lead's reason for a rejection, or why the request was closed. */
@@ -214,6 +253,44 @@ export const myRequestSchema = z.object({
   updatedAt: z.string(),
 })
 export type MyProjectRequest = z.infer<typeof myRequestSchema>
+
+/** What a change proposes: a project's content without its slug. */
+export const publishedContentSchema = projectContentSchema.omit({ slug: true })
+export type PublishedProjectContent = z.infer<typeof publishedContentSchema>
+/**
+ * Content as the backend returns it: a proposal, or what the website shows, which Web › Projects saves with looser rules
+ * (a link that is not an http(s) address, say), so the output checks only the shape.
+ */
+export const storedContentSchema = z.object({
+  title: z.string(),
+  slug: z.string().optional(),
+  descriptionIt: z.string(),
+  descriptionEn: z.string(),
+  link: z.string().nullable(),
+  logo: z.string().nullable(),
+  resources: z.array(
+    z.object({
+      kind: z.enum(PROJECT_RESOURCE_KINDS),
+      url: z.string(),
+      labelIt: z.string().nullable(),
+      labelEn: z.string().nullable(),
+    })
+  ),
+})
+const storedPublishedSchema = storedContentSchema.omit({ slug: true })
+
+/**
+ * A request with what it proposes: for its requester, and for a change also for the project's owners, who share it.
+ */
+export const requestDetailSchema = myRequestSchema.extend({
+  /** What a creation or a change proposes; null for a claim. */
+  content: storedContentSchema.nullable(),
+  /** For a submitted or decided change: the published content it was sent against. */
+  base: storedPublishedSchema.nullable(),
+  /** For a creation the IT Lead found to be an existing project: that project, now claimed. */
+  duplicateOf: z.number().int().nullable(),
+})
+export type ProjectRequestDetail = z.infer<typeof requestDetailSchema>
 
 export const mineSchema = z.object({
   projects: z.array(
@@ -244,6 +321,8 @@ export const reviewItemSchema = z.object({
   status: projectRequestStatusSchema,
   projectId: z.number().int().nullable(),
   projectTitle: z.string().nullable(),
+  /** The title a creation or a change proposes; null for a claim. */
+  proposedTitle: z.string().nullable(),
   requester: accountSchema,
   revision: z.number().int(),
   submittedAt: z.string().nullable(),
@@ -252,7 +331,7 @@ export const reviewItemSchema = z.object({
   updatedAt: z.string(),
 })
 export const reviewListSchema = z.array(reviewItemSchema)
-export const reviewDetailSchema = myRequestSchema.extend({
+export const reviewDetailSchema = requestDetailSchema.extend({
   requester: accountSchema.extend({ email: z.string().nullable(), identity: requesterIdentitySchema.optional() }),
   decidedBy: accountSchema.nullable(),
   /** The project as it is now, with its owners; null once deleted (or for a creation not yet approved). */
@@ -265,6 +344,8 @@ export const reviewDetailSchema = myRequestSchema.extend({
       owners: z.array(reviewOwnerSchema),
     })
     .nullable(),
+  /** For a change: what the website shows now, which direct edits may have changed since `base`. */
+  published: storedPublishedSchema.nullable(),
 })
 export type ProjectReviewItem = z.infer<typeof reviewItemSchema>
 export type ProjectReviewDetail = z.infer<typeof reviewDetailSchema>
@@ -285,7 +366,12 @@ export const withdrawSchema = z.object({ id: requestId, revision })
 export const reviewFilterSchema = z
   .object({ kind: projectRequestKindSchema.optional(), status: projectRequestStatusSchema.optional() })
   .optional()
-export const approveSchema = z.object({ id: requestId, revision })
+export const approveSchema = z.object({
+  id: requestId,
+  revision,
+  /** For a new project: its slug, instead of the one the requester suggested or one generated from the title. */
+  slug: projectSlugSchema.optional(),
+})
 export const rejectSchema = z.object({
   id: requestId,
   revision,
@@ -296,3 +382,37 @@ export const addOwnerSchema = z.object({ projectId, email: z.email().max(320) })
 export const removeOwnerSchema = z.object({ projectId, sub: z.string().min(1).max(200) })
 /** What a decision or a change of owners returns: the request or the project it acted on. */
 export const requestResultSchema = z.object({ id: z.uuid(), status: projectRequestStatusSchema, revision: z.number() })
+
+const messageText = storedText(z.string().trim().max(1000))
+/**
+ * A new project, saved as a draft under the id the browser generated: the same call again saves it again, and a retry
+ * of one already saved answers as it did. A draft may lack the message and the verification; `submit` needs both.
+ * `revision` is the draft's, when it already exists.
+ */
+export const saveCreationSchema = z.object({
+  id: requestId,
+  content: projectContentSchema,
+  /** Who the requester is and why the project is theirs, for the IT Lead. */
+  message: messageText,
+  verification: projectVerificationSchema.nullish(),
+  revision: revision.optional(),
+})
+/**
+ * The project's single open proposal, created or updated by any of its owners. `revision` is the proposal's, when one
+ * is open; the slug cannot be proposed (and is ignored).
+ */
+export const saveChangeSchema = z.object({
+  projectId,
+  content: publishedContentSchema,
+  revision: revision.optional(),
+})
+/** Sends a draft creation or change to the IT Lead. */
+export const submitSchema = z.object({ id: requestId, revision })
+/** The IT Lead finds that a new project already exists: the request becomes a claim on it. */
+export const markDuplicateSchema = z.object({ id: requestId, revision, projectId })
+export const markDuplicateResultSchema = requestResultSchema.extend({
+  /** The claim the request became, waiting for the IT Lead; null when the requester already manages the project. */
+  claim: requestResultSchema.nullable(),
+})
+/** A logo uploaded for a draft: saved in its content at once. */
+export const uploadLogoResultSchema = z.object({ url: httpUrl, revision: z.number().int() })

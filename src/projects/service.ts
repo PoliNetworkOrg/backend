@@ -1,27 +1,36 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
-import { and, asc, count, desc, eq, inArray, ne, type SQL, sql } from "drizzle-orm"
+import { and, asc, count, desc, eq, inArray, max, ne, type SQL, sql } from "drizzle-orm"
+import { imageKind, normalizeLogo } from "@/associations/router"
 import type { DB } from "@/db"
 import { projectOwners, projectRequests } from "@/db/schema/web/project-portal"
 import { projectResources, projects } from "@/db/schema/web/projects"
+import { logger } from "@/logger"
 import { violatedUnique } from "@/utils/db"
 import { ReasonError } from "@/utils/reason"
+import { freeSlug, projectSlugFromTitle } from "@/utils/slug"
 import {
+  MAX_OPEN_CREATIONS,
+  MAX_PROJECT_LOGO_BYTES,
   MAX_PROJECT_OWNERS,
   type MyProjectRequest,
+  type ProjectContent,
   type ProjectDetail,
   type ProjectDirectory,
   type ProjectMine,
   type ProjectOwner,
   type ProjectOwnerSource,
   type ProjectPortalReason,
+  type ProjectRequestDetail,
   type ProjectRequestKind,
   type ProjectRequestStatus,
   type ProjectReviewDetail,
   type ProjectReviewItem,
   type ProjectSupportContacts,
   type ProjectVerification,
+  type PublishedProjectContent,
 } from "./contract"
+import { logoDiscarder } from "./logos"
 
 /** Who is calling. `reviewer`: the IT Lead, with `admin:access` and `projects:review`. Owners hold no permission. */
 export type Viewer = { sub: string; reviewer: boolean }
@@ -40,6 +49,12 @@ export type SupportContactStore = {
     value: ProjectSupportContacts,
     actor: string
   ): Promise<{ before: ProjectSupportContacts; after: ProjectSupportContacts }>
+}
+
+/** Where owner-uploaded logos live: Azure Blob Storage in production, memory in tests. */
+export type LogoStorage = {
+  upload(bytes: Buffer, extension: string, mime: string): Promise<{ url: string }>
+  remove(url: string): Promise<void>
 }
 
 type Database = typeof DB
@@ -63,6 +78,15 @@ const STATUS_OF: Record<ProjectPortalReason, "BAD_REQUEST" | "FORBIDDEN" | "NOT_
   REQUEST_NOT_FOUND: "NOT_FOUND",
   UNLISTED_CONTACT: "BAD_REQUEST",
   ACCOUNT_NOT_FOUND: "NOT_FOUND",
+  DUPLICATE_SLUG: "CONFLICT",
+  INVALID_LOGO_TYPE: "BAD_REQUEST",
+  LOGO_TOO_LARGE: "BAD_REQUEST",
+  LOGO_NOT_UPLOADED: "BAD_REQUEST",
+  REQUEST_SUBMITTED: "CONFLICT",
+  VERIFICATION_REQUIRED: "BAD_REQUEST",
+  MESSAGE_REQUIRED: "BAD_REQUEST",
+  NO_CHANGES: "BAD_REQUEST",
+  OPEN_REQUEST_LIMIT: "CONFLICT",
 }
 const MESSAGES: Record<ProjectPortalReason, string> = {
   ALREADY_OWNER: "This account already manages the project",
@@ -75,6 +99,15 @@ const MESSAGES: Record<ProjectPortalReason, string> = {
   REQUEST_NOT_FOUND: "Request not found",
   UNLISTED_CONTACT: "Choose one of the projects' contacts",
   ACCOUNT_NOT_FOUND: "No account uses this address",
+  DUPLICATE_SLUG: "Another project already uses this slug",
+  INVALID_LOGO_TYPE: "Choose a valid PNG or JPEG logo up to 4 megapixels",
+  LOGO_TOO_LARGE: "The logo can be at most 1 MiB",
+  LOGO_NOT_UPLOADED: "Upload the logo through the portal",
+  REQUEST_SUBMITTED: "The request is waiting for the IT Lead",
+  VERIFICATION_REQUIRED: "Say how the IT Lead can verify that the project is yours",
+  MESSAGE_REQUIRED: "Write a message for the IT Lead",
+  NO_CHANGES: "The proposal changes nothing",
+  OPEN_REQUEST_LIMIT: `An account can have at most ${MAX_OPEN_CREATIONS} new projects open`,
 }
 
 /** Fails a call with a stable reason (`error.data.reason`), which clients map to their own copy. */
@@ -92,6 +125,13 @@ const ownerTarget = (projectId: number, sub: string, label?: string) => ({
   label,
 })
 const requestTarget = (id: string, label?: string | null) => ({ type: "web.project.request", id, label })
+const projectTarget = (id: number, label: string) => ({ type: "web.project", id, label })
+type AuditTarget = { type: string; id: string | number; label?: string | null }
+/** What an approval records besides the request: the owner it added and the project it created or changed. */
+type ApproveAudit = {
+  owner: AuditTarget | null
+  project: { action: "create" | "update"; target: AuditTarget } | null
+}
 /** What the audit log keeps of a request: never the message or the requester's contact details. */
 const auditState = (row: Pick<Request, "kind" | "status" | "projectId" | "revision">) => ({
   kind: row.kind,
@@ -115,6 +155,7 @@ const requestColumns = {
   status: projectRequests.status,
   projectId: projectRequests.projectId,
   projectTitle: projects.title,
+  proposedTitle: sql<string | null>`${projectRequests.content}->>'title'`,
   requesterSub: projectRequests.requesterSub,
   message: projectRequests.message,
   verification: projectRequests.verification,
@@ -126,12 +167,20 @@ const requestColumns = {
   createdAt: projectRequests.createdAt,
   updatedAt: projectRequests.updatedAt,
 }
+/** A request with what it proposes, for its readers' detail. */
+const detailColumns = {
+  ...requestColumns,
+  content: projectRequests.content,
+  base: projectRequests.base,
+  duplicateOf: projectRequests.duplicateOf,
+}
 type RequestRow = {
   id: string
   kind: ProjectRequestKind
   status: ProjectRequestStatus
   projectId: number | null
   projectTitle: string | null
+  proposedTitle: string | null
   requesterSub: string
   message: string
   verification: ProjectVerification | null
@@ -149,6 +198,7 @@ const myRequest = (row: RequestRow): MyProjectRequest => ({
   status: row.status,
   projectId: row.projectId,
   projectTitle: row.projectTitle,
+  proposedTitle: row.proposedTitle,
   message: row.message,
   verification: row.verification,
   decisionReason: row.decisionReason,
@@ -159,15 +209,104 @@ const myRequest = (row: RequestRow): MyProjectRequest => ({
   updatedAt: updatedOf(row),
 })
 
+type DetailRow = RequestRow & {
+  content: ProjectContent | null
+  base: ProjectContent | null
+  duplicateOf: number | null
+}
+const requestDetail = (row: DetailRow): ProjectRequestDetail => ({
+  ...myRequest(row),
+  content: row.content,
+  base: row.base && published(row.base),
+  duplicateOf: row.duplicateOf,
+})
+/** A request's row as `myRequest` reads it, from the row a write returned. */
+const rowDetail = (row: Request, projectTitle: string | null): DetailRow => ({
+  ...row,
+  projectTitle,
+  proposedTitle: row.content?.title ?? null,
+})
+
+/** The fields a proposal may change, in a fixed order, so that two contents compare by their JSON. */
+const published = (c: PublishedProjectContent): PublishedProjectContent => ({
+  title: c.title,
+  descriptionIt: c.descriptionIt,
+  descriptionEn: c.descriptionEn,
+  link: c.link,
+  logo: c.logo,
+  resources: c.resources.map((r) => ({ kind: r.kind, url: r.url, labelIt: r.labelIt, labelEn: r.labelEn })),
+})
+const proposed = (c: ProjectContent): ProjectContent => ({
+  ...published(c),
+  ...(c.slug === undefined ? {} : { slug: c.slug }),
+})
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+const sameVerification = (a: ProjectVerification | null, b: ProjectVerification | null) =>
+  sameJson(a && Object.entries(a).sort(), b && Object.entries(b).sort())
+
+/** The fields `review.approve` copies to the project when a change proposes them. */
+const SCALAR_FIELDS = ["title", "descriptionIt", "descriptionEn", "link", "logo"] as const
+/** What the website shows of a project now, as a proposal would say it. */
+async function publishedContent(reader: Pick<Database, "select">, projectId: number) {
+  const [project] = await reader
+    .select({
+      title: projects.title,
+      descriptionIt: projects.descriptionIt,
+      descriptionEn: projects.descriptionEn,
+      link: projects.link,
+      logo: projects.logo,
+    })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+  if (!project) return null
+  const resources = await reader
+    .select({
+      kind: projectResources.kind,
+      url: projectResources.url,
+      labelIt: projectResources.labelIt,
+      labelEn: projectResources.labelEn,
+    })
+    .from(projectResources)
+    .where(eq(projectResources.projectId, projectId))
+    .orderBy(asc(projectResources.order), asc(projectResources.id))
+  return published({ ...project, resources })
+}
+
+/** Saves a project's resources in the order given, as the IT Lead's. */
+async function insertResources(tx: Tx, projectId: number, resources: ProjectContent["resources"], sub: string) {
+  if (resources.length === 0) return
+  await tx.insert(projectResources).values(
+    resources.map((resource, order) => ({
+      projectId,
+      kind: resource.kind,
+      url: resource.url,
+      labelIt: resource.labelIt,
+      labelEn: resource.labelEn,
+      order,
+      createdBySub: sub,
+    }))
+  )
+}
+
+/** A request's content without its logo, for a request closed without approval: its upload is deleted. */
+const withoutLogo = sql`jsonb_set(${projectRequests.content}, '{logo}', 'null'::jsonb)`
+
 /**
  * Closes a deleted project's open requests, in the deletion's transaction, before the row goes: lock the project
  * first, as every writer here does, so the project and then its requests are always locked in that order.
  */
 export async function closeProjectRequests(tx: Tx, projectId: number, actor: string) {
   const now = new Date()
-  return tx
+  const open = and(eq(projectRequests.projectId, projectId), inArray(projectRequests.status, OPEN_STATUSES))
+  // The logos uploaded for its open proposal go with it: `discardLogos` deletes them once the deletion is saved.
+  const logos = await tx
+    .select({ logo: sql<string | null>`${projectRequests.content}->>'logo'` })
+    .from(projectRequests)
+    .where(open)
+  const closed = await tx
     .update(projectRequests)
     .set({
+      content: withoutLogo,
       status: "closed",
       decisionReason: "Il progetto è stato eliminato.",
       decidedBy: actor,
@@ -175,8 +314,9 @@ export async function closeProjectRequests(tx: Tx, projectId: number, actor: str
       updatedAt: now,
       revision: sql`${projectRequests.revision} + 1`,
     })
-    .where(and(eq(projectRequests.projectId, projectId), inArray(projectRequests.status, OPEN_STATUSES)))
+    .where(open)
     .returning({ id: projectRequests.id, kind: projectRequests.kind })
+  return { closed, logos: logos.flatMap((row) => (row.logo ? [row.logo] : [])) }
 }
 
 /**
@@ -188,8 +328,54 @@ export function createProjectPortalService(deps: {
   identity: Identity
   findAccount: FindAccount
   contacts: SupportContactStore
+  /** Whether a URL names an image `storage` holds (see `uploadedImages`): only those are ever deleted. */
+  isUpload?: (url: string) => boolean
+  storage?: LogoStorage
+  /** Counts a logo upload against the account's rolling window; false when it is full. */
+  reserveUpload?: (sub: string) => Promise<boolean>
 }) {
   const { db, identity, findAccount, contacts } = deps
+  const isUpload = deps.isUpload ?? (() => false)
+  const storage: LogoStorage = deps.storage ?? {
+    upload: async () => {
+      throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Logo upload is unavailable" })
+    },
+    remove: async () => {},
+  }
+  const reserveUpload = deps.reserveUpload ?? (async () => true)
+
+  const discardLogos = logoDiscarder(db, isUpload, storage.remove)
+
+  /**
+   * A logo the content may name: none, the one the request already has (uploaded with `uploadLogo`, the only way a new
+   * image gets in), or for a change the project's current one. Anything else could be an image that is not the
+   * request's to show, or to delete.
+   */
+  const checkLogo = (logo: string | null, ...allowed: (string | null | undefined)[]) => {
+    if (logo !== null && !allowed.includes(logo)) fail("LOGO_NOT_UPLOADED")
+  }
+
+  /** Only a contact listed now: the IT Lead looks for the message there. */
+  const checkContact = async (verification: ProjectVerification | null | undefined) => {
+    if (verification?.method !== "message") return
+    const current = await contacts.get()
+    const listed =
+      verification.channel === "email"
+        ? current.emails.some((email) => email.toLowerCase() === verification.to.toLowerCase())
+        : current.whatsapp.some((number) => sameNumber(number, verification.to))
+    if (!listed) fail("UNLISTED_CONTACT")
+  }
+
+  const slugTaken = async (reader: Pick<Database, "select">, slug: string) =>
+    (await reader.select({ id: projects.id }).from(projects).where(eq(projects.slug, slug)).limit(1)).length > 0
+
+  const owns = async (reader: Pick<Database, "select">, projectId: number, sub: string) =>
+    (
+      await reader
+        .select({ sub: projectOwners.ownerSub })
+        .from(projectOwners)
+        .where(and(eq(projectOwners.projectId, projectId), eq(projectOwners.ownerSub, sub)))
+    ).length > 0
 
   const ownersOf = async (projectId: number, reader: Pick<Database, "select"> = db) =>
     reader
@@ -269,12 +455,14 @@ export function createProjectPortalService(deps: {
     row: Request,
     viewer: Viewer,
     status: ProjectRequestStatus,
-    decisionReason: string | null = null
+    decisionReason: string | null = null,
+    also: Parameters<ReturnType<Tx["update"]>["set"]>[0] = {}
   ) => {
     const now = new Date()
     const [saved] = await tx
       .update(projectRequests)
       .set({
+        ...also,
         status,
         decisionReason,
         decidedBy: viewer.sub,
@@ -286,6 +474,25 @@ export function createProjectPortalService(deps: {
       .returning()
     return saved
   }
+
+  /**
+   * Locks a request its reader may change: a creation is its requester's, a change every owner's of its project.
+   * Anyone else finds nothing; a requester who no longer owns the project is told so.
+   */
+  const lockOwn = async (tx: Tx, viewer: Viewer, id: string) => {
+    const locked = await lockRequest(tx, id, (r) => r.requesterSub === viewer.sub || r.kind === "change")
+    if (locked.row.kind === "change" && !(locked.project && (await owns(tx, locked.project.id, viewer.sub))))
+      fail(locked.row.requesterSub === viewer.sub ? "NOT_OWNER" : "REQUEST_NOT_FOUND")
+    return locked
+  }
+  /** Only a draft is edited or sent: a change waiting for the IT Lead is withdrawn first. */
+  const draftOnly = (row: Request) => {
+    if (row.status === "submitted") fail("REQUEST_SUBMITTED")
+    if (row.status !== "draft") fail("REQUEST_DECIDED")
+  }
+  /** Closes a request without approval, deleting its uploaded logo once the transaction is saved. */
+  const closeWithoutLogo = { content: withoutLogo }
+  const resultOf = (row: Request) => ({ id: row.id, status: row.status, revision: row.revision })
 
   /** Inserts an owner, under the project's lock, unless the project already has as many as it may. */
   const addOwner = async (tx: Tx, projectId: number, sub: string, source: ProjectOwnerSource, addedBy: string) => {
@@ -403,28 +610,27 @@ export function createProjectPortalService(deps: {
       }
     },
 
-    /** One of the viewer's requests; anyone else's is not found. */
-    async request(viewer: Viewer, id: string): Promise<MyProjectRequest> {
+    /**
+     * One of the viewer's requests, with what it proposes; a change also for every owner of its project, who share it.
+     * Anyone else's is not found.
+     */
+    async request(viewer: Viewer, id: string): Promise<ProjectRequestDetail> {
       const [row] = await db
-        .select(requestColumns)
+        .select(detailColumns)
         .from(projectRequests)
         .leftJoin(projects, eq(projects.id, projectRequests.projectId))
-        .where(and(eq(projectRequests.id, id), eq(projectRequests.requesterSub, viewer.sub)))
-      return row ? myRequest(row) : fail("REQUEST_NOT_FOUND")
+        .where(eq(projectRequests.id, id))
+      const readable =
+        row &&
+        (row.requesterSub === viewer.sub ||
+          (row.kind === "change" && row.projectId !== null && (await owns(db, row.projectId, viewer.sub))))
+      return readable ? requestDetail(row) : fail("REQUEST_NOT_FOUND")
     },
 
     /** Asks the IT Lead to make the viewer an owner of a project. */
     async claim(viewer: Viewer, input: { projectId: number; message: string; verification: ProjectVerification }) {
       const { verification } = input
-      if (verification.method === "message") {
-        // Only a contact listed now: the IT Lead looks for the message there.
-        const current = await contacts.get()
-        const listed =
-          verification.channel === "email"
-            ? current.emails.some((email) => email.toLowerCase() === verification.to.toLowerCase())
-            : current.whatsapp.some((number) => sameNumber(number, verification.to))
-        if (!listed) fail("UNLISTED_CONTACT")
-      }
+      await checkContact(verification)
       return db
         .transaction(async (tx) => {
           // Shared with other claims, exclusive with deletions, decisions and changes of owners.
@@ -449,7 +655,7 @@ export function createProjectPortalService(deps: {
             })
             .returning()
           return {
-            request: myRequest({ ...row, projectTitle: project.title }),
+            request: myRequest({ ...row, projectTitle: project.title, proposedTitle: null }),
             target: requestTarget(row.id, project.title),
             after: { ...auditState(row), verification: verification.method },
           }
@@ -460,25 +666,276 @@ export function createProjectPortalService(deps: {
         })
     },
 
-    /** The requester takes back a claim the IT Lead has not decided yet. */
+    /**
+     * Takes a request back one step: a claim or a new project is withdrawn, a change waiting for the IT Lead goes back
+     * to a draft, and a draft change is discarded (withdrawn). A creation's requester or any owner of a change.
+     */
     async withdraw(viewer: Viewer, input: { id: string; revision: number }) {
-      return db.transaction(async (tx) => {
-        const { row, project } = await lockRequest(tx, input.id, (r) => r.requesterSub === viewer.sub)
-        if (row.kind !== "claim" || row.status !== "submitted") fail("REQUEST_DECIDED")
+      const outcome = await db.transaction(async (tx) => {
+        const { row, project } = await lockOwn(tx, viewer, input.id)
+        const open = row.kind === "claim" ? row.status === "submitted" : OPEN_STATUSES.includes(row.status)
+        if (!open) fail("REQUEST_DECIDED")
         if (row.revision !== input.revision) fail("STALE_REVISION")
         const now = new Date()
+        const back = row.kind === "change" && row.status === "submitted"
         const [saved] = await tx
           .update(projectRequests)
-          .set({ status: "withdrawn", updatedAt: now, revision: row.revision + 1 })
+          .set(
+            back
+              ? { status: "draft", base: null, updatedAt: now, revision: row.revision + 1 }
+              : { ...closeWithoutLogo, status: "withdrawn", updatedAt: now, revision: row.revision + 1 }
+          )
           .where(eq(projectRequests.id, row.id))
           .returning()
         return {
-          result: { id: saved.id, status: saved.status, revision: saved.revision },
-          target: requestTarget(row.id, project?.title),
+          result: resultOf(saved),
+          target: requestTarget(row.id, project?.title ?? row.content?.title),
+          before: auditState(row),
+          after: auditState(saved),
+          discard: back ? null : (row.content?.logo ?? null),
+        }
+      })
+      await discardLogos([outcome.discard])
+      return outcome
+    },
+
+    /**
+     * Saves a new project as a draft under the id the browser generated. The same call again answers as the first did;
+     * a different one updates the draft at its revision.
+     */
+    async saveCreation(
+      viewer: Viewer,
+      input: {
+        id: string
+        content: ProjectContent
+        message: string
+        verification?: ProjectVerification | null
+        revision?: number
+      }
+    ) {
+      const content = proposed(input.content)
+      const verification = input.verification ?? null
+      const save = () =>
+        db.transaction(async (tx) => {
+          const [row] = await tx.select().from(projectRequests).where(eq(projectRequests.id, input.id)).for("update")
+          if (row && (row.requesterSub !== viewer.sub || row.kind !== "creation")) fail("REQUEST_NOT_FOUND")
+          // A retry of a save that went through: nothing to change.
+          if (
+            row?.content &&
+            sameJson(proposed(row.content), content) &&
+            row.message === input.message &&
+            sameVerification(row.verification, verification)
+          )
+            return { request: requestDetail(rowDetail(row, null)), replay: true as const }
+          if (row) {
+            draftOnly(row)
+            if (row.revision !== input.revision) fail("STALE_REVISION")
+          } else {
+            const [open] = await tx
+              .select({ count: count() })
+              .from(projectRequests)
+              .where(
+                and(
+                  eq(projectRequests.requesterSub, viewer.sub),
+                  eq(projectRequests.kind, "creation"),
+                  inArray(projectRequests.status, OPEN_STATUSES)
+                )
+              )
+            if ((open?.count ?? 0) >= MAX_OPEN_CREATIONS) fail("OPEN_REQUEST_LIMIT")
+          }
+          checkLogo(content.logo, row?.content?.logo)
+          await checkContact(verification)
+          if (content.slug && (await slugTaken(tx, content.slug))) fail("DUPLICATE_SLUG")
+          const now = new Date()
+          const values = { content, message: input.message, verification, updatedAt: now }
+          const [saved] = row
+            ? await tx
+                .update(projectRequests)
+                .set({ ...values, revision: row.revision + 1 })
+                .where(eq(projectRequests.id, row.id))
+                .returning()
+            : await tx
+                .insert(projectRequests)
+                .values({
+                  ...values,
+                  id: input.id,
+                  kind: "creation",
+                  status: "draft",
+                  requesterSub: viewer.sub,
+                  createdAt: now,
+                })
+                .returning()
+          return {
+            request: requestDetail(rowDetail(saved, null)),
+            replay: false as const,
+            target: requestTarget(saved.id, content.title),
+            before: row ? auditState(row) : undefined,
+            after: auditState(saved),
+            discard: row?.content?.logo !== content.logo ? row?.content?.logo : null,
+          }
+        })
+      // Two first saves of one draft at once: the second finds the first's row.
+      const outcome = await save().catch((error: unknown) => {
+        if (violatedUnique(error) === "web_project_requests_pkey") return save()
+        throw error
+      })
+      if (!outcome.replay) await discardLogos([outcome.discard])
+      return outcome
+    },
+
+    /** Creates or updates the project's single open proposal, which all its owners share. */
+    async saveChange(
+      viewer: Viewer,
+      input: { projectId: number; content: PublishedProjectContent; revision?: number }
+    ) {
+      const content = published(input.content)
+      const outcome = await db.transaction(async (tx) => {
+        // Exclusive: two owners' saves, a decision and a change of owners wait for each other.
+        const project = await lockProject(tx, input.projectId)
+        if (!(await owns(tx, project.id, viewer.sub))) fail("NOT_OWNER")
+        const current = await publishedContent(tx, project.id)
+        const [row] = await tx
+          .select()
+          .from(projectRequests)
+          .where(
+            and(
+              eq(projectRequests.projectId, project.id),
+              eq(projectRequests.kind, "change"),
+              inArray(projectRequests.status, OPEN_STATUSES)
+            )
+          )
+          .for("update")
+        if (row?.content && sameJson(published(row.content), content))
+          return { request: requestDetail(rowDetail(row, project.title)), replay: true as const }
+        if (row) {
+          draftOnly(row)
+          if (row.revision !== input.revision) fail("STALE_REVISION")
+          // The proposal was decided or withdrawn meanwhile: the client is showing one that no longer exists.
+        } else if (input.revision !== undefined) fail("STALE_REVISION")
+        checkLogo(content.logo, row?.content?.logo, current?.logo)
+        const now = new Date()
+        const [saved] = row
+          ? await tx
+              .update(projectRequests)
+              .set({ content, updatedAt: now, revision: row.revision + 1 })
+              .where(eq(projectRequests.id, row.id))
+              .returning()
+          : await tx
+              .insert(projectRequests)
+              .values({
+                id: randomUUID(),
+                kind: "change",
+                status: "draft",
+                projectId: project.id,
+                requesterSub: viewer.sub,
+                content,
+                createdAt: now,
+                updatedAt: now,
+              })
+              .returning()
+        return {
+          request: requestDetail(rowDetail(saved, project.title)),
+          replay: false as const,
+          target: requestTarget(saved.id, project.title),
+          before: row ? auditState(row) : undefined,
+          after: auditState(saved),
+          discard: row?.content?.logo !== content.logo ? row?.content?.logo : null,
+        }
+      })
+      if (!outcome.replay) await discardLogos([outcome.discard])
+      return outcome
+    },
+
+    /**
+     * Sends a draft to the IT Lead. A new project needs a message and a verification; a change stores the published
+     * content it is sent against (`base`), which `review.approve` compares it with, and becomes the sender's.
+     */
+    async submit(viewer: Viewer, input: { id: string; revision: number }) {
+      return db.transaction(async (tx) => {
+        const { row, project } = await lockOwn(tx, viewer, input.id)
+        draftOnly(row)
+        if (row.revision !== input.revision) fail("STALE_REVISION")
+        const content = row.content ?? fail("REQUEST_NOT_FOUND")
+        let base: PublishedProjectContent | null = null
+        if (row.kind === "creation") {
+          if (!row.message.trim()) fail("MESSAGE_REQUIRED")
+          if (!row.verification) fail("VERIFICATION_REQUIRED")
+          await checkContact(row.verification)
+          if (content.slug && (await slugTaken(tx, content.slug))) fail("DUPLICATE_SLUG")
+        } else {
+          base = project && (await publishedContent(tx, project.id))
+          if (!base) fail("PROJECT_NOT_FOUND")
+          if (sameJson(published(content), base)) fail("NO_CHANGES")
+        }
+        const now = new Date()
+        const [saved] = await tx
+          .update(projectRequests)
+          .set({
+            status: "submitted",
+            base,
+            // A change is the sender's from now on: the IT Lead's queue says who sent it.
+            requesterSub: row.kind === "change" ? viewer.sub : row.requesterSub,
+            submittedAt: now,
+            decisionReason: null,
+            decidedBy: null,
+            decidedAt: null,
+            updatedAt: now,
+            revision: row.revision + 1,
+          })
+          .where(eq(projectRequests.id, row.id))
+          .returning()
+        return {
+          result: resultOf(saved),
+          target: requestTarget(row.id, project?.title ?? content.title),
           before: auditState(row),
           after: auditState(saved),
         }
       })
+    },
+
+    /**
+     * Uploads a draft's logo, PNG or JPEG only (by its bytes) up to 1 MiB, re-encoded, and saves it in the draft at once.
+     * The logo it replaces is deleted, unless it is the project's own.
+     */
+    async uploadLogo(viewer: Viewer, input: { requestId: string; file: File }) {
+      const { file } = input
+      if (file.size > MAX_PROJECT_LOGO_BYTES) fail("LOGO_TOO_LARGE")
+      // Checked before anything is stored, and again under the lock once it is.
+      await db.transaction(async (tx) => draftOnly((await lockOwn(tx, viewer, input.requestId)).row))
+      const bytes = Buffer.from(await file.arrayBuffer())
+      const kind = imageKind(bytes)
+      if (!kind || file.type !== (kind === "png" ? "image/png" : "image/jpeg")) fail("INVALID_LOGO_TYPE")
+      if (!(await reserveUpload(viewer.sub)))
+        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many logo uploads. Try later." })
+      const normalized = await normalizeLogo(bytes, file.type).catch(() => fail("INVALID_LOGO_TYPE"))
+      const { url } = await storage.upload(normalized.bytes, normalized.extension, file.type)
+      const outcome = await db
+        .transaction(async (tx) => {
+          const { row, project } = await lockOwn(tx, viewer, input.requestId)
+          draftOnly(row)
+          const content = row.content ?? fail("REQUEST_NOT_FOUND")
+          const [saved] = await tx
+            .update(projectRequests)
+            .set({ content: { ...content, logo: url }, updatedAt: new Date(), revision: row.revision + 1 })
+            .where(eq(projectRequests.id, row.id))
+            .returning()
+          return {
+            result: { url, revision: saved.revision },
+            target: requestTarget(row.id, project?.title ?? content.title),
+            before: { ...auditState(row), logo: content.logo !== null },
+            after: { ...auditState(saved), logo: true },
+            discard: content.logo,
+          }
+        })
+        .catch(async (error: unknown) => {
+          // Saved nowhere: nobody will ever name it.
+          await storage
+            .remove(url)
+            .catch((err: unknown) => logger.error({ err, file: url }, "[projects] could not delete a logo"))
+          throw error
+        })
+      await discardLogos([outcome.discard])
+      return outcome
     },
 
     /** The viewer stops managing a project at once; the last owner may leave too. */
@@ -530,6 +987,7 @@ export function createProjectPortalService(deps: {
               status: row.status,
               projectId: row.projectId,
               projectTitle: row.projectTitle,
+              proposedTitle: row.proposedTitle,
               requester: { sub: row.requesterSub, name: (await identity(row.requesterSub)).name },
               revision: row.revision,
               submittedAt: iso(row.submittedAt),
@@ -544,7 +1002,7 @@ export function createProjectPortalService(deps: {
       /** A request with how its requester proves the project is theirs, and the project's owners. */
       async get(id: string): Promise<ProjectReviewDetail> {
         const [row] = await db
-          .select(requestColumns)
+          .select(detailColumns)
           .from(projectRequests)
           .leftJoin(projects, eq(projects.id, projectRequests.projectId))
           .where(and(eq(projectRequests.id, id), ne(projectRequests.status, "draft")))
@@ -559,7 +1017,8 @@ export function createProjectPortalService(deps: {
                 .where(eq(projects.id, row.projectId))
         const owners = project ? await ownersOf(project.id) : []
         return {
-          ...myRequest(row),
+          ...requestDetail(row),
+          published: row.kind === "change" && project ? await publishedContent(db, project.id) : null,
           requester: {
             sub: row.requesterSub,
             name: requester.name,
@@ -588,45 +1047,195 @@ export function createProjectPortalService(deps: {
         }
       },
 
-      /** Approves a claim: its requester becomes an owner at once, within the owner limit. */
-      async approve(viewer: Viewer, input: { id: string; revision: number }) {
-        return db.transaction(async (tx) => {
-          const { row, project } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
-          if (row.status !== "submitted") fail("REQUEST_DECIDED")
-          if (row.revision !== input.revision) fail("STALE_REVISION")
-          // New projects and proposals are decided from phase 3 (PoliNetworkOrg/backend#249).
-          if (row.kind !== "claim")
-            throw new TRPCError({ code: "BAD_REQUEST", message: "Only claims can be decided for now" })
-          if (!project) fail("PROJECT_NOT_FOUND")
-          // An owner already (added by the IT Lead meanwhile): the claim is granted all the same.
-          const added = await addOwner(tx, project.id, row.requesterSub, "claim", viewer.sub)
-          const saved = await decide(tx, row, viewer, "approved")
-          return {
-            result: { id: saved.id, status: saved.status, revision: saved.revision },
-            target: requestTarget(row.id, project.title),
-            before: auditState(row),
-            after: auditState(saved),
-            owner: added ? ownerTarget(project.id, row.requesterSub, project.title) : null,
-          }
-        })
+      /**
+       * Approves a request. A claim makes its requester an owner, within the owner limit. A new project goes online in
+       * News, last, with the slug given here, the one its requester suggested or one generated from its title, and its
+       * requester as owner. A change applies only the fields it changed from `base`, so that a direct edit made in
+       * Web › Projects since it was sent stays; the category, the slug and the order never change.
+       */
+      async approve(viewer: Viewer, input: { id: string; revision: number; slug?: string }) {
+        return db
+          .transaction(async (tx) => {
+            const { row, project } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
+            if (row.status !== "submitted") fail("REQUEST_DECIDED")
+            if (row.revision !== input.revision) fail("STALE_REVISION")
+            const decided = (saved: Request, label: string, extra: Partial<ApproveAudit & { after: object }> = {}) => ({
+              result: resultOf(saved),
+              target: requestTarget(row.id, label),
+              before: auditState(row),
+              after: auditState(saved),
+              owner: null,
+              project: null,
+              ...extra,
+            })
+
+            if (row.kind === "claim") {
+              if (!project) fail("PROJECT_NOT_FOUND")
+              // An owner already (added by the IT Lead meanwhile): the claim is granted all the same.
+              const added = await addOwner(tx, project.id, row.requesterSub, "claim", viewer.sub)
+              const saved = await decide(tx, row, viewer, "approved")
+              return decided(saved, project.title, {
+                owner: added ? ownerTarget(project.id, row.requesterSub, project.title) : null,
+              })
+            }
+
+            const content = row.content ?? fail("REQUEST_NOT_FOUND")
+            if (row.kind === "creation") {
+              const chosen = input.slug ?? content.slug
+              if (chosen && (await slugTaken(tx, chosen))) fail("DUPLICATE_SLUG")
+              // Every slug, as Web › Projects does: freeSlug may shorten the title's. There are a few dozen projects.
+              const slug =
+                chosen ??
+                freeSlug(
+                  projectSlugFromTitle(content.title),
+                  new Set((await tx.select({ slug: projects.slug }).from(projects)).map((p) => p.slug))
+                )
+              const [last] = await tx
+                .select({ order: max(projects.order) })
+                .from(projects)
+                .where(eq(projects.category, "news"))
+              const [created] = await tx
+                .insert(projects)
+                .values({
+                  title: content.title,
+                  slug,
+                  descriptionIt: content.descriptionIt,
+                  descriptionEn: content.descriptionEn,
+                  link: content.link,
+                  logo: content.logo,
+                  category: "news",
+                  order: (last?.order ?? -1) + 1,
+                  createdBySub: viewer.sub,
+                })
+                .returning()
+              await insertResources(tx, created.id, content.resources, viewer.sub)
+              await addOwner(tx, created.id, row.requesterSub, "creation", viewer.sub)
+              const saved = await decide(tx, row, viewer, "approved", null, { projectId: created.id })
+              return decided(saved, created.title, {
+                owner: ownerTarget(created.id, row.requesterSub, created.title),
+                project: { action: "create", target: projectTarget(created.id, created.title) },
+              })
+            }
+
+            // A change: a project deleted meanwhile closed it.
+            if (!project) fail("PROJECT_NOT_FOUND")
+            const base = row.base ?? fail("REQUEST_NOT_FOUND")
+            const proposal = published(content)
+            const scalars: Partial<Pick<PublishedProjectContent, (typeof SCALAR_FIELDS)[number]>> = {}
+            for (const field of SCALAR_FIELDS)
+              if (proposal[field] !== base[field]) Object.assign(scalars, { [field]: proposal[field] })
+            const resources = !sameJson(proposal.resources, published(base).resources)
+            if (Object.keys(scalars).length > 0)
+              await tx
+                .update(projects)
+                .set({ ...scalars, modifiedBySub: viewer.sub, legacyModifiedByTgId: null, updatedAt: new Date() })
+                .where(eq(projects.id, project.id))
+            if (resources) {
+              await tx.delete(projectResources).where(eq(projectResources.projectId, project.id))
+              await insertResources(tx, project.id, proposal.resources, viewer.sub)
+            }
+            const saved = await decide(tx, row, viewer, "approved")
+            const title = scalars.title ?? project.title
+            return decided(saved, title, {
+              after: { ...auditState(saved), fields: [...Object.keys(scalars), ...(resources ? ["resources"] : [])] },
+              project: { action: "update", target: projectTarget(project.id, title) },
+            })
+          })
+          .catch((error: unknown) => {
+            // A project saved meanwhile took the slug.
+            if (violatedUnique(error) === "web_projects_slug_unique") fail("DUPLICATE_SLUG")
+            throw error
+          })
       },
 
-      /** Rejects a request, with the reason its requester reads. */
+      /**
+       * Rejects a request, with the reason its requester reads. A change goes back to a draft its owners may fix and
+       * send again; a new project is closed for good, and its logo deleted.
+       */
       async reject(viewer: Viewer, input: { id: string; revision: number; reason: string }) {
-        return db.transaction(async (tx) => {
+        const outcome = await db.transaction(async (tx) => {
           const { row, project } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
           if (row.status !== "submitted") fail("REQUEST_DECIDED")
           if (row.revision !== input.revision) fail("STALE_REVISION")
-          if (row.kind !== "claim")
-            throw new TRPCError({ code: "BAD_REQUEST", message: "Only claims can be decided for now" })
-          const saved = await decide(tx, row, viewer, "rejected", input.reason)
+          const saved =
+            row.kind === "change"
+              ? await decide(tx, row, viewer, "draft", input.reason, { base: null })
+              : await decide(tx, row, viewer, "rejected", input.reason, closeWithoutLogo)
           return {
-            result: { id: saved.id, status: saved.status, revision: saved.revision },
-            target: requestTarget(row.id, project?.title),
+            result: resultOf(saved),
+            target: requestTarget(row.id, project?.title ?? row.content?.title),
             before: auditState(row),
             after: auditState(saved),
+            discard: row.kind === "creation" ? (row.content?.logo ?? null) : null,
           }
         })
+        await discardLogos([outcome.discard])
+        return outcome
+      },
+
+      /**
+       * The IT Lead finds that a new project already exists: the request is closed and becomes a claim on that project,
+       * with the same message and verification, in the queue where the request was.
+       */
+      async markDuplicate(viewer: Viewer, input: { id: string; revision: number; projectId: number }) {
+        const outcome = await db.transaction(async (tx) => {
+          // A creation has no project of its own: lock the existing one first, then the request.
+          const project = await lockProject(tx, input.projectId)
+          const { row } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
+          if (row.kind !== "creation")
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Only a new project can be a duplicate" })
+          if (row.status !== "submitted") fail("REQUEST_DECIDED")
+          if (row.revision !== input.revision) fail("STALE_REVISION")
+          const saved = await decide(
+            tx,
+            row,
+            viewer,
+            "closed",
+            `Il progetto esiste già: la richiesta è diventata una richiesta di gestione di «${project.title}».`,
+            { ...closeWithoutLogo, duplicateOf: project.id }
+          )
+          // Already an owner, or already waiting for the IT Lead on that project: nothing more to ask.
+          const [waiting] = await tx
+            .select()
+            .from(projectRequests)
+            .where(
+              and(
+                eq(projectRequests.projectId, project.id),
+                eq(projectRequests.requesterSub, row.requesterSub),
+                eq(projectRequests.kind, "claim"),
+                eq(projectRequests.status, "submitted")
+              )
+            )
+          const owner = await owns(tx, project.id, row.requesterSub)
+          const [claim] =
+            owner || waiting
+              ? [waiting ?? null]
+              : await tx
+                  .insert(projectRequests)
+                  .values({
+                    id: randomUUID(),
+                    kind: "claim",
+                    status: "submitted",
+                    projectId: project.id,
+                    requesterSub: row.requesterSub,
+                    message: row.message,
+                    verification: row.verification,
+                    submittedAt: row.submittedAt,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                  })
+                  .returning()
+          return {
+            result: { ...resultOf(saved), claim: claim ? resultOf(claim) : null },
+            target: requestTarget(row.id, row.content?.title),
+            before: auditState(row),
+            after: { ...auditState(saved), duplicateOf: project.id },
+            claim: claim && !waiting ? requestTarget(claim.id, project.title) : null,
+            discard: row.content?.logo ?? null,
+          }
+        })
+        await discardLogos([outcome.discard])
+        return outcome
       },
 
       /** Requests waiting for the IT Lead, for the navigation's counter. */
