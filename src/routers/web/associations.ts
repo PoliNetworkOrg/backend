@@ -4,6 +4,7 @@ import { associationEvents, associationStore, courseCatalogue } from "@/associat
 import { httpUrl, linkSchema } from "@/associations/contract"
 import { audit } from "@/audit/option"
 import { dashboard, publicData } from "@/idp/policies"
+import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
 
 const associationLinksSchema = z.object({
@@ -80,8 +81,15 @@ export default createTRPCRouter({
     .query(async () => {
       const records = await associationStore.published()
       // Course names are joined here, from the published profile only: a profile under review names none.
-      const named = records.some((r) => r.published?.courses.length) ? await courseCatalogue() : []
-      const byCode = new Map(named.map((c) => [c.code, c]))
+      // The list never depends on it: when the catalogue cannot be read, the courses are left out (not emptied), and
+      // every association is still listed.
+      const named = records.some((r) => r.published?.courses.length)
+        ? await courseCatalogue().catch((error: unknown) => {
+            logger.warn({ err: error }, "Course catalogue unavailable: associations listed without their courses")
+            return null
+          })
+        : []
+      const byCode = new Map((named ?? []).map((c) => [c.code, c]))
       return records
         .filter((r) => r.status !== "archived" && r.legacyId !== null)
         .sort((a, b) => (a.legacyId ?? 0) - (b.legacyId ?? 0))
@@ -109,10 +117,13 @@ export default createTRPCRouter({
               spotify: first("spotify"),
             },
             extraLinks: links,
-            courses: p.courses.flatMap((code) => {
-              const course = byCode.get(code)
-              return course ? [{ code, name: course.name, level: course.level, school: course.school }] : []
-            }),
+            courses:
+              named === null && p.courses.length
+                ? undefined
+                : p.courses.flatMap((code) => {
+                    const course = byCode.get(code)
+                    return course ? [{ code, name: course.name, level: course.level, school: course.school }] : []
+                  }),
             crossProgramme: p.crossProgramme,
             campuses: p.campuses,
           }

@@ -4,12 +4,13 @@ import type { Record as AssociationRecord } from "@/associations/service"
 import type { Context } from "@/trpc"
 import { profile } from "./associations-fixture"
 
-const state = vi.hoisted(() => ({ records: [] as unknown[], catalogueReads: 0 }))
+const state = vi.hoisted(() => ({ records: [] as unknown[], catalogueReads: 0, catalogueDown: false }))
 vi.mock("@/associations", () => ({
   associationStore: { published: async () => structuredClone(state.records) },
   associationEvents: { upcoming: async () => [] },
   courseCatalogue: async () => {
     state.catalogueReads++
+    if (state.catalogueDown) throw new Error("catalogue unavailable")
     return [
       { code: 358, name: "Ingegneria Informatica", level: "bachelor", school: "3i", campuses: [], active: true },
       { code: 900, name: "Corso chiuso", level: "master", school: "auic", campuses: [], active: false },
@@ -78,4 +79,21 @@ it("does not read the catalogue when no published profile names a course", async
   state.catalogueReads = 0
   expect(await router.createCaller(website).getAllAssociations()).toMatchObject([{ courses: [] }])
   expect(state.catalogueReads).toBe(0)
+})
+
+it("still lists every association when the catalogue cannot be read, leaving out only the courses", async () => {
+  state.records = [
+    record(1, { ...profile, courses: [358], campuses: ["Milano Leonardo"] }),
+    record(2, { ...profile, name: "Senza corsi" }),
+  ]
+  state.catalogueDown = true
+  try {
+    const [named, plain] = await router.createCaller(website).getAllAssociations()
+    // Undefined: the field is left out of the JSON the website reads.
+    expect(named?.courses).toBeUndefined()
+    expect(named).toMatchObject({ campuses: ["Milano Leonardo"], crossProgramme: false })
+    expect(plain).toMatchObject({ name: "Senza corsi", courses: [] })
+  } finally {
+    state.catalogueDown = false
+  }
 })
