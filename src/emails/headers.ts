@@ -26,6 +26,7 @@ export const EMAIL_HEADERS = {
   "project-request-approved": "Richiesta approvata",
   "project-request-rejected": "Richiesta respinta",
   "project-request-update": "Aggiornamento richiesta",
+  "project-invite": "Invito come owner",
 } as const
 
 export type EmailHeaderKind = keyof typeof EMAIL_HEADERS
