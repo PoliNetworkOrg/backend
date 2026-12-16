@@ -1,6 +1,62 @@
 # Agent instructions
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the local backend, authentication options and test databases.
+Start here. [CONTRIBUTING.md](CONTRIBUTING.md) sets up the local backend, authentication and test databases. The
+[README](README.md) explains how each area works. [docs/internals](docs/internals) records the design decisions and
+the tests that guard them.
+
+## Check your change
+
+Run `bun run check:changed` before you push. It compares your branch with `origin/main` (committed, staged, unstaged
+and untracked files), picks the suites that own the paths you touched, and runs typecheck, Biome, the contract and
+architecture checks and those suites. Add `--explain` to see the plan and why, `--json` for a report.
+
+- Shared code (`src/trpc.ts`, `src/idp`, `src/audit`, `src/db`, `drizzle`), the package manifest, tooling and paths
+  it does not know run everything.
+- Suites that need PostgreSQL fail the run when no test database is set. Start one with
+  `bun run agent:test-db -- --print-env`, or follow [PostgreSQL integration tests](CONTRIBUTING.md#postgresql-integration-tests).
+- A failing step prints its command, the first useful diagnostic and the path of the full log.
+- CI still runs the full suite. Don't run the whole suite locally unless you need to.
+
+## Find the right page
+
+| Task | Read | Quickest check |
+| --- | --- | --- |
+| Add or change a tRPC procedure | [contracts](docs/internals/contracts.md), skill [change-procedure](.agents/skills/change-procedure/SKILL.md) | `bun run contract:check -- --path <file>` |
+| Add or change a mutation | [Audit log](#audit-log) below | `bun run test tests/idp-router.test.ts` |
+| Change the schema or a migration | [database](docs/internals/database.md), skill [postgres-change](.agents/skills/postgres-change/SKILL.md) | `bun run test tests/drizzle-journal.test.ts` |
+| Write an Effect service | [effect](docs/internals/effect.md), skill [effect-service](.agents/skills/effect-service/SKILL.md) | `bun run check:changed` |
+| Claim a speedup or fix a slow call | [performance](docs/internals/performance.md), skill [performance-regression](.agents/skills/performance-regression/SKILL.md) | `bun run check:changed` |
+| Write or fix tests | [testing](docs/internals/testing.md) | `bun run test <file>` |
+| Run the backend or a database locally | [CONTRIBUTING.md](CONTRIBUTING.md), skill [backend-sandbox](.agents/skills/backend-sandbox/SKILL.md) | `bun run agent:doctor` |
+| Move code between modules | [architecture](docs/internals/architecture.md) | `bun scripts/agents/architecture-check.ts <files>` |
+| Change what clients receive or the npm package | [contracts](docs/internals/contracts.md#consumers), [consumer replay](scripts/consumers/README.md) | `bun run consumers:check` (minutes) |
+| Startup, shutdown, readiness or cron jobs | [README: Process lifecycle](README.md#process-lifecycle) | `bun run test tests/runtime-lifecycle.test.ts tests/cron-handles.test.ts` |
+| Deploy a release or change production settings | [production rollout](docs/operations/production-rollout.md), [migrations](docs/operations/migrations.md) | `bun run db:deploy --check` |
+| Metrics, traces, alerts or runbooks | [telemetry](docs/operations/telemetry.md) | `bun run test tests/telemetry-units.test.ts tests/telemetry-alerts.test.ts` |
+| Group search | [README: Search](README.md#search), [Prepared search](README.md#prepared-search) | `bun run test tests/groups-ranking.test.ts tests/group-search-serving.test.ts` |
+| People, Soci, e-signing | [README](README.md#people) | `bun run check:changed` |
+| Telegram encryption | [telegram-encryption](docs/telegram-encryption.md) | `bun run test tests/cipher.test.ts` |
+| Regulations | [regulations-dev](docs/regulations-dev.md) | `bun run check:changed` |
+| Associations | [associations](docs/associations/README.md) | `bun run check:changed` |
+
+## Rules for every change
+
+- **Policy first.** Build every procedure with `policy(...)` from `src/trpc.ts`. Identity comes only from the verified
+  token, never from the input. `tests/idp-router.test.ts` fails on a procedure without a policy.
+- **Additive contract.** Clients call the backend through the published tRPC types. Add procedures and optional input
+  fields; never change an existing output or remove a procedure in the same release. `bun run contract:check` fails on
+  any difference from its baseline; update the baseline with `-- --update` and let review see the diff.
+- **Name the clients.** Before calling a change done, say which consumers it reaches and what you checked: Admin
+  (dashboard), Web (website), the Telegram bot, Auth (events and snapshots), the e-signing agent and live-audience.
+  [contracts](docs/internals/contracts.md#consumers) lists what each one calls.
+- **Migrations only.** Change the schema in `src/db/schema` and generate a migration. Never edit an applied migration
+  and never run `db:push`.
+- **Switches for risk.** Ship new behavior behind a setting whose default keeps the old path, and test both.
+- **Synthetic data.** No production credentials, deploys, package publishes, real emails or Telegram messages.
+- **Shared machines.** Use unique ports and container names. Stop only processes and remove only containers you
+  started. Never point tests at the Compose ports of another checkout, a shared database or a remote one.
+- **Effect at the edges.** Run effects only in process hosts (`src/server.ts`, `src/cron.ts`, `src/runtime/`) and
+  tests. Keep Effect types out of routers and contracts. The architecture check enforces both.
 
 ## Git commits
 

@@ -1,48 +1,63 @@
-import { and, eq, gte, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm"
+import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { associationMail } from "@/db/schema/web/association-portal"
 import { logger } from "@/logger"
+import {
+  DUPLICATE_WINDOW_HOURS,
+  LEASE_SECONDS,
+  MAX_ATTEMPTS,
+  MAX_CLAIMS_PER_DRAIN,
+  retryDelaySeconds,
+  SEND_TIMEOUT_SECONDS,
+  scrub,
+} from "./delivery/policy"
+import { housekeeping, sweepExpiredDispatches } from "./delivery/sql"
 import type { EventInvite } from "./events"
 import { represents } from "./events"
-import { openMail, type QueuedMail } from "./mail-secret"
+import { openMail } from "./mail-secret"
 import { canConfirmAccess, type Mail, type Store } from "./service"
 
-const LEASE_MS = 5 * 60_000
-const SEND_TIMEOUT_MS = 60_000
-const MAX_ATTEMPTS = 20
-const RETENTION_MS = 30 * 86_400_000
-const DAY_MS = 86_400_000
+const LEASE_MS = LEASE_SECONDS * 1000
+const SEND_TIMEOUT_MS = SEND_TIMEOUT_SECONDS * 1000
+const DAY_MS = DUPLICATE_WINDOW_HOURS * 3_600_000
 
-const scrub = (mail: QueuedMail, text: string) => ({
-  ...mail,
-  text,
-  sealedAction: undefined,
-  action: undefined,
-  invitation: undefined,
-  // A calendar event's notice carries the note, the title and the recipient's name; its subject, the title too.
-  ...(mail.event && { subject: "", event: undefined, recipient: undefined }),
-  eventInvite: undefined,
-  // Kept, ids only: a confirmation delivered in the last day spares the responsible (or the account they merge into)
-  // another about the same applicant.
-})
+/**
+ * The rows this outbox may claim: those the delivery-state worker (`./delivery`) is not dispatching and has not set aside
+ * as of unknown outcome. Sending one of those again could deliver it twice; the database refuses that claim anyway.
+ */
+const LEGACY_STATES = ["pending", "leased"] as const
 
-/** Claims count as attempts, even if a process crashes before it can record the result. */
+/**
+ * Claims count as attempts, even if a process crashes before it can record the result. With `claims: false`
+ * (`ASSOCIATION_DELIVERY_MODE` is `paused`, or another implementation sends), it only runs the retention: expired
+ * closed and unknown mail, and dispatches whose lease expired (see `./delivery/sql.ts`).
+ */
 export async function drainAssociationMail(
   db: typeof DB,
   store: Pick<Store, "byInvitation" | "get">,
   send: (mail: Mail, signal: AbortSignal) => Promise<unknown>,
-  resolveEventInvite?: (invitation: EventInvite) => Promise<string | null | { paused: true }>
+  resolveEventInvite?: (invitation: EventInvite) => Promise<string | null | { paused: true }>,
+  { claims = true }: { claims?: boolean } = {}
 ) {
-  await db
-    .delete(associationMail)
-    .where(and(isNotNull(associationMail.sentAt), lte(associationMail.sentAt, new Date(Date.now() - RETENTION_MS))))
-  for (let n = 0; n < 20; n++) {
+  // Retention and recovery hold in every mode, not only while `AssociationDelivery` drains: after a rollback to `paused`
+  // or `legacy`, a dispatch left by a dead worker still becomes `unknown`, and unknown mail is still reduced, then
+  // deleted. Both are fenced by an expired lease or the dispatch's age, so they are safe beside a live worker.
+  await sweepExpiredDispatches(db)
+  await housekeeping(db)
+  if (!claims) return
+  for (let n = 0; n < MAX_CLAIMS_PER_DRAIN; n++) {
     const row = await db.transaction(async (tx) => {
       const now = new Date()
       const [claimed] = await tx
         .select()
         .from(associationMail)
-        .where(and(isNull(associationMail.sentAt), lte(associationMail.nextAttempt, now)))
+        .where(
+          and(
+            isNull(associationMail.sentAt),
+            lte(associationMail.nextAttempt, now),
+            inArray(associationMail.state, LEGACY_STATES)
+          )
+        )
         .orderBy(associationMail.nextAttempt, associationMail.id)
         .limit(1)
         .for("update", { skipLocked: true })
@@ -66,7 +81,8 @@ export async function drainAssociationMail(
       eq(associationMail.id, row.id),
       eq(associationMail.attempts, row.attempts),
       eq(associationMail.nextAttempt, row.lease),
-      isNull(associationMail.sentAt)
+      isNull(associationMail.sentAt),
+      inArray(associationMail.state, LEGACY_STATES)
     )
     const close = async (result: string) => {
       await db
@@ -178,7 +194,7 @@ export async function drainAssociationMail(
       else
         await db
           .update(associationMail)
-          .set({ nextAttempt: new Date(Date.now() + Math.min(3600, 60 * 2 ** (row.attempts - 1)) * 1000) })
+          .set({ nextAttempt: new Date(Date.now() + retryDelaySeconds(row.attempts) * 1000) })
           .where(currentLease)
     }
   }

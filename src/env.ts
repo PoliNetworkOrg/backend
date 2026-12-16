@@ -1,5 +1,7 @@
 import { createEnv } from "@t3-oss/env-core"
 import { z } from "zod"
+import { associationDeliveryModeEnv } from "@/associations/delivery/mode"
+import { booleanEnv, DATABASE_ENV } from "@/db/connection-env"
 import { DEFAULT_YEAR_SWITCH, parseYearSwitch } from "@/groups/ranking"
 
 const PORT = 3000
@@ -22,11 +24,14 @@ export const env = createEnv({
       .max(1024),
 
     // main postgres db
-    DB_HOST: z.string().min(1),
-    DB_PORT: z.coerce.number().min(1).max(65535).default(5432),
-    DB_USER: z.string().min(1),
-    DB_PASS: z.string().min(1),
-    DB_NAME: z.string().min(3).default("polinetwork_backend"),
+    ...DATABASE_ENV,
+    /**
+     * Whether the API's startup (the database step of src/server.ts) applies pending migrations, as every release
+     * before the pre-deploy migration did. Transitional, default true: set it to false once the deployment runs
+     * `db/deploy.js` before the API (docs/operations/migrations.md). Either way the API checks the schema before it
+     * reports ready.
+     */
+    DB_MIGRATE_ON_START: booleanEnv(true),
 
     // main redis
     REDIS_HOST: z.string().min(1).optional(),
@@ -89,6 +94,17 @@ export const env = createEnv({
         }
       })
       .default(DEFAULT_YEAR_SWITCH),
+    /**
+     * Where group searches read their text from (src/groups/prepared-search.ts). `live` derives it on every request.
+     * `compare` still serves that, and also reads the prepared text in the same statement and records only counts of
+     * the differences. `prepared` serves `GROUP_SEARCH_PERCENT` % of the eligible searches from the prepared text and
+     * compares the others.
+     */
+    GROUP_SEARCH_MODE: z.enum(["live", "compare", "prepared"]).default("live"),
+    /** The share of eligible group searches, 0-100, served from the prepared text in `prepared` mode. */
+    GROUP_SEARCH_PERCENT: z.coerce.number().int().min(0).max(100).default(0),
+    /** Whether this process rebuilds the prepared search text (src/groups/search-refresh.ts). Serving it is separate. */
+    GROUP_SEARCH_REFRESH: z.enum(["on", "off"]).default("off"),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()
@@ -121,6 +137,23 @@ export const env = createEnv({
     /** The backend client's private signing key as a JWK (JSON), with `kid` and `alg`. */
     OAUTH_BACKEND_PRIVATE_JWK: z.string().min(1).optional(),
     IDP_SNAPSHOT_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
+
+    // Process lifecycle (src/runtime). The stop sequence must fit the deployment's termination grace period.
+    /**
+     * Which implementation drains the association mail outbox (src/associations/delivery/mode.ts): `legacy`, `paused`
+     * or `effect`. Any other value fails startup.
+     */
+    ASSOCIATION_DELIVERY_MODE: associationDeliveryModeEnv,
+    /** Readiness is withdrawn this long before the server stops accepting requests, for traffic to move first. */
+    SHUTDOWN_READINESS_DELAY_MS: z.coerce.number().int().min(0).max(60_000).default(0),
+    /** How long a stop waits for requests and running jobs before aborting them. */
+    SHUTDOWN_DRAIN_MS: z.coerce.number().int().min(0).max(300_000).default(15_000),
+    /** The whole stop sequence; past it the process exits with what is still open (exit code 124). */
+    SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(330_000).default(25_000),
+    /** `exit`: an uncaught exception stops the process after bounded cleanup (exit code 70). `log`: log only. */
+    UNCAUGHT_EXCEPTION_POLICY: z.enum(["exit", "log"]).default("exit"),
+    /** For unexpected unhandled rejections; cancellations are only logged. */
+    UNHANDLED_REJECTION_POLICY: z.enum(["exit", "log"]).default("log"),
 
     // env config
     NODE_ENV: NODE_ENV.default(nodeEnv),

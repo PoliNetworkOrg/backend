@@ -3,6 +3,7 @@ import type { SQL } from "drizzle-orm"
 import { PgDialect } from "drizzle-orm/pg-core"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Context } from "@/trpc"
+import { procedureEntries } from "../scripts/agents/contract/inventory"
 
 const REQUIRED_ENV: Record<string, string> = {
   NODE_ENV: "test",
@@ -81,24 +82,23 @@ vi.mock("@/db", async () => {
     VIEWS: { GROUPS: views.views },
   }
 })
-vi.mock("@/server", () => ({ WSS: {} }))
 const audited = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
 
 let appRouter: typeof import("@/routers").appRouter
 
+// Importing the whole router can exceed the default 10 s hook timeout on a loaded machine.
 beforeAll(async () => {
   ;({ appRouter } = await import("@/routers"))
-})
+}, 60_000)
 
 type ProcedureDef = {
   _def: { type: string; meta?: { policy?: unknown; audit?: { capture: string; why?: string } } }
 }
 
+/** The same walker `bun run contract:check` uses for its inventory. */
 function procedures(): Array<[string, ProcedureDef]> {
-  return Object.entries(
-    (appRouter as unknown as { _def: { procedures: Record<string, ProcedureDef> } })._def.procedures
-  )
+  return procedureEntries(appRouter) as unknown as Array<[string, ProcedureDef]>
 }
 
 describe("app router", () => {

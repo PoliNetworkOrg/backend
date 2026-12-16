@@ -6,9 +6,10 @@ import { searchContextSchema, searchGroups } from "@/groups/search"
 import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
 import { logger } from "@/logger"
-import { WSS } from "@/server"
 import { createTRPCRouter, policy } from "@/trpc"
+import { CountSchema, countRows } from "@/utils/count"
 import { lower } from "@/utils/db"
+import { telegramBot } from "@/websocket/registry"
 
 const GROUPS = SCHEMA.TG.groups
 const LABEL_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
@@ -50,6 +51,11 @@ export default createTRPCRouter({
     return results
   }),
 
+  /** How many groups `getAll` lists, hidden ones included: the dashboard's total, without loading them. */
+  count: policy(dashboard("admin:access"))
+    .output(CountSchema)
+    .query(() => countRows(GROUPS)),
+
   /** The bot's `/search`. Ranked by `searchGroups` (README.md, "Groups"); `context` is never logged. */
   search: policy({ service: { scope: [SCOPE.tgRead, SCOPE.publicRead] }, ...dashboard("admin:access") })
     .input(
@@ -63,15 +69,18 @@ export default createTRPCRouter({
       })
     )
     .query(async ({ input, ctx }) => {
-      const found = await searchGroups({
-        query: input.query,
-        limit: input.limit,
-        requiredLabels: input.requiredLabels,
-        excludedLabels: input.excludedLabels,
-        includeHidden: input.showHidden && seesHiddenGroups(ctx.actor),
-        platforms: ["tg"],
-        context: input.context,
-      })
+      const found = await searchGroups(
+        {
+          query: input.query,
+          limit: input.limit,
+          requiredLabels: input.requiredLabels,
+          excludedLabels: input.excludedLabels,
+          includeHidden: input.showHidden && seesHiddenGroups(ctx.actor),
+          platforms: ["tg"],
+          context: input.context,
+        },
+        { observe: ctx.observe }
+      )
       const groups = found.map((group) => ({
         telegramId: group.id,
         title: group.title,
@@ -271,7 +280,7 @@ export default createTRPCRouter({
       const performer = await describeActor(ctx.actor)
       const [group] = await DB.select().from(GROUPS).where(eq(GROUPS.telegramId, input.chatId)).limit(1)
       ctx.audit.set({ target: { type: "tg.group", id: input.chatId, label: group?.title }, before: group })
-      const left = await WSS.leaveChat({
+      const left = await telegramBot.leaveChat({
         chatId: input.chatId,
         performer,
       })

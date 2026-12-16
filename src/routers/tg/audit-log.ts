@@ -18,6 +18,30 @@ import { decryptUser } from "@/utils/users"
 
 const AUDIT_LOG = SCHEMA.TG.auditLog
 
+type StoredUser = typeof SCHEMA.TG.users.$inferSelect
+
+/**
+ * `decryptUser` for the rows of one request, each distinct stored user decrypted once: an actor appears on every record
+ * they made. The key is every column `decryptUser` reads, the id its cipher context binds included, so rows that
+ * differ in any of them are decrypted separately. Unreadable users are null. The memo lives only as long as the request.
+ */
+function decryptUsersOnce() {
+  const decrypted = new Map<string, Promise<Awaited<ReturnType<typeof decryptUser>> | null>>()
+  return (user: StoredUser) => {
+    const key = JSON.stringify([user.userId, user.firstName, user.lastName, user.username, user.isBot, user.langCode])
+    let result = decrypted.get(key)
+    if (!result) {
+      result = decryptUser(user).catch(() => null)
+      decrypted.set(key, result)
+    }
+    return result
+  }
+}
+
+function copy<T extends object>(value: T | null): T | null {
+  return value && { ...value }
+}
+
 /** The permission an `idp_permission` action claims (RFC v3 §4.1). */
 const CLAIMED_PERMISSION: Record<TAuditType, string> = {
   ban: "tg:moderate",
@@ -138,11 +162,13 @@ export default createTRPCRouter({
         .leftJoin(admin, eq(AUDIT_LOG.actorTgId, admin.userId))
         .orderBy(desc(AUDIT_LOG.createdAt))
 
+      const decrypt = decryptUsersOnce()
       return await Promise.all(
         res.map(async (e) => ({
           ...e.audit_log,
           groupTitle: e.groups?.title,
-          admin: e.admin ? await decryptUser(e.admin).catch(() => null) : null,
+          // A copy per row, so the response is serialized as before, without shared references.
+          admin: e.admin ? copy(await decrypt(e.admin)) : null,
         }))
       )
     }),

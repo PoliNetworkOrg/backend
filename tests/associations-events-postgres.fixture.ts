@@ -6,12 +6,18 @@ import { migrate } from "drizzle-orm/bun-sql/migrator"
 import type { EventContent } from "@/associations/contract"
 import { createEventService } from "@/associations/events"
 import { createEventStore } from "@/associations/events-pg"
-import { drainAssociationMail } from "@/associations/mail-outbox"
+import { drainAssociationMail as legacyDrain } from "@/associations/mail-outbox"
 import { applyAssociationMerge } from "@/associations/merge"
 import { createAssociationService, type Viewer } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
 import { associationMail } from "@/db/schema/web/association-portal"
+import { drainWithEffect } from "./fixtures/effect-outbox"
+
+// The same checks against the delivery-state worker with ASSOCIATION_OUTBOX=effect.
+const drainAssociationMail = (
+  process.env.ASSOCIATION_OUTBOX === "effect" ? drainWithEffect : legacyDrain
+) as typeof legacyDrain
 
 const connection = {
   hostname: "127.0.0.1",

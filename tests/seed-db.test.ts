@@ -40,10 +40,11 @@ async function query(sql: string): Promise<Record<string, unknown>[]> {
 
 // The port opts into a disposable PostgreSQL database with the fixed test credentials above.
 describe.skipIf(!testPort)("database seed", () => {
-  // Only the schema has to exist: every test truncates the tables first. Importing the DB applies the migrations.
+  // Only the schema has to exist: every test truncates the tables first. The pre-deploy migration applies it, with
+  // the same DB_* variables only.
   beforeAll(async () => {
-    await exec("bun", ["-e", 'await import("@/db"); process.exit(0)'], { env: seedEnv })
-  }, 30_000)
+    await exec("bun", ["--no-env-file", "src/db/deploy.ts"], { env: seedEnv })
+  }, 60_000)
 
   beforeEach(async () => {
     // As a replica, so that the trigger keeping the association event history append-only lets it be emptied too.

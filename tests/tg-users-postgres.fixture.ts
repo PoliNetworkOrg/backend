@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { SQL } from "bun"
 import type { Context } from "@/trpc"
+import { migratedDb } from "./fixtures/migrated-db"
 
 // A disposable database on the integration server, with the fixed test credentials used in CI. Runs under Bun, like
 // production, so it also checks the v2 cipher on Bun's crypto (the unit tests run on Node).
@@ -24,7 +25,7 @@ try {
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     LOG_LEVEL: "silent",
   })
-  const { DB, SCHEMA } = await import("@/db")
+  const { DB, SCHEMA } = await migratedDb()
   closeBackend = () => DB.$client.close()
   const { eq, sql } = await import("drizzle-orm")
   const { SCOPE } = await import("@/idp/policies")

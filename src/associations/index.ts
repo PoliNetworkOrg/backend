@@ -4,12 +4,16 @@ import { sendAssociationEmail } from "@/emails/mailer"
 import { env } from "@/env"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
+import { withSpan } from "@/telemetry"
 import type { RequesterIdentity } from "./contract"
 import { cachedCatalogue, pgCourseCatalogue } from "./courses"
+import { AssociationDelivery } from "./delivery"
+import type { AssociationDeliveryMode } from "./delivery/mode"
+import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
 import { createEventService } from "./events"
 import { createEventStore } from "./events-pg"
 import { drainAssociationMail } from "./mail-outbox"
-import { createAssociationService } from "./service"
+import { createAssociationService, type Mail } from "./service"
 import { createAssociationStore } from "./store-pg"
 import { createSupportContactStore } from "./support-contacts"
 import { uploadedImages } from "./uploads"
@@ -43,8 +47,50 @@ export const associationEvents = createEventService(
   associationIdentity
 )
 
-export function deliverAssociationMail() {
-  return drainAssociationMail(DB, associationStore, sendAssociationEmail, associationEvents.resolveInvite)
+/**
+ * The provider call of both outboxes, in a span (`association_mail.send`) that names the transport and never the mail:
+ * no recipient, address or subject.
+ */
+const transport = env.NODE_ENV === "development" && env.USE_DEV_MAILER ? "smtp" : "graph"
+const sendTraced = (mail: Mail, signal: AbortSignal) =>
+  withSpan("association_mail.send", { "pn.dependency": transport, "pn.operation": "send_mail" }, () =>
+    sendAssociationEmail(mail, signal)
+  )
+
+/**
+ * Association mail delivery with delivery states, for `ASSOCIATION_DELIVERY_MODE=effect`: the process runtime
+ * (src/server.ts, src/runtime/runtime.ts) builds this layer once and its cron job runs `AssociationDelivery.drain()`,
+ * instead of `deliverAssociationMail`.
+ */
+export const AssociationDeliveryLive = AssociationDelivery.layer({
+  db: DB,
+  sources: { store: associationStore, resolveEventInvite: (invitation) => associationEvents.resolveInvite(invitation) },
+  sender: sendTraced,
+})
+/** The reviewers' view of unknown delivery outcomes, and their resolution (`associationPortal.delivery`). */
+export const associationDeliveryOperator = createDeliveryOperator(DB)
+/** The queue's age and unknown outcomes, for the worker's gauges (src/runtime/association-delivery.ts). */
+export const associationDeliveryQueue = () => readDeliveryQueue(DB)
+export {
+  AssociationDelivery,
+  type AssociationDeliveryError,
+  AssociationMailStaleClaim,
+  AssociationMailStoreError,
+  AssociationRecipientCheckError,
+  type DrainResult,
+  emptyDrainResult,
+} from "./delivery"
+export { ASSOCIATION_DELIVERY_MODES, type AssociationDeliveryMode } from "./delivery/mode"
+
+/**
+ * The legacy outbox. It claims only in `legacy` mode: `paused` sends nothing and only runs the retention (closed and
+ * unknown mail past theirs, dispatches whose lease expired), and in `effect` mode the `AssociationDelivery` service is the only sender. It never claims a row being
+ * dispatched or of unknown outcome.
+ */
+export function deliverAssociationMail(mode: AssociationDeliveryMode = env.ASSOCIATION_DELIVERY_MODE) {
+  return drainAssociationMail(DB, associationStore, sendTraced, associationEvents.resolveInvite, {
+    claims: mode === "legacy",
+  })
 }
 
 const IDENTITY_TTL_MS = 60_000

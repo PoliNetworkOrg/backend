@@ -5,6 +5,8 @@ import { uploadBlob } from "@/azure/blob"
 import { SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import * as C from "./contract"
+import { type DeliveryOperator, emptyDeliveryOperator } from "./delivery/operator"
+import { createAssociationDeliveryRouter } from "./delivery/router"
 import type { createAssociationService } from "./service"
 
 export const MAX_LOGO_BYTES = 1024 * 1024
@@ -133,10 +135,13 @@ export function createAssociationRouter(
   service: ReturnType<typeof createAssociationService>,
   identity: Identity = async (sub) => ({ name: sub }),
   reserveUpload: (sub: string) => Promise<boolean> = async () => false,
-  contacts: SupportContactStore = memorySupportContacts()
+  contacts: SupportContactStore = memorySupportContacts(),
+  delivery: DeliveryOperator = emptyDeliveryOperator
 ) {
   const { signedIn, scoped, user } = viewerProcedures(identity)
   return createTRPCRouter({
+    /** Unknown delivery outcomes and their resolution, for the reviewers. */
+    delivery: createAssociationDeliveryRouter(delivery, REVIEW_PERMISSION),
     uploadLogo: scoped
       .meta(audit.minimal({ target }))
       .input(

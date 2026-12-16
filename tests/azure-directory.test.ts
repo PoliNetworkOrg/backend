@@ -44,7 +44,7 @@ function fakeGraph(
   const soci = new Set<string>(["existing-user"])
   const deleted = new Set<string>()
   const userPageTwo = "https://graph.microsoft.com/v1.0/users?$skiptoken=users-page-two"
-  const groupPageTwo = `https://graph.microsoft.com/v1.0/groups/${SOCI_ID}/members?$skiptoken=group-page-two`
+  const groupPageTwo = `https://graph.microsoft.com/v1.0/groups/${SOCI_ID}/members/microsoft.graph.user?$skiptoken=group-page-two`
   let pages = false
 
   const client = {
@@ -52,7 +52,8 @@ function fakeGraph(
       const url = new URL(resource, "https://graph.microsoft.com/v1.0/")
       const path = url.pathname.replace(/^\/v1\.0/, "")
       let advanced = false
-      let filter = ""
+      // Filters come in the path, or through the request builder.
+      let filter = url.searchParams.get("$filter") ?? ""
       const request = {
         header(name: string, value: string) {
           if (name === "ConsistencyLevel" && value === "eventual") advanced = true
@@ -72,6 +73,12 @@ function fakeGraph(
         top() {
           return request
         },
+        option() {
+          return request
+        },
+        middlewareOptions() {
+          return request
+        },
         async get() {
           if (path === "/users" && filter.startsWith("employeeId eq ")) {
             const employeeId = filter.match(/^employeeId eq '([^']+)'$/)?.[1]
@@ -86,7 +93,7 @@ function fakeGraph(
             }
             return { value: [...users.values()] }
           }
-          if (path === `/groups/${SOCI_ID}/members`) {
+          if (path === `/groups/${SOCI_ID}/members/microsoft.graph.user`) {
             if (pages) {
               return url.searchParams.has("$skiptoken")
                 ? { value: [{ id: "existing-user" }, { id: "second-page-user" }] }
