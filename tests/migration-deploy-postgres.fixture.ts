@@ -173,7 +173,9 @@ await populated("deploy_upgrade", async (db) => {
     [`${AUTHOR_INDEX.name}:kept`, `${AUDIT_INDEX.name}:kept`]
   )
   assert.equal(report.applied[0], FIRST_ONLINE)
-  assert.equal(report.applied.at(-1), AUDIT_INDEX.migration)
+  // Every migration after it, the latest included: later ones keep coming after the online indexes'.
+  assert.ok(report.applied.includes(AUDIT_INDEX.migration))
+  assert.equal(report.applied.at(-1), readMigrations().at(-1)?.tag)
   assert.equal(report.compatibility.compatible, true)
   // The migrations kept the pre-built indexes (same oid), and the rest of the upgrade happened.
   assert.equal((await indexState(db, AUTHOR_INDEX.name))?.oid, author?.oid)
@@ -440,11 +442,12 @@ await withMigrationDatabase("deploy_check", async (db) => {
   assert.equal((await db.sql.unsafe("SELECT to_regnamespace('drizzle') AS s"))[0].s, null)
 
   await db.migrateBefore(AUDIT_INDEX.migration)
+  const tags = readMigrations().map(({ tag }) => tag)
   const before = await recorded(db)
   const behind = await checkSchemaCompatibility(client)
   assert.deepEqual(
     [behind.compatible, behind.pending, behind.database?.tag],
-    [false, [AUDIT_INDEX.migration], "0076_group_search_prepared"]
+    [false, tags.slice(tags.indexOf(AUDIT_INDEX.migration)), "0076_group_search_prepared"]
   )
   const { assertSchemaCompatible } = await import("@/db/migrator")
   const error = await errorOf(assertSchemaCompatible(client))
