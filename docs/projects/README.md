@@ -22,7 +22,7 @@ lock. The last owner may leave.
 
 ## Requests
 
-`web_project_requests` holds claims (phase 1), new projects and change proposals (phase 3). Every write raises
+`web_project_requests` holds claims, new projects and change proposals. Every write raises
 `revision`; a decision locks the project, then the request (`FOR UPDATE`), the same order as `web.projects.deleteProject`,
 which closes the project's open requests (`closed`) in its transaction before the row goes.
 
@@ -32,11 +32,50 @@ message written to one of the projects' Recapiti (`message`, accepted only while
 associations' ones. The verification is returned only to the requester (`request`, `mine`) and to `review.get`; never in
 the directory, a project, the queue or the audit log, which keeps the method alone.
 
+## New projects and change proposals
+
+What a request proposes is `ProjectContent`: title, descriptions, link, logo and resources, never the category or the
+order, which only Web › Projects sets. Only a new project may suggest a slug.
+
+- `saveCreation({ id, content, message, verification?, revision? })` saves a new project as a draft under the id the
+  browser generated. The same call again changes nothing and answers as the first did; a different one needs the
+  draft's revision. A draft may lack the message and the verification; `submit` refuses it without either
+  (`MESSAGE_REQUIRED`, `VERIFICATION_REQUIRED`). An account has at most 10 new projects open (`OPEN_REQUEST_LIMIT`).
+- `saveChange({ projectId, content, revision? })`: any owner creates or updates the project's single open proposal
+  (`NOT_OWNER` for anyone else), which every owner reads with `request` and `get(...).openChange`. The partial unique
+  index keeps one open per project; saves lock the project.
+- `submit({ id, revision })` sends a draft. A change stores the published content in `base` and becomes the sender's;
+  one that changes nothing is refused (`NO_CHANGES`). Only a draft is edited or sent (`REQUEST_SUBMITTED`).
+- `withdraw({ id, revision })`: a claim or a new project is withdrawn; a change waiting for the IT Lead goes back to a
+  draft, and a draft change is discarded (withdrawn).
+- `uploadLogo(FormData { requestId, file })`: PNG or JPEG judged by its bytes, not its declared type (an SVG or a
+  spoofed type is `INVALID_LOGO_TYPE`), at most 1 MiB (`LOGO_TOO_LARGE`), decoded and re-encoded as the associations'
+  logos are, and saved in the draft at once (its revision goes up). Uploads share the associations' rolling window per
+  account. A content's logo is none, the request's own upload, or for a change the project's current logo
+  (`LOGO_NOT_UPLOADED` otherwise), so a request can only ever name, and lose, its own image.
+- `review.approve({ id, revision, slug? })`: a new project goes online in News, after the last News project, with the
+  slug given, the one suggested or one generated from the title (`DUPLICATE_SLUG` when taken), its resources, and its
+  requester as owner (`source: "creation"`). A change applies only the fields that differ from `base` (title,
+  descriptions, link, logo, and the resources as a whole), so a direct edit made in Web › Projects since it was sent
+  stays for the fields the proposal didn't change; the category, the slug and the order never change.
+- `review.reject` closes a new project (`rejected`) and sends a change back to a draft with the reason.
+- `review.markDuplicate({ id, revision, projectId })` closes a new project (`closed`, `duplicateOf`) and opens a claim on
+  the existing project with the same message and verification, where the request was in the queue (none when the
+  requester already owns it or is already waiting on it).
+
+Logos are deleted from blob storage once no project and no request names them: a draft's logo replaced by another, and
+the logo of a request closed without approval (withdrawn, rejected, a duplicate, or closed with its deleted project),
+whose content then names none. A project's published logo is never deleted here.
+
+## Errors
+
 Errors carry a stable reason in `error.data.reason` (`PROJECT_PORTAL_REASONS`): `ALREADY_OWNER`, `CLAIM_OPEN`,
 `OWNER_LIMIT`, `REQUEST_DECIDED`, `STALE_REVISION`, `NOT_OWNER`, `PROJECT_NOT_FOUND`, `REQUEST_NOT_FOUND`,
-`UNLISTED_CONTACT`, `ACCOUNT_NOT_FOUND`.
+`UNLISTED_CONTACT`, `ACCOUNT_NOT_FOUND`, `DUPLICATE_SLUG`, `INVALID_LOGO_TYPE`, `LOGO_TOO_LARGE`, `LOGO_NOT_UPLOADED`,
+`REQUEST_SUBMITTED`, `VERIFICATION_REQUIRED`, `MESSAGE_REQUIRED`, `NO_CHANGES`, `OPEN_REQUEST_LIMIT`.
 
 ## Tests
 
 `tests/project-portal-router.test.ts` checks the policies, the inputs and the outputs without a database;
-`tests/project-portal-postgres.test.ts` takes a claim through its whole cycle in PostgreSQL (`SEED_TEST_DB_PORT`).
+`tests/project-portal-postgres.test.ts` takes a claim through its whole cycle in PostgreSQL (`SEED_TEST_DB_PORT`), and
+`tests/project-proposals-postgres.test.ts` new projects and change proposals, with logos in memory.
