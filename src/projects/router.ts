@@ -193,9 +193,9 @@ export function createProjectPortalRouter(service: ProjectPortalService, contact
         .input(C.projectSupportContactsSchema)
         .output(C.projectSupportContactsSchema)
         .mutation(async ({ ctx, input }) => {
+          // Every save writes the row (its author and time too), so every save is recorded, even an unchanged one.
           const { before, after } = await contacts.replace(input, ctx.viewer.sub)
-          if (JSON.stringify(before) === JSON.stringify(after)) ctx.audit.skip()
-          else ctx.audit.set({ before: contactCounts(before), after: contactCounts(after) })
+          ctx.audit.set({ before: contactCounts(before), after: contactCounts(after) })
           return after
         }),
     }),

@@ -34,6 +34,10 @@ const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
 const { createPeoplePgStore } = await import("@/people/store-pg")
 const { associationRegistry } = await import("@/db/schema/web/association-portal")
+const { projectMail, projectOwners, projectRequests } = await import("@/db/schema/web/project-portal")
+const { projects } = await import("@/db/schema/web/projects")
+const { createProjectPortalService } = await import("@/projects/service")
+const { memoryProjectSupportContacts } = await import("@/projects/support-contacts")
 
 const P = { persons: schema.peoplePersons, assignments: schema.peopleAssignments, activity: schema.peopleActivity }
 const R = {
@@ -167,6 +171,61 @@ try {
     creationKey: `${B.id}:${originalCreationCommand}`,
   })
 
+  // Progetti: B manages one project alone and one with A, and both wait on a claim for a third, which B also lost once.
+  const [solo, sharedProject, wanted] = await DB.insert(projects)
+    .values(
+      ["solo", "shared", "wanted"].map((slug) => ({
+        title: slug,
+        slug,
+        descriptionIt: "",
+        descriptionEn: "",
+        createdBySub: "it-lead",
+      }))
+    )
+    .returning()
+  const ownerRow = (projectId: number, ownerSub: string) => ({
+    projectId,
+    ownerSub,
+    source: "operator" as const,
+    addedBy: "it-lead",
+    updatedAt: now,
+  })
+  await DB.insert(projectOwners).values([
+    ownerRow(solo.id, B.id),
+    ownerRow(sharedProject.id, B.id),
+    ownerRow(sharedProject.id, A.id),
+  ])
+  const claimRow = (requesterSub: string, status: "submitted" | "rejected") => ({
+    id: randomUUID(),
+    kind: "claim" as const,
+    status,
+    projectId: wanted.id,
+    requesterSub,
+    message: "È mio.",
+    verification: { method: "email" as const, email: "luca@example.org" },
+    submittedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  })
+  const [bClaim, bLost, aClaim] = await DB.insert(projectRequests)
+    .values([claimRow(B.id, "submitted"), claimRow(B.id, "rejected"), claimRow(A.id, "submitted")])
+    .returning()
+  // An owner's copy of a decision, still to be sent to B.
+  const mailId = randomUUID()
+  await DB.insert(projectMail).values({
+    id: mailId,
+    mail: {
+      id: mailId,
+      kind: "decision",
+      to: { sub: B.id, ownerOf: solo.id },
+      requestId: bLost.id,
+      outcome: "update",
+      subject: "Aggiornamento",
+      text: "",
+      action: { label: "Apri", url: "https://admin.example.org" },
+    },
+  })
+
   // The event, its retry arriving while it still runs, and a later replay.
   const merge = { jti: "account-merged-1", from: B.id, into: A.id }
   const results = await Promise.all([
@@ -179,10 +238,45 @@ try {
     regulations: { memberships: 1, mergedMemberships: 1, deleghe: 2, revokedDeleghe: 1 },
     esign: { profile: "copied", signers: 1, jobs: 0 },
     associations: 1,
+    projects: { owners: 2, requests: 2, closedClaims: 1 },
   })
   assert.equal(await applyAccountMerge(merge, { now: () => now }), null)
   assert.equal((await DB.select().from(C.merges)).length, 1)
   checked.push("an event and its concurrent retry are applied once, and a replay changes nothing")
+
+  const owners = await DB.select().from(projectOwners)
+  assert.deepEqual(
+    owners.map((o) => `${o.projectId}:${o.ownerSub}`).sort(),
+    [`${solo.id}:${A.id}`, `${sharedProject.id}:${A.id}`].sort()
+  )
+  const requestsAfter = new Map((await DB.select().from(projectRequests)).map((q) => [q.id, q]))
+  assert.deepEqual(
+    [bClaim, bLost, aClaim].map((q) => {
+      const after = requestsAfter.get(q.id)
+      return [after?.requesterSub, after?.status, after?.revision]
+    }),
+    [
+      [A.id, "closed", 2],
+      [A.id, "rejected", 1],
+      [A.id, "submitted", 0],
+    ]
+  )
+  const [mail] = await DB.select().from(projectMail).where(eq(projectMail.id, mailId))
+  assert.deepEqual(mail && "to" in mail.mail ? mail.mail.to : null, { sub: A.id, ownerOf: solo.id })
+  // B's old session can no longer write: its rows would land under a retired subject.
+  const portal = createProjectPortalService({
+    db: DB,
+    identity: async (sub) => ({ name: sub }),
+    findAccount: async () => null,
+    contacts: memoryProjectSupportContacts(),
+    dashboardUrl: "https://admin.example.org",
+  })
+  await assert.rejects(portal.leave({ sub: B.id, reviewer: false }, solo.id), { code: "CONFLICT" })
+  assert.deepEqual(
+    (await portal.mine({ sub: A.id, reviewer: false })).projects.map((p) => p.id).sort(),
+    [solo.id, sharedProject.id].sort()
+  )
+  checked.push("projects and requests follow the merge, duplicates collapse, and the old subject cannot write")
 
   const [club] = await DB.select().from(associationRegistry)
   assert.deepEqual(
@@ -283,6 +377,7 @@ try {
     regulations: { memberships: 0, mergedMemberships: 0, deleghe: 0, revokedDeleghe: 0 },
     esign: { profile: "none", signers: 0, jobs: 0 },
     associations: 0,
+    projects: { owners: 0, requests: 0, closedClaims: 0 },
   })
   checked.push("a chain of merges resolves to the last user, and the same merge twice is harmless")
 

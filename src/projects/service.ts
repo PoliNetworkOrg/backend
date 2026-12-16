@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
-import { and, asc, count, desc, eq, gt, inArray, max, ne, or, type SQL, sql } from "drizzle-orm"
+import { and, asc, count, desc, eq, gt, inArray, max, ne, notInArray, or, type SQL, sql } from "drizzle-orm"
 import { imageKind, normalizeLogo } from "@/associations/router"
 import type { DB } from "@/db"
+import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { projectMail, projectOwners, projectRequests } from "@/db/schema/web/project-portal"
 import { projectResources, projects } from "@/db/schema/web/projects"
+import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { logger } from "@/logger"
 import { violatedUnique } from "@/utils/db"
 import { ReasonError } from "@/utils/reason"
@@ -34,6 +36,7 @@ import {
   type ProjectSupportContacts,
   type ProjectVerification,
   type PublishedProjectContent,
+  whatsappNumberSchema,
 } from "./contract"
 import { logoDiscarder } from "./logos"
 import { decisionMail, type ProjectMail } from "./mail"
@@ -50,6 +53,11 @@ export type Identity = (sub: string) => Promise<{
 export type FindAccount = (email: string) => Promise<{ sub: string; name: string; email: string | null } | null>
 export type SupportContactStore = {
   get(): Promise<ProjectSupportContacts>
+  /**
+   * The contacts as `tx` sees them, under a lock `replace` waits for until `tx` commits: a claim naming one is saved
+   * only while it is listed.
+   */
+  getShared(tx: Tx): Promise<ProjectSupportContacts>
   /** Saves the contacts and returns the ones they replaced, read under the same lock. */
   replace(
     value: ProjectSupportContacts,
@@ -64,7 +72,8 @@ export type LogoStorage = {
 }
 
 type Database = typeof DB
-type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0]
+export type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0]
+type Reader = Pick<Database, "select">
 type Request = typeof projectRequests.$inferSelect
 
 const OPEN_STATUSES: ProjectRequestStatus[] = ["draft", "submitted"]
@@ -350,7 +359,15 @@ const withoutLogo = sql`jsonb_set(${projectRequests.content}, '{logo}', 'null'::
  * first, as every writer here does, so the project and then its requests are always locked in that order.
  */
 export async function closeProjectRequests(tx: Tx, projectId: number, actor: string) {
+  // Its requests are rows an account merge also moves: wait for one running, as every writer here does.
+  await lockAccountMerge(tx, "shared")
   const now = new Date()
+  // The decided ones keep their outcome, but lose their project when it goes: a change their requester reads. Before
+  // the open ones close, so that each request's revision rises once.
+  await tx
+    .update(projectRequests)
+    .set({ updatedAt: now, revision: sql`${projectRequests.revision} + 1` })
+    .where(and(eq(projectRequests.projectId, projectId), notInArray(projectRequests.status, OPEN_STATUSES)))
   const open = and(eq(projectRequests.projectId, projectId), inArray(projectRequests.status, OPEN_STATUSES))
   // The logos uploaded for its open proposal go with it: `discardLogos` deletes them once the deletion is saved.
   const logos = await tx
@@ -391,6 +408,12 @@ export function createProjectPortalService(deps: {
   reserveUpload?: (sub: string) => Promise<boolean>
 }) {
   const { db, identity, findAccount, contacts } = deps
+  /**
+   * Reads that must agree with each other (owners and claims, the queue's two halves) from one snapshot: an approval
+   * writes both at once, and Read Committed would let each read see a different side of it.
+   */
+  const snapshot = <T>(read: (tx: Tx) => Promise<T>) =>
+    db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" })
   const isUpload = deps.isUpload ?? (() => false)
   const storage: LogoStorage = deps.storage ?? {
     upload: async () => {
@@ -437,10 +460,15 @@ export function createProjectPortalService(deps: {
     if (logo !== null && !allowed.includes(logo)) fail("LOGO_NOT_UPLOADED")
   }
 
-  /** Only a contact listed now: the IT Lead looks for the message there. */
-  const checkContact = async (verification: ProjectVerification | null | undefined) => {
+  /**
+   * Only a contact listed until `tx` commits: the IT Lead looks for the message there. A number is compared by its
+   * digits only once it reads as one: "office +39 300…" is not the listed number.
+   */
+  const checkContact = async (tx: Tx, verification: ProjectVerification | null | undefined) => {
     if (verification?.method !== "message") return
-    const current = await contacts.get()
+    if (verification.channel === "whatsapp" && !whatsappNumberSchema.safeParse(verification.to).success)
+      fail("UNLISTED_CONTACT")
+    const current = await contacts.getShared(tx)
     const listed =
       verification.channel === "email"
         ? current.emails.some((email) => email.toLowerCase() === verification.to.toLowerCase())
@@ -459,7 +487,7 @@ export function createProjectPortalService(deps: {
         .where(and(eq(projectOwners.projectId, projectId), eq(projectOwners.ownerSub, sub)))
     ).length > 0
 
-  const ownersOf = async (projectId: number, reader: Pick<Database, "select"> = db) =>
+  const ownersOf = async (projectId: number, reader: Reader = db) =>
     reader
       .select({
         sub: projectOwners.ownerSub,
@@ -482,18 +510,34 @@ export function createProjectPortalService(deps: {
     )
 
   /** The viewer's claim on each project still waiting for the IT Lead. */
-  const openClaims = async (sub: string, projectId?: number) => {
+  const openClaims = async (sub: string, projectId?: number, reader: Reader = db) => {
     const conditions: SQL[] = [
       eq(projectRequests.requesterSub, sub),
       eq(projectRequests.kind, "claim"),
       eq(projectRequests.status, "submitted"),
     ]
     if (projectId !== undefined) conditions.push(eq(projectRequests.projectId, projectId))
-    const rows = await db
+    const rows = await reader
       .select({ id: projectRequests.id, projectId: projectRequests.projectId, revision: projectRequests.revision })
       .from(projectRequests)
       .where(and(...conditions))
     return new Map(rows.map((row) => [row.projectId, { id: row.id, revision: row.revision }]))
+  }
+
+  /**
+   * Every write here first waits for an account merge running (`applyProjectMerge`) and holds it off until it commits,
+   * so no row is written under a subject a merge has just retired. `subs` must not be one: the viewer's own
+   * (its session predates the merge) or an account the IT Lead names.
+   */
+  const awaitMerges = async (tx: Tx, ...subs: string[]) => {
+    await lockAccountMerge(tx, "shared")
+    if (!subs.length) return
+    const [alias] = await tx
+      .select({ sub: mergedSubjects.sub })
+      .from(mergedSubjects)
+      .where(inArray(mergedSubjects.sub, subs))
+    if (alias)
+      throw new TRPCError({ code: "CONFLICT", message: "This account was merged. Sign in again before continuing." })
   }
 
   /** Locks a project for a write that changes its owners or decides one of its requests. */
@@ -588,14 +632,17 @@ export function createProjectPortalService(deps: {
   return {
     /** Every published project, by title: never its category or its order. */
     async directory(viewer: Viewer): Promise<ProjectDirectory> {
-      const [rows, owners, claims] = await Promise.all([
-        db
-          .select(publishedColumns)
-          .from(projects)
-          .orderBy(asc(sql`lower(${projects.title})`), asc(projects.id)),
-        db.select({ projectId: projectOwners.projectId, sub: projectOwners.ownerSub }).from(projectOwners),
-        openClaims(viewer.sub),
-      ])
+      const [rows, owners, claims] = await snapshot(
+        async (tx) =>
+          [
+            await tx
+              .select(publishedColumns)
+              .from(projects)
+              .orderBy(asc(sql`lower(${projects.title})`), asc(projects.id)),
+            await tx.select({ projectId: projectOwners.projectId, sub: projectOwners.ownerSub }).from(projectOwners),
+            await openClaims(viewer.sub, undefined, tx),
+          ] as const
+      )
       const owned = new Set(owners.map((owner) => owner.projectId))
       const mine = new Set(owners.filter((owner) => owner.sub === viewer.sub).map((owner) => owner.projectId))
       return rows.map((row) => ({
@@ -608,33 +655,36 @@ export function createProjectPortalService(deps: {
 
     /** The viewer's projects and requests, read afresh: a claim approved a moment ago is already here. */
     async mine(viewer: Viewer): Promise<ProjectMine> {
-      const [owned, requests] = await Promise.all([
-        db
-          .select({
-            id: projects.id,
-            title: projects.title,
-            slug: projects.slug,
-            logo: projects.logo,
-            source: projectOwners.source,
-            createdAt: projectOwners.createdAt,
-          })
-          .from(projectOwners)
-          .innerJoin(projects, eq(projects.id, projectOwners.projectId))
-          .where(eq(projectOwners.ownerSub, viewer.sub))
-          .orderBy(asc(sql`lower(${projects.title})`), asc(projects.id))
-          .limit(MINE_LIMIT),
-        db
-          .select(requestColumns)
-          .from(projectRequests)
-          .leftJoin(projects, eq(projects.id, projectRequests.projectId))
-          .where(eq(projectRequests.requesterSub, viewer.sub))
-          .orderBy(
-            desc(projectRequests.createdAt),
-            sql`${projectRequests.submittedAt} DESC NULLS LAST`,
-            desc(projectRequests.id)
-          )
-          .limit(MINE_LIMIT),
-      ])
+      const [owned, requests] = await snapshot(
+        async (tx) =>
+          [
+            await tx
+              .select({
+                id: projects.id,
+                title: projects.title,
+                slug: projects.slug,
+                logo: projects.logo,
+                source: projectOwners.source,
+                createdAt: projectOwners.createdAt,
+              })
+              .from(projectOwners)
+              .innerJoin(projects, eq(projects.id, projectOwners.projectId))
+              .where(eq(projectOwners.ownerSub, viewer.sub))
+              .orderBy(asc(sql`lower(${projects.title})`), asc(projects.id))
+              .limit(MINE_LIMIT),
+            await tx
+              .select(requestColumns)
+              .from(projectRequests)
+              .leftJoin(projects, eq(projects.id, projectRequests.projectId))
+              .where(eq(projectRequests.requesterSub, viewer.sub))
+              .orderBy(
+                desc(projectRequests.createdAt),
+                sql`${projectRequests.submittedAt} DESC NULLS LAST`,
+                desc(projectRequests.id)
+              )
+              .limit(MINE_LIMIT),
+          ] as const
+      )
       return {
         projects: owned.map(({ createdAt, ...project }) => ({ ...project, since: createdAt.toISOString() })),
         requests: requests.map(myRequest),
@@ -648,74 +698,77 @@ export function createProjectPortalService(deps: {
      */
     async home(viewer: Viewer): Promise<ProjectHome> {
       const rejectedSince = new Date(Date.now() - HOME_REJECTED_DAYS * 86_400_000)
-      const [owned, requests, waiting] = await Promise.all([
-        // At most one open change per project (`web_project_requests_open_change_idx`): one row per project.
-        db
-          .select({
-            id: projects.id,
-            title: projects.title,
-            slug: projects.slug,
-            logo: projects.logo,
-            since: projectOwners.createdAt,
-            change: {
-              id: projectRequests.id,
-              status: projectRequests.status,
-              revision: projectRequests.revision,
-              decisionReason: projectRequests.decisionReason,
-              submittedAt: projectRequests.submittedAt,
-              decidedAt: projectRequests.decidedAt,
-              updatedAt: projectRequests.updatedAt,
-              createdAt: projectRequests.createdAt,
-            },
-          })
-          .from(projectOwners)
-          .innerJoin(projects, eq(projects.id, projectOwners.projectId))
-          .leftJoin(
-            projectRequests,
-            and(
-              eq(projectRequests.projectId, projects.id),
-              eq(projectRequests.kind, "change"),
-              inArray(projectRequests.status, OPEN_STATUSES)
-            )
-          )
-          .where(eq(projectOwners.ownerSub, viewer.sub))
-          .orderBy(asc(sql`lower(${projects.title})`), asc(projects.id))
-          .limit(MINE_LIMIT),
-        db
-          .select({
-            id: projectRequests.id,
-            kind: projectRequests.kind,
-            status: projectRequests.status,
-            projectId: projectRequests.projectId,
-            projectTitle: projects.title,
-            proposedTitle: sql<string | null>`${projectRequests.content}->>'title'`,
-            submittedAt: projectRequests.submittedAt,
-            decidedAt: projectRequests.decidedAt,
-            updatedAt: projectRequests.updatedAt,
-            createdAt: projectRequests.createdAt,
-          })
-          .from(projectRequests)
-          .leftJoin(projects, eq(projects.id, projectRequests.projectId))
-          .where(
-            and(
-              eq(projectRequests.requesterSub, viewer.sub),
-              inArray(projectRequests.kind, ["claim", "creation"]),
-              or(
-                inArray(projectRequests.status, OPEN_STATUSES),
-                and(eq(projectRequests.status, "rejected"), gt(projectRequests.decidedAt, rejectedSince))
+      const [owned, requests, waiting] = await snapshot(
+        async (tx) =>
+          [
+            // At most one open change per project (`web_project_requests_open_change_idx`): one row per project.
+            await tx
+              .select({
+                id: projects.id,
+                title: projects.title,
+                slug: projects.slug,
+                logo: projects.logo,
+                since: projectOwners.createdAt,
+                change: {
+                  id: projectRequests.id,
+                  status: projectRequests.status,
+                  revision: projectRequests.revision,
+                  decisionReason: projectRequests.decisionReason,
+                  submittedAt: projectRequests.submittedAt,
+                  decidedAt: projectRequests.decidedAt,
+                  updatedAt: projectRequests.updatedAt,
+                  createdAt: projectRequests.createdAt,
+                },
+              })
+              .from(projectOwners)
+              .innerJoin(projects, eq(projects.id, projectOwners.projectId))
+              .leftJoin(
+                projectRequests,
+                and(
+                  eq(projectRequests.projectId, projects.id),
+                  eq(projectRequests.kind, "change"),
+                  inArray(projectRequests.status, OPEN_STATUSES)
+                )
               )
-            )
-          )
-          .orderBy(desc(projectRequests.createdAt), desc(projectRequests.id))
-          .limit(MINE_LIMIT),
-        viewer.reviewer
-          ? db
-              .select({ kind: projectRequests.kind, count: count() })
+              .where(eq(projectOwners.ownerSub, viewer.sub))
+              .orderBy(asc(sql`lower(${projects.title})`), asc(projects.id))
+              .limit(MINE_LIMIT),
+            await tx
+              .select({
+                id: projectRequests.id,
+                kind: projectRequests.kind,
+                status: projectRequests.status,
+                projectId: projectRequests.projectId,
+                projectTitle: projects.title,
+                proposedTitle: sql<string | null>`${projectRequests.content}->>'title'`,
+                submittedAt: projectRequests.submittedAt,
+                decidedAt: projectRequests.decidedAt,
+                updatedAt: projectRequests.updatedAt,
+                createdAt: projectRequests.createdAt,
+              })
               .from(projectRequests)
-              .where(eq(projectRequests.status, "submitted"))
-              .groupBy(projectRequests.kind)
-          : null,
-      ])
+              .leftJoin(projects, eq(projects.id, projectRequests.projectId))
+              .where(
+                and(
+                  eq(projectRequests.requesterSub, viewer.sub),
+                  inArray(projectRequests.kind, ["claim", "creation"]),
+                  or(
+                    inArray(projectRequests.status, OPEN_STATUSES),
+                    and(eq(projectRequests.status, "rejected"), gt(projectRequests.decidedAt, rejectedSince))
+                  )
+                )
+              )
+              .orderBy(desc(projectRequests.createdAt), desc(projectRequests.id))
+              .limit(MINE_LIMIT),
+            viewer.reviewer
+              ? await tx
+                  .select({ kind: projectRequests.kind, count: count() })
+                  .from(projectRequests)
+                  .where(eq(projectRequests.status, "submitted"))
+                  .groupBy(projectRequests.kind)
+              : null,
+          ] as const
+      )
 
       const items: ProjectHomeItem[] = []
       const homeProjects = owned.map(({ change, since, ...project }) => {
@@ -773,10 +826,10 @@ export function createProjectPortalService(deps: {
 
     /** A project: its owners see who the others are and their open proposal; everyone else only whether it has any. */
     async get(viewer: Viewer, projectId: number): Promise<ProjectDetail> {
-      const [project] = await db.select(publishedColumns).from(projects).where(eq(projects.id, projectId))
-      if (!project) fail("PROJECT_NOT_FOUND")
-      const [resources, owners, claims] = await Promise.all([
-        db
+      const read = await snapshot(async (tx) => {
+        const [project] = await tx.select(publishedColumns).from(projects).where(eq(projects.id, projectId))
+        if (!project) return null
+        const resources = await tx
           .select({
             id: projectResources.id,
             kind: projectResources.kind,
@@ -786,29 +839,32 @@ export function createProjectPortalService(deps: {
           })
           .from(projectResources)
           .where(eq(projectResources.projectId, projectId))
-          .orderBy(asc(projectResources.order), asc(projectResources.id)),
-        ownersOf(projectId),
-        openClaims(viewer.sub, projectId),
-      ])
-      const mine = owners.some((owner) => owner.sub === viewer.sub)
-      const [change] = mine
-        ? await db
-            .select({
-              id: projectRequests.id,
-              status: projectRequests.status,
-              revision: projectRequests.revision,
-              createdAt: projectRequests.createdAt,
-              updatedAt: projectRequests.updatedAt,
-            })
-            .from(projectRequests)
-            .where(
-              and(
-                eq(projectRequests.projectId, projectId),
-                eq(projectRequests.kind, "change"),
-                inArray(projectRequests.status, OPEN_STATUSES)
+          .orderBy(asc(projectResources.order), asc(projectResources.id))
+        const owners = await ownersOf(projectId, tx)
+        const claims = await openClaims(viewer.sub, projectId, tx)
+        const mine = owners.some((owner) => owner.sub === viewer.sub)
+        const [change] = mine
+          ? await tx
+              .select({
+                id: projectRequests.id,
+                status: projectRequests.status,
+                revision: projectRequests.revision,
+                createdAt: projectRequests.createdAt,
+                updatedAt: projectRequests.updatedAt,
+              })
+              .from(projectRequests)
+              .where(
+                and(
+                  eq(projectRequests.projectId, projectId),
+                  eq(projectRequests.kind, "change"),
+                  inArray(projectRequests.status, OPEN_STATUSES)
+                )
               )
-            )
-        : []
+          : []
+        return { project, resources, owners, claims, mine, change }
+      })
+      if (!read) fail("PROJECT_NOT_FOUND")
+      const { project, resources, owners, claims, mine, change } = read
       return {
         ...project,
         resources,
@@ -842,11 +898,12 @@ export function createProjectPortalService(deps: {
     /** Asks the IT Lead to make the viewer an owner of a project. */
     async claim(viewer: Viewer, input: { projectId: number; message: string; verification: ProjectVerification }) {
       const { verification } = input
-      await checkContact(verification)
       return db
         .transaction(async (tx) => {
+          await awaitMerges(tx, viewer.sub)
           // Shared with other claims, exclusive with deletions, decisions and changes of owners.
           const project = await lockProject(tx, input.projectId, "key share")
+          await checkContact(tx, verification)
           const owners = await ownersOf(project.id, tx)
           if (owners.some((owner) => owner.sub === viewer.sub)) fail("ALREADY_OWNER")
           if (owners.length >= MAX_PROJECT_OWNERS) fail("OWNER_LIMIT")
@@ -884,6 +941,7 @@ export function createProjectPortalService(deps: {
      */
     async withdraw(viewer: Viewer, input: { id: string; revision: number }) {
       const outcome = await db.transaction(async (tx) => {
+        await awaitMerges(tx, viewer.sub)
         const { row, project } = await lockOwn(tx, viewer, input.id)
         const open = row.kind === "claim" ? row.status === "submitted" : OPEN_STATUSES.includes(row.status)
         if (!open) fail("REQUEST_DECIDED")
@@ -929,6 +987,7 @@ export function createProjectPortalService(deps: {
       const verification = input.verification ?? null
       const save = () =>
         db.transaction(async (tx) => {
+          await awaitMerges(tx, viewer.sub)
           const [row] = await tx.select().from(projectRequests).where(eq(projectRequests.id, input.id)).for("update")
           if (row && (row.requesterSub !== viewer.sub || row.kind !== "creation")) fail("REQUEST_NOT_FOUND")
           // A retry of a save that went through: nothing to change.
@@ -956,7 +1015,7 @@ export function createProjectPortalService(deps: {
             if ((open?.count ?? 0) >= MAX_OPEN_CREATIONS) fail("OPEN_REQUEST_LIMIT")
           }
           checkLogo(content.logo, row?.content?.logo)
-          await checkContact(verification)
+          await checkContact(tx, verification)
           if (content.slug && (await slugTaken(tx, content.slug))) fail("DUPLICATE_SLUG")
           const now = new Date()
           const values = { content, message: input.message, verification, updatedAt: now }
@@ -1002,6 +1061,7 @@ export function createProjectPortalService(deps: {
     ) {
       const content = published(input.content)
       const outcome = await db.transaction(async (tx) => {
+        await awaitMerges(tx, viewer.sub)
         // Exclusive: two owners' saves, a decision and a change of owners wait for each other.
         const project = await lockProject(tx, input.projectId)
         if (!(await owns(tx, project.id, viewer.sub))) fail("NOT_OWNER")
@@ -1064,6 +1124,7 @@ export function createProjectPortalService(deps: {
      */
     async submit(viewer: Viewer, input: { id: string; revision: number }) {
       return db.transaction(async (tx) => {
+        await awaitMerges(tx, viewer.sub)
         const { row, project } = await lockOwn(tx, viewer, input.id)
         draftOnly(row)
         if (row.revision !== input.revision) fail("STALE_REVISION")
@@ -1072,7 +1133,7 @@ export function createProjectPortalService(deps: {
         if (row.kind === "creation") {
           if (!row.message.trim()) fail("MESSAGE_REQUIRED")
           if (!row.verification) fail("VERIFICATION_REQUIRED")
-          await checkContact(row.verification)
+          await checkContact(tx, row.verification)
           if (content.slug && (await slugTaken(tx, content.slug))) fail("DUPLICATE_SLUG")
         } else {
           base = project && (await publishedContent(tx, project.id))
@@ -1123,6 +1184,7 @@ export function createProjectPortalService(deps: {
       const { url } = await storage.upload(normalized.bytes, normalized.extension, file.type)
       const outcome = await db
         .transaction(async (tx) => {
+          await awaitMerges(tx, viewer.sub)
           const { row, project } = await lockOwn(tx, viewer, input.requestId)
           draftOnly(row)
           const content = row.content ?? fail("REQUEST_NOT_FOUND")
@@ -1153,6 +1215,7 @@ export function createProjectPortalService(deps: {
     /** The viewer stops managing a project at once; the last owner may leave too. */
     async leave(viewer: Viewer, projectId: number) {
       return db.transaction(async (tx) => {
+        await awaitMerges(tx, viewer.sub)
         const project = await lockProject(tx, projectId)
         const [removed] = await tx
           .delete(projectOwners)
@@ -1174,23 +1237,32 @@ export function createProjectPortalService(deps: {
         const conditions: SQL[] = [ne(projectRequests.status, "draft")]
         if (filter.kind) conditions.push(eq(projectRequests.kind, filter.kind))
         if (filter.status) conditions.push(eq(projectRequests.status, filter.status))
-        const query = (status: SQL, ...order: SQL[]) =>
-          db
+        const query = (tx: Tx, status: SQL, ...order: SQL[]) =>
+          tx
             .select(requestColumns)
             .from(projectRequests)
             .leftJoin(projects, eq(projects.id, projectRequests.projectId))
             .where(and(...conditions, status))
             .orderBy(...order)
-        const [submitted, decided] = await Promise.all([
-          query(eq(projectRequests.status, "submitted"), asc(projectRequests.submittedAt), asc(projectRequests.id)),
-          query(
-            ne(projectRequests.status, "submitted"),
-            desc(
-              sql`coalesce(${projectRequests.decidedAt}, ${projectRequests.updatedAt}, ${projectRequests.createdAt})`
-            ),
-            desc(projectRequests.id)
-          ).limit(QUEUE_DECIDED_LIMIT),
-        ])
+        const [submitted, decided] = await snapshot(
+          async (tx) =>
+            [
+              await query(
+                tx,
+                eq(projectRequests.status, "submitted"),
+                asc(projectRequests.submittedAt),
+                asc(projectRequests.id)
+              ),
+              await query(
+                tx,
+                ne(projectRequests.status, "submitted"),
+                desc(
+                  sql`coalesce(${projectRequests.decidedAt}, ${projectRequests.updatedAt}, ${projectRequests.createdAt})`
+                ),
+                desc(projectRequests.id)
+              ).limit(QUEUE_DECIDED_LIMIT),
+            ] as const
+        )
         return Promise.all(
           [...submitted, ...decided].map(
             async (row): Promise<ProjectReviewItem> => ({
@@ -1268,6 +1340,7 @@ export function createProjectPortalService(deps: {
       async approve(viewer: Viewer, input: { id: string; revision: number; slug?: string }) {
         return db
           .transaction(async (tx) => {
+            await awaitMerges(tx)
             const { row, project } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
             if (row.status !== "submitted") fail("REQUEST_DECIDED")
             if (row.revision !== input.revision) fail("STALE_REVISION")
@@ -1380,6 +1453,7 @@ export function createProjectPortalService(deps: {
        */
       async reject(viewer: Viewer, input: { id: string; revision: number; reason: string }) {
         const outcome = await db.transaction(async (tx) => {
+          await awaitMerges(tx)
           const { row, project } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
           if (row.status !== "submitted") fail("REQUEST_DECIDED")
           if (row.revision !== input.revision) fail("STALE_REVISION")
@@ -1416,6 +1490,7 @@ export function createProjectPortalService(deps: {
        */
       async markDuplicate(viewer: Viewer, input: { id: string; revision: number; projectId: number }) {
         const outcome = await db.transaction(async (tx) => {
+          await awaitMerges(tx)
           // A creation has no project of its own: lock the existing one first, then the request.
           const project = await lockProject(tx, input.projectId)
           const { row } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
@@ -1523,6 +1598,7 @@ export function createProjectPortalService(deps: {
         const account = await findAccount(input.email)
         if (!account) fail("ACCOUNT_NOT_FOUND")
         return db.transaction(async (tx) => {
+          await awaitMerges(tx, account.sub)
           const project = await lockProject(tx, input.projectId)
           if (!(await addOwner(tx, project.id, account.sub, "operator", viewer.sub))) fail("ALREADY_OWNER")
           const now = new Date()
@@ -1561,6 +1637,7 @@ export function createProjectPortalService(deps: {
 
       async remove(input: { projectId: number; sub: string }) {
         return db.transaction(async (tx) => {
+          await awaitMerges(tx)
           const project = await lockProject(tx, input.projectId)
           const [removed] = await tx
             .delete(projectOwners)

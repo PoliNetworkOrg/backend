@@ -5,7 +5,9 @@ import { migratedDb } from "./migrated-db"
 
 const port = process.env.SEED_TEST_DB_PORT
 if (!port) throw new Error("Set SEED_TEST_DB_PORT to a disposable PostgreSQL server")
-const database = `project_portal_test_${process.pid}`
+// The parent test names the database, so it can drop it when this process is killed before `finally` runs.
+const database = process.env.PROJECT_PORTAL_TEST_DB ?? `project_portal_test_${process.pid}`
+if (!/^[a-z0-9_]+$/.test(database)) throw new Error("PROJECT_PORTAL_TEST_DB must be a plain identifier")
 const admin = new SQL({
   hostname: "127.0.0.1",
   port: Number(port),
@@ -133,6 +135,17 @@ try {
     verification: { method: "message", channel: "whatsapp", to: "+393000000000" },
   })
   assert.equal(byWhatsapp.status, "submitted")
+  // Digits alone are not the number: text around them is refused, not stripped.
+  assert.equal(
+    await reason(
+      bob.claim({
+        projectId: bot.id,
+        message: "Ho scritto.",
+        verification: { method: "message", channel: "whatsapp", to: "ufficio +39 300 000 0000" },
+      })
+    ),
+    "UNLISTED_CONTACT"
+  )
   await lead.review.setSupportContacts({ emails: ["nuovo@example.org"], whatsapp: [] })
   assert.equal(await reason(byMessage("progetti@example.org")), "UNLISTED_CONTACT")
   await bob.withdraw({ id: byWhatsapp.id, revision: byWhatsapp.revision })
@@ -157,10 +170,18 @@ try {
 
   // Her contact details reach nobody else: another account, the owners' views and the queue without `get`.
   assert.equal(await reason(bob.request({ id: claim.id })), "REQUEST_NOT_FOUND")
-  const others = JSON.stringify([await bob.directory(), await bob.get({ projectId: bot.id }), await bob.mine()])
-  assert.ok(!others.includes("333") && !others.includes("usr_alice"))
+  const leaks = (value: unknown) => {
+    const text = JSON.stringify(value)
+    return text.includes(phone) || text.includes(phone.replaceAll(" ", ""))
+  }
+  const bobDirectory = await bob.directory()
+  const bobDetail = await bob.get({ projectId: bot.id })
+  const othersViews = [bobDirectory, bobDetail, await bob.mine()]
+  assert.ok(!leaks(othersViews) && !JSON.stringify(othersViews).includes("usr_alice"))
+  assert.ok(bobDirectory.every((entry) => !("verification" in entry)) && !("verification" in bobDetail))
   const queue = await lead.review.list()
-  assert.ok(!JSON.stringify(queue).includes("333"))
+  assert.ok(!leaks(queue))
+  assert.ok(queue.every((entry) => !("verification" in entry)))
   assert.deepEqual(
     queue.filter((q) => q.status === "submitted").map((q) => q.id),
     [claim.id]
@@ -301,7 +322,12 @@ try {
   const closed = await carol.request({ id: open.id })
   assert.deepEqual([closed.status, closed.projectId, closed.revision], ["closed", null, 1])
   assert.ok(closed.decisionReason)
-  assert.equal((await bob.request({ id: again.id })).status, "rejected")
+  // A decided request keeps its outcome, but losing its project is a change: its revision rises.
+  const afterDeletion = await bob.request({ id: again.id })
+  assert.deepEqual(
+    [afterDeletion.status, afterDeletion.projectId, afterDeletion.revision],
+    ["rejected", null, rejected.revision + 1]
+  )
   assert.ok(!(await carol.directory()).some((p) => p.id === app.id))
   assert.equal(await reason(lead.review.approve({ id: open.id, revision: 1 })), "REQUEST_DECIDED")
   assert.equal(await reason(carol.get({ projectId: app.id })), "PROJECT_NOT_FOUND")
@@ -337,6 +363,6 @@ try {
   console.log(JSON.stringify({ checked: "project portal" }))
 } finally {
   await closeBackend?.()
-  await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`)
+  await admin.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
   await admin.close()
 }
