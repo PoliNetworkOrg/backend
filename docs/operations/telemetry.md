@@ -118,7 +118,8 @@ One trace pipeline: the OpenTelemetry API (`@opentelemetry/api`) with the backen
 - Not yet instrumented (owners): SQL round trips and pool saturation (`src/db`, A3; Bun SQL's pool is opaque, so record
   round-trip time and in-flight queries), decryption, group-search ranking (A4), Effect spans (not bridged yet: no
   single runtime runs every effect, see `docs/internals/effect.md`). The association mail provider call is a span,
-  `association_mail.send` with `pn.dependency` = `graph` or `smtp`, in both outboxes (`src/associations/index.ts`).
+  `association_mail.send` with `pn.dependency` = `graph` or `smtp`, in both outboxes (`src/associations/index.ts`); the Progetti
+  portal's is `project_mail.send` (`src/projects/index.ts`).
 
 ### Unexpected-error events
 

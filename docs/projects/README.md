@@ -67,6 +67,31 @@ Logos are deleted from blob storage once no project and no request names them: a
 the logo of a request closed without approval (withdrawn, rejected, a duplicate, or closed with its deleted project),
 whose content then names none. A project's published logo is never deleted here.
 
+## Emails
+
+A decision emails, in Italian, whoever it concerns: the requester of a claim, a new project or a change when the IT Lead
+approves or rejects it (`review.approve`, `review.reject`), the requester of a new project marked as a duplicate
+(`review.markDuplicate`), and a claimant whose waiting claim `owners.add` approves. A change's decision also goes to
+the project's other owners, each only while they still own it. The account that decided gets none, so the IT Lead is
+never emailed about their own queue (the navigation's counter shows it). Each email links to the project, or to the
+portal for a rejected claim or new project; the reason is read there, never in the email.
+
+The emails are queued in `web_project_mail` in the decision's transaction: a decision that fails queues nothing, and a
+saved one always has its emails. The `project-mail` cron job (`src/cron.ts`) sends them every minute with
+`drainProjectMail` (`src/projects/mail-outbox.ts`), which follows the associations' legacy outbox and its delivery
+policy (`src/associations/delivery/policy.ts`): at most 20 a run, each claim a counted attempt under a 5-minute lease,
+a minute's backoff doubling up to an hour after a failure, 20 attempts, and closed rows deleted 30 days after they close.
+
+No address is stored or logged. A queued email names an account (`to.sub`); its address is read from PoliNetwork Auth's
+directory once per run that has something to send. An account without an address cancels its email; a directory that
+cannot be read fails the attempt, and the email is retried. A closed row keeps ids only (the email, the request, the
+account and how it ended: `Delivered`, `Canceled`, `Undeliverable`), and a failed send logs the email's id, never the
+provider's error, which may quote the address. The template is `ProjectUpdateEmail`
+(`src/emails/templates/project-update.tsx`) with the Progetti headers; Message-ID `<project-<id>@polinetwork.org>`.
+
+An email may also name an address (`to.email`) instead of an account, for invitations to become an owner
+(PoliNetworkOrg/backend#251): the outbox sends to it and drops it when the email closes.
+
 ## Errors
 
 Errors carry a stable reason in `error.data.reason` (`PROJECT_PORTAL_REASONS`): `ALREADY_OWNER`, `CLAIM_OPEN`,
@@ -78,4 +103,7 @@ Errors carry a stable reason in `error.data.reason` (`PROJECT_PORTAL_REASONS`): 
 
 `tests/project-portal-router.test.ts` checks the policies, the inputs and the outputs without a database;
 `tests/project-portal-postgres.test.ts` takes a claim through its whole cycle in PostgreSQL (`SEED_TEST_DB_PORT`), and
-`tests/project-proposals-postgres.test.ts` new projects and change proposals, with logos in memory.
+`tests/project-proposals-postgres.test.ts` new projects and change proposals, with logos in memory, and
+`tests/project-mail-postgres.test.ts` the emails: queued with each decision and only then, retried after a provider
+error, canceled, expired, and never an address in the outbox, the audit log or the logs. `tests/project-mail.test.ts`
+checks the recipients, the template and the provider call without a database.
