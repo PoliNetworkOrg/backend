@@ -245,6 +245,7 @@ try {
   assert((await store.published()).some((r) => r.id === a.id))
   // The directory's query reads app-written rows too: registered and active.
   assert((await store.active()).some((r) => r.id === a.id && r.status === "active"))
+  assert((await store.active()).every((r) => r.registered && r.status === "active"))
   const oldPublicId = (await store.get(a.id))?.legacyId
   assert(oldPublicId != null)
   await db.update(associations).set({ name: "Unreviewed legacy edit" }).where(eq(associations.id, oldPublicId))

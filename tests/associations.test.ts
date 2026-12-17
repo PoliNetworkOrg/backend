@@ -47,9 +47,9 @@ describe("Association registry and scoped review", () => {
       h.command(staff, id, { action: "review", requestId: content.id, decision: "approve", reason: "Ok" })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" })
 
-    // Not on the website yet, but in the directory: applicants can find it and ask to represent it.
     expect(await h.service.directory()).toEqual([])
     await h.command(staff, id, { action: "review", requestId: registrationId, decision: "approve", reason: "Verified" })
+    // Not on the website yet, but in the directory: applicants can find it and ask to represent it.
     expect(await h.service.directory()).toMatchObject([{ id, name: registrationProfile.name, logo: null }])
     await h.command(staff, id, { action: "review", requestId: content.id, decision: "approve", reason: "Ok" })
     expect(await h.service.directory()).toMatchObject([{ id, name: profile.name }])

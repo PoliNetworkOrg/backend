@@ -544,6 +544,7 @@ export function createAssociationService(
     },
     /** One association of the directory, without asking Auth whether a responsible can confirm access. */
     async lookup(id: string) {
+      // The same records as the directory, with a migrated record's public name.
       const r = (await store.active()).find((r) => r.id === id && listed(r))
       return r ? { id: r.id, name: directoryName(r), revision: r.revision } : null
     },
