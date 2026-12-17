@@ -116,6 +116,21 @@ describe("Access confirmed by a responsible", () => {
 })
 
 describe("The directory", () => {
+  it("lists a registered association before its profile is published, under its registered name", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const name = h.rows.get(id)!.profile.name
+    expect(await h.service.directory()).toMatchObject([{ id, name, logo: null, canAskResponsible: true }])
+    expect(await h.service.lookup(id)).toEqual({ id, name, revision: h.rows.get(id)!.revision })
+    // A stranger finds it and asks to represent it.
+    await h.command(stranger, id, { action: "access", explanation: "I am the new president" })
+    expect((await h.service.list(stranger)).requests).toMatchObject([{ associationId: id, kind: "access" }])
+  })
+  it("leaves out an application not yet approved", async () => {
+    const h = harness()
+    await h.service.create(owner, { profile, explanation: "Mine", submit: true, commandId: randomUUID() })
+    expect(await h.service.directory()).toEqual([])
+  })
   it("offers a responsible's confirmation, and leaves out a suspended association", async () => {
     const h = harness()
     const id = await h.registered()
