@@ -243,6 +243,8 @@ try {
   assert.equal((await service.invitation(token)).associationName, "New")
   assert.deepEqual(await objects(), ["object"])
   assert((await store.published()).some((r) => r.id === a.id))
+  // The directory's query reads app-written rows too: registered and active.
+  assert((await store.active()).some((r) => r.id === a.id && r.status === "active"))
   const oldPublicId = (await store.get(a.id))?.legacyId
   assert(oldPublicId != null)
   await db.update(associations).set({ name: "Unreviewed legacy edit" }).where(eq(associations.id, oldPublicId))
@@ -303,7 +305,8 @@ try {
   assert.equal((await restarted.get(user, a.id)).published, false)
   assert.equal((await db.select().from(associationRegistry)).length, 4)
   assert.equal((await db.select().from(associations).where(eq(associations.id, oldPublicId))).length, 0)
-  assert(!(await restarted.directory()).some((r) => r.id === a.id))
+  // Off the website, still in the directory: under its registered name, without the published logo.
+  assert.equal((await restarted.directory()).find((r) => r.id === a.id)?.logo, null)
   type Change = Command extends infer T ? (T extends Command ? Omit<T, "id" | "revision" | "commandId"> : never) : never
   const nextCommand = async (command: Change) => {
     const current = await store.get(a.id)

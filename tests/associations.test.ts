@@ -47,8 +47,10 @@ describe("Association registry and scoped review", () => {
       h.command(staff, id, { action: "review", requestId: content.id, decision: "approve", reason: "Ok" })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" })
 
-    await h.command(staff, id, { action: "review", requestId: registrationId, decision: "approve", reason: "Verified" })
+    // Not on the website yet, but in the directory: applicants can find it and ask to represent it.
     expect(await h.service.directory()).toEqual([])
+    await h.command(staff, id, { action: "review", requestId: registrationId, decision: "approve", reason: "Verified" })
+    expect(await h.service.directory()).toMatchObject([{ id, name: registrationProfile.name, logo: null }])
     await h.command(staff, id, { action: "review", requestId: content.id, decision: "approve", reason: "Ok" })
     expect(await h.service.directory()).toMatchObject([{ id, name: profile.name }])
     expect(await h.service.get(owner, id)).toMatchObject({ publishedProfile: profile, role: "responsible" })
@@ -89,6 +91,7 @@ describe("Association registry and scoped review", () => {
     row.profile = { ...row.profile, logo: uploadedUrl("draft.png") }
     const listed = async () => (await h.service.list(owner)).associations.find((a) => a.id === id)
     expect((await listed())?.logo).toBeNull()
+    expect((await h.service.directory()).find((a) => a.id === id)?.logo).toBeNull()
     row.published = { ...row.profile, logo: uploadedUrl("published.png") }
     expect((await listed())?.logo).toBe(uploadedUrl("published.png"))
     expect((await h.service.directory()).find((a) => a.id === id)?.logo).toBe(uploadedUrl("published.png"))
