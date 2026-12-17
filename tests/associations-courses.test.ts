@@ -228,6 +228,42 @@ describe("Courses and campuses on an association's profile", () => {
     ).rejects.toThrow("Catalogue unavailable")
   })
 
+  it("answers a retry without waiting for the catalogue", async () => {
+    let stalled = false
+    const h = harness({
+      catalogue: () => (stalled ? new Promise<never>(() => {}) : Promise.resolve(structuredClone(CATALOGUE))),
+    })
+    const registration = {
+      profile: { ...profile, courses: [358] },
+      explanation: "Rappresento l'associazione",
+      submit: false,
+      commandId: randomUUID(),
+    }
+    const { id: created } = await h.service.create(owner, registration)
+    const id = await h.registered()
+    const write = (action: object) => ({ id, revision: h.rows.get(id)!.revision, commandId: randomUUID(), ...action })
+    const save = write({
+      action: "save",
+      requestId: null,
+      profile: { ...profile, courses: [366] },
+      explanation: "Aggiornamento",
+    }) as never
+    const saved = await h.service.command(owner, save)
+    const publish = write({ action: "publish", profile: { ...profile, courses: [358] }, note: "" }) as never
+    const published = await h.service.command(staff, publish)
+    const requestId = h.rows.get(id)!.requests.find((q) => q.kind === "content")!.id
+    await h.command(owner, id, { action: "submit", requestId })
+    const approve = write({ action: "review", requestId, decision: "approve", reason: "Verificata" }) as never
+    const approved = await h.service.command(staff, approve)
+
+    // The catalogue no longer answers: retries are answered by their receipts all the same.
+    stalled = true
+    expect(await h.service.create(owner, registration)).toEqual({ id: created })
+    expect(await h.service.command(owner, save)).toEqual({ ...saved, replayed: true })
+    expect(await h.service.command(staff, publish)).toEqual({ ...published, replayed: true })
+    expect(await h.service.command(staff, approve)).toEqual({ ...approved, replayed: true })
+  })
+
   it("matches the receipts of writes saved before courses existed", async () => {
     const h = harness({ catalogue })
     // As fingerprinted before the course fields: the profile without them.

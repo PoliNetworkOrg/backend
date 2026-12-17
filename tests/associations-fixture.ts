@@ -60,7 +60,7 @@ export function harness(
         if (rows.get(previous)?.creationFingerprint !== r.creationFingerprint) throw new TRPCError({ code: "CONFLICT" })
         return { id: previous, replayed: true }
       }
-      check?.()
+      await check?.()
       rows.set(r.id, structuredClone(r))
       creation.set(key, r.id)
       return { id: r.id, replayed: false }

@@ -169,7 +169,7 @@ export function createAssociationStore(db: typeof DB): Store {
             throw new TRPCError({ code: "CONFLICT", message: "This registration command ID was already used." })
           return { id: matches[0].id, replayed: true }
         }
-        check?.()
+        await check?.()
         // Only open applications count: rejected, withdrawn and redirected ones must not lock a user out for good.
         const [{ count }] = await tx
           .select({ count: sql<number>`count(*)::int` })

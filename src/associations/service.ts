@@ -96,7 +96,7 @@ export type Store = {
     record: Record,
     commandId: string,
     actor: string,
-    check?: () => void
+    check?: () => void | Promise<void>
   ): Promise<{ id: string; replayed: boolean }>
   /**
    * Changes two records under their row locks. With `moveEvents`, the source's calendar events move to the destination in
@@ -634,7 +634,6 @@ export function createAssociationService(
     },
     async create(v: Viewer, input: z.infer<typeof createSchema>, onReplay?: () => void) {
       checkLogo(input.profile)
-      const courses = await settled(catalogueFor(input.profile))
       const q = request(v, "registration", input.explanation, input.profile)
       q.status = input.submit ? "submitted" : "draft"
       q.targetSub = v.operator ? null : v.sub
@@ -672,8 +671,11 @@ export function createAssociationService(
       )
       const { commandId, ...registration } = input
       r.creationFingerprint = profileFingerprint(registration)
-      // After a saved registration answers its retry: the catalogue may have changed since it was checked.
-      const result = await store.create(r, commandId, v.sub, () => checkProfileCourses(input.profile, courses(), null))
+      // Read only once no saved registration answers the command: its retry never waits for the catalogue, which may have
+      // changed since it was checked.
+      const result = await store.create(r, commandId, v.sub, async () =>
+        checkProfileCourses(input.profile, await catalogueFor(input.profile), null)
+      )
       if (result.replayed) onReplay?.()
       return { id: result.id }
     },
@@ -827,19 +829,21 @@ export function createAssociationService(
       const requesting = ["access", "invite", "membership"].includes(c.action) && !v.operator
       const record = c.action === "access" && c.verification?.method === "responsible" ? await store.get(c.id) : null
       const recipients = record ? await confirmationRecipients(record) : []
-      // Read before the change, used after its receipt: a saved command's retry answers even if the read fails. An
-      // approval reads it only for a proposed profile naming courses or campuses; if the request changes in between, the
-      // revision check refuses the approval before the catalogue is used.
-      const courses = await settled(
-        c.action === "save" || c.action === "publish"
-          ? catalogueFor(c.profile)
-          : c.action === "review" && c.decision === "approve"
-            ? store.get(c.id).then((current) => {
-                const q = current?.requests.find((q) => q.id === c.requestId)
-                return catalogueFor(q?.kind === "content" ? (q.profile ?? null) : null)
-              })
-            : Promise.resolve([])
-      )
+      // Read before the change, used after its receipt: a retry its receipt answers never reads it, and a saved
+      // command's retry answers even if the read fails. An approval reads it only for a proposed profile naming courses
+      // or campuses; if the request changes in between, the revision check refuses the approval before it is used.
+      const approving = c.action === "review" && c.decision === "approve"
+      const current = c.action === "save" || c.action === "publish" || approving ? await store.get(c.id) : null
+      const answered = !!current?.commands.some((entry) => (typeof entry === "string" ? entry : entry.key) === key)
+      const proposed = approving && current?.requests.find((q) => q.id === c.requestId)
+      const courses = answered
+        ? // The receipt answers the retry before the catalogue is needed, unless it was dropped in between.
+          () => fail("CONFLICT", "The association changed. Reload before continuing.")
+        : await settled(
+            c.action === "save" || c.action === "publish"
+              ? catalogueFor(c.profile)
+              : catalogueFor(proposed && proposed.kind === "content" ? proposed.profile : null)
+          )
       return store.change(
         c.id,
         (r, { mail, recentRequests, recentInvitation }) => {
