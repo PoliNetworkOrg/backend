@@ -333,10 +333,13 @@ try {
   assert.equal("result" in exhausted.mail && exhausted.mail.result, "Undeliverable")
   assert.equal(delivered.length, before)
 
-  // An address recipient (an invitation) is sent there and forgotten once the email closes.
+  // An address recipient (an invitation) is sent there and forgotten once the email closes. Due by the runner's clock:
+  // the column's default is the database's, which may run ahead of it.
   const invite = randomUUID()
+  const sentBefore = delivered.length
   await DB.insert(T).values({
     id: invite,
+    nextAttempt: new Date(Date.now() - 1000),
     mail: {
       id: invite,
       kind: "decision",
@@ -349,7 +352,10 @@ try {
     },
   })
   await drainProjectMail(DB, { send, addresses })
-  assert.equal(delivered.at(-1)?.to, "invitato@example.org")
+  assert.deepEqual(
+    delivered.slice(sentBefore).map((m) => m.to),
+    ["invitato@example.org"]
+  )
   const [closedInvite] = await DB.select().from(T).where(eq(T.id, invite))
   assert.ok(!JSON.stringify(closedInvite.mail).includes("invitato"))
   assert.equal("result" in closedInvite.mail && closedInvite.mail.to, null)
