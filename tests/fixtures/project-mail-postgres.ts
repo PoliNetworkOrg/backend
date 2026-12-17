@@ -92,7 +92,7 @@ try {
   /** The open emails queued since `count`, as [recipient, outcome, subject]. */
   const since = async (count: number) =>
     (await queued()).slice(count).map((mail) => {
-      assert.ok(!("result" in mail))
+      assert.ok(!("result" in mail) && mail.kind === "decision")
       return { to: mail.to, outcome: mail.outcome, subject: mail.subject, url: mail.action.url, text: mail.text }
     })
 

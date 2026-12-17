@@ -1,0 +1,364 @@
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import type { Actor } from "@polinetwork/auth-kit"
+import { SQL } from "bun"
+import { migratedDb } from "./migrated-db"
+
+const port = process.env.SEED_TEST_DB_PORT
+if (!port) throw new Error("Set SEED_TEST_DB_PORT to a disposable PostgreSQL server")
+const database = `project_invites_test_${process.pid}`
+const admin = new SQL({
+  hostname: "127.0.0.1",
+  port: Number(port),
+  username: "seed_test",
+  password: "seed_test",
+  database: "postgres",
+})
+await admin.unsafe(`CREATE DATABASE ${database}`)
+let closeBackend: (() => Promise<void>) | undefined
+try {
+  Object.assign(process.env, {
+    NODE_ENV: "test",
+    DB_HOST: "127.0.0.1",
+    DB_PORT: port,
+    DB_USER: "seed_test",
+    DB_PASS: "seed_test",
+    DB_NAME: database,
+    ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    LOG_LEVEL: "silent",
+  })
+  const { DB, SCHEMA } = await migratedDb()
+  closeBackend = () => DB.$client.close()
+  const { createProjectPortalService } = await import("@/projects/service")
+  const { createProjectPortalRouter } = await import("@/projects/router")
+  const { createProjectSupportContactStore } = await import("@/projects/support-contacts")
+  const { drainProjectMail } = await import("@/projects/mail-outbox")
+  const { openInviteMail } = await import("@/projects/mail-secret")
+  const { logger } = await import("@/logger")
+  const { and, eq, sql } = await import("drizzle-orm")
+
+  // Every log line, to show that none names an invited address or a token.
+  const logged: string[] = []
+  for (const level of ["trace", "debug", "info", "warn", "error", "fatal"] as const)
+    Object.assign(logger, { [level]: (...args: unknown[]) => logged.push(JSON.stringify(args)) })
+
+  const ADDRESS = "@accounts.example.org"
+  const contacts = createProjectSupportContactStore(DB)
+  const service = createProjectPortalService({
+    db: DB,
+    dashboardUrl: "https://admin.example.org/",
+    identity: async (sub) => ({ name: `Nome ${sub}`, email: `${sub}${ADDRESS}` }),
+    findAccount: async (email) => {
+      const match = /^(usr_[a-z0-9]+)@accounts\.example\.org$/.exec(email.toLowerCase())
+      return match ? { sub: match[1], name: `Nome ${match[1]}`, email } : null
+    },
+    contacts,
+  })
+  const router = createProjectPortalRouter(service, contacts)
+  const as = (sub: string, permissions: string[] = []) =>
+    router.createCaller({
+      auth: {
+        kind: "token" as const,
+        actor: { kind: "user", client: "admin-dashboard", sub, telegramId: null } satisfies Actor,
+        scopes: new Set(["backend:admin"]),
+      },
+      access: {
+        has: (_: Actor, permission: string) => permissions.includes(permission),
+        current: () => null,
+        subjectBySub: () => undefined,
+        subjectByTelegramId: () => undefined,
+        status: () => ({ lastSyncAt: 1, fresh: true, generation: 1, subjects: 1 }),
+      },
+    })
+  const alice = as("usr_alice")
+  const bob = as("usr_bob")
+  const dave = as("usr_dave")
+  const erin = as("usr_erin")
+  const frank = as("usr_frank")
+  const lead = as("usr_lead", ["admin:access", "projects:review"])
+  const address = (sub: string) => `${sub}${ADDRESS}`
+
+  async function reason(call: Promise<unknown>) {
+    try {
+      await call
+    } catch (error) {
+      const failure = error as { code?: string; cause?: { reason?: string } }
+      return failure.cause?.reason ?? failure.code
+    }
+    assert.fail("expected the call to fail")
+  }
+  const I = SCHEMA.WEB.projectInvites
+  const M = SCHEMA.WEB.projectMail
+  /** The token of the invitation an email was queued for, read the way the outbox opens it. */
+  async function tokenOf(inviteId: string) {
+    const rows = await DB.select().from(M).where(sql`${M.mail}->>'inviteId' = ${inviteId}`)
+    assert.equal(rows.length, 1)
+    const queued = rows[0]?.mail
+    assert.ok(queued && !("result" in queued) && queued.kind === "invite")
+    const url = new URL(openInviteMail(queued).action.url)
+    assert.equal(`${url.origin}${url.pathname}`, "https://admin.example.org/projects/invite")
+    return url.searchParams.get("token") ?? assert.fail("no token in the link")
+  }
+  const tokens: string[] = []
+  async function invite(caller: typeof alice, projectId: number, email: string) {
+    const created = await caller.invites.create({ projectId, email })
+    const token = await tokenOf(created.id)
+    tokens.push(token)
+    return { ...created, token }
+  }
+  const verification = { method: "email" as const, email: "contatto@example.org" }
+
+  const [bot, guida, mappe] = await DB.insert(SCHEMA.WEB.projects)
+    .values(
+      ["Bot", "Guida", "Mappe"].map((title, order) => ({
+        title,
+        slug: title.toLowerCase(),
+        descriptionIt: title,
+        descriptionEn: title,
+        category: "news" as const,
+        order,
+        createdBySub: "usr_editor",
+      }))
+    )
+    .returning()
+  assert.ok(bot && guida && mappe)
+  await lead.owners.add({ projectId: bot.id, email: address("usr_alice") })
+
+  // --- Who invites: the project's owners and the IT Lead ---------------------------------------------------------
+  assert.equal(await reason(bob.invites.create({ projectId: bot.id, email: "nuovo@example.org" })), "NOT_OWNER")
+  assert.equal(await reason(bob.invites.list({ projectId: bot.id })), "NOT_OWNER")
+  assert.equal(await reason(alice.invites.create({ projectId: 999_999, email: "x@example.org" })), "PROJECT_NOT_FOUND")
+  // An owner's own address, or another owner's, is no invitation.
+  assert.equal(await reason(alice.invites.create({ projectId: bot.id, email: address("USR_ALICE") })), "ALREADY_OWNER")
+
+  // --- Accepted by the invited address: an owner at once ----------------------------------------------------------
+  const toDave = await invite(alice, bot.id, address("usr_dave"))
+  assert.deepEqual(
+    { email: toDave.email, invitedBy: toDave.invitedBy, projectId: toDave.projectId },
+    { email: address("usr_dave"), invitedBy: { sub: "usr_alice", name: "Nome usr_alice" }, projectId: bot.id }
+  )
+  assert.equal(new Date(toDave.expiresAt).getTime() - new Date(toDave.createdAt).getTime() > 13.9 * 86_400_000, true)
+  // The same address again while the first is open.
+  assert.equal(await reason(alice.invites.create({ projectId: bot.id, email: address("usr_DAVE") })), "INVITE_OPEN")
+  // Owners and the IT Lead see it, with its full address; nobody else.
+  assert.deepEqual(
+    (await alice.invites.list({ projectId: bot.id })).map((i) => [i.id, i.email]),
+    [[toDave.id, address("usr_dave")]]
+  )
+  assert.deepEqual(await lead.invites.list({ projectId: bot.id }), await alice.invites.list({ projectId: bot.id }))
+  // The token is stored only as its hash, and sealed in the queued email.
+  const [stored] = await DB.select().from(I).where(eq(I.id, toDave.id))
+  assert.ok(stored && stored.tokenHash.length === 64 && !JSON.stringify(stored).includes(toDave.token))
+  assert.ok(!JSON.stringify(await DB.select().from(M)).includes(toDave.token))
+
+  // The landing page: the project and the address masked; whether the viewer uses it.
+  const landing = await dave.invitation({ token: toDave.token })
+  assert.deepEqual(landing, {
+    projectId: bot.id,
+    title: "Bot",
+    slug: "bot",
+    logo: null,
+    email: "u•••@accounts.example.org",
+    invitedBy: "Nome usr_alice",
+    expiresAt: toDave.expiresAt,
+    addressMatches: true,
+    mine: false,
+  })
+  assert.ok(!JSON.stringify(landing).includes(toDave.token))
+  assert.equal((await erin.invitation({ token: toDave.token })).addressMatches, false)
+  assert.equal((await alice.invitation({ token: toDave.token })).mine, true)
+  assert.equal(await reason(dave.invitation({ token: "x".repeat(43) })), "INVITE_NOT_FOUND")
+
+  // Dave's Home shows it; nobody else's.
+  const daveHome = await dave.home()
+  assert.deepEqual(
+    daveHome.items.map((item) => [item.kind, item.projectId, item.requestId, item.title, item.urgency]),
+    [["invite.pending", bot.id, null, "Bot", "action"]]
+  )
+  assert.equal(daveHome.items[0]?.at, toDave.createdAt)
+  assert.deepEqual((await erin.home()).items, [])
+  assert.deepEqual((await alice.home()).items, [])
+
+  // Dave had a claim waiting on the project: accepting approves it with him.
+  const daveClaim = await dave.claim({ projectId: bot.id, message: "Sono io.", verification })
+  const accepted = await dave.invites.accept({ token: toDave.token })
+  assert.deepEqual(accepted, { projectId: bot.id, outcome: "owner", request: null })
+  const [daveOwner] = await DB.select()
+    .from(SCHEMA.WEB.projectOwners)
+    .where(and(eq(SCHEMA.WEB.projectOwners.projectId, bot.id), eq(SCHEMA.WEB.projectOwners.ownerSub, "usr_dave")))
+  assert.deepEqual([daveOwner?.source, daveOwner?.addedBy], ["invite", "usr_alice"])
+  assert.equal((await dave.request({ id: daveClaim.id })).status, "approved")
+  assert.deepEqual((await dave.home()).items, [])
+  // Single use: the same account again gets the same answer; anyone else finds nothing.
+  assert.deepEqual(await dave.invites.accept({ token: toDave.token }), accepted)
+  assert.equal(await reason(erin.invites.accept({ token: toDave.token, verification })), "INVITE_NOT_FOUND")
+  assert.equal(await reason(dave.invitation({ token: toDave.token })), "INVITE_NOT_FOUND")
+  assert.deepEqual(await alice.invites.list({ projectId: bot.id }), [])
+
+  // --- Accepted by another account: a claim for the IT Lead, with a verification --------------------------------
+  const toFrank = await invite(alice, bot.id, address("usr_frank"))
+  assert.equal(await reason(erin.invites.accept({ token: toFrank.token })), "VERIFICATION_REQUIRED")
+  assert.equal(
+    await reason(
+      erin.invites.accept({ token: toFrank.token, verification: { method: "message", channel: "email", to: "x@y.it" } })
+    ),
+    "UNLISTED_CONTACT"
+  )
+  const asClaim = await erin.invites.accept({ token: toFrank.token, verification })
+  assert.equal(asClaim.outcome, "claim")
+  assert.ok(asClaim.request)
+  assert.deepEqual(
+    [asClaim.request.kind, asClaim.request.status, asClaim.request.projectId, asClaim.request.verification],
+    ["claim", "submitted", bot.id, verification]
+  )
+  assert.match(asClaim.request.message, /invito/)
+  // Never an owner by itself; the invitation is used.
+  assert.equal((await erin.get({ projectId: bot.id })).mine, false)
+  assert.equal(await reason(frank.invites.accept({ token: toFrank.token })), "INVITE_NOT_FOUND")
+  assert.deepEqual(await erin.invites.accept({ token: toFrank.token, verification }), asClaim)
+  // The IT Lead sees which address was invited, and by whom.
+  const review = await lead.review.get({ id: asClaim.request.id })
+  assert.deepEqual(
+    [review.invite?.email, review.invite?.invitedBy],
+    [address("usr_frank"), { sub: "usr_alice", name: "Nome usr_alice" }]
+  )
+  assert.equal((await lead.review.get({ id: daveClaim.id })).invite, null)
+  await lead.review.approve({ id: asClaim.request.id, revision: asClaim.request.revision })
+  assert.equal((await erin.get({ projectId: bot.id })).mine, true)
+  // With a claim waiting, another account can't accept for the same project.
+  const toGina = await invite(alice, bot.id, "gina@example.org")
+  const bobClaim = await bob.claim({ projectId: bot.id, message: "Anche io.", verification })
+  assert.equal(await reason(bob.invites.accept({ token: toGina.token, verification })), "CLAIM_OPEN")
+  assert.equal(await reason(alice.invites.accept({ token: toGina.token, verification })), "ALREADY_OWNER")
+  await bob.withdraw({ id: bobClaim.id, revision: bobClaim.revision })
+
+  // --- Revoked ------------------------------------------------------------------------------------------------------
+  assert.equal(await reason(bob.invites.revoke({ id: toGina.id })), "NOT_OWNER")
+  // Any owner, not only the sender, and the IT Lead.
+  assert.deepEqual(await erin.invites.revoke({ id: toGina.id }), { id: toGina.id, projectId: bot.id })
+  assert.equal(await reason(lead.invites.revoke({ id: toGina.id })), "INVITE_NOT_FOUND")
+  assert.equal(await reason(bob.invites.accept({ token: toGina.token, verification })), "INVITE_NOT_FOUND")
+  assert.equal(await reason(bob.invitation({ token: toGina.token })), "INVITE_NOT_FOUND")
+  // Invited again the same day: refused, so that revoking and inviting again sends no stream of emails.
+  assert.equal(await reason(alice.invites.create({ projectId: bot.id, email: "Gina@example.org" })), "INVITE_LIMIT")
+  const byLead = await invite(lead, bot.id, "hugo@example.org")
+  assert.equal(byLead.invitedBy.sub, "usr_lead")
+  await lead.invites.revoke({ id: byLead.id })
+
+  // --- Expired ------------------------------------------------------------------------------------------------------
+  const toIvo = await invite(alice, bot.id, "ivo@example.org")
+  await DB.update(I)
+    .set({ expiresAt: new Date(Date.now() - 1000), createdAt: new Date(Date.now() - 15 * 86_400_000) })
+    .where(eq(I.id, toIvo.id))
+  assert.equal(await reason(as("usr_ivo").invitation({ token: toIvo.token })), "INVITE_NOT_FOUND")
+  // Told it expired, not asked for a verification it could never use.
+  assert.equal(await reason(as("usr_ivo").invites.accept({ token: toIvo.token })), "INVITE_NOT_FOUND")
+  assert.equal(await reason(alice.invites.revoke({ id: toIvo.id })), "INVITE_NOT_FOUND")
+  assert.deepEqual(await alice.invites.list({ projectId: bot.id }), [])
+  // The address may be invited again: the expired invitation gives way.
+  const toIvoAgain = await invite(alice, bot.id, "ivo@example.org")
+  assert.deepEqual(
+    (await DB.select({ id: I.id }).from(I).where(sql`lower(${I.email}) = 'ivo@example.org'`)).map((r) => r.id),
+    [toIvoAgain.id]
+  )
+  await alice.invites.revoke({ id: toIvoAgain.id })
+
+  // --- The sender leaves: the invitation stays valid -----------------------------------------------------------------
+  await lead.owners.add({ projectId: guida.id, email: address("usr_alice") })
+  const toJo = await invite(alice, guida.id, address("usr_jo"))
+  await alice.leave({ projectId: guida.id })
+  assert.deepEqual(await as("usr_jo").invites.accept({ token: toJo.token }), {
+    projectId: guida.id,
+    outcome: "owner",
+    request: null,
+  })
+
+  // --- Open invitations count towards the owner limit --------------------------------------------------------------
+  // Mappe: alice and 7 other owners, and two open invitations make 10.
+  await lead.owners.add({ projectId: mappe.id, email: address("usr_alice") })
+  for (let n = 0; n < 7; n++) await lead.owners.add({ projectId: mappe.id, email: address(`usr_m${n}`) })
+  const toKim = await invite(alice, mappe.id, "kim@example.org")
+  const toLia = await invite(alice, mappe.id, "lia@example.org")
+  assert.equal(await reason(alice.invites.create({ projectId: mappe.id, email: "max@example.org" })), "OWNER_LIMIT")
+  assert.equal(await reason(bob.claim({ projectId: mappe.id, message: "Mio.", verification })), "OWNER_LIMIT")
+  assert.equal(await reason(lead.owners.add({ projectId: mappe.id, email: address("usr_bob") })), "OWNER_LIMIT")
+  // Accepted as a claim, an invitation gives its place up: the claim waits within the limit like any other.
+  const kimClaim = await bob.invites.accept({ token: toKim.token, verification })
+  assert.equal(kimClaim.outcome, "claim")
+  await alice.invites.revoke({ id: toLia.id })
+  assert.ok(kimClaim.request)
+  await lead.review.approve({ id: kimClaim.request.id, revision: kimClaim.request.revision })
+  assert.equal(
+    (await DB.select().from(SCHEMA.WEB.projectOwners).where(eq(SCHEMA.WEB.projectOwners.projectId, mappe.id))).length,
+    9
+  )
+
+  // --- At most 20 invitations an account sends a day ---------------------------------------------------------------
+  const sentToday = await DB.select({ count: sql<number>`count(*)::int` }).from(I).where(eq(I.invitedBy, "usr_alice"))
+  const filler = 20 - (sentToday[0]?.count ?? 0)
+  await DB.insert(I).values(
+    Array.from({ length: filler }, (_, n) => ({
+      id: randomUUID(),
+      projectId: guida.id,
+      email: `filler${n}@example.org`,
+      tokenHash: randomUUID().replaceAll("-", "").padEnd(64, "0"),
+      invitedBy: "usr_alice",
+      expiresAt: new Date(Date.now() + 86_400_000),
+      revokedAt: new Date(),
+    }))
+  )
+  assert.equal(await reason(alice.invites.create({ projectId: bot.id, email: "nina@example.org" })), "INVITE_LIMIT")
+  // Another owner of the same project still may.
+  await invite(erin, bot.id, "nina@example.org")
+
+  // --- The emails: sent while the invitation is open, canceled once it is not ----------------------------------------
+  const sent: { to: string; subject: string; url: string; text: string }[] = []
+  await drainProjectMail(DB, {
+    send: async (mail) => {
+      // The decisions' emails (the claims approved above) are phase 5's.
+      if (mail.kind === "invite")
+        sent.push({ to: mail.to, subject: mail.subject, url: mail.action.url, text: mail.text })
+    },
+    addresses: async () => (sub) => address(sub),
+  })
+  // Only Nina's invitation is still open: every other one was accepted, revoked or expired before it was sent.
+  assert.deepEqual(
+    sent.map((mail) => [mail.to, mail.subject]),
+    [["nina@example.org", "Invito a gestire Bot"]]
+  )
+  assert.ok(sent[0]?.url.startsWith("https://admin.example.org/projects/invite?token="))
+  assert.match(sent[0]?.text ?? "", /Nome usr_erin ti invita a gestire «Bot»/)
+  const closed = (await DB.select().from(M)).map((row) => row.mail)
+  assert.ok(closed.every((mail) => "result" in mail))
+  assert.ok(
+    closed
+      .filter((mail) => mail.kind === "invite")
+      .every((mail) => "result" in mail && mail.to === null && !("sealedAction" in mail))
+  )
+
+  // --- Never an invited address or a token in the outbox, the audit log or the logs ------------------------------------
+  const invited = ["nuovo@example.org", "gina@example.org", "ivo@example.org", "kim@example.org", "nina@example.org"]
+  const audit = JSON.stringify(await DB.select().from(SCHEMA.COMMON.auditEvents))
+  const outbox = JSON.stringify(await DB.select().from(M))
+  for (const secret of [...tokens, ...invited, address("usr_frank"), address("usr_dave")]) {
+    assert.ok(!audit.includes(secret), `audit log names ${secret}`)
+    assert.ok(!outbox.includes(secret), `outbox names ${secret}`)
+    assert.ok(!logged.join("\n").includes(secret), `logs name ${secret}`)
+  }
+  // What the audit log keeps of an invitation: its project, by title.
+  const events = await DB.select()
+    .from(SCHEMA.COMMON.auditEvents)
+    .where(eq(SCHEMA.COMMON.auditEvents.targetType, "web.project.invite"))
+  assert.ok(events.length > 0 && events.every((event) => ["Bot", "Guida", "Mappe"].includes(event.targetLabel ?? "")))
+  // A retried acceptance recorded nothing more.
+  assert.equal(
+    events.filter((event) => event.targetId === toDave.id && event.action.endsWith("invites.accept")).length,
+    1
+  )
+
+  console.log(JSON.stringify({ checked: "project invites" }))
+} finally {
+  await closeBackend?.()
+  await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`)
+  await admin.close()
+}

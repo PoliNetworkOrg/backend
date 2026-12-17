@@ -10,9 +10,13 @@ const HEADER = {
   approved: "project-request-approved",
   rejected: "project-request-rejected",
   update: "project-request-update",
+  invite: "project-invite",
 } satisfies Record<ProjectMailOutcome, EmailHeaderKind>
 
-/** An email of the Progetti portal: the outcome's header, one paragraph per line of `text`, and its link. */
+/**
+ * An email of the Progetti portal, a decision's or an invitation's: its header, one paragraph per line of `text`, and its
+ * link.
+ */
 const ProjectUpdateEmail: EmailTemplate<Props> = ({ subject, text, action, outcome }) => {
   const paragraphs = text.split("\n").filter((line) => line.trim())
   return (

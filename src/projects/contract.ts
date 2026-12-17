@@ -3,8 +3,12 @@ import { z } from "zod"
 
 /** Decides claims, new projects and proposals, together with `admin:access`. Only the IT Lead role holds it. */
 export const PROJECT_REVIEW_PERMISSION = "projects:review"
-/** Owners per project; phase 6 counts open invitations too. */
+/** Owners per project, open invitations included. */
 export const MAX_PROJECT_OWNERS = 10
+/** How long an invitation to become an owner can be accepted. */
+export const PROJECT_INVITE_DAYS = 14
+/** Invitations an account may send in a day, across projects. */
+export const MAX_DAILY_PROJECT_INVITES = 20
 /** New projects an account may have open at once, drafts and waiting ones together. */
 export const MAX_OPEN_CREATIONS = 10
 /** An owner-uploaded logo: PNG or JPEG only, checked by its bytes. */
@@ -55,6 +59,15 @@ export const PROJECT_PORTAL_REASONS = [
   "NO_CHANGES",
   /** The account already has as many new projects open (drafts or waiting) as it may. */
   "OPEN_REQUEST_LIMIT",
+  /** No open invitation has this token: it expired, was revoked or used, or its project was deleted. */
+  "INVITE_NOT_FOUND",
+  /** The project already has an open invitation to this address. */
+  "INVITE_OPEN",
+  /**
+   * This address was invited to the project in the last day, or the account sent as many invitations today as it may
+   * (`MAX_DAILY_PROJECT_INVITES`). A tRPC `TOO_MANY_REQUESTS`.
+   */
+  "INVITE_LIMIT",
 ] as const
 export const projectPortalReasonSchema = z.enum(PROJECT_PORTAL_REASONS)
 export type ProjectPortalReason = z.infer<typeof projectPortalReasonSchema>
@@ -350,6 +363,11 @@ export const reviewDetailSchema = requestDetailSchema.extend({
     .nullable(),
   /** For a change: what the website shows now, which direct edits may have changed since `base`. */
   published: storedPublishedSchema.nullable(),
+  /**
+   * For a claim opened by accepting an invitation with an account that doesn't use the invited address: the address and
+   * who invited it. Null for every other request.
+   */
+  invite: z.object({ email: z.string(), invitedBy: accountSchema, createdAt: z.string() }).nullable(),
 })
 export type ProjectReviewItem = z.infer<typeof reviewItemSchema>
 export type ProjectReviewDetail = z.infer<typeof reviewDetailSchema>
@@ -364,6 +382,8 @@ export type ProjectReviewDetail = z.infer<typeof reviewDetailSchema>
  * - `change.draft`: a proposal for one of the viewer's projects, not sent yet.
  * - `change.submitted`: a proposal for one of the viewer's projects, waiting for the IT Lead.
  * - `change.rejected`: a proposal for one of the viewer's projects the IT Lead sent back, a draft again with its reason.
+ * - `invite.pending`: an open invitation to manage a project, sent to the viewer's address. The link to accept it is only
+ *   in the email (`requestId` is null); accepted with this account, it makes the viewer an owner at once.
  */
 export const PROJECT_HOME_ITEM_KINDS = [
   "request.submitted",
@@ -372,6 +392,7 @@ export const PROJECT_HOME_ITEM_KINDS = [
   "change.draft",
   "change.submitted",
   "change.rejected",
+  "invite.pending",
 ] as const
 /**
  * How soon an item needs the viewer, in the order the Home lists them: `action` waits on them (a proposal sent back),
@@ -491,3 +512,64 @@ export const markDuplicateResultSchema = requestResultSchema.extend({
 })
 /** A logo uploaded for a draft: saved in its content at once. */
 export const uploadLogoResultSchema = z.object({ url: httpUrl, revision: z.number().int() })
+
+/** An invitation's token, as the email's link carries it. */
+const inviteToken = z.string().min(32).max(128)
+/** Invites an address to manage a project: any owner of it, or the IT Lead. */
+export const createInviteSchema = z.object({ projectId, email: z.email().max(320) })
+export const inviteRefSchema = z.object({ id: requestId })
+export const invitationRefSchema = z.object({ token: inviteToken })
+/**
+ * Accepts an invitation. With the account that uses the invited address the viewer becomes an owner at once and the
+ * rest is ignored; with any other account it opens a claim for the IT Lead, which needs `verification` (as `claim`
+ * does) and keeps `message`, or a sentence saying it came from an invitation.
+ */
+export const acceptInviteSchema = z.object({
+  token: inviteToken,
+  verification: projectVerificationSchema.nullish(),
+  message: messageText.optional(),
+})
+
+/** An open invitation, for the project's owners and the IT Lead (`invites.list`, `invites.create`). */
+export const projectInviteSchema = z.object({
+  id: z.uuid(),
+  projectId: z.number().int(),
+  /** The invited address, in full: only the project's owners and the IT Lead read it. */
+  email: z.string(),
+  invitedBy: accountSchema,
+  expiresAt: z.string(),
+  createdAt: z.string(),
+})
+export type ProjectInvite = z.infer<typeof projectInviteSchema>
+export const revokeInviteResultSchema = z.object({ id: z.uuid(), projectId: z.number().int() })
+
+/** What the landing page shows of an open invitation (`invitation`): never the token or the full address. */
+export const invitationSchema = z.object({
+  projectId: z.number().int(),
+  title: z.string(),
+  slug: z.string(),
+  logo: z.string().nullable(),
+  /** The invited address, masked (`m•••@polimi.it`), to tell which account to accept with. */
+  email: z.string(),
+  /** The name of whoever invited. */
+  invitedBy: z.string(),
+  expiresAt: z.string(),
+  /**
+   * The signed-in account uses the invited address: accepting makes it an owner at once. Otherwise accepting opens a
+   * claim for the IT Lead, with a verification.
+   */
+  addressMatches: z.boolean(),
+  /** The viewer already owns the project: accepting fails with `ALREADY_OWNER`. */
+  mine: z.boolean(),
+})
+export type ProjectInvitation = z.infer<typeof invitationSchema>
+
+export const PROJECT_INVITE_OUTCOMES = ["owner", "claim"] as const
+export const acceptInviteResultSchema = z.object({
+  projectId: z.number().int(),
+  /** `owner`: the viewer manages the project now. `claim`: the IT Lead decides `request`. */
+  outcome: z.enum(PROJECT_INVITE_OUTCOMES),
+  /** The claim the acceptance opened; null when the viewer became an owner. */
+  request: myRequestSchema.nullable(),
+})
+export type ProjectInviteAcceptance = z.infer<typeof acceptInviteResultSchema>
