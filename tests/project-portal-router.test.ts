@@ -55,6 +55,31 @@ function stubService() {
       { ...published, category: "news", order: 3, hasOwners: false, mine: false, openClaim: null },
     ],
     mine: async () => ({ projects: [], requests: [] }),
+    home: async (viewer: { reviewer: boolean }) => {
+      calls.push(`home ${viewer.reviewer ? "reviewer" : "account"}`)
+      return {
+        items: [
+          {
+            kind: "change.rejected",
+            projectId: 7,
+            requestId: done.id,
+            requestKind: "change",
+            title: published.title,
+            at: "2026-12-01T10:00:00.000Z",
+            urgency: "action",
+          },
+        ],
+        projects: [
+          {
+            ...published,
+            category: "news",
+            since: "2026-11-01T10:00:00.000Z",
+            change: { id: done.id, state: "rejected", revision: 3, at: "2026-12-01T10:00:00.000Z" },
+          },
+        ],
+        counters: viewer.reviewer ? { claims: 1, creations: 0, changes: 2 } : null,
+      }
+    },
     get: async () => ({
       ...published,
       category: "news",
@@ -193,6 +218,44 @@ describe("Progetti portal policies", () => {
     expect(await lead.review.list({ status: "submitted" })).toEqual([])
     await lead.owners.add({ projectId: 7, email: "new@example.org" })
     expect(calls).toEqual(["review.pendingCount", "review.list", "owners.add"])
+  })
+
+  it("gives every signed-in account its Home, and the waiting counters only to the IT Lead", async () => {
+    for (const permissions of [[], ["admin:access"], ["projects:review"], ["admin:access", "web:content:write"]]) {
+      const { service, calls } = stubService()
+      const home = await makeRouter(service, memoryContacts()).createCaller(context(permissions)).home()
+      expect(home.counters, permissions.join(", ") || "no permissions").toBeNull()
+      expect(calls).toEqual(["home account"])
+    }
+    const { service, calls } = stubService()
+    const lead = makeRouter(service, memoryContacts()).createCaller(context(["admin:access", "projects:review"]))
+    const home = await lead.home()
+    expect(calls).toEqual(["home reviewer"])
+    expect(home.counters).toEqual({ claims: 1, creations: 0, changes: 2 })
+    expect(home.items).toEqual([expect.objectContaining({ kind: "change.rejected", urgency: "action" })])
+    // A project on the Home never says its category or order either.
+    expect(home.projects[0]).not.toHaveProperty("category")
+    expect(home.projects[0]?.change).toEqual({
+      id: "6f1c7a52-55a4-4bb4-a8bd-2a1de1f25f0e",
+      state: "rejected",
+      revision: 3,
+      at: "2026-12-01T10:00:00.000Z",
+    })
+    await expect(makeRouter(service, memoryContacts()).createCaller({}).home()).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    })
+  })
+
+  it("lists every Home item kind with an urgency, in the order the Home sorts them", () => {
+    expect(contract.PROJECT_HOME_URGENCIES).toEqual(["action", "todo", "info"])
+    expect(contract.PROJECT_HOME_ITEM_KINDS).toEqual([
+      "request.submitted",
+      "request.rejected",
+      "creation.draft",
+      "change.draft",
+      "change.submitted",
+      "change.rejected",
+    ])
   })
 
   it("never returns a project's category or order", async () => {

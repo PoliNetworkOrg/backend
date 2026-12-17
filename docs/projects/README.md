@@ -67,6 +67,34 @@ Logos are deleted from blob storage once no project and no request names them: a
 the logo of a request closed without approval (withdrawn, rejected, a duplicate, or closed with its deleted project),
 whose content then names none. A project's published logo is never deleted here.
 
+## Home
+
+`home` (signed in) is what the admin's Home shows an account: separate from anything about associations, and computed
+from the requests afresh on every call.
+
+- `projects`: the projects the viewer owns, all online, by title, each with its open proposal (`change`: `draft`,
+  `submitted`, or `rejected`, a draft the IT Lead sent back, which keeps its `decisionReason` until it is sent again).
+- `items`: `{ kind, projectId, requestId, requestKind, title, at, urgency }`, by urgency (`action`, `todo`, `info`),
+  then newest first.
+
+| Kind | When | Urgency | `at` |
+| --- | --- | --- | --- |
+| `change.rejected` | A proposal for one of the viewer's projects, sent back | `action` | decided |
+| `creation.draft` | The viewer's new project, not sent | `todo` | last saved |
+| `change.draft` | A proposal for one of the viewer's projects, not sent | `todo` | last saved |
+| `request.submitted` | The viewer's claim or new project, waiting | `info` | sent |
+| `change.submitted` | A proposal for one of the viewer's projects, waiting | `info` | sent |
+| `request.rejected` | The viewer's claim or new project, rejected in the last 30 days | `info` | decided |
+
+A claim or a new project appears only on its requester's Home; a proposal on every owner's, since they share it, and on
+nobody's once they leave. A rejected claim drops off once the account owns the project or claims it again. Approved,
+withdrawn and closed requests leave no item (an approved one is among `projects`). `counters` (submitted claims, new
+projects and changes) is for the IT Lead (`admin:access` with `projects:review`) only, null for everyone else.
+
+New kinds may ship before the admin knows them (PoliNetworkOrg/backend#251 adds `invite.pending`); the admin keeps an
+unknown kind with a generic sentence. A new kind is added to `PROJECT_HOME_ITEM_KINDS` and given its urgency in
+`HOME_URGENCY` (`src/projects/service.ts`).
+
 ## Emails
 
 A decision emails, in Italian, whoever it concerns: the requester of a claim, a new project or a change when the IT Lead
@@ -102,8 +130,9 @@ Errors carry a stable reason in `error.data.reason` (`PROJECT_PORTAL_REASONS`): 
 ## Tests
 
 `tests/project-portal-router.test.ts` checks the policies, the inputs and the outputs without a database;
-`tests/project-portal-postgres.test.ts` takes a claim through its whole cycle in PostgreSQL (`SEED_TEST_DB_PORT`), and
-`tests/project-proposals-postgres.test.ts` new projects and change proposals, with logos in memory, and
-`tests/project-mail-postgres.test.ts` the emails: queued with each decision and only then, retried after a provider
-error, canceled, expired, and never an address in the outbox, the audit log or the logs. `tests/project-mail.test.ts`
-checks the recipients, the template and the provider call without a database.
+`tests/project-portal-postgres.test.ts` takes a claim through its whole cycle in PostgreSQL (`SEED_TEST_DB_PORT`),
+`tests/project-proposals-postgres.test.ts` new projects and change proposals, with logos in memory,
+`tests/project-home-postgres.test.ts` the Home (each request state's item, an empty Home, counters only for the IT
+Lead, never another account's request), and `tests/project-mail-postgres.test.ts` the emails: queued with each decision
+and only then, retried after a provider error, canceled, expired, and never an address in the outbox, the audit log or
+the logs. `tests/project-mail.test.ts` checks the recipients, the template and the provider call without a database.
