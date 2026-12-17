@@ -26,11 +26,21 @@ const legacyText = (value: string, limit: number) =>
     .slice(0, limit)
     .replace(/[\uD800-\uDBFF]$/, "")
 
+/** A profile saved before courses and campuses existed lists none. */
+function withCourseDefaults(value: Profile): Profile {
+  return {
+    ...value,
+    courses: value.courses ?? [],
+    crossProgramme: value.crossProgramme ?? false,
+    campuses: value.campuses ?? [],
+  }
+}
+
 /** SQL prefilters legacy profiles. Enforce the portal's text limits and URL validity on read. */
-function readRecord(record: Record) {
+export function readRecord(record: Record) {
   function profile(value: Profile) {
     return {
-      ...value,
+      ...withCourseDefaults(value),
       name: legacyText(value.name, 200) || "Association",
       descriptionIt: legacyText(value.descriptionIt, 20_000),
       descriptionEn: legacyText(value.descriptionEn, 20_000),
@@ -41,6 +51,7 @@ function readRecord(record: Record) {
   }
   record.profile = profile(record.profile)
   if (record.published) record.published = profile(record.published)
+  for (const q of record.requests) if (q.profile) q.profile = withCourseDefaults(q.profile)
   return record
 }
 
@@ -130,7 +141,7 @@ export function createAssociationStore(db: typeof DB): Store {
         return record
       })
     },
-    async create(state, commandId, actor) {
+    async create(state, commandId, actor, check) {
       const creationKey = `${actor}:${commandId}`
       return db.transaction(async (tx) => {
         await requireLiveAssociationActor(tx, actor)
@@ -158,6 +169,7 @@ export function createAssociationStore(db: typeof DB): Store {
             throw new TRPCError({ code: "CONFLICT", message: "This registration command ID was already used." })
           return { id: matches[0].id, replayed: true }
         }
+        await check?.()
         // Only open applications count: rejected, withdrawn and redirected ones must not lock a user out for good.
         const [{ count }] = await tx
           .select({ count: sql<number>`count(*)::int` })

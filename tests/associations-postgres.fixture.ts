@@ -8,6 +8,7 @@ import { eq, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { type Command, profileSchema } from "@/associations/contract"
+import { pgCourseCatalogue } from "@/associations/courses"
 import { drainAssociationMail as legacyDrain } from "@/associations/mail-outbox"
 import { openMail } from "@/associations/mail-secret"
 import { applyAssociationMerge } from "@/associations/merge"
@@ -124,6 +125,9 @@ try {
     email: "",
     logo: null,
     links: [],
+    courses: [],
+    crossProgramme: false,
+    campuses: [],
   }
   const commandId = randomUUID()
   const [a, b] = await Promise.all([
@@ -470,6 +474,44 @@ try {
   const again = await askClub(applicant(6))
   assert.deepEqual(await drainClub(), [])
   assert.deepEqual(await closedAs(again), ["Canceled"])
+
+  // Courses and campuses are checked against polimi_courses and round-trip in the stored profile. Profiles stored before
+  // them (the legacy backfill) read with none.
+  assert.deepEqual([messy.profile.courses, messy.profile.crossProgramme, messy.profile.campuses], [[], false, []])
+  const [offered] = await fixtureClient.unsafe(
+    `SELECT code, campuses[1] AS campus FROM polimi_courses WHERE active AND cardinality(campuses) > 0 ORDER BY code LIMIT 1`
+  )
+  assert(offered)
+  const withCourses = createAssociationService(
+    createAssociationStore(db),
+    "https://admin.example.org",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    pgCourseCatalogue(db)
+  )
+  const courseProfile = { ...profile, name: "Corsi", courses: [offered.code], campuses: [offered.campus] }
+  const { id: withCoursesId } = await withCourses.create(staff, {
+    profile: courseProfile,
+    explanation: "Registered by PoliNetwork",
+    submit: true,
+    commandId: randomUUID(),
+  })
+  const coursesRecord = await createAssociationStore(db).get(withCoursesId)
+  assert.deepEqual(
+    [coursesRecord?.profile.courses, coursesRecord?.profile.campuses],
+    [[offered.code], [offered.campus]]
+  )
+  await assert.rejects(
+    withCourses.create(staff, {
+      profile: { ...courseProfile, courses: [999_999_999] },
+      explanation: "Registered by PoliNetwork",
+      submit: true,
+      commandId: randomUUID(),
+    }),
+    { message: "Unknown course 999999999" }
+  )
   console.log(
     JSON.stringify({
       checked: [
@@ -484,6 +526,7 @@ try {
         "unpublish without deletion",
         "jsonb objects and invitation lookup",
         "concurrent requests over the daily limit",
+        "courses and campuses",
       ],
     })
   )

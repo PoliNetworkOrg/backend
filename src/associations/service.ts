@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
 import type { Command, createSchema, Event, Member, Profile, Request, RequesterIdentity } from "./contract"
+import { type CourseCatalogue, campusesOf, checkProfileCourses, namesCourses, sortCatalogue } from "./courses"
 import type { EventInvite, EventNotice } from "./events"
 
 /**
@@ -90,7 +91,13 @@ export type Store = {
   get(id: string): Promise<Record | null>
   byInvitation(hash: string): Promise<Record | null>
   published(): Promise<Record[]>
-  create(record: Record, commandId: string, actor: string): Promise<{ id: string; replayed: boolean }>
+  /** `check` runs only for a new registration, once no saved one answers the command, and refuses it by throwing. */
+  create(
+    record: Record,
+    commandId: string,
+    actor: string,
+    check?: () => void | Promise<void>
+  ): Promise<{ id: string; replayed: boolean }>
   /**
    * Changes two records under their row locks. With `moveEvents`, the source's calendar events move to the destination in
    * the same transaction (`moveEventAssociation`): its own, and those it co-organizes. It is told which ones moved.
@@ -187,6 +194,32 @@ export const fingerprint = (input: unknown) =>
           )
         : value
     )
+  )
+/**
+ * The fingerprint of a command or registration carrying a profile. The course fields count only once they leave their
+ * defaults, as a profile was fingerprinted before they existed: a retry of a write saved then still finds its receipt.
+ */
+function profileFingerprint(input: object) {
+  const profile = "profile" in input ? (input.profile as Profile | null) : null
+  if (!profile) return fingerprint(input)
+  const { courses, crossProgramme, campuses, ...rest } = profile
+  return fingerprint({
+    ...input,
+    profile: {
+      ...rest,
+      ...(courses.length ? { courses } : {}),
+      ...(crossProgramme ? { crossProgramme } : {}),
+      ...(campuses.length ? { campuses } : {}),
+    },
+  })
+}
+/** A read whose failure waits for the caller that needs the value: a retry answered by its receipt never does. */
+const settled = <T>(read: Promise<T>): Promise<() => T> =>
+  read.then(
+    (value) => () => value,
+    (error: unknown) => () => {
+      throw error
+    }
   )
 function replay(r: Record, key: string, digest: string) {
   const prior = r.commands.find((entry) => (typeof entry === "string" ? entry : entry.key) === key)
@@ -424,7 +457,17 @@ export function present(r: Record, v: Viewer) {
     profile:
       v.operator || member || (!r.registered && r.creator === v.sub)
         ? r.profile
-        : (r.published ?? { ...r.profile, descriptionIt: "", descriptionEn: "", email: "", links: [], logo: null }),
+        : (r.published ?? {
+            ...r.profile,
+            descriptionIt: "",
+            descriptionEn: "",
+            email: "",
+            links: [],
+            logo: null,
+            courses: [],
+            crossProgramme: false,
+            campuses: [],
+          }),
     publishedProfile: r.published,
     members: v.operator || member ? r.members : [],
     requests: requests.map((stored) => {
@@ -478,8 +521,12 @@ export function createAssociationService(
    * An account's address and, if it has one, its name; with `wait: false`, only what is already known, without waiting
    * for Auth.
    */
-  contact: (sub: string, options?: { wait?: boolean }) => Promise<{ email?: string; name?: string }> = async () => ({})
+  contact: (sub: string, options?: { wait?: boolean }) => Promise<{ email?: string; name?: string }> = async () => ({}),
+  /** Politecnico's courses, which profiles name by code (`polimi_courses`). */
+  catalogue: CourseCatalogue = async () => []
 ) {
+  /** The catalogue, read only for a profile that names courses or campuses. */
+  const catalogueFor = async (p: Profile | null) => (p && namesCourses(p) ? catalogue() : [])
   /**
    * A logo is uploaded through the portal. One already in the record, such as a logo imported from the old website,
    * stays allowed until it is replaced: in its current or published profile, or in a request still being worked on, not
@@ -550,12 +597,34 @@ export function createAssociationService(
                 name: r.published.name,
                 logo: r.published.logo,
                 revision: r.revision,
+                courses: r.published.courses,
+                crossProgramme: r.published.crossProgramme,
+                campuses: r.published.campuses,
                 // Every responsible has an address in Auth: the request checks it, when it is sent.
                 ...(r.members.some((m) => isActiveResponsible(r, m.sub)) && { canAskResponsible: true }),
               },
             ]
           : []
       )
+    },
+    /**
+     * The courses a profile may name: those still offered, and those no longer offered that a profile the viewer can see
+     * lists, so that it still reads with their names. Campuses are those of the courses still offered.
+     */
+    async courses(v: Viewer) {
+      const all = await catalogue()
+      const listed = new Set<number>()
+      const visible = (r: Record) => {
+        if (!accessible(r, v)) return r.registered && r.status === "active" && !r.deletedAt ? [r.published] : []
+        const p = present(r, v)
+        return [p.profile, p.publishedProfile, ...p.requests.map((q) => q.profile)]
+      }
+      for (const r of await store.list())
+        for (const profile of visible(r)) for (const code of profile?.courses ?? []) listed.add(code)
+      return {
+        courses: sortCatalogue(all.filter((c) => c.active || listed.has(c.code))),
+        campuses: campusesOf(all),
+      }
     },
     async get(v: Viewer, id: string) {
       const r = await store.get(id)
@@ -601,8 +670,12 @@ export function createAssociationService(
             : "Registration draft saved"
       )
       const { commandId, ...registration } = input
-      r.creationFingerprint = fingerprint(registration)
-      const result = await store.create(r, commandId, v.sub)
+      r.creationFingerprint = profileFingerprint(registration)
+      // Read only once no saved registration answers the command: its retry never waits for the catalogue, which may have
+      // changed since it was checked.
+      const result = await store.create(r, commandId, v.sub, async () =>
+        checkProfileCourses(input.profile, await catalogueFor(input.profile), null)
+      )
       if (result.replayed) onReplay?.()
       return { id: result.id }
     },
@@ -613,7 +686,7 @@ export function createAssociationService(
     async command(v: Viewer, c: Command, options: { unlistedContact?: boolean } = {}): Promise<CommandResult> {
       const { commandId, revision: _, ...payload } = c
       const key = `${v.sub}:${commandId}`
-      const digest = fingerprint(payload)
+      const digest = profileFingerprint(payload)
       if (c.action === "merge") {
         operator(v)
         const [from, to] = [c.id.toLowerCase(), c.destinationId.toLowerCase()]
@@ -756,6 +829,21 @@ export function createAssociationService(
       const requesting = ["access", "invite", "membership"].includes(c.action) && !v.operator
       const record = c.action === "access" && c.verification?.method === "responsible" ? await store.get(c.id) : null
       const recipients = record ? await confirmationRecipients(record) : []
+      // Read before the change, used after its receipt: a retry its receipt answers never reads it, and a saved
+      // command's retry answers even if the read fails. An approval reads it only for a proposed profile naming courses
+      // or campuses; if the request changes in between, the revision check refuses the approval before it is used.
+      const approving = c.action === "review" && c.decision === "approve"
+      const current = c.action === "save" || c.action === "publish" || approving ? await store.get(c.id) : null
+      const answered = !!current?.commands.some((entry) => (typeof entry === "string" ? entry : entry.key) === key)
+      const proposed = approving && current?.requests.find((q) => q.id === c.requestId)
+      const courses = answered
+        ? // The receipt answers the retry before the catalogue is needed, unless it was dropped in between.
+          () => fail("CONFLICT", "The association changed. Reload before continuing.")
+        : await settled(
+            c.action === "save" || c.action === "publish"
+              ? catalogueFor(c.profile)
+              : catalogueFor(proposed && proposed.kind === "content" ? proposed.profile : null)
+          )
       return store.change(
         c.id,
         (r, { mail, recentRequests, recentInvitation }) => {
@@ -788,6 +876,7 @@ export function createAssociationService(
               fail("CONFLICT", "Withdraw the submitted request before editing")
             // Before a new request is added, so that only logos already in the record count as kept.
             checkLogo(c.profile, r)
+            checkProfileCourses(c.profile, courses(), r.published)
             if (!q) {
               if (c.requestId) fail("NOT_FOUND", "Request not found")
               if (r.requests.some((q) => q.kind === "content" && ["draft", "changes", "submitted"].includes(q.status)))
@@ -978,6 +1067,8 @@ export function createAssociationService(
                 fail("CONFLICT", "Reactivate the association before approving changes")
               if (q.kind === "content") {
                 if (!r.registered || !q.profile) fail("BAD_REQUEST", "Register the association first")
+                // Against what is published now: a course kept then, and no longer offered, may have left it since.
+                checkProfileCourses(q.profile, namesCourses(q.profile) ? courses() : [], r.published)
                 validatePublication(q.profile)
                 r.profile = q.profile
                 r.published = q.profile
@@ -1101,6 +1192,7 @@ export function createAssociationService(
             if (r.status === "archived" || r.status === "suspended")
               fail("CONFLICT", "Reactivate the association before approving changes")
             checkLogo(c.profile, r)
+            checkProfileCourses(c.profile, courses(), r.published)
             validatePublication(c.profile)
             r.profile = c.profile
             r.published = c.profile

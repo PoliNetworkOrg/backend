@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { Command, EventCommand, EventContent, Profile } from "@/associations/contract"
+import type { CourseCatalogue } from "@/associations/courses"
 import { type CalendarEvent, createEventService, type EventStore, moveEventAndInvitation } from "@/associations/events"
 import {
   type Account,
@@ -24,6 +25,9 @@ export const profile: Profile = {
   email: "info@example.org",
   logo: null,
   links: [{ platform: "telegram", label: "Canale", url: "https://t.me/example" }],
+  courses: [],
+  crossProgramme: false,
+  campuses: [],
 }
 export function harness(
   options: {
@@ -32,6 +36,8 @@ export function harness(
     findAccount?: (email: string) => Promise<Account | null>
     /** The names accounts have in Auth now, by account. */
     names?: Map<string, string>
+    /** Politecnico's courses, for profiles that name some. */
+    catalogue?: CourseCatalogue
   } = {}
 ) {
   const rows = new Map<string, Record>()
@@ -47,13 +53,14 @@ export function harness(
         ) ?? null
       ),
     published: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.published)),
-    async create(r, command, actor) {
+    async create(r, command, actor, check) {
       const key = `${actor}:${command}`
       const previous = creation.get(key)
       if (previous) {
         if (rows.get(previous)?.creationFingerprint !== r.creationFingerprint) throw new TRPCError({ code: "CONFLICT" })
         return { id: previous, replayed: true }
       }
+      await check?.()
       rows.set(r.id, structuredClone(r))
       creation.set(key, r.id)
       return { id: r.id, replayed: false }
@@ -111,7 +118,8 @@ export function harness(
     uploaded,
     options.findAccount ?? findAccount,
     options.afterMerge,
-    contact
+    contact,
+    options.catalogue
   )
   async function command(
     v: Viewer,
