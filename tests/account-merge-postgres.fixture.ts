@@ -34,7 +34,7 @@ const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
 const { createPeoplePgStore } = await import("@/people/store-pg")
 const { associationRegistry } = await import("@/db/schema/web/association-portal")
-const { projectOwners, projectRequests } = await import("@/db/schema/web/project-portal")
+const { projectMail, projectOwners, projectRequests } = await import("@/db/schema/web/project-portal")
 const { projects } = await import("@/db/schema/web/projects")
 const { createProjectPortalService } = await import("@/projects/service")
 const { memoryProjectSupportContacts } = await import("@/projects/support-contacts")
@@ -210,6 +210,21 @@ try {
   const [bClaim, bLost, aClaim] = await DB.insert(projectRequests)
     .values([claimRow(B.id, "submitted"), claimRow(B.id, "rejected"), claimRow(A.id, "submitted")])
     .returning()
+  // An owner's copy of a decision, still to be sent to B.
+  const mailId = randomUUID()
+  await DB.insert(projectMail).values({
+    id: mailId,
+    mail: {
+      id: mailId,
+      kind: "decision",
+      to: { sub: B.id, ownerOf: solo.id },
+      requestId: bLost.id,
+      outcome: "update",
+      subject: "Aggiornamento",
+      text: "",
+      action: { label: "Apri", url: "https://admin.example.org" },
+    },
+  })
 
   // The event, its retry arriving while it still runs, and a later replay.
   const merge = { jti: "account-merged-1", from: B.id, into: A.id }
@@ -246,12 +261,15 @@ try {
       [A.id, "submitted", 0],
     ]
   )
+  const [mail] = await DB.select().from(projectMail).where(eq(projectMail.id, mailId))
+  assert.deepEqual(mail && "to" in mail.mail ? mail.mail.to : null, { sub: A.id, ownerOf: solo.id })
   // B's old session can no longer write: its rows would land under a retired subject.
   const portal = createProjectPortalService({
     db: DB,
     identity: async (sub) => ({ name: sub }),
     findAccount: async () => null,
     contacts: memoryProjectSupportContacts(),
+    dashboardUrl: "https://admin.example.org",
   })
   await assert.rejects(portal.leave({ sub: B.id, reviewer: false }, solo.id), { code: "CONFLICT" })
   assert.deepEqual(

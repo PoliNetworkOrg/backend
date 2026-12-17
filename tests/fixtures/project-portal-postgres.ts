@@ -38,6 +38,7 @@ try {
   const contacts = createProjectSupportContactStore(DB)
   const service = createProjectPortalService({
     db: DB,
+    dashboardUrl: "https://admin.example.org",
     identity: async (sub) => ({ name: `Nome ${sub}`, email: `${sub}@accounts.example.org` }),
     findAccount: async (email) => {
       const match = /^(usr_[a-z0-9]+)@accounts\.example\.org$/.exec(email.toLowerCase())

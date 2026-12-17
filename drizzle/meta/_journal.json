@@ -554,6 +554,13 @@
       "when": 1797385480454,
       "tag": "0078_project_portal",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797396029169,
+      "tag": "0079_project_mail",
+      "breakpoints": true
     }
   ]
 }
