@@ -547,6 +547,13 @@
       "when": 1797358377844,
       "tag": "0077_tg_audit_log_target_type",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1797385480454,
+      "tag": "0078_project_portal",
+      "breakpoints": true
     }
   ]
 }

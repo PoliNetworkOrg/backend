@@ -160,9 +160,9 @@ export async function associationContact(sub: string, { wait = true }: { wait?: 
 /**
  * The account that uses an address in PoliNetwork Auth, for a representative the Direttivo adds directly. Read fresh, not
  * from the identities cache: the person may have signed up a moment ago. Null when none does; more than one is refused,
- * since the address does not say which one is meant.
+ * since the address does not say which one is meant. The Progetti portal finds an owner the IT Lead adds the same way.
  */
-async function associationAccount(email: string) {
+export async function associationAccount(email: string) {
   const directory = idp?.directory
   if (!directory) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "The account directory is unavailable" })
   const accounts = await directory().catch((error: unknown) => {

@@ -9,6 +9,7 @@ import { logger } from "@/logger"
 import { applyAccountMerge as applyPeopleMerge } from "@/people/merge"
 import { today } from "@/people/model"
 import { createPeoplePgStore } from "@/people/store-pg"
+import { applyProjectMerge } from "@/projects/merge"
 import type { RegulationsDb } from "@/regulations/db"
 import { applyRegulationsMerge } from "@/regulations/merge"
 import { lockAccountMerge } from "./account-merge-lock"
@@ -23,7 +24,7 @@ export const AUTH_CLIENT = "polinetwork-auth"
  * Applies an account merge announced by PoliNetwork Auth (auth-kit `docs/contract.md` §3.2): IdP user `from` became
  * part of `into`. In one transaction, once per `jti`:
  * - `from` becomes an alias of `into` in `common_merged_subjects`, so names and rights recorded under it resolve;
- * - People, Regolamenti, eSign and the association portal repoint what they key on `from` (see each `apply*Merge`);
+ * - People, Regolamenti, eSign, the association portal and the Progetti portal repoint what they key on `from` (see each `apply*Merge`);
  * - the event is kept in `common_account_merges` with what changed, and in the audit log.
  *
  * Retries of the same event wait for an attempt still running, then find it applied. Applying the same `{ from, into }`
@@ -64,6 +65,7 @@ export async function applyAccountMerge(
       regulations: await applyRegulationsMerge(tx, target, at),
       esign: await applyEsignMerge(tx, target, { identity: !earlier }),
       associations: await applyAssociationMerge(tx, target),
+      projects: await applyProjectMerge(tx, target),
     }
     await tx.insert(MERGES).values({ jti: merge.jti, fromSub: merge.from, intoSub: merge.into, appliedAt: at, summary })
     await tx.insert(SCHEMA.COMMON.auditEvents).values({

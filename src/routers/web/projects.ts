@@ -7,6 +7,7 @@ import { projectResourceKinds, projectsCategories } from "@/db/schema/web/projec
 import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { logger } from "@/logger"
+import { closeProjectRequests } from "@/projects/service"
 import { createTRPCRouter, policy } from "@/trpc"
 import { listOrder, violatedUnique } from "@/utils/db"
 import { freeSlug, projectSlugFromTitle, projectSlugSchema } from "@/utils/slug"
@@ -313,8 +314,19 @@ export default createTRPCRouter({
     )
     .mutation(async ({ input, ctx }) => {
       const { id } = input
-      const deleted = await DB.delete(PROJECTS).where(eq(PROJECTS.id, id)).returning()
+      // The Progetti portal's requests still open on it close with it, in the same transaction.
+      const { deleted, closed } = await DB.transaction(async (tx) => {
+        const [project] = await tx.select({ id: PROJECTS.id }).from(PROJECTS).where(eq(PROJECTS.id, id)).for("update")
+        if (!project) return { deleted: [], closed: [] }
+        const closed = await closeProjectRequests(tx, id, authorOf(ctx.actor).sub)
+        return { deleted: await tx.delete(PROJECTS).where(eq(PROJECTS.id, id)).returning(), closed }
+      })
       ctx.audit.set({ target: { type: "web.project", id, label: deleted[0]?.title }, before: deleted[0] })
+      for (const request of closed)
+        ctx.audit.add({
+          action: "web.projectPortal.close",
+          target: { type: "web.project.request", id: request.id, label: deleted[0]?.title },
+        })
 
       if (deleted.length === 0) return { error: "NOT_FOUND" }
       return { error: null }

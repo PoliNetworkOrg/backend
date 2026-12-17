@@ -200,6 +200,20 @@ describe("app router", () => {
       expect(policyOf(path)?.policy).toEqual(policyOf("web.projects.editProject")?.policy)
   })
 
+  it("keeps the Progetti portal's decisions and owners to projects:review, and the rest to any signed-in account", () => {
+    const portal = procedures().filter(([path]) => path.startsWith("web.projectPortal."))
+    expect(portal.length).toBeGreaterThan(15)
+    for (const [path, procedure] of portal)
+      expect(procedure._def.meta?.policy, path).toEqual(
+        /^web\.projectPortal\.(review|owners)\./.test(path)
+          ? { user: { scope: "backend:admin", permission: "projects:review" } }
+          : { user: { scope: "backend:admin" } }
+      )
+    // No message, verification or address reaches the log.
+    for (const [path, procedure] of portal.filter(([, p]) => p._def.type === "mutation"))
+      expect(procedure._def.meta?.audit, path).toMatchObject({ capture: "full", fields: expect.any(Array) })
+  })
+
   it("refuses every procedure to a caller without a token", async () => {
     const caller = appRouter.createCaller({}) as unknown as Record<string, unknown>
     for (const [path] of procedures()) {

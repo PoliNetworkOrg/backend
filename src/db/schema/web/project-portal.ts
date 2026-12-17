@@ -1,0 +1,97 @@
+import { sql } from "drizzle-orm"
+import { check, index, integer, primaryKey, text, timestamp, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core"
+import { timeColumns } from "@/db/columns"
+import type {
+  ProjectContent,
+  ProjectOwnerSource,
+  ProjectRequestKind,
+  ProjectRequestStatus,
+  ProjectVerification,
+} from "@/projects/contract"
+import { createTable } from "../create-table"
+import { jsonObject } from "./association-portal"
+import { projects } from "./projects"
+
+/**
+ * The accounts that manage a project from the Progetti portal. Ownership is this row, never a role in Auth: access
+ * starts when the row is written and ends when it is deleted.
+ */
+export const projectOwners = createTable.web(
+  "project_owners",
+  {
+    projectId: integer("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    ownerSub: text("owner_sub").notNull(),
+    /** How the account became an owner: an approved claim or creation, the IT Lead, or an accepted invitation. */
+    source: varchar({ length: 16 }).$type<ProjectOwnerSource>().notNull(),
+    /** Who made it an owner: the IT Lead who approved or added it, or the owner who invited it. */
+    addedBy: text("added_by").notNull(),
+    ...timeColumns,
+  },
+  (t) => [
+    primaryKey({ name: "web_project_owners_pk", columns: [t.projectId, t.ownerSub] }),
+    index("web_project_owners_owner_idx").on(t.ownerSub),
+    check("web_project_owners_source_check", sql`${t.source} IN ('claim', 'creation', 'operator', 'invite')`),
+  ]
+)
+
+/**
+ * What an account asks of the IT Lead: to manage an existing project (`claim`), to publish a new one (`creation`) or
+ * to change one it owns (`change`). Only the IT Lead (`projects:review`) decides. Every write raises `revision`.
+ */
+export const projectRequests = createTable.web(
+  "project_requests",
+  {
+    id: uuid().primaryKey(),
+    kind: varchar({ length: 16 }).$type<ProjectRequestKind>().notNull(),
+    status: varchar({ length: 16 }).$type<ProjectRequestStatus>().notNull(),
+    /** The project claimed or changed, or the one an approved creation made. Null once the project is deleted. */
+    projectId: integer("project_id").references(() => projects.id, { onDelete: "set null" }),
+    requesterSub: text("requester_sub").notNull(),
+    /** The requester's explanation for the IT Lead. */
+    message: text().notNull().default(""),
+    /** The proposed content, for creations and changes. */
+    content: jsonObject<ProjectContent>("content"),
+    /** The published content a change was prepared against, stored when it is submitted. */
+    base: jsonObject<ProjectContent>("base"),
+    /** How the requester proves the project is theirs; only they and the IT Lead read it. */
+    verification: jsonObject<ProjectVerification>("verification"),
+    /** The IT Lead's reason for a rejection, or why the request was closed. */
+    decisionReason: text("decision_reason"),
+    decidedBy: text("decided_by"),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    /** For a creation the IT Lead marked as a duplicate: the existing project it turned into a claim on. */
+    duplicateOf: integer("duplicate_of").references(() => projects.id, { onDelete: "set null" }),
+    revision: integer().notNull().default(0),
+    ...timeColumns,
+  },
+  (t) => [
+    check("web_project_requests_kind_check", sql`${t.kind} IN ('claim', 'creation', 'change')`),
+    check(
+      "web_project_requests_status_check",
+      sql`${t.status} IN ('draft', 'submitted', 'approved', 'rejected', 'withdrawn', 'closed')`
+    ),
+    // One open proposal per project, shared by its owners.
+    uniqueIndex("web_project_requests_open_change_idx")
+      .on(t.projectId)
+      .where(sql`${t.kind} = 'change' AND ${t.status} IN ('draft', 'submitted')`),
+    // One claim waiting for the IT Lead per account and project.
+    uniqueIndex("web_project_requests_open_claim_idx")
+      .on(t.projectId, t.requesterSub)
+      .where(sql`${t.kind} = 'claim' AND ${t.status} = 'submitted'`),
+    // The IT Lead's queue.
+    index("web_project_requests_queue_idx").on(t.status, t.kind, t.submittedAt),
+    index("web_project_requests_requester_idx").on(t.requesterSub),
+    index("web_project_requests_project_idx").on(t.projectId),
+  ]
+)
+
+// Settings of the Progetti portal the IT Lead writes, one row per key (`supportContacts`), apart from the associations'.
+export const projectSettings = createTable.web("project_settings", {
+  key: varchar({ length: 64 }).primaryKey(),
+  value: jsonObject<unknown>().notNull(),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+})
