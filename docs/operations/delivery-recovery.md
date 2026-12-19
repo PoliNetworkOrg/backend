@@ -35,15 +35,21 @@ and is retried.
 
 ## Stop delivery
 
-There is no pause switch. To hold the queue during an incident, push the due time of the rows waiting for a claim
-ahead. A claim still before its send then goes stale and sends nothing (its fence includes the lease); `dispatching` and
-`unknown` rows are never claimed anyway.
+There is no pause switch. Only once every pod runs this image (no legacy sender left, rollout finished): to hold the
+queue during an incident, park the rows waiting for a claim at a sentinel due time. Claims in flight (`leased` with an
+unexpired lease) are left alone, so they close as usual; `dispatching` and `unknown` rows are never claimed anyway.
+The sentinel marks exactly what the operator held, so the resume releases those rows and nothing else.
 
 ```sql
--- Hold every waiting mail for a day; mail queued after this still goes out (run it again if needed).
-update web_association_mail set next_attempt = now() + interval '1 day'
-where sent_at is null and state in ('pending', 'leased');
+-- Hold every waiting mail. Run it again a minute later to catch an in-flight claim that was retried.
+update web_association_mail set next_attempt = timestamptz '2999-01-01 00:00:00+00'
+where sent_at is null
+  and (state = 'pending' or (state = 'leased' and next_attempt <= now()));
 ```
+
+Don't run it while a legacy sender may still run (during the rolling update, or on the `6edca8b` rollback image): its
+claim leaves the row `pending` and it doesn't check the lease before calling the provider, so moving `next_attempt`
+under it can lead to a second send. On `6edca8b`, set `ASSOCIATION_DELIVERY_MODE=paused` instead.
 
 Then confirm that no claims happen: `attempts` and `next_attempt` stop changing for queued rows. To stop everything at
 once, scale the backend to zero (an outage). Never edit `state`, `attempts`, `attempt_id` or `sent_at` by hand.
@@ -73,13 +79,14 @@ For each one, decide from evidence, not from the queue:
 
 1. Fix the cause (provider credentials, throttling, the bug).
 2. Reconcile every ambiguous row first.
-3. Release the held rows: `update web_association_mail set next_attempt = now() where sent_at is null and state in
-   ('pending', 'leased') and next_attempt > now();` Watch `pn_job_oldest_age_seconds{queue="association_mail"}` fall and the
+3. Release the held rows, and only those: `update web_association_mail set next_attempt = now() where sent_at is null
+   and next_attempt = timestamptz '2999-01-01 00:00:00+00';` Watch `pn_job_oldest_age_seconds{queue="association_mail"}` fall and the
    `[CRON] association mail` log lines stay free of errors for two drains.
 
 ## Roll back
 
-Rolling the image back to `sha256:fccc627…` (before the delivery states) never sends a mail twice, but it stalls
-delivery: its claims of `dispatching` and `unknown` rows fail on the `0075` trigger, and since those rows are due first,
-its drain sends nothing while any of them exists (up to 30 days). Roll forward instead. The compatibility image (`sha256:6edca8b…`) skips those rows and keeps the
-retention, so it is the safer rollback target if one is needed. The state column stays in place either way.
+Prefer rolling forward. If a rollback is needed, use the compatibility image `sha256:6edca8b…`: it skips
+`dispatching` and `unknown` rows and keeps their retention, and `ASSOCIATION_DELIVERY_MODE=paused` stops its sends.
+Never roll back to `sha256:fccc627…` (before the delivery states): it never sends a mail twice, but its claims of
+`dispatching` and `unknown` rows fail on the `0075` trigger, and since those rows are due first, its drain sends nothing
+while any of them exists; it also runs none of their retention. The state column stays in place either way.

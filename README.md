@@ -717,6 +717,9 @@ counts and ages only. The provider call is traced as `association_mail.send` wit
 The sweep runs on the process runtime (src/runtime/association-delivery.ts); its log lines go to the process log.
 
 During a rolling update from an image that still had the legacy sender, both run for a few seconds. Both claim only
-`pending` and `leased` rows with `SKIP LOCKED` and move `next_attempt` to a five-minute lease, so they never take the same
-row at once; the oldest image's claims of `dispatching` or `unknown` rows are refused by the trigger of migration `0075`
+`pending` and `leased` rows with `SKIP LOCKED` and move `next_attempt` to a five-minute lease, so they don't take the same
+row at once. The one window left is the legacy sender's own: it doesn't recheck its lease before calling the provider, so
+if its recipient checks took longer than the five-minute lease, the new worker could claim the row and both could send.
+The trigger of migration `0075` fences database transitions, not provider calls; it refuses the oldest image's claims of
+`dispatching` or `unknown` rows
 ([docs/operations/delivery-recovery.md](docs/operations/delivery-recovery.md)).

@@ -54,8 +54,9 @@ Expect:
 
 - Delivery attempts hit the 60 s send limit; the row becomes `unknown` and `pn_delivery_unknown_outcomes` rises;
   `BackendDeliveryUnknownOutcomes` reaches the test receiver. tRPC traffic is unaffected (error share for callers stays
-  at baseline). `pn_job_oldest_age_seconds{queue="association_mail"}` (the oldest *due* mail) grows only when nothing
-  claims (a held queue, or a stuck worker).
+  at baseline). `pn_job_oldest_age_seconds{queue="association_mail"}` (the oldest *due* mail) grows only when overdue mail
+  isn't claimed (a stuck worker). A held queue doesn't grow it: held rows aren't due, and with no due mail it reads 0;
+  confirm a hold with the `attempts` and `next_attempt` checks in delivery-recovery.md.
 
 Mitigate: hold the queue ([delivery-recovery.md](delivery-recovery.md#stop-delivery)), confirm claims stop, restore
 the endpoint, release the queue, reconcile the `unknown` row per

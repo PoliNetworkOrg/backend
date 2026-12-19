@@ -178,8 +178,9 @@ work: expect a few µs of noise).
 A no-op tRPC middleware alone costs about 3.4 µs. Relative to the trivial call the overhead is large; relative to the
 fastest real operations in the plan (p95 about 1.1–1.8 ms) it is about 0.5% without metrics, 1–2% with metrics and
 2–3.5% with traces, under the plan's 5% investigation threshold. With traces on, p99 of the trivial call rises to
-about 0.5 ms when a 256-span batch is serialized on the event loop; if that matters, sample in the collector instead
-(`TRACE_SAMPLE_RATIO` in `src/telemetry/config.ts` is 1). Repeat the comparison under load on the release candidate (A9).
+about 0.5 ms when a 256-span batch is serialized on the event loop; if that matters, lower `TRACE_SAMPLE_RATIO` in
+`src/telemetry/config.ts` (1 today) or turn trace export off; sampling in the collector doesn't help, since it happens
+after the backend has serialized the spans. Repeat the comparison under load on the release candidate (A9).
 
 ## Interfaces for other lanes
 

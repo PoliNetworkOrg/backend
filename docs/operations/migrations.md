@@ -8,8 +8,10 @@ Until the scaling release every backend process applied pending migrations when 
 - **Slow migrations restarted the pod.** A migration slower than the startup probe was killed and rolled back, then
   retried on every restart.
 
-The API still migrates at startup, but through a runner that fixes all three: a lock, online index builds and its own
-timeouts. The same runner is also a one-off command, `db/deploy.js`, for building a release's indexes ahead of it.
+The API still migrates at startup, through a runner that addresses all three: a lock, online index builds and its own
+timeouts. The port still opens only after the migrations, so a start longer than the startup probe's budget is still
+killed and starts over: the probe must allow for it, or the indexes are built ahead with `db/deploy.js` (see the
+deployment section). The same runner is also a one-off command, `db/deploy.js`, for building a release's indexes ahead of it.
 
 ## What the runner does
 

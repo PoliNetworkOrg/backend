@@ -7,8 +7,9 @@ Its behaviour is fixed in the code; the only new settings are optional deploymen
 `:sha-<commit>` for the same image. In polinetwork-cd, the Flux `ResourceSet` in `clusters/k3s/apps/backend.yaml`
 follows the **digest** of `:latest` (webhook, 6 h polling as fallback), so a new image rolls out within minutes: one
 surge pod starts, then the old one stops (`maxUnavailable: 0`). `regulations-collab` runs the same digest and waits for
-`backend` to be healthy. The previous production image is
-`sha256:fccc62779d47b08d9679f7e6f3a714b41f9620eeba315b682f843793fec989ff` (`46056d9`), the rollback target.
+`backend` to be healthy. The rollback target is the scaling release before this change,
+`sha256:6edca8b98b23411a64d2a2429a636f3f7c5f898c0578467ad23696571e933e78` (`e04a7d1`), never the older `fccc627`
+(section 5).
 
 ## 1. What happens when the image deploys
 
@@ -61,7 +62,9 @@ merge before the secret exists. Don't add the DSN to the `azure-kv` ExternalSecr
 backend secret from syncing. To turn it on, add the DSN to Key Vault, wait for `kubectl -n backend get externalsecret
 backend-sentry` to show `SecretSynced`, then `kubectl -n backend rollout restart deploy/backend` once.
 
-**Metrics scrape**, one polinetwork-cd commit: `METRICS_PORT: "9464"` and a container port named `metrics` on 9464; an
+**Metrics scrape**, one polinetwork-cd commit, with `METRICS_TOKEN` unset (if it is set, the metrics port requires it
+too and the scrape needs `authorization: { credentials_file: ... }` with that token): `METRICS_PORT: "9464"` and a
+container port named `metrics` on 9464; an
 ingress rule in `apps/backend/network-policy.yaml` admitting `app: prometheus-server` from the `monitoring` namespace to
 9464; a scrape job named `polinetwork-backend` in `apps/monitoring/prometheus/prometheus.yml` (`kubernetes_sd_configs`
 role `pod` in namespace `backend`, keeping `app=backend` with port name `metrics`); and the rules
@@ -89,7 +92,12 @@ same commit or after it, since `BackendDown` fires on a missing target. Import
 4. **The startup probe PR** ([polinetwork-cd#49](https://github.com/PoliNetworkOrg/polinetwork-cd/pull/49)) is merged.
 5. **Optional, recommended for a large `tg_messages`**: build the indexes first with a one-off Job of the new image
    (`kubectl apply -f`, not committed; take the digest from `kubectl -n flux-system get resourcesetinputprovider
-   backend-image -o yaml`). The start then only adopts them (`kept`).
+   backend-image -o yaml`). The start then only adopts them (`kept`). The Job helps only if it finishes before the
+   new image starts: Flux deploys a new `:latest` within minutes, so pause the provider first
+   (`kubectl -n flux-system annotate resourcesetinputprovider backend-image fluxcd.controlplane.io/reconcile=disabled`,
+   take the digest with `docker buildx imagetools inspect ghcr.io/polinetworkorg/backend:latest`) and remove the
+   annotation (`fluxcd.controlplane.io/reconcile-`) once the Job exits 0. If the API starts first, it builds the
+   indexes itself and the Job reports `kept`.
 
    ```yaml
    apiVersion: batch/v1
@@ -158,20 +166,21 @@ kubectl -n backend logs deploy/backend | grep -E '\[DB\]|\[PROCESS\]|\[CRON\] sc
 
 ## 5. Roll back
 
-Prefer rolling forward with a fix. To go back to the previous image, point `:latest` at it (needs `write:packages`)
-and let Flux reconcile:
+Prefer rolling forward with a fix. To go back, point `:latest` at the scaling release before this change, `6edca8b`
+(needs `write:packages`), and let Flux reconcile:
 
 ```sh
 docker buildx imagetools create --tag ghcr.io/polinetworkorg/backend:latest \
-  ghcr.io/polinetworkorg/backend@sha256:fccc62779d47b08d9679f7e6f3a714b41f9620eeba315b682f843793fec989ff
+  ghcr.io/polinetworkorg/backend@sha256:6edca8b98b23411a64d2a2429a636f3f7c5f898c0578467ad23696571e933e78
 kubectl -n flux-system annotate resourcesetinputprovider backend-image --overwrite reconcile.fluxcd.io/requestedAt="$(date +%s)"
 ```
 
 Then hold merges to `main` until you roll forward: the next merge publishes a new `:latest`. `kubectl rollout undo`
-lasts only until the next Flux reconcile. The schema stays: `fccc627` ignores the new columns and tables, and the group
-search triggers keep appending invalidations that nothing clears until a newer image runs (harmless). Caveat:
-once the new worker has run, some association mail may be `dispatching` or `unknown`. `fccc627` does not know these
-states, and the `0075` trigger refuses its claims of them, so it never sends them twice, but its drain stops at them and
-sends nothing while any exists. That is why rolling forward is preferred; if a rollback must last,
-`sha256:6edca8b98b23411a64d2a2429a636f3f7c5f898c0578467ad23696571e933e78` (the scaling release before this change, which
-skips those rows) is the safer target.
+lasts only until the next Flux reconcile. `6edca8b` has the same migrations, serves `/livez` and `/readyz` (so HTTP
+probes, if applied, still pass), runs the legacy sender, which skips `dispatching` and `unknown` rows, and keeps their
+retention (the sweep to `unknown` and the 30-day expiry). Without configuration it serves the live group search and
+doesn't refresh; the invalidations it leaves are cleared by the next newer image.
+
+**Never roll back to `fccc627`** (`46056d9`) once this image has run: it doesn't know the delivery states, the `0075`
+trigger refuses its claims of `dispatching` and `unknown` rows (so its drain stops at the first one and sends no
+association mail), it runs none of their retention, and it has no `/livez` or `/readyz`.

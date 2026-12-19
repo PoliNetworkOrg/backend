@@ -31,7 +31,7 @@ only that the process is up.
 | A worker repeats failing provider calls | Hold the association mail queue ([delivery-recovery.md](delivery-recovery.md#stop-delivery)). Never resend to "test" | Release the queue after reconciliation |
 | Database saturated or locked | Find the blocking session (`pg_stat_activity`, `pg_locks`); cancel the offending query (`pg_cancel_backend`) before terminating it | — |
 | A migration is the cause | Follow [migrations-and-rollback.md](migrations-and-rollback.md): roll the application back first, leave additive schema in place | — |
-| Telemetry itself misbehaves | Unset `OTEL_EXPORTER_OTLP_ENDPOINT` and `SENTRY_DSN`; remove the scrape (`METRICS_PORT`) last. Requests never depend on telemetry | Set them again once the collector is healthy |
+| Telemetry itself misbehaves | Unset `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `SENTRY_DSN`; remove the scrape (`METRICS_PORT`) last. Requests never depend on telemetry | Set them again once the collector is healthy |
 
 Every configuration change goes through polinetwork-cd (a commit), so the change and its time are recorded.
 
@@ -89,8 +89,9 @@ not retried: record the time window in the incident notes so the gap in `common_
 
 `BackendTelemetryDropping` (warning): spans or error events were dropped (`pn_telemetry_dropped_total` by `pipeline`
 and `reason`: `queue_full`, `export_failed`, `shutdown`) or a metric hit its label-set cap
-(`pn_telemetry_series_overflow_total`). Requests are unaffected. Check the OTLP collector or Sentry; sample in the
-collector if the queue is full under normal load; investigate an overflowing metric (a label with
+(`pn_telemetry_series_overflow_total`). Requests are unaffected. Check the OTLP collector or Sentry. If the queue is full under normal load, the backend
+can't export fast enough: fix the collector's capacity, or unset the OTLP endpoints until it is restored (sampling in
+the collector only trims storage, after the backend has already serialized and sent the spans); investigate an overflowing metric (a label with
 too many values is a bug).
 
 ## Event loop lag
