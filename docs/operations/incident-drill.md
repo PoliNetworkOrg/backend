@@ -10,8 +10,8 @@ Never run the drill against production, the production database, the real IdP, r
 
 - A separate namespace (e.g. `backend-drill`) with its own PostgreSQL and Redis from the same images, seeded with
   synthetic data (`bun run seed:db` against the drill database only).
-- The candidate backend image, `TELEMETRY_RELEASE=<candidate tag>`, `TELEMETRY_METRICS=on`, `METRICS_PORT=9464`,
-  `TELEMETRY_TRACES=otlp` pointing at a drill collector, `SENTRY_DSN` unset (or a drill project, if approved).
+- The candidate backend image (it labels its metrics with its commit), `METRICS_PORT=9464`,
+  `OTEL_EXPORTER_OTLP_ENDPOINT` pointing at a drill collector, `SENTRY_DSN` unset (or a drill project, if approved).
 - A drill Prometheus scraping the drill backend with `prometheus/backend-rules.yaml` loaded, and an Alertmanager whose
   only receiver is a **test receiver** (a webhook sink or a drill chat), never the production channel.
 - Synthetic callers: a script with a drill service token calling a read procedure per caller (Admin, Web, bot client
@@ -52,14 +52,13 @@ drill mailbox.
 
 Expect:
 
-- Delivery attempts hit the 60 s send limit; with the `effect` worker the row becomes `unknown` and
-  `pn_delivery_unknown_outcomes` rises; `BackendDeliveryUnknownOutcomes` reaches the test receiver. tRPC traffic is
-  unaffected (error share for callers stays at baseline).
-- With the legacy outbox: the `[CRON] Association mail outbox` log and growing attempts show it. No alert fires for
-  it: each claim moves the mail's next attempt, so `pn_job_oldest_age_seconds{queue="association_mail"}` (the oldest
-  *due* mail) stays low. That gauge grows when nothing claims (paused, or a stuck worker).
+- Delivery attempts hit the 60 s send limit; the row becomes `unknown` and `pn_delivery_unknown_outcomes` rises;
+  `BackendDeliveryUnknownOutcomes` reaches the test receiver. tRPC traffic is unaffected (error share for callers stays
+  at baseline). `pn_job_oldest_age_seconds{queue="association_mail"}` (the oldest *due* mail) grows only when nothing
+  claims (a held queue, or a stuck worker).
 
-Mitigate: `ASSOCIATION_DELIVERY_MODE=paused`, confirm claims stop, restore the endpoint, reconcile the `unknown` row per
+Mitigate: hold the queue ([delivery-recovery.md](delivery-recovery.md#stop-delivery)), confirm claims stop, restore
+the endpoint, release the queue, reconcile the `unknown` row per
 [delivery-recovery.md](delivery-recovery.md) — the drill mailbox tells whether it arrived. **No automatic resend.**
 
 ## Scenario 3: unreachable exporter
@@ -71,11 +70,11 @@ Expect:
 
 - Requests unaffected: same p95 and error share as baseline.
 - `pn_telemetry_export_failures_total{pipeline="traces"}` and `pn_telemetry_dropped_total{reason="export_failed"}`
-  rise; `pn_telemetry_queue_length` stays at or below `TELEMETRY_TRACE_QUEUE`; RSS flat.
+  rise; `pn_telemetry_queue_length` stays at or below 2,048; RSS flat.
   `BackendTelemetryDropping` reaches the test receiver as a warning.
 
-Mitigate: restore the collector; counters stop rising; traces resume. Optionally `TELEMETRY_TRACES=off` and confirm
-the restart is clean.
+Mitigate: restore the collector; counters stop rising; traces resume. Optionally unset the endpoint and confirm the
+restart is clean.
 
 ## Record per scenario
 

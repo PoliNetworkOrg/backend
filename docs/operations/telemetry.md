@@ -6,28 +6,33 @@ Metrics, traces, unexpected-error events and readiness for the backend process. 
 what to do when they fire in [incident-runbook.md](incident-runbook.md), and the cluster changes it needs in
 [deployment-proposal.md](deployment-proposal.md).
 
-## Switches
+## Configuration
 
-Every switch defaults to off. Telemetry reads its own variables (`src/telemetry/config.ts`): an invalid value logs
+The behaviour is fixed; only deployment configuration is read (`src/telemetry/config.ts`). An invalid value logs
 `telemetry_config` and leaves telemetry off rather than stopping the server.
+
+- **Metrics are always recorded** (about 20 µs per call, see [Overhead](#overhead)). Their label sets are bounded.
+  Serving them is opt-in: without `METRICS_PORT` or `METRICS_TOKEN` nothing serves them, and the start logs
+  `[TELEMETRY] metrics are recorded but not served`.
+- **Traces are exported exactly when an OTLP endpoint is set**, every trace (sample ratio 1), with up to 2,048 spans
+  waiting for export.
+- A call slower than 1 s logs one `slow_call` line; unexpected errors log one sanitized `unexpected_error` line.
+- The environment on error events and traces is `NODE_ENV`. The `release` label is the commit the image was built from:
+  `.github/workflows/docker.yaml` passes it to the Dockerfile as `BUILD_COMMIT`. Operators never set it; a local run
+  reports `unknown`.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `TELEMETRY_METRICS` | `off` | `on` records Prometheus metrics. |
-| `METRICS_TOKEN` | unset | ≥ 32 characters. `/internal/metrics` on the main port needs `Authorization: Bearer <token>`; without a token that route answers 404. |
 | `METRICS_PORT` | unset | A second listener serving only `GET /metrics`, so a NetworkPolicy can admit the scraper to that port alone. Checks the token too when one is set. |
-| `TELEMETRY_TRACES` | `off` | `otlp` exports spans to an OpenTelemetry collector (OTLP/HTTP JSON). |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Full `/v1/traces` URL, or `OTEL_EXPORTER_OTLP_ENDPOINT` + `/v1/traces`. |
+| `METRICS_TOKEN` | unset | ≥ 32 characters. `/internal/metrics` on the main port needs `Authorization: Bearer <token>`; without a token that route answers 404. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Base URL of an OpenTelemetry collector (OTLP/HTTP JSON); `/v1/traces` is appended. Setting it turns traces on. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Full `/v1/traces` URL; takes precedence over the base one. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | unset | `key=value,…` (URL-encoded) headers for the collector. |
-| `TELEMETRY_TRACE_SAMPLE_RATIO` | `1` | Head sampling of new traces. An incoming `traceparent`'s sampled flag decides for its trace. |
-| `TELEMETRY_TRACE_QUEUE` | `2048` | Spans waiting for export; more are dropped and counted. |
-| `TELEMETRY_SLOW_CALL_MS` | `1000` | A call slower than this logs one `slow_call` line. |
-| `TELEMETRY_RELEASE` | `unknown` | `release` label on every metric and event: set it to the image tag. |
-| `TELEMETRY_ENVIRONMENT` | `NODE_ENV` | Environment on error events. |
 | `SENTRY_DSN` | unset | Also send unexpected-error events to Sentry. **Release gate: the team approves the destination first.** |
 
-Once started (always, from `src/server.ts`), the process logs `unexpected_error` and `slow_call` events even with every
-switch off. Rollback of any switch is setting it back and restarting.
+The rollout switches of the scaling release (`TELEMETRY_METRICS`, `TELEMETRY_TRACES`, `TELEMETRY_TRACE_SAMPLE_RATIO`,
+`TELEMETRY_TRACE_QUEUE`, `TELEMETRY_SLOW_CALL_MS`, `TELEMETRY_RELEASE`, `TELEMETRY_ENVIRONMENT`) are ignored if still set.
+To stop exporting traces, unset the endpoint and restart.
 
 ## What a call records
 
@@ -113,7 +118,7 @@ One trace pipeline: the OpenTelemetry API (`@opentelemetry/api`) with the backen
   tracing were enabled) is dropped and counted. Exceptions keep their class name, never their message or stack;
   status messages are dropped.
 - Export: batches of up to 256 spans every 2 s, one in flight, 5 s timeout, one retry, then dropped and counted. The
-  queue holds `TELEMETRY_TRACE_QUEUE` spans. An unreachable collector costs one counter increment per lost batch; it
+  queue holds 2,048 spans. An unreachable collector costs one counter increment per lost batch; it
   never delays or fails a request. Shutdown flushes for up to 3 s by default; the server's stop sequence gives it 2.5 s.
 - Not yet instrumented (owners): SQL round trips and pool saturation (`src/db`, A3; Bun SQL's pool is opaque, so record
   round-trip time and in-flight queries), decryption, group-search ranking (A4), Effect spans (not bridged yet: no
@@ -166,15 +171,15 @@ work: expect a few µs of noise).
 | Variant | Mean | p95 | Added per call (mean) |
 |---|---:|---:|---:|
 | No observation middleware | 23.8 µs | 37.0 µs | — |
-| Started, every switch off (production default) | 32.0 µs | 51.5 µs | +8 µs |
-| Metrics on | 43.8 µs | 62.4 µs | +20 µs |
+| Started, no metrics or traces | 32.0 µs | 51.5 µs | +8 µs |
+| Metrics on (production default) | 43.8 µs | 62.4 µs | +20 µs |
 | Metrics and traces (serialization included) | 60.7 µs | 80.2 µs | +37 µs |
 
 A no-op tRPC middleware alone costs about 3.4 µs. Relative to the trivial call the overhead is large; relative to the
-fastest real operations in the plan (p95 about 1.1–1.8 ms) it is about 0.5% with switches off, 1–2% with metrics and
+fastest real operations in the plan (p95 about 1.1–1.8 ms) it is about 0.5% without metrics, 1–2% with metrics and
 2–3.5% with traces, under the plan's 5% investigation threshold. With traces on, p99 of the trivial call rises to
-about 0.5 ms when a 256-span batch is serialized on the event loop; lower `TELEMETRY_TRACE_SAMPLE_RATIO` if that
-matters. Repeat the comparison under load on the release candidate (A9).
+about 0.5 ms when a 256-span batch is serialized on the event loop; if that matters, sample in the collector instead
+(`TRACE_SAMPLE_RATIO` in `src/telemetry/config.ts` is 1). Repeat the comparison under load on the release candidate (A9).
 
 ## Interfaces for other lanes
 

@@ -16,7 +16,7 @@ const headerGetter = {
  */
 export function traceHttp(route: string): MiddlewareHandler {
   return async (c, next) => {
-    // Every switch off: nothing to record.
+    // Before telemetry starts (and in tests), without traces: nothing to record.
     if (!tracingActive() && !telemetryConfig().metrics.enabled) return next()
     const start = performance.now()
     const headers = c.req.raw.headers

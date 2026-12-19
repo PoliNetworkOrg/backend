@@ -148,40 +148,45 @@ describe("classifyOutcome", () => {
 })
 
 describe("loadTelemetryConfig", () => {
-  it("defaults every switch to off", () => {
+  it("records metrics, and serves or exports nothing, without configuration", () => {
     const { config, error } = loadTelemetryConfig({})
     expect(error).toBeUndefined()
-    expect(config.metrics.enabled).toBe(false)
+    expect(config.metrics).toEqual({ enabled: true, port: undefined, token: undefined })
     expect(config.traces).toBeNull()
     expect(config.sentryDsn).toBeUndefined()
   })
 
   it("builds the OTLP endpoint and headers", () => {
     const { config } = loadTelemetryConfig({
-      TELEMETRY_METRICS: "on",
       METRICS_PORT: "9464",
-      TELEMETRY_TRACES: "otlp",
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector:4318/",
       OTEL_EXPORTER_OTLP_HEADERS: "x-scope=backend,bad%E0=1,authorization=Bearer%20abc",
-      TELEMETRY_TRACE_SAMPLE_RATIO: "0.25",
-      TELEMETRY_RELEASE: "v0.19.0",
+      BUILD_COMMIT: "v0.19.0",
     })
     expect(config.metrics).toEqual({ enabled: true, port: 9464, token: undefined })
     expect(config.traces).toEqual({
       url: "http://collector:4318/v1/traces",
       headers: { "x-scope": "backend", authorization: "Bearer abc" },
-      sampleRatio: 0.25,
+      sampleRatio: 1,
       maxQueue: 2048,
     })
     expect(config.release).toBe("v0.19.0")
   })
 
+  it("prefers the traces endpoint to the base one", () => {
+    const { config } = loadTelemetryConfig({
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector:4318",
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://traces:4318/custom/v1/traces",
+    })
+    expect(config.traces?.url).toBe("http://traces:4318/custom/v1/traces")
+  })
+
   it("turns telemetry off with an error instead of throwing on bad values", () => {
     for (const source of [
-      { TELEMETRY_METRICS: "yes" },
       { METRICS_TOKEN: "short" },
-      { TELEMETRY_TRACES: "otlp" },
-      { TELEMETRY_RELEASE: "has spaces" },
+      { METRICS_PORT: "70000" },
+      { OTEL_EXPORTER_OTLP_ENDPOINT: "not a url" },
+      { BUILD_COMMIT: "has spaces" },
       { SENTRY_DSN: "not a url" },
     ]) {
       const { config, error } = loadTelemetryConfig(source)
@@ -197,7 +202,7 @@ describe("metricsHandler", () => {
   const get = (authorization?: string) =>
     metricsHandler(new Request("http://x/internal/metrics", { headers: authorization ? { authorization } : {} }))
 
-  it("is closed while metrics are off", async () => {
+  it("is closed before telemetry starts", async () => {
     expect(get(`Bearer ${TOKEN}`).status).toBe(404)
   })
 

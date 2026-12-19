@@ -26,13 +26,14 @@ only that the process is up.
 | Situation | Action | Undo |
 |---|---|---|
 | New release correlates with the errors | Roll the Deployment back to the previous image tag | Redeploy the new tag after the fix |
-| One feature behind a switch fails | Set its switch to the safe value and restart: `GROUP_SEARCH_MODE=live`, `ASSOCIATION_DELIVERY_MODE=paused` (no sends) or `legacy`, Admin totals switches off | Restore the value |
-| A worker repeats failing provider calls | Pause claims: `ASSOCIATION_DELIVERY_MODE=paused`. Never resend to "test" — see [delivery-recovery.md](delivery-recovery.md) | Back to the previous mode after reconciliation |
+| Group search returns wrong results | A process stops reading the prepared text by itself at the first difference its 1 % comparison sample finds. Otherwise roll back the image | Roll forward after the fix |
+| An Admin feature behind a switch fails | Set Admin's switch to the safe value (totals off) | Restore the value |
+| A worker repeats failing provider calls | Hold the association mail queue ([delivery-recovery.md](delivery-recovery.md#stop-delivery)). Never resend to "test" | Release the queue after reconciliation |
 | Database saturated or locked | Find the blocking session (`pg_stat_activity`, `pg_locks`); cancel the offending query (`pg_cancel_backend`) before terminating it | — |
 | A migration is the cause | Follow [migrations-and-rollback.md](migrations-and-rollback.md): roll the application back first, leave additive schema in place | — |
-| Telemetry itself misbehaves | `TELEMETRY_TRACES=off`, unset `SENTRY_DSN`; metrics last (`TELEMETRY_METRICS=off`). Requests never depend on telemetry | Re-enable once the collector is healthy |
+| Telemetry itself misbehaves | Unset `OTEL_EXPORTER_OTLP_ENDPOINT` and `SENTRY_DSN`; remove the scrape (`METRICS_PORT`) last. Requests never depend on telemetry | Set them again once the collector is healthy |
 
-Every switch change goes through polinetwork-cd (a commit), so the change and its time are recorded.
+Every configuration change goes through polinetwork-cd (a commit), so the change and its time are recorded.
 
 ## Contacts
 
@@ -88,8 +89,8 @@ not retried: record the time window in the incident notes so the gap in `common_
 
 `BackendTelemetryDropping` (warning): spans or error events were dropped (`pn_telemetry_dropped_total` by `pipeline`
 and `reason`: `queue_full`, `export_failed`, `shutdown`) or a metric hit its label-set cap
-(`pn_telemetry_series_overflow_total`). Requests are unaffected. Check the OTLP collector or Sentry; lower
-`TELEMETRY_TRACE_SAMPLE_RATIO` if the queue is full under normal load; investigate an overflowing metric (a label with
+(`pn_telemetry_series_overflow_total`). Requests are unaffected. Check the OTLP collector or Sentry; sample in the
+collector if the queue is full under normal load; investigate an overflowing metric (a label with
 too many values is a bug).
 
 ## Event loop lag

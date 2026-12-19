@@ -11,20 +11,15 @@ Apply in this order; each step is independently reversible.
 
 ## 1. Backend environment (`apps/backend/deployment.yaml`)
 
+The backend records metrics and labels them with the image's commit by itself. To serve them:
+
 ```yaml
-            - name: TELEMETRY_RELEASE # the image tag that is deployed
-              value: "v0.19.0"
-            - name: TELEMETRY_METRICS
-              value: "on"
             - name: METRICS_PORT
               value: "9464"
-            # Traces and Sentry stay off until a collector exists and the Sentry destination is approved:
-            # - name: TELEMETRY_TRACES
-            #   value: "otlp"
+            # Traces stay off until a collector exists:
             # - name: OTEL_EXPORTER_OTLP_ENDPOINT
             #   value: "http://otel-collector.monitoring.svc.cluster.local:4318"
-            # - name: SENTRY_DSN
-            #   valueFrom: { secretKeyRef: { name: azure-kv, key: backend-sentry-dsn } }
+            # SENTRY_DSN comes from the optional ExternalSecret backend-sentry (polinetwork-cd#50), never azure-kv.
           ports:
             - containerPort: 3000
             - name: metrics
@@ -60,9 +55,10 @@ Replace the TCP probes, which pass as soon as the socket listens even when nothi
 within 1 s. Liveness never checks dependencies. With one replica a failing readiness probe leaves no endpoint, which is
 why only the database is a readiness dependency.
 
-`terminationGracePeriodSeconds`: above `SHUTDOWN_TIMEOUT_MS` (default 25 s; README.md, "Process lifecycle"). The
-backend withdraws readiness at SIGTERM, waits `SHUTDOWN_READINESS_DELAY_MS`, drains for `SHUTDOWN_DRAIN_MS` (the
-longest tRPC request may run 255 s), then flushes telemetry for at most 2.5 s. `/ready` answers the same as `/readyz`.
+`terminationGracePeriodSeconds`: leave the default 30 s. The backend's stop is fixed at 25 s at most (README.md,
+"Process lifecycle"): it withdraws readiness and stops accepting connections at SIGTERM, drains for 15 s (the longest
+tRPC request may run 255 s and is aborted then), then flushes telemetry for at most 2.5 s. `/ready` answers the same as
+`/readyz`.
 
 ## 3. NetworkPolicy (`apps/backend/network-policy.yaml`)
 
@@ -149,9 +145,8 @@ fixed term. Release gate: register that client; keep its secret in the key vault
 
 An OpenTelemetry Collector (`otel/opentelemetry-collector`, OTLP/HTTP on 4318) in `monitoring`, exporting to a trace
 store with a **seven-day retention ceiling** (Grafana Tempo with `compactor.compaction.block_retention: 168h` fits the
-existing Grafana). Admit only the backend to 4318. Then set `TELEMETRY_TRACES=otlp`. Start with
-`TELEMETRY_TRACE_SAMPLE_RATIO=1` (traffic is low) and lower it if `pn_telemetry_dropped_total{reason="queue_full"}`
-moves.
+existing Grafana). Admit only the backend to 4318. Then set `OTEL_EXPORTER_OTLP_ENDPOINT`: the backend exports every
+trace (traffic is low). If `pn_telemetry_dropped_total{reason="queue_full"}` moves, sample in the collector.
 
 ## 9. Sentry (only after approval)
 

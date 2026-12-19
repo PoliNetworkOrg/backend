@@ -6,16 +6,16 @@ launcher: A3 (see the plan). This runbook describes the safe order; it does not 
 ## Today
 
 - Importing `@/db` never migrates. The server's startup (`src/server.ts`, the `database` step) applies the pending
-  migrations while `DB_MIGRATE_ON_START` is true (the transitional default), through the runner of
+  migrations, through the runner of
   [migrations.md](migrations.md): under an advisory lock, online indexes first. A failing migration stops the new pod;
   with `maxUnavailable: 0` the old pod keeps serving.
-- In every mode the startup then checks that the database has every migration of the build
+- The startup then checks that the database has every migration of the build
   (`assertSchemaCompatible`) and fails before readiness if not.
 - During a rollout two pods can run at once (one replica plus one surge). The lock makes one of them migrate; the
   other finds nothing pending.
 
-Target: the versioned pre-deploy step (`db/deploy.js`) as an init container, with `DB_MIGRATE_ON_START=false` on the
-API ([migrations.md](migrations.md#cutover)).
+The port opens only after the migration, so the startup probe must allow for it. To keep a long index build out of
+the start, run `db/deploy.js --indexes-only` from the new image first ([migrations.md](migrations.md#deployment)).
 
 ## Rules for a change
 
@@ -33,7 +33,7 @@ API ([migrations.md](migrations.md#cutover)).
 ## Deploy
 
 1. Back up or confirm the latest restorable backup and its time.
-2. Run the migration (today: the new pod at startup; target: the pre-deploy job). Watch for lock waits:
+2. Run the migration (the new pod at startup, or `db/deploy.js` ahead of it). Watch for lock waits:
 
    ```sql
    select pid, wait_event_type, wait_event, state, now() - query_start as running, left(query, 80)
@@ -47,9 +47,8 @@ API ([migrations.md](migrations.md#cutover)).
 
 - **Application first.** Roll the Deployment back to the previous image tag. Additive schema stays in place: the old
   release ignores new columns and tables.
-- **Feature switches before code** when the change is behind one (`GROUP_SEARCH_MODE=live`,
-  `ASSOCIATION_DELIVERY_MODE=paused`/`legacy`, Admin totals off). Revert consumers (Admin, Web, the bot) before server
-  capabilities they call.
+- **Feature switches before code** when the change is behind one (Admin totals off). Revert consumers (Admin, Web, the
+  bot) before server capabilities they call.
 - **Schema rollback is a new forward migration**, reviewed like any other, and only for a change that breaks the old
   release. Remove an expensive index separately, after checking no running release uses it.
 - **Data repair** from backup only on an isolated restore first; record the recovery time and the data-loss window.

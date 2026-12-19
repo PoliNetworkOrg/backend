@@ -1,5 +1,4 @@
 import * as Context from "effect/Context"
-import type { AssociationDeliveryMode } from "@/associations/delivery/mode"
 import type { DB } from "@/db"
 import type { ProcessLog } from "./lifecycle"
 
@@ -13,9 +12,3 @@ export class Database extends Context.Service<Database, typeof DB>()("backend/ru
 
 /** The process logger (pino). Effect's own log calls (`Effect.logInfo`...) are written to it too. */
 export class Log extends Context.Service<Log, ProcessLog>()("backend/runtime/Log") {}
-
-/** Settings read once at startup. Nothing here depends on the clock. */
-export class RuntimeConfig extends Context.Service<
-  RuntimeConfig,
-  { readonly associationDeliveryMode: AssociationDeliveryMode }
->()("backend/runtime/RuntimeConfig") {}
