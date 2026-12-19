@@ -11,15 +11,13 @@ import { stopServing, trackedFetch } from "./runtime/http"
 import { ExitCode, launch, type Phase, type ProcessHandle, resource } from "./runtime/lifecycle"
 import { installProcessHandlers } from "./runtime/process"
 import { startProcessRuntime } from "./runtime/runtime"
+import { FAILURE_POLICY, STOP_BUDGET } from "./runtime/stop-budget"
 import { registerTelemetry, type Telemetry } from "./runtime/telemetry"
 import { WorkTracker } from "./runtime/work"
 import type { ReadinessPhase } from "./telemetry/readiness"
 
 const DB_PROBE_TIMEOUT_MS = 5_000
 const REDIS_READY_WAIT_MS = 2_000
-const ABORT_GRACE_MS = 2_000
-/** What the stop sequence needs after draining: closing sockets, the runtime, telemetry, Redis and the database. */
-const RELEASE_RESERVE_MS = 8_000
 /** Queued spans and error events get this long to export at stop; what is left is dropped and counted. */
 const TELEMETRY_FLUSH_MS = 2_500
 const READINESS_DB_CHECK_MS = 1_000
@@ -28,28 +26,43 @@ const READINESS_DB_CHECK_MS = 1_000
 const readinessPhase = (phase: Phase): ReadinessPhase =>
   phase === "starting" ? "starting" : phase === "ready" ? "started" : "draining"
 
+/** Switches of the scaling release's rollout, now fixed behaviour. Still set somewhere, they are ignored. */
+const RETIRED_VARIABLES = [
+  "DB_MIGRATE_ON_START",
+  "ASSOCIATION_DELIVERY_MODE",
+  "GROUP_SEARCH_MODE",
+  "GROUP_SEARCH_PERCENT",
+  "GROUP_SEARCH_REFRESH",
+  "SHUTDOWN_READINESS_DELAY_MS",
+  "SHUTDOWN_DRAIN_MS",
+  "SHUTDOWN_TIMEOUT_MS",
+  "UNCAUGHT_EXCEPTION_POLICY",
+  "UNHANDLED_REJECTION_POLICY",
+  "TELEMETRY_METRICS",
+  "TELEMETRY_TRACES",
+  "TELEMETRY_TRACE_SAMPLE_RATIO",
+  "TELEMETRY_TRACE_QUEUE",
+  "TELEMETRY_SLOW_CALL_MS",
+  "TELEMETRY_RELEASE",
+  "TELEMETRY_ENVIRONMENT",
+] as const
+
 const work = new WorkTracker()
 let handle: ProcessHandle | undefined
 
 const startup = Effect.gen(function* () {
-  if (
-    env.SHUTDOWN_READINESS_DELAY_MS + env.SHUTDOWN_DRAIN_MS + ABORT_GRACE_MS + RELEASE_RESERVE_MS >
-    env.SHUTDOWN_TIMEOUT_MS
-  )
-    logger.warn(
-      { drainMs: env.SHUTDOWN_DRAIN_MS, timeoutMs: env.SHUTDOWN_TIMEOUT_MS },
-      "[PROCESS] SHUTDOWN_TIMEOUT_MS leaves little time after the drain: closing may be cut short"
-    )
+  const retired = RETIRED_VARIABLES.filter((name) => process.env[name] !== undefined)
+  if (retired.length > 0) logger.info({ ignored: retired }, "[PROCESS] ignoring settings of earlier releases")
 
-  // While DB_MIGRATE_ON_START is true (the default until the deployment runs db/deploy.js first) the pending migrations
-  // are applied here, under the migration lock, on a session of their own. Then the pool opens, the probe makes an
+  // The pending migrations are applied here, under the migration lock, on a session of their own (the first start of a
+  // release may build indexes online first, see docs/operations/migrations.md). Then the pool opens, the probe makes an
   // unreachable database a startup failure instead of a process that schedules jobs against it, and the schema check
-  // keeps a release whose migrations have not run from ever reporting ready: the previous pods keep serving.
+  // keeps a release whose migrations did not all run from ever reporting ready: the previous pods keep serving.
   const db = yield* resource({
     name: "database",
     acquire: async () => {
       const migrations = await import("./db/migrations")
-      if (env.DB_MIGRATE_ON_START) await migrations.migrateOnStart()
+      await migrations.migrateOnStart()
       const { DB, SCHEMA } = await import("./db")
       try {
         const schema = await withTimeout(
@@ -86,8 +99,9 @@ const startup = Effect.gen(function* () {
     releaseTimeout: "2 seconds",
   })
 
-  // Call telemetry (src/telemetry; every switch defaults to off, see docs/operations/telemetry.md). Its readiness
-  // follows this process's phase and checks the database. Flushed after the runtime is disposed, within its budget.
+  // Call telemetry (src/telemetry: metrics always recorded; served, traced and sent to Sentry only when configured, see
+  // docs/operations/telemetry.md). Its readiness follows this process's phase and checks the database. Flushed after the
+  // runtime is disposed, within its budget.
   yield* resource({
     name: "telemetry",
     acquire: async () => {
@@ -117,8 +131,7 @@ const startup = Effect.gen(function* () {
       return startProcessRuntime({
         db,
         log: logger,
-        associationDeliveryMode: env.ASSOCIATION_DELIVERY_MODE,
-        // Only `effect` mode loads and builds it: then it is the association mail outbox's only sender.
+        // The association mail outbox's only sender.
         associationDelivery: async () => (await import("./associations")).AssociationDeliveryLive,
       })
     },
@@ -186,8 +199,12 @@ const startup = Effect.gen(function* () {
     },
     // Cron has stopped scheduling by now: the drain covers requests and the jobs already running.
     releaseEffect: (server) =>
-      stopServing(server, work, { drainMs: env.SHUTDOWN_DRAIN_MS, abortGraceMs: ABORT_GRACE_MS, log: logger }),
-    releaseTimeout: env.SHUTDOWN_DRAIN_MS + ABORT_GRACE_MS + 2_000,
+      stopServing(server, work, {
+        drainMs: STOP_BUDGET.drainMs,
+        abortGraceMs: STOP_BUDGET.abortGraceMs,
+        log: logger,
+      }),
+    releaseTimeout: STOP_BUDGET.drainMs + STOP_BUDGET.abortGraceMs + 2_000,
   })
 
   yield* resource({
@@ -195,13 +212,11 @@ const startup = Effect.gen(function* () {
     acquire: async () => {
       const [{ cron }, associations] = await Promise.all([import("./cron"), import("./associations")])
       const associationDelivery = associationDeliveryJob({
-        mode: env.ASSOCIATION_DELIVERY_MODE,
-        legacy: (mode) => associations.deliverAssociationMail(mode),
         runtime: () => runtime.associationDelivery,
         queue: associations.associationDeliveryQueue,
         log: logger,
       })
-      return cron({ work, associationDelivery, groupSearchRefresh: env.GROUP_SEARCH_REFRESH === "on" })
+      return cron({ work, associationDelivery })
     },
     release: (jobs) => jobs.stop(),
   })
@@ -219,13 +234,13 @@ function withTimeout<T>(promise: PromiseLike<T>, ms: number, what: string): Prom
 
 handle = launch(startup, {
   log: logger,
-  stopTimeoutMs: env.SHUTDOWN_TIMEOUT_MS,
-  readinessDelayMs: env.SHUTDOWN_READINESS_DELAY_MS,
+  stopTimeoutMs: STOP_BUDGET.timeoutMs,
+  readinessDelayMs: STOP_BUDGET.readinessDelayMs,
   openWork: () => work.open(),
 })
 installProcessHandlers(handle, {
   log: logger,
-  policy: { uncaughtException: env.UNCAUGHT_EXCEPTION_POLICY, unhandledRejection: env.UNHANDLED_REJECTION_POLICY },
+  policy: FAILURE_POLICY,
   exit: (code) => {
     if (code !== ExitCode.Stopped) logger.error({ code }, "[PROCESS] exiting")
     process.exit(code)

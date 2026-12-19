@@ -84,7 +84,6 @@ const program = Effect.gen(function* () {
       startProcessRuntime({
         db: {} as never,
         log,
-        associationDeliveryMode: scenario === "hung-sender" ? "effect" : "legacy",
         associationDelivery: () => delivery,
       }),
     release: async (runtime) => {
@@ -104,17 +103,12 @@ const program = Effect.gen(function* () {
       return server
     },
     releaseEffect: (server) =>
-      stopServing(server, work, { drainMs: number("SHUTDOWN_DRAIN_MS", 5_000), abortGraceMs: 500, log }),
+      stopServing(server, work, { drainMs: number("FIXTURE_DRAIN_MS", 5_000), abortGraceMs: 500, log }),
     releaseTimeout: "20 seconds",
   })
 
   if (scenario === "hung-sender") {
-    const job = associationDeliveryJob({
-      mode: "effect",
-      legacy: async () => {},
-      runtime: () => runtime.associationDelivery,
-      log,
-    })
+    const job = associationDeliveryJob({ runtime: () => runtime.associationDelivery, log })
     // What cron does on the minute.
     void work.run("cron:association-mail", job)
   }
@@ -159,15 +153,15 @@ async function route(req: Request, signal: AbortSignal): Promise<Response> {
 
 handle = launch(program, {
   log,
-  stopTimeoutMs: number("SHUTDOWN_TIMEOUT_MS", 15_000),
-  readinessDelayMs: number("SHUTDOWN_READINESS_DELAY_MS", 0),
+  stopTimeoutMs: number("FIXTURE_TIMEOUT_MS", 15_000),
+  readinessDelayMs: number("FIXTURE_READINESS_DELAY_MS", 0),
   openWork: () => work.open(),
 })
 installProcessHandlers(handle, {
   log,
   policy: {
-    uncaughtException: process.env.UNCAUGHT_EXCEPTION_POLICY === "log" ? "log" : "exit",
-    unhandledRejection: process.env.UNHANDLED_REJECTION_POLICY === "exit" ? "exit" : "log",
+    uncaughtException: process.env.FIXTURE_UNCAUGHT_EXCEPTION_POLICY === "log" ? "log" : "exit",
+    unhandledRejection: process.env.FIXTURE_UNHANDLED_REJECTION_POLICY === "exit" ? "exit" : "log",
   },
   exit: (code) => {
     print({ event: "exit", code })

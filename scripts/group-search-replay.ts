@@ -334,7 +334,7 @@ try {
   // --- Replays: readers, a writer and the refresher together.
   const replay = async (name: string, writeEveryMs: number) => {
     resetPreparedSearch()
-    const refresher = createGroupSearchRefresher({ enabled: true, minIntervalMs: 5000 })
+    const refresher = createGroupSearchRefresher({ minIntervalMs: 5000 })
     const refreshes: number[] = []
     const ticker = setInterval(async () => {
       const tick = await refresher.tick()

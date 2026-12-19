@@ -140,7 +140,7 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
       })
       .where(and(isNull(associationMail.sentAt), sql`${associationMail.mail} #>> ${path}::text[] = ${merge.from}`))
   // A delivered confirmation still spares the surviving account another about the same applicant that day (see
-  // `drainAssociationMail`). Only its subject moves: the mail stays closed.
+  // `confirmationDeliveredRecently`). Only its subject moves: the mail stays closed.
   await tx
     .update(associationMail)
     .set({ mail: sql`jsonb_set(${associationMail.mail}, '{accessConfirmation,sub}', to_jsonb(${merge.into}::text))` })
