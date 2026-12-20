@@ -24,9 +24,6 @@ try {
     DB_PASS: password,
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    // The procedures below read the switches: every eligible search is served from the prepared text when ready.
-    GROUP_SEARCH_MODE: "prepared",
-    GROUP_SEARCH_PERCENT: "100",
   })
   const { DB } = await migratedDb() // Applies every migration first.
   closeBackend = () => DB.$client.close()
@@ -343,6 +340,9 @@ try {
     },
   } satisfies Context)
   const servedBefore = counters().prepared
+  // The procedures use the production serving; a draw outside the compared 1 % sample reads the prepared text.
+  const random = Math.random
+  Math.random = () => 0
   const site = await website.search({ query: "informatica", showHidden: true })
   const liveSite = await searchGroups(web("informatica"), { serving: { mode: "live", percent: 0 } })
   assert.deepEqual(
@@ -364,6 +364,7 @@ try {
     assert.deepEqual(Object.keys(group), ["telegramId", "title", "type", "link", "hide", "labels"])
   assert.deepEqual(Object.keys(site), ["groups", "count"])
   const botResult = await telegram.search({ query: "informatica", limit: 9, showHidden: true })
+  Math.random = random
   const liveBot = await searchGroups(bot("informatica"), { serving: { mode: "live", percent: 0 } })
   assert.deepEqual(botResult, {
     groups: liveBot.map((g) => ({ telegramId: g.id, title: g.title, tag: g.tag, link: g.link, hide: g.hide })),

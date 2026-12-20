@@ -26,9 +26,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Short commit SHA
+        id: commit
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # `:latest` is what production follows (by digest); `:sha-<commit>` names the same image immutably, for rollbacks.
       - name: Build the Docker image
         uses: docker/build-push-action@v5
         with:
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/polinetworkorg/backend:latest
+          build-args: |
+            BUILD_COMMIT=${{ steps.commit.outputs.short }}
+          tags: |
+            ghcr.io/polinetworkorg/backend:latest
+            ghcr.io/polinetworkorg/backend:sha-${{ steps.commit.outputs.short }}

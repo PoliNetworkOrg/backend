@@ -1,11 +1,12 @@
 /**
  * The migration runner (src/db/migrator.ts) bound to the backend's database settings. The API calls these at startup:
  *
- * - {@link migrateOnStart} only while `DB_MIGRATE_ON_START` is true, before the database step opens its pool.
- * - {@link assertSchemaCompatible} before it reports ready, in every mode. It never migrates.
+ * - {@link migrateOnStart}, before the database step opens its pool.
+ * - {@link assertSchemaCompatible} before it reports ready. It never migrates.
  *
- * Importing `@/db` never migrates. The pre-deploy job runs src/db/deploy.ts instead, which needs only the DB_*
- * variables; scripts and test fixtures that need a migrated database call {@link runMigrations}.
+ * Importing `@/db` never migrates. src/db/deploy.ts runs the same migrations as a one-off command (e.g. to build a
+ * release's indexes ahead of it), with only the DB_* variables; scripts and test fixtures that need a migrated database
+ * call {@link runMigrations}.
  */
 import { SQL } from "bun"
 import { env } from "@/env"
@@ -43,7 +44,7 @@ export function runMigrations(options: RunMigrationsOptions = {}): Promise<Migra
   return run(databaseConnection, { log: logger, ...options })
 }
 
-/** The API's startup migration while `DB_MIGRATE_ON_START` is true (src/server.ts): {@link runMigrations}, logged. */
+/** The API's startup migration (src/server.ts): {@link runMigrations}, logged. */
 export async function migrateOnStart(): Promise<MigrationReport> {
   const report = await runMigrations({ applicationName: "backend-migrate-on-start" })
   logger.info(
@@ -96,7 +97,7 @@ export async function checkSchemaCompatibility(options: CheckOptions = {}): Prom
 
 /**
  * The startup check: throws {@link SchemaIncompatibleError} when the database lacks a migration this build needs
- * (the pre-deploy migration has not run, or failed), so the new release never reports ready and the old one keeps
+ * (its migrations have not all run), so the new release never reports ready and the old one keeps
  * serving. A database ahead of this build (a newer release migrated it) passes: migrations are additive.
  * Once it passes it keeps passing, so a readiness probe may cache a success.
  */

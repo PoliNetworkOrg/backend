@@ -870,7 +870,7 @@ export function createAssociationService(
               const notified = recipients.filter(({ sub, email }) => !!email && canConfirmAccess(r, q, sub))
               if (!notified.length) fail("CONFLICT", "No responsible is available for confirmation")
               // Asked again within a day, after withdrawing: the outbox writes to a responsible only if no mail about
-              // this applicant reached them in the last day (see `drainAssociationMail`), so a request withdrawn before
+              // this applicant reached them in the last day (see `confirmationDeliveredRecently`), so a request withdrawn before
               // its mail went out still gets one.
               for (const { sub, email } of notified) {
                 if (!email) continue

@@ -8,7 +8,6 @@ import { eq, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { type Command, profileSchema } from "@/associations/contract"
-import { drainAssociationMail as legacyDrain } from "@/associations/mail-outbox"
 import { openMail } from "@/associations/mail-secret"
 import { applyAssociationMerge } from "@/associations/merge"
 import { createAssociationService, MAX_DAILY_REQUESTS, type Mail, type Viewer } from "@/associations/service"
@@ -19,10 +18,8 @@ import { associationMail, associationRegistry, associationSettings } from "@/db/
 import { associations } from "@/db/schema/web/associations"
 import { drainWithEffect } from "./fixtures/effect-outbox"
 
-// The same checks against the delivery-state worker with ASSOCIATION_OUTBOX=effect.
-const drainAssociationMail = (
-  process.env.ASSOCIATION_OUTBOX === "effect" ? drainWithEffect : legacyDrain
-) as typeof legacyDrain
+// One run of the outbox's sender, the delivery-state worker.
+const drainAssociationMail = drainWithEffect
 
 const connection = {
   hostname: "127.0.0.1",
