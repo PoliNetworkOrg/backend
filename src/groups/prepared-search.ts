@@ -1,12 +1,11 @@
 /**
  * Group search from prepared text: `common_group_search_prepared` holds each group's folded title, labels and words
  * (drizzle/0076_group_search_prepared.sql), so an eligible search reads them instead of deriving them for every group.
- * `searchGroups` (./search.ts) decides per request; README.md, "Prepared search", describes the switches.
+ * `searchGroups` (./search.ts) decides per request; README.md, "Prepared search", describes how.
  */
 import { type SQL, sql } from "drizzle-orm"
 import { DB, SCHEMA } from "@/db"
 import { GROUP_SEARCH_FORMAT_VERSION } from "@/db/schema/common/group-search"
-import { env } from "@/env"
 import { logger } from "@/logger"
 import { type GroupPlatform, groupKey, type RankableGroup, type Ranked } from "./ranking"
 
@@ -16,14 +15,23 @@ const INVALIDATIONS = SCHEMA.COMMON.groupSearchInvalidations
 const TG_GROUPS = SCHEMA.TG.groups
 const WA_GROUPS = SCHEMA.WA.waGroups
 
+/**
+ * How searches are served: `mode` and the share, `percent`, of eligible searches `prepared` mode serves from the
+ * prepared text (the others are compared). Fixed in production ({@link GROUP_SEARCH_SERVING}); tests and the replay
+ * (scripts/group-search-replay.ts) choose one to measure a path on its own.
+ */
 export type GroupSearchMode = "live" | "compare" | "prepared"
 export type GroupSearchServing = { mode: GroupSearchMode; percent: number }
 
-/** `GROUP_SEARCH_MODE` and `GROUP_SEARCH_PERCENT`. */
-export const groupSearchServing = (): GroupSearchServing => ({
-  mode: env.GROUP_SEARCH_MODE,
-  percent: env.GROUP_SEARCH_PERCENT,
-})
+/** The share of eligible searches, in percent, that run `compare`: the mismatch breaker's signal. */
+export const COMPARE_SAMPLE_PERCENT = 1
+
+/**
+ * Production serving: eligible searches read the prepared text, except a fixed {@link COMPARE_SAMPLE_PERCENT} % sample
+ * that serves the live result and compares the prepared one with it. After a difference trips the breaker, every
+ * eligible search runs `compare`, which serves the live result, until the process restarts.
+ */
+export const GROUP_SEARCH_SERVING: GroupSearchServing = { mode: "prepared", percent: 100 - COMPARE_SAMPLE_PERCENT }
 
 /**
  * The searches the prepared text serves: a public one (no hidden groups), with words to find and without label
@@ -38,9 +46,11 @@ export function preparedEligible(
 }
 
 /**
- * How a search runs. `live`: the live query alone. `prepared`: one statement that returns the prepared rows only if they
- * are ready in its own snapshot; if they are not, the live query runs next, on its own. `compare`: one statement that
- * runs both, so the live result is served and the prepared one is compared with it on the same snapshot.
+ * How a search runs. `live`: the live query alone (searches that are not eligible). `prepared`: one statement that
+ * returns the prepared rows only if they are ready in its own snapshot; if they are not, the live query runs next, on its
+ * own. `compare`: one statement that runs both, so the live result is served and the prepared one is compared with it on
+ * the same snapshot. With {@link GROUP_SEARCH_SERVING}, `random` picks the compared sample: `random() * 100 <
+ * percent` serves prepared.
  */
 export type SearchPath = "live" | "prepared" | "compare"
 
@@ -433,11 +443,10 @@ export async function readPreparedText(db: Pick<typeof DB, "execute"> = DB): Pro
   }
 }
 
-/** For a status endpoint or a log line: the switches, this process's counters and the stored state. */
+/** For a status endpoint or a log line: the serving, this process's counters and the stored state. */
 export async function groupSearchStatus(db: Pick<typeof DB, "execute"> = DB) {
   return {
-    serving: groupSearchServing(),
-    refresh: env.GROUP_SEARCH_REFRESH,
+    serving: GROUP_SEARCH_SERVING,
     ...preparedSearchState(),
     ...(await readPreparedText(db)),
   }

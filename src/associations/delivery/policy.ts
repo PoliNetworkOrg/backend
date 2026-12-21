@@ -1,8 +1,7 @@
 import type { QueuedMail } from "../mail-secret"
 
 /**
- * The delivery policy of association mail, as the legacy outbox (`../mail-outbox.ts`) has always applied it. Both
- * implementations read it from here.
+ * The delivery policy of association mail, as the outbox has always applied it, from before the delivery states.
  */
 
 /** Claims per drain, taken and sent one at a time. */

@@ -58,8 +58,12 @@ describe("Association API policies", () => {
       context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
     )
     await expect(stranger.get({ id })).rejects.toMatchObject({ code: "NOT_FOUND" })
-    expect(await stranger.directory()).toEqual([])
-    await expect(stranger.lookup({ id })).rejects.toMatchObject({ code: "NOT_FOUND" })
+    // The directory names registered associations, published or not, and no one's account.
+    const name = h.rows.get(id)!.profile.name
+    expect(await stranger.directory()).toEqual([
+      { id, name, logo: null, revision: h.rows.get(id)!.revision, canAskResponsible: true },
+    ])
+    expect(await stranger.lookup({ id })).toEqual({ id, name, revision: h.rows.get(id)!.revision })
     // Approving needs associations:review with admin:access; editing website content is not enough any more.
     expect((await router.createCaller(context(["associations:review"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access"])).list()).operator).toBe(false)

@@ -5,32 +5,31 @@ import * as ManagedRuntime from "effect/ManagedRuntime"
 import * as References from "effect/References"
 import type { AssociationDelivery } from "@/associations/delivery/service"
 import type { DB } from "@/db"
-import type { AssociationDeliveryMode, AssociationDeliveryRuntime } from "./association-delivery"
+import type { AssociationDeliveryRuntime } from "./association-delivery"
 import { summarizeError } from "./failure"
 import type { ProcessLog } from "./lifecycle"
-import { Database, Log, RuntimeConfig } from "./services"
+import { Database, Log } from "./services"
 
 /** What every Effect program in this process can use. */
-export type BaseServices = Database | Log | RuntimeConfig
+export type BaseServices = Database | Log
 
 export type ProcessRuntime = {
   readonly runtime: ManagedRuntime.ManagedRuntime<BaseServices, unknown>
-  /** The same runtime, with the delivery service: `effect` mode only. */
-  readonly associationDelivery: AssociationDeliveryRuntime | null
+  /** The same runtime, typed with the association mail delivery service it carries. */
+  readonly associationDelivery: AssociationDeliveryRuntime
 }
 
 /**
  * Builds the process's one `ManagedRuntime` from handles the process already owns, and warms it: a layer that cannot
- * be built (the delivery service in `effect` mode) fails startup here, before readiness, and what it acquired is
+ * be built (the delivery service) fails startup here, before readiness, and what it acquired is
  * released. Tests pass fakes for every dependency.
  */
 export async function startProcessRuntime(deps: {
   readonly db: typeof DB
   readonly log: ProcessLog
-  readonly associationDeliveryMode: AssociationDeliveryMode
   /**
-   * The `AssociationDelivery` layer (src/associations/delivery/service.ts), loaded and built only in `effect` mode: the
-   * live one is `AssociationDeliveryLive` from `@/associations`.
+   * The `AssociationDelivery` layer (src/associations/delivery/service.ts), the association mail outbox's only sender:
+   * the live one is `AssociationDeliveryLive` from `@/associations`.
    */
   readonly associationDelivery: () =>
     | Layer.Layer<AssociationDelivery, unknown, BaseServices>
@@ -39,15 +38,11 @@ export async function startProcessRuntime(deps: {
   const base = Layer.mergeAll(
     Layer.succeed(Database, deps.db),
     Layer.succeed(Log, deps.log),
-    Layer.succeed(RuntimeConfig, { associationDeliveryMode: deps.associationDeliveryMode }),
     Logger.layer([processLogger(deps.log)])
   )
-  if (deps.associationDeliveryMode === "effect") {
-    const delivery = await deps.associationDelivery()
-    const runtime = await warm(ManagedRuntime.make(Layer.provideMerge(delivery, base)))
-    return { runtime, associationDelivery: runtime }
-  }
-  return { runtime: await warm(ManagedRuntime.make(base)), associationDelivery: null }
+  const delivery = await deps.associationDelivery()
+  const runtime = await warm(ManagedRuntime.make(Layer.provideMerge(delivery, base)))
+  return { runtime, associationDelivery: runtime }
 }
 
 /**

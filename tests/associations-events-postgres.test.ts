@@ -2,9 +2,9 @@ import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { expect, it } from "vitest"
 
-it.skipIf(!process.env.SEED_TEST_DB_PORT).each(["legacy", "effect"])(
-  "stores association events, keeps their history append-only and follows account merges in PostgreSQL, with the %s outbox",
-  async (outbox) => {
+it.skipIf(!process.env.SEED_TEST_DB_PORT)(
+  "stores association events, keeps their history append-only and follows account merges in PostgreSQL",
+  async () => {
     const { stdout } = await promisify(execFile)("bun", ["tests/associations-events-postgres.fixture.ts"], {
       env: {
         ...process.env,
@@ -14,7 +14,6 @@ it.skipIf(!process.env.SEED_TEST_DB_PORT).each(["legacy", "effect"])(
         DB_PASS: "seed_test",
         ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         LOG_LEVEL: "silent",
-        ASSOCIATION_OUTBOX: outbox,
       },
       timeout: 60000,
     })

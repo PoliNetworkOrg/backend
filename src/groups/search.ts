@@ -6,9 +6,9 @@ import { logger } from "@/logger"
 import {
   compareSearches,
   countSearch,
+  GROUP_SEARCH_SERVING,
   type GroupSearchServing,
   gatedSearch,
-  groupSearchServing,
   preparedCandidates,
   preparedEligible,
   recordDifference,
@@ -61,9 +61,9 @@ export type GroupSearchOptions = {
   now?: Date
   signals?: GroupSignals
   db?: Pick<typeof DB, "execute">
-  /** `GROUP_SEARCH_MODE` and `GROUP_SEARCH_PERCENT` unless given; tests and the replay set them. */
+  /** `GROUP_SEARCH_SERVING` unless given; tests and the replay set it. */
   serving?: GroupSearchServing
-  /** Picks the share of searches served from the prepared text; `Math.random` unless given. */
+  /** Picks the searches served from the prepared text, and the compared sample; `Math.random` unless given. */
   random?: () => number
   /** Told which text served the search, for the call's telemetry: the routers pass `ctx.observe`. */
   observe?: { setVariant: (variant: GroupSearchVariant) => void }
@@ -221,7 +221,7 @@ export async function searchGroups(
   const live = groupSearchQuery(search, tokens)
   const path = searchPath(
     preparedEligible(search, tokens.length),
-    options.serving ?? groupSearchServing(),
+    options.serving ?? GROUP_SEARCH_SERVING,
     options.random ?? Math.random
   )
   const variant = (value: GroupSearchVariant) => options.observe?.setVariant(value)

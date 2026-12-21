@@ -47,6 +47,7 @@ export function harness(
         ) ?? null
       ),
     published: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.published)),
+    active: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.status === "active")),
     async create(r, command, actor) {
       const key = `${actor}:${command}`
       const previous = creation.get(key)
