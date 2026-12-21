@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { SQL } from "bun"
 import { eq } from "drizzle-orm"
 import { migratedDb } from "./fixtures/migrated-db"
@@ -34,7 +34,7 @@ const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
 const { createPeoplePgStore } = await import("@/people/store-pg")
 const { associationRegistry } = await import("@/db/schema/web/association-portal")
-const { projectMail, projectOwners, projectRequests } = await import("@/db/schema/web/project-portal")
+const { projectInvites, projectMail, projectOwners, projectRequests } = await import("@/db/schema/web/project-portal")
 const { projects } = await import("@/db/schema/web/projects")
 const { createProjectPortalService } = await import("@/projects/service")
 const { memoryProjectSupportContacts } = await import("@/projects/support-contacts")
@@ -226,6 +226,22 @@ try {
     },
   })
 
+  // The invitation B became an owner with.
+  const inviteToken = "t".repeat(43)
+  const [invitation] = await DB.insert(projectInvites)
+    .values({
+      id: randomUUID(),
+      projectId: solo.id,
+      email: "luca@example.org",
+      tokenHash: createHash("sha256").update(inviteToken).digest("hex"),
+      invitedBy: "it-lead",
+      expiresAt: new Date(now.getTime() + 86_400_000),
+      acceptedBy: B.id,
+      acceptedAt: now,
+      updatedAt: now,
+    })
+    .returning()
+
   // The event, its retry arriving while it still runs, and a later replay.
   const merge = { jti: "account-merged-1", from: B.id, into: A.id }
   const results = await Promise.all([
@@ -276,6 +292,11 @@ try {
     (await portal.mine({ sub: A.id, reviewer: false })).projects.map((p) => p.id).sort(),
     [solo.id, sharedProject.id].sort()
   )
+  // A accepting B's invitation again gets B's answer.
+  const [movedInvite] = await DB.select().from(projectInvites).where(eq(projectInvites.id, invitation.id))
+  assert.equal(movedInvite?.acceptedBy, A.id)
+  const replayed = await portal.invites.accept({ sub: A.id, reviewer: false }, { token: inviteToken })
+  assert.deepEqual(replayed, { result: { projectId: solo.id, outcome: "owner", request: null }, replay: true })
   checked.push("projects and requests follow the merge, duplicates collapse, and the old subject cannot write")
 
   const [club] = await DB.select().from(associationRegistry)
