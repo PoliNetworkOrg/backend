@@ -52,6 +52,15 @@ export const profileSchema = z.object({
     .refine((values) => new Set(values).size === values.length, "List each campus once")
     .default([]),
 })
+/**
+ * A profile as `save` and `publish` take it. A client that does not know the course fields, such as an admin tab opened
+ * before they existed, leaves them out: the association keeps its current values. An empty list clears them.
+ */
+export const profileInputSchema = profileSchema.extend({
+  courses: profileSchema.shape.courses.removeDefault().optional(),
+  crossProgramme: profileSchema.shape.crossProgramme.removeDefault().optional(),
+  campuses: profileSchema.shape.campuses.removeDefault().optional(),
+})
 /** A Politecnico course, as the profile editor offers it. */
 export const catalogueCourseSchema = z.object({
   code: z.number().int(),
@@ -212,7 +221,7 @@ export const commandSchema = z.discriminatedUnion("action", [
     ...base,
     action: z.literal("save"),
     requestId: commandUuid.nullable(),
-    profile: profileSchema,
+    profile: profileInputSchema,
     explanation: text,
   }),
   z.object({ ...base, action: z.literal("submit"), requestId: commandUuid }),
@@ -261,7 +270,7 @@ export const commandSchema = z.discriminatedUnion("action", [
   z.object({ ...base, action: z.literal("revoke"), sub: z.string().min(1).max(200), reason }),
   // The Direttivo's direct changes, without a request to approve.
   /** Saves and publishes the profile at once. */
-  z.object({ ...base, action: z.literal("publish"), profile: profileSchema, note: text }),
+  z.object({ ...base, action: z.literal("publish"), profile: profileInputSchema, note: text }),
   /** Changes an active representative's role. */
   z.object({ ...base, action: z.literal("role"), sub: z.string().min(1).max(200), role: roleSchema, reason }),
   /** Adds the account that uses `email` as a representative at once, without an invitation to accept. */
@@ -282,6 +291,7 @@ export const commandSchema = z.discriminatedUnion("action", [
 export const inviteSchema = z.object({ token: z.string().min(32).max(128) })
 export const invitationSchema = z.object({ associationName: z.string(), role: roleSchema, expiresAt: z.string() })
 export type Profile = z.infer<typeof profileSchema>
+export type ProfileInput = z.infer<typeof profileInputSchema>
 export type Request = z.infer<typeof requestSchema>
 export type Detail = z.infer<typeof detailSchema>
 export type Command = z.infer<typeof commandSchema>

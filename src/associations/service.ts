@@ -1,7 +1,16 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
-import type { Command, createSchema, Event, Member, Profile, Request, RequesterIdentity } from "./contract"
+import type {
+  Command,
+  createSchema,
+  Event,
+  Member,
+  Profile,
+  ProfileInput,
+  Request,
+  RequesterIdentity,
+} from "./contract"
 import { type CourseCatalogue, campusesOf, checkProfileCourses, namesCourses, sortCatalogue } from "./courses"
 import type { EventInvite, EventNotice } from "./events"
 
@@ -202,13 +211,12 @@ export const fingerprint = (input: unknown) =>
     )
   )
 /**
- * The fingerprint of a command or registration carrying a profile. The course fields count only once they leave their
- * defaults, as a profile was fingerprinted before they existed: a retry of a write saved then still finds its receipt.
+ * The fingerprint of a registration. The course fields count only once they leave their defaults, as a profile was
+ * fingerprinted before they existed: a retry of a registration saved then still finds it. A command needs none of this:
+ * it leaves out the fields its client does not know, as it did then.
  */
-function profileFingerprint(input: object) {
-  const profile = "profile" in input ? (input.profile as Profile | null) : null
-  if (!profile) return fingerprint(input)
-  const { courses, crossProgramme, campuses, ...rest } = profile
+function registrationFingerprint(input: { profile: Profile }) {
+  const { courses, crossProgramme, campuses, ...rest } = input.profile
   return fingerprint({
     ...input,
     profile: {
@@ -218,6 +226,19 @@ function profileFingerprint(input: object) {
       ...(campuses.length ? { campuses } : {}),
     },
   })
+}
+/**
+ * The profile a `save` or `publish` leaves, with the course fields its client left out (see `profileInputSchema`) as
+ * they are now: in the request being edited, else in the published profile, else in the registered one.
+ */
+function completeProfile(input: ProfileInput, r: Record, requestId: string | null = null): Profile {
+  const current = r.requests.find((q) => q.id === requestId)?.profile ?? r.published ?? r.profile
+  return {
+    ...input,
+    courses: input.courses ?? current.courses,
+    crossProgramme: input.crossProgramme ?? current.crossProgramme,
+    campuses: input.campuses ?? current.campuses,
+  }
 }
 /** A read whose failure waits for the caller that needs the value: a retry answered by its receipt never does. */
 const settled = <T>(read: Promise<T>): Promise<() => T> =>
@@ -686,7 +707,7 @@ export function createAssociationService(
             : "Registration draft saved"
       )
       const { commandId, ...registration } = input
-      r.creationFingerprint = profileFingerprint(registration)
+      r.creationFingerprint = registrationFingerprint(registration)
       // Read only once no saved registration answers the command: its retry never waits for the catalogue, which may have
       // changed since it was checked.
       const result = await store.create(r, commandId, v.sub, async () => {
@@ -703,7 +724,7 @@ export function createAssociationService(
     async command(v: Viewer, c: Command, options: { unlistedContact?: boolean } = {}): Promise<CommandResult> {
       const { commandId, revision: _, ...payload } = c
       const key = `${v.sub}:${commandId}`
-      const digest = profileFingerprint(payload)
+      const digest = fingerprint(payload)
       if (c.action === "merge") {
         operator(v)
         const [from, to] = [c.id.toLowerCase(), c.destinationId.toLowerCase()]
@@ -848,7 +869,7 @@ export function createAssociationService(
       const recipients = record ? await confirmationRecipients(record) : []
       // Read before the change, used after its receipt: a retry its receipt answers never reads it, and a saved
       // command's retry answers even if the read fails. An approval reads it only for a proposed profile naming courses
-      // or campuses; if the request changes in between, the revision check refuses the approval before it is used.
+      // or campuses; if the record changes in between, the revision check refuses the command before it is used.
       const approving = c.action === "review" && c.decision === "approve"
       const current = c.action === "save" || c.action === "publish" || approving ? await store.get(c.id) : null
       const answered = !!current?.commands.some((entry) => (typeof entry === "string" ? entry : entry.key) === key)
@@ -857,8 +878,8 @@ export function createAssociationService(
         ? // The receipt answers the retry before the catalogue is needed, unless it was dropped in between.
           () => fail("CONFLICT", "The association changed. Reload before continuing.")
         : await settled(
-            c.action === "save" || c.action === "publish"
-              ? catalogueFor(c.profile)
+            current && (c.action === "save" || c.action === "publish")
+              ? catalogueFor(completeProfile(c.profile, current, c.action === "save" ? c.requestId : null))
               : catalogueFor(proposed && proposed.kind === "content" ? proposed.profile : null)
           )
       return store.change(
@@ -891,20 +912,21 @@ export function createAssociationService(
             } else if (!writable(r, v) && !applicant(r, v)) fail("FORBIDDEN", "You cannot edit this association")
             if (q && !["draft", "changes"].includes(q.status))
               fail("CONFLICT", "Withdraw the submitted request before editing")
+            const profile = completeProfile(c.profile, r, c.requestId)
             // Before a new request is added, so that only logos already in the record count as kept.
-            checkLogo(c.profile, r)
-            checkProfileCourses(c.profile, courses(), r.published)
+            checkLogo(profile, r)
+            checkProfileCourses(profile, courses(), r.published)
             if (!q) {
               if (c.requestId) fail("NOT_FOUND", "Request not found")
               if (r.requests.some((q) => q.kind === "content" && ["draft", "changes", "submitted"].includes(q.status)))
                 fail("CONFLICT", "There is already a working profile")
-              q = request(v, "content", c.explanation, c.profile)
+              q = request(v, "content", c.explanation, profile)
               r.requests.push(q)
             }
-            q.profile = c.profile
+            q.profile = profile
             q.explanation = c.explanation
             q.updatedAt = new Date().toISOString()
-            if (!r.registered && q.kind === "registration") r.profile = c.profile
+            if (!r.registered && q.kind === "registration") r.profile = profile
             event(r, v, "Draft saved", "", q.id)
           } else if (c.action === "reply") {
             const q = r.requests.find((q) => q.id === c.requestId)
@@ -1208,11 +1230,12 @@ export function createAssociationService(
             // As when approving a proposed profile.
             if (r.status === "archived" || r.status === "suspended")
               fail("CONFLICT", "Reactivate the association before approving changes")
-            checkLogo(c.profile, r)
-            checkProfileCourses(c.profile, courses(), r.published)
-            validatePublication(c.profile)
-            r.profile = c.profile
-            r.published = c.profile
+            const profile = completeProfile(c.profile, r)
+            checkLogo(profile, r)
+            checkProfileCourses(profile, courses(), r.published)
+            validatePublication(profile)
+            r.profile = profile
+            r.published = profile
             delete r.importedPublicationText
             event(r, v, "Profile published by PoliNetwork", c.note)
           } else if (c.action === "role") {

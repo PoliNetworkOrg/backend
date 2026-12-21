@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import { beforeAll, describe, expect, it, vi } from "vitest"
-import type { CatalogueCourse, Profile } from "@/associations/contract"
+import type { CatalogueCourse, Profile, ProfileInput } from "@/associations/contract"
 import { type Record as AssociationRecord, fingerprint } from "@/associations/service"
 import type { Context } from "@/trpc"
 import { harness, outsider, owner, profile, staff } from "./associations-fixture"
@@ -180,6 +180,92 @@ describe("Courses and campuses on an association's profile", () => {
     ])
   })
 
+  it("carries a registered association not on the website yet in the directory, with no courses", async () => {
+    const { h, id, caller } = await setup()
+    expect(h.rows.get(id)!.published).toBeNull()
+    expect(await caller(outsider.sub).directory()).toMatchObject([
+      { id, name: profile.name, logo: null, courses: [], crossProgramme: false, campuses: [] },
+    ])
+    expect((await caller(outsider.sub).courses()).courses.map((c) => c.code)).toEqual([1, 358, 366])
+  })
+
+  describe("a client that does not know the course fields", () => {
+    const { courses: _, crossProgramme: __, campuses: ___, ...oldFormat } = profile
+    const places = (p?: Profile | null) =>
+      p && { courses: p.courses, crossProgramme: p.crossProgramme, campuses: p.campuses }
+    /** Commands through the router, so that the input is parsed as the admin sends it. */
+    async function writing(published?: Partial<Profile>) {
+      const { h, id, caller } = await setup(published)
+      const send = (sub: string, permissions: string[], action: object) =>
+        caller(sub, permissions).command({
+          id,
+          revision: h.rows.get(id)!.revision,
+          commandId: randomUUID(),
+          ...action,
+        } as never)
+      const content = () => h.rows.get(id)!.requests.find((q) => q.kind === "content")
+      return {
+        row: () => h.rows.get(id)!,
+        content,
+        publish: (p: ProfileInput) => send(staff.sub, approver, { action: "publish", profile: p, note: "" }),
+        save: (p: ProfileInput) =>
+          send(owner.sub, [], {
+            action: "save",
+            requestId: content()?.id ?? null,
+            profile: p,
+            explanation: "Aggiornamento",
+          }),
+      }
+    }
+
+    it("keeps the published ones when it publishes, and clears them only when told to", async () => {
+      // 900 is no longer offered: kept, as the published profile lists it.
+      const { row, publish } = await writing({ courses: [358, 900], campuses: ["Milano Leonardo"] })
+      await publish({ ...oldFormat, descriptionIt: "Nuova descrizione" })
+      expect(row().published?.descriptionIt).toBe("Nuova descrizione")
+      const kept = { courses: [358, 900], crossProgramme: false, campuses: ["Milano Leonardo"] }
+      expect(places(row().published)).toEqual(kept)
+      expect(places(row().profile)).toEqual(kept)
+      await publish({ ...oldFormat, courses: [], campuses: [] })
+      expect(places(row().published)).toEqual({ courses: [], crossProgramme: false, campuses: [] })
+    })
+
+    it("keeps those of the draft it edits, and starts a new one from the published profile", async () => {
+      const { content, save } = await writing({ crossProgramme: true, campuses: ["Piacenza"] })
+      await save({ ...oldFormat, descriptionIt: "Bozza" })
+      expect(places(content()?.profile)).toEqual({ courses: [], crossProgramme: true, campuses: ["Piacenza"] })
+      await save({ ...oldFormat, courses: [366], crossProgramme: false, campuses: ["Milano Bovisa"] })
+      await save({ ...oldFormat, descriptionIt: "Bozza corretta" })
+      expect(content()?.profile?.descriptionIt).toBe("Bozza corretta")
+      expect(places(content()?.profile)).toEqual({ courses: [366], crossProgramme: false, campuses: ["Milano Bovisa"] })
+    })
+
+    it("keeps the registered ones before anything is published", async () => {
+      const { row, content, save } = await writing()
+      row().profile = { ...profile, courses: [358], campuses: ["Piacenza"] }
+      await save(oldFormat)
+      expect(places(content()?.profile)).toEqual({ courses: [358], crossProgramme: false, campuses: ["Piacenza"] })
+    })
+
+    it("finds the receipt of its own retry, which an explicit clearing does not match", async () => {
+      const { h, id } = await setup({ courses: [358] })
+      const publish = {
+        id,
+        revision: h.rows.get(id)!.revision,
+        commandId: randomUUID(),
+        action: "publish" as const,
+        profile: oldFormat,
+        note: "",
+      }
+      await h.service.command(staff, publish)
+      expect(await h.service.command(staff, publish)).toMatchObject({ replayed: true })
+      await expect(
+        h.service.command(staff, { ...publish, profile: { ...oldFormat, courses: [] } })
+      ).rejects.toMatchObject({ code: "CONFLICT" })
+      expect(h.rows.get(id)!.published?.courses).toEqual([358])
+    })
+  })
+
   it("answers a retry of a saved write even once the catalogue has changed, or cannot be read", async () => {
     let offered = structuredClone(CATALOGUE)
     let failing = false
@@ -281,7 +367,8 @@ describe("Courses and campuses on an association's profile", () => {
       commandId: randomUUID(),
       action: "save" as const,
       requestId: null,
-      profile,
+      // An older client leaves the fields out, before and after the release.
+      profile: old,
       explanation: "Aggiornamento",
     }
     const saved = await h.service.command(owner, save)
@@ -289,7 +376,7 @@ describe("Courses and campuses on an association's profile", () => {
     const receipt = row.commands.at(-1)!
     if (typeof receipt === "string") throw new Error("Expected a command receipt")
     const { commandId: _____, revision: ______, ...payload } = save
-    receipt.fingerprint = fingerprint({ ...payload, profile: old })
+    receipt.fingerprint = fingerprint(payload)
     expect(await h.service.command(owner, save)).toEqual({ ...saved, replayed: true })
     // A different profile under the same command is still a conflict.
     await expect(h.service.command(owner, { ...save, profile: { ...profile, courses: [358] } })).rejects.toMatchObject({
