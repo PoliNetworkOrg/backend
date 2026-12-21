@@ -62,11 +62,6 @@ export function schedule(
 
 export type BackendJobDeps = {
   readonly associationDelivery: (signal: AbortSignal) => Promise<void>
-  /**
-   * `GROUP_SEARCH_REFRESH=on` (src/server.ts passes it): this process rebuilds the prepared group search text
-   * (README.md, "Prepared search"). Off when left out.
-   */
-  readonly groupSearchRefresh?: boolean
 }
 
 /** The backend's jobs. Process-local: two processes run each one twice, so every job must tolerate overlap. */
@@ -123,7 +118,7 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
         }
       },
     },
-    // ASSOCIATION_DELIVERY_MODE chooses the implementation (src/runtime/association-delivery.ts).
+    // The delivery-state worker on the process runtime (src/runtime/association-delivery.ts).
     { name: "association-mail", pattern: "0 * * * * *", options: { protect: true }, run: deps.associationDelivery },
     {
       // The Progetti portal's outcome emails (src/projects/mail-outbox.ts), queued with each decision.
@@ -189,21 +184,18 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
         }
       },
     },
-    // Rebuilds the prepared group search text once writes have invalidated it. The refresher never throws or overlaps
-    // itself, refreshes at most every 5 s and backs off after failures; replicas share the work through a try-lock.
-    ...(deps.groupSearchRefresh
-      ? [
-          {
-            name: "group-search-refresh",
-            pattern: "*/2 * * * * *",
-            options: { protect: true },
-            run: async () => {
-              const { groupSearchRefresher } = await import("./groups/search-refresh")
-              await groupSearchRefresher.tick()
-            },
-          },
-        ]
-      : []),
+    {
+      // Rebuilds the prepared group search text once writes have invalidated it (README.md, "Prepared search"). The
+      // refresher never throws or overlaps itself, refreshes at most every 5 s and backs off after failures; processes
+      // share the work through a try-lock.
+      name: "group-search-refresh",
+      pattern: "*/2 * * * * *",
+      options: { protect: true },
+      run: async () => {
+        const { groupSearchRefresher } = await import("./groups/search-refresh")
+        await groupSearchRefresher.tick()
+      },
+    },
   ]
 }
 

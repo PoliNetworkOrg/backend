@@ -8,7 +8,6 @@ import { eq, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { type Command, profileSchema } from "@/associations/contract"
-import { drainAssociationMail as legacyDrain } from "@/associations/mail-outbox"
 import { openMail } from "@/associations/mail-secret"
 import { applyAssociationMerge } from "@/associations/merge"
 import { createAssociationService, MAX_DAILY_REQUESTS, type Mail, type Viewer } from "@/associations/service"
@@ -19,10 +18,8 @@ import { associationMail, associationRegistry, associationSettings } from "@/db/
 import { associations } from "@/db/schema/web/associations"
 import { drainWithEffect } from "./fixtures/effect-outbox"
 
-// The same checks against the delivery-state worker with ASSOCIATION_OUTBOX=effect.
-const drainAssociationMail = (
-  process.env.ASSOCIATION_OUTBOX === "effect" ? drainWithEffect : legacyDrain
-) as typeof legacyDrain
+// One run of the outbox's sender, the delivery-state worker.
+const drainAssociationMail = drainWithEffect
 
 const connection = {
   hostname: "127.0.0.1",
@@ -243,6 +240,9 @@ try {
   assert.equal((await service.invitation(token)).associationName, "New")
   assert.deepEqual(await objects(), ["object"])
   assert((await store.published()).some((r) => r.id === a.id))
+  // The directory's query reads app-written rows too: registered and active.
+  assert((await store.active()).some((r) => r.id === a.id && r.status === "active"))
+  assert((await store.active()).every((r) => r.registered && r.status === "active"))
   const oldPublicId = (await store.get(a.id))?.legacyId
   assert(oldPublicId != null)
   await db.update(associations).set({ name: "Unreviewed legacy edit" }).where(eq(associations.id, oldPublicId))
@@ -303,7 +303,8 @@ try {
   assert.equal((await restarted.get(user, a.id)).published, false)
   assert.equal((await db.select().from(associationRegistry)).length, 4)
   assert.equal((await db.select().from(associations).where(eq(associations.id, oldPublicId))).length, 0)
-  assert(!(await restarted.directory()).some((r) => r.id === a.id))
+  // Off the website, still in the directory: under its registered name, without the published logo.
+  assert.equal((await restarted.directory()).find((r) => r.id === a.id)?.logo, null)
   type Change = Command extends infer T ? (T extends Command ? Omit<T, "id" | "revision" | "commandId"> : never) : never
   const nextCommand = async (command: Change) => {
     const current = await store.get(a.id)

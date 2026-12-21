@@ -170,6 +170,7 @@ describe("cron", () => {
       "people-mail",
       "soci-mail",
       "soci-daily",
+      "group-search-refresh",
     ])
     expect(jobs.map((job) => [job.pattern, job.options])).toEqual([
       ["0 23 4 * * *", {}],
@@ -181,6 +182,7 @@ describe("cron", () => {
       ["0 * * * * *", { protect: true }],
       ["0 * * * * *", {}],
       ["0 0 8 * * *", { timezone: "Europe/Rome" }],
+      ["*/2 * * * * *", { protect: true }],
     ])
 
     await jobs[4].run()
@@ -196,18 +198,10 @@ describe("cron", () => {
 })
 
 describe("wiring other lanes' jobs", () => {
-  it("ticks the group search refresher every 2 s without overlap, only with GROUP_SEARCH_REFRESH=on", async () => {
-    const off = fakeScheduler()
-    cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler: off.scheduler }).stop()
-    expect(off.jobs).toHaveLength(9)
-
+  it("ticks the group search refresher every 2 s without overlap, in every server process", async () => {
     const { jobs, scheduler } = fakeScheduler()
-    const handle = cron({
-      work: new WorkTracker(),
-      associationDelivery: async () => {},
-      scheduler,
-      groupSearchRefresh: true,
-    })
+    const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
+    expect(handle.jobs).toHaveLength(10)
     expect(handle.jobs.at(-1)).toBe("group-search-refresh")
     const refresh = jobs.at(-1)
     expect([refresh?.pattern, refresh?.options]).toEqual(["*/2 * * * * *", { protect: true }])
@@ -217,7 +211,7 @@ describe("wiring other lanes' jobs", () => {
   })
 
   it("exports how long the People outbox's oldest work waited", async () => {
-    const { config } = loadTelemetryConfig({ TELEMETRY_METRICS: "on", METRICS_PORT: "1" })
+    const { config } = loadTelemetryConfig({ METRICS_PORT: "1" })
     await startTelemetry({ config, logger: state.logger, processMetrics: false })
     try {
       const { jobs, scheduler } = fakeScheduler()

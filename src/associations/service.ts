@@ -90,6 +90,8 @@ export type Store = {
   get(id: string): Promise<Record | null>
   byInvitation(hash: string): Promise<Record | null>
   published(): Promise<Record[]>
+  /** Registered, active associations, published or not: the directory applicants search. */
+  active(): Promise<Record[]>
   create(record: Record, commandId: string, actor: string): Promise<{ id: string; replayed: boolean }>
   /**
    * Changes two records under their row locks. With `moveEvents`, the source's calendar events move to the destination in
@@ -269,6 +271,10 @@ const accessRole = (r: Record): Request["role"] =>
   r.members.some((m) => m.active && m.role === "responsible") ? "collaborator" : "responsible"
 const responsible = (r: Record, v: Viewer) =>
   v.operator || (r.status === "active" && activeMember(r, v)?.role === "responsible")
+/** Whether the directory lists an association: registered, active and not deleted, published or not. */
+const listed = (r: Record) => r.registered && r.status === "active" && !r.deletedAt
+/** The name the directory shows: the published one, else the registered one. */
+const directoryName = (r: Record) => r.published?.name ?? r.profile.name
 const isActiveResponsible = (r: Record, sub: string) =>
   r.registered && r.status === "active" && !r.deletedAt && memberOf(r, sub)?.role === "responsible"
 
@@ -538,17 +544,23 @@ export function createAssociationService(
     },
     /** One association of the directory, without asking Auth whether a responsible can confirm access. */
     async lookup(id: string) {
-      const r = (await store.published()).find((r) => r.id === id)
-      return r?.status === "active" && r.published ? { id: r.id, name: r.published.name, revision: r.revision } : null
+      // The same records as the directory, with a migrated record's public name.
+      const r = (await store.active()).find((r) => r.id === id && listed(r))
+      return r ? { id: r.id, name: directoryName(r), revision: r.revision } : null
     },
+    /**
+     * Every registered, active association, published on the website or not, so an applicant can ask to represent one
+     * and a representative can name it as a co-organizer. Before the profile is published it shows the registered name
+     * and no logo.
+     */
     async directory() {
-      return (await store.published()).flatMap((r) =>
-        r.status === "active" && r.published
+      return (await store.active()).flatMap((r) =>
+        listed(r)
           ? [
               {
                 id: r.id,
-                name: r.published.name,
-                logo: r.published.logo,
+                name: directoryName(r),
+                logo: r.published?.logo ?? null,
                 revision: r.revision,
                 // Every responsible has an address in Auth: the request checks it, when it is sent.
                 ...(r.members.some((m) => isActiveResponsible(r, m.sub)) && { canAskResponsible: true }),
@@ -858,7 +870,7 @@ export function createAssociationService(
               const notified = recipients.filter(({ sub, email }) => !!email && canConfirmAccess(r, q, sub))
               if (!notified.length) fail("CONFLICT", "No responsible is available for confirmation")
               // Asked again within a day, after withdrawing: the outbox writes to a responsible only if no mail about
-              // this applicant reached them in the last day (see `drainAssociationMail`), so a request withdrawn before
+              // this applicant reached them in the last day (see `confirmationDeliveredRecently`), so a request withdrawn before
               // its mail went out still gets one.
               for (const { sub, email } of notified) {
                 if (!email) continue
