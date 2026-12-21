@@ -152,18 +152,16 @@ export function createAssociationStore(db: typeof DB): Store {
         )
       return rows.map(({ state }) => withImportedText(readRecord(state)))
     },
-    async create(state, commandId, actor, check) {
+    async create(state, commandId, actor, prepare) {
       const creationKey = `${actor}:${commandId}`
-      return db.transaction(async (tx) => {
-        await requireLiveAssociationActor(tx, actor)
-        // Per-account lock bounds abandoned submissions and concurrent retries without blocking other applicants.
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${actor}, 0))`)
+      /** The registrations this command already saved. */
+      const saved = (on: Pick<Tx, "select">) => {
         // A retry can carry the same command after signing back in as the surviving account.
-        const previousKeys = tx
+        const previousKeys = on
           .select({ key: sql<string>`${mergedSubjects.sub} || ':' || ${commandId}` })
           .from(mergedSubjects)
           .where(eq(mergedSubjects.intoSub, actor))
-        const existing = await tx
+        return on
           .select({
             id: associationRegistry.id,
             key: associationRegistry.creationKey,
@@ -173,6 +171,16 @@ export function createAssociationStore(db: typeof DB): Store {
           .where(
             or(eq(associationRegistry.creationKey, creationKey), inArray(associationRegistry.creationKey, previousKeys))
           )
+      }
+      // Before the transaction: inside it, `prepare` would need a second connection while holding one, and registrations
+      // arriving together could take every connection and wait for each other.
+      const answered = !!prepare && (await saved(db)).length > 0
+      const check = answered ? undefined : await prepare?.()
+      return db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
+        // Per-account lock bounds abandoned submissions and concurrent retries without blocking other applicants.
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${actor}, 0))`)
+        const existing = await saved(tx)
         if (existing.length) {
           const direct = existing.find((row) => row.key === creationKey)
           const matches = (direct ? [direct] : existing).filter((row) => row.fingerprint === state.creationFingerprint)
@@ -180,7 +188,9 @@ export function createAssociationStore(db: typeof DB): Store {
             throw new TRPCError({ code: "CONFLICT", message: "This registration command ID was already used." })
           return { id: matches[0].id, replayed: true }
         }
-        await check?.()
+        // Never expected, as registrations are kept: a new one must not be saved unchecked.
+        if (answered) throw new TRPCError({ code: "CONFLICT", message: "Reload before continuing." })
+        check?.()
         // Only open applications count: rejected, withdrawn and redirected ones must not lock a user out for good.
         const [{ count }] = await tx
           .select({ count: sql<number>`count(*)::int` })

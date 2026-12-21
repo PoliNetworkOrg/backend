@@ -93,12 +93,16 @@ export type Store = {
   published(): Promise<Record[]>
   /** Registered, active associations, published or not: the directory applicants search. */
   active(): Promise<Record[]>
-  /** `check` runs only for a new registration, once no saved one answers the command, and refuses it by throwing. */
+  /**
+   * `prepare` runs only for a new registration, once no saved one answers the command, and outside the transaction: it
+   * may read the database without holding a connection. The check it returns runs in the transaction, and refuses the
+   * registration by throwing.
+   */
   create(
     record: Record,
     commandId: string,
     actor: string,
-    check?: () => void | Promise<void>
+    prepare?: () => Promise<() => void>
   ): Promise<{ id: string; replayed: boolean }>
   /**
    * Changes two records under their row locks. With `moveEvents`, the source's calendar events move to the destination in
@@ -685,9 +689,10 @@ export function createAssociationService(
       r.creationFingerprint = profileFingerprint(registration)
       // Read only once no saved registration answers the command: its retry never waits for the catalogue, which may have
       // changed since it was checked.
-      const result = await store.create(r, commandId, v.sub, async () =>
-        checkProfileCourses(input.profile, await catalogueFor(input.profile), null)
-      )
+      const result = await store.create(r, commandId, v.sub, async () => {
+        const courses = await settled(catalogueFor(input.profile))
+        return () => checkProfileCourses(input.profile, courses(), null)
+      })
       if (result.replayed) onReplay?.()
       return { id: result.id }
     },

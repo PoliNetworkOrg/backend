@@ -513,6 +513,40 @@ try {
     }),
     { message: "Unknown course 999999999" }
   )
+  // The catalogue is read without holding a connection, so registrations arriving together on a cold cache cannot wait
+  // for each other: with a pool of one, reading it inside the transaction would never end.
+  const single = new SQL({ ...connection, database: name, max: 1 })
+  try {
+    const singleDb = drizzle({ client: single, schema })
+    const cold = createAssociationService(
+      createAssociationStore(singleDb),
+      "https://admin.example.org",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      pgCourseCatalogue(singleDb)
+    )
+    const registration = (name: string) => ({
+      profile: { ...courseProfile, name },
+      explanation: "Registered by PoliNetwork",
+      submit: true,
+      commandId: randomUUID(),
+    })
+    const first = registration("Insieme 1")
+    const together = await Promise.race([
+      Promise.all([
+        cold.create(staff, first),
+        cold.create(staff, registration("Insieme 2")),
+        cold.create(staff, first),
+      ]),
+      Bun.sleep(10_000).then(() => assert.fail("Registrations wait for each other's connection")),
+    ])
+    assert.equal(together[0].id, together[2].id)
+    assert.notEqual(together[0].id, together[1].id)
+  } finally {
+    await single.close({ timeout: 0 })
+  }
   console.log(
     JSON.stringify({
       checked: [
