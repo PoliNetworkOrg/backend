@@ -1,8 +1,9 @@
 /**
- * The pre-deploy migration. Run it once per release, before the new API starts:
+ * The migrations as a one-off command. The API applies them itself at startup, under the same lock; run this to apply
+ * them, or only build a release's indexes, ahead of it:
  *
  *   bun run db:deploy              from a checkout (reads .env)
- *   bun run db/deploy.js           in the backend image (WORKDIR /app): the init container or job
+ *   bun run db/deploy.js           in the backend image (WORKDIR /app): a one-off job
  *
  * It holds the migration lock, builds the pending migrations' indexes online (CREATE INDEX CONCURRENTLY, writes go
  * on), applies the pending migrations in one transaction, and checks the result. Any failure rolls the batch back and

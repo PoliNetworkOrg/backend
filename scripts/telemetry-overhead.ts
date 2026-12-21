@@ -6,9 +6,9 @@
 // Variants:
 //   none     no observation middleware (the code before this change)
 //   off      observation middleware, telemetry not started
-//   default  started with every switch off (production default: slow-call and error logs only)
-//   metrics  TELEMETRY_METRICS=on
-//   traces   metrics + traces into a discarding exporter (OTLP serialization included)
+//   default  started without metrics or traces (slow-call and error logs only)
+//   metrics  metrics recorded: the production default since the rollout switches were removed
+//   traces   metrics + traces into a discarding exporter (OTLP serialization included): an OTLP endpoint is set
 import { trpcServer } from "@hono/trpc-server"
 import { initTRPC } from "@trpc/server"
 import { Hono } from "hono"

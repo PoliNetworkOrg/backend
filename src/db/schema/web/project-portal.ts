@@ -54,7 +54,10 @@ export const projectRequests = createTable.web(
     message: text().notNull().default(""),
     /** The proposed content, for creations and changes. */
     content: jsonObject<ProjectContent>("content"),
-    /** The published content a change was prepared against, stored when it is submitted. */
+    /**
+     * For a change: the published content it was prepared against (per field, for one saved again after a direct edit),
+     * and from `submit` the one it was sent against.
+     */
     base: jsonObject<ProjectContent>("base"),
     /** How the requester proves the project is theirs; only they and the IT Lead read it. */
     verification: jsonObject<ProjectVerification>("verification"),
@@ -98,7 +101,7 @@ export const projectSettings = createTable.web("project_settings", {
 })
 
 /**
- * The Progetti portal's outbox (`src/projects/mail-outbox.ts`), shaped as the associations' legacy one: a row is queued
+ * The Progetti portal's outbox (`src/projects/mail-outbox.ts`), shaped as the associations' first one: a row is queued
  * in the transaction that decides, claimed with a lease (`next_attempt` moves past the lease while it is sent), retried
  * with a backoff, and closed with `sent_at` once delivered, canceled or out of attempts. A closed row keeps ids only and
  * is deleted 30 days later. No address is stored: the recipient is an account, whose address is read when sending.

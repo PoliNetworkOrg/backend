@@ -388,6 +388,28 @@ describe("Progetti portal policies", () => {
       expect(contract.projectSlugSchema.safeParse(slug).success, slug).toBe(projectSlugSchema.safeParse(slug).success)
   })
 
+  it("takes no text PostgreSQL cannot store in a content, its links and resources' labels included", () => {
+    const resource = { kind: "web", url: "https://example.org/app", labelIt: "Sito", labelEn: null }
+    const content = {
+      title: "Bot",
+      descriptionIt: "",
+      descriptionEn: "",
+      link: "https://example.org",
+      logo: null,
+      resources: [resource],
+    }
+    const accepts = (value: unknown) => contract.projectContentSchema.safeParse(value).success
+    expect(accepts(content)).toBe(true)
+    for (const bad of ["\u0000", "\ud800"]) {
+      for (const field of ["title", "descriptionIt", "descriptionEn"])
+        expect(accepts({ ...content, [field]: `a${bad}b` })).toBe(false)
+      for (const field of ["link", "logo"])
+        expect(accepts({ ...content, [field]: `https://example.org/a${bad}b` })).toBe(false)
+      for (const change of [{ labelIt: `a${bad}b` }, { labelEn: `a${bad}b` }, { url: `https://example.org/a${bad}b` }])
+        expect(accepts({ ...content, resources: [{ ...resource, ...change }] })).toBe(false)
+    }
+  })
+
   it("keeps the contract's resource kinds in step with the database", async () => {
     const { projectResourceKinds } = await import("@/db/schema/web/projects")
     expect(contract.PROJECT_RESOURCE_KINDS).toEqual(projectResourceKinds)

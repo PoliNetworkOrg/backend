@@ -74,7 +74,7 @@ export async function observeProcedure<R extends Result>(opts: {
     }
   }
 
-  // Without a registered trace pipeline (TELEMETRY_TRACES=off) no span is created at all.
+  // Without a registered trace pipeline (no OTLP endpoint) no span is created at all.
   if (!tracingActive()) {
     let result: R | undefined
     let thrown: unknown
