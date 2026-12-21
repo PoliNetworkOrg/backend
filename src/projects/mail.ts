@@ -63,8 +63,9 @@ const SUBJECT: Record<ProjectMailOutcome, string> = {
 }
 
 /**
- * The emails a decision sends, built in the decision's transaction. The requester always gets one; for a change, so
- * does every other owner of the project, while they still own it. The account that decided gets none.
+ * The emails a decision sends, built in the decision's transaction. The requester always gets one, except for a rejected
+ * change they can no longer read or correct, having left the project; for a change, so does every other owner of the
+ * project, while they still own it. The account that decided gets none.
  *
  * `title` is the project's (for a new project, the one it was proposed or published with); `existing` names the project
  * a duplicate turned into a claim on.
@@ -160,8 +161,9 @@ export function decisionMail(input: {
       ? "Le modifiche sono ora pubblicate sul sito di PoliNetwork."
       : "La proposta è tornata una bozza: apri il progetto per leggere la motivazione, correggerla e inviarla di nuovo."
     const verb = approved ? "approvato" : "respinto"
+    const sender = approved || input.projectId === null ? requester : { ...requester, ownerOf: input.projectId }
     mails.push(
-      mail(requester, [`L’IT Lead di PoliNetwork ha ${verb} le modifiche che hai proposto a «${title}».`, next], open)
+      mail(sender, [`L’IT Lead di PoliNetwork ha ${verb} le modifiche che hai proposto a «${title}».`, next], open)
     )
     for (const sub of new Set(input.owners ?? []))
       if (sub !== input.requesterSub && input.projectId !== null)

@@ -187,7 +187,7 @@ try {
   assert.deepEqual(
     (await since(3)).map((m) => [m.to, m.outcome, m.subject]),
     [
-      [{ sub: "usr_alice" }, "rejected", "Richiesta respinta — Bot"],
+      [{ sub: "usr_alice", ownerOf: bot.id }, "rejected", "Richiesta respinta — Bot"],
       [{ sub: "usr_carol", ownerOf: bot.id }, "rejected", "Richiesta respinta — Bot"],
     ]
   )
