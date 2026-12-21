@@ -563,6 +563,136 @@ try {
   await lead.review.approve({ id: fix.id, revision: fixSent.revision })
   assert.equal((await website.getProject({ id: legacy.id }))?.link, "https://vecchio.example.org/")
 
+  // --- Direct edits while a proposal is open -------------------------------------------------------------------
+  // Web › Projects saves text as typed: the whitespace around it is never a change of a proposal, whose text is trimmed.
+  const [canteen] = await DB.insert(SCHEMA.WEB.projects)
+    .values({
+      title: "Mensa ",
+      slug: "mensa",
+      descriptionIt: "Dove mangiare\n",
+      descriptionEn: "Where to eat",
+      createdBySub: "usr_editor",
+    })
+    .returning()
+  const canteenOwner = (ownerSub: string) => ({
+    projectId: canteen.id,
+    ownerSub,
+    source: "operator" as const,
+    addedBy: "usr_lead",
+  })
+  await DB.insert(SCHEMA.WEB.projectOwners).values([canteenOwner("usr_alice"), canteenOwner("usr_bob")])
+  const direct = (values: Partial<typeof SCHEMA.WEB.projects.$inferInsert>) =>
+    DB.update(SCHEMA.WEB.projects).set(values).where(eq(SCHEMA.WEB.projects.id, canteen.id))
+  const live = async () => {
+    const [row] = await DB.select().from(SCHEMA.WEB.projects).where(eq(SCHEMA.WEB.projects.id, canteen.id))
+    return [row.title, row.descriptionIt, row.descriptionEn, row.link]
+  }
+  const asIs = {
+    title: "Mensa",
+    descriptionIt: "Dove mangiare",
+    descriptionEn: "Where to eat",
+    link: null,
+    logo: null,
+    resources: [],
+  }
+  const propose = (content: Parameters<typeof alice.saveChange>[0]["content"], revision?: number) =>
+    alice.saveChange({ projectId: canteen.id, content, revision })
+  const untouched = await propose(asIs)
+  assert.equal(await reason(alice.submit({ id: untouched.id, revision: 0 })), "NO_CHANGES")
+
+  // A draft changes the title; the description, then a resource, are edited directly before it is sent.
+  const renamed = await propose({ ...asIs, title: "Mense" }, 0)
+  await direct({ descriptionEn: "Where to eat on campus" })
+  await DB.insert(SCHEMA.WEB.projectResources).values({
+    projectId: canteen.id,
+    kind: "web",
+    url: "https://mensa.example.org/",
+    order: 0,
+    createdBySub: "usr_editor",
+  })
+  // Its owners read it with those edits; the base stays the backend's until it is sent.
+  const asRead = await bob.request({ id: renamed.id })
+  assert.deepEqual(
+    [asRead.content?.title, asRead.content?.descriptionEn, asRead.content?.resources.length, asRead.base],
+    ["Mense", "Where to eat on campus", 1, null]
+  )
+  const sentOnce = await bob.submit({ id: renamed.id, revision: renamed.revision })
+  const onceReviewed = await lead.review.get({ id: renamed.id })
+  assert.deepEqual(
+    [onceReviewed.content?.descriptionEn, onceReviewed.base?.descriptionEn, onceReviewed.base?.title],
+    ["Where to eat on campus", "Where to eat on campus", "Mensa "]
+  )
+  // Sent back, edited directly again, and sent again without a new save.
+  const sentBack = await lead.review.reject({ id: renamed.id, revision: sentOnce.revision, reason: "Perché?" })
+  await direct({ link: "https://mensa.example.org/menu" })
+  const sentTwice = await bob.submit({ id: renamed.id, revision: sentBack.revision })
+  // Withdrawn and sent again: the same.
+  const takenBack = await alice.withdraw({ id: renamed.id, revision: sentTwice.revision })
+  await direct({ descriptionEn: "Where to eat, everywhere" })
+  const sentAgain = await bob.submit({ id: renamed.id, revision: takenBack.revision })
+
+  // Bob, who sent it, leaves: the open proposal is Alice's alone; he reads it once decided.
+  await bob.leave({ projectId: canteen.id })
+  assert.equal(await reason(bob.request({ id: renamed.id })), "REQUEST_NOT_FOUND")
+  assert.ok(!(await bob.mine()).requests.some((r) => r.id === renamed.id))
+  assert.equal((await alice.request({ id: renamed.id })).status, "submitted")
+  await lead.review.approve({ id: renamed.id, revision: sentAgain.revision })
+  assert.deepEqual(await live(), [
+    "Mense",
+    "Dove mangiare\n",
+    "Where to eat, everywhere",
+    "https://mensa.example.org/menu",
+  ])
+  assert.equal((await website.getProject({ id: canteen.id }))?.resources.length, 1)
+  assert.equal((await bob.request({ id: renamed.id })).status, "approved")
+  assert.ok((await bob.mine()).requests.some((r) => r.id === renamed.id))
+
+  // A field edited on both sides keeps the proposal, and the review shows what it replaces.
+  const onlineResources = (await alice.get({ projectId: canteen.id })).resources.map(
+    ({ id: _, ...resource }) => resource
+  )
+  const published = {
+    ...asIs,
+    title: "Mense",
+    descriptionEn: "Where to eat, everywhere",
+    link: "https://mensa.example.org/menu",
+    resources: onlineResources,
+  }
+  const both = await propose({ ...published, title: "Mense e bar" })
+  await direct({ title: "Mense PoliMi" })
+  const bothSent = await alice.submit({ id: both.id, revision: 0 })
+  const bothReviewed = await lead.review.get({ id: both.id })
+  assert.deepEqual(
+    [bothReviewed.content?.title, bothReviewed.base?.title, bothReviewed.published?.title],
+    ["Mense e bar", "Mense PoliMi", "Mense PoliMi"]
+  )
+  // Once a direct edit already made its only change, nothing is left to send.
+  const bothBack = await alice.withdraw({ id: both.id, revision: bothSent.revision })
+  await direct({ title: "Mense e bar" })
+  assert.equal(await reason(alice.submit({ id: both.id, revision: bothBack.revision })), "NO_CHANGES")
+  // A field saved as the website shows it proposes nothing any more: a later edit of it stays.
+  const settled = await propose(
+    { ...published, title: "Mense e bar", descriptionIt: "Dove mangiare bene" },
+    bothBack.revision
+  )
+  await direct({ title: "Mense, bar" })
+  const settledSent = await alice.submit({ id: both.id, revision: settled.revision })
+  await lead.review.approve({ id: both.id, revision: settledSent.revision })
+  assert.deepEqual((await live()).slice(0, 2), ["Mense, bar", "Dove mangiare bene"])
+
+  // A draft without a base (saved before drafts had one) proposes whatever differs from the website when it is sent.
+  const old = await propose({
+    ...published,
+    title: "Mensa vecchia",
+    descriptionIt: "Dove mangiare bene",
+  })
+  await DB.update(SCHEMA.WEB.projectRequests).set({ base: null }).where(eq(SCHEMA.WEB.projectRequests.id, old.id))
+  assert.equal((await alice.request({ id: old.id })).content?.title, "Mensa vecchia")
+  await alice.submit({ id: old.id, revision: 0 })
+  assert.equal((await lead.review.get({ id: old.id })).base?.title, "Mense, bar")
+  await lead.review.approve({ id: old.id, revision: 1 })
+  assert.equal((await live())[0], "Mensa vecchia")
+
   for (let i = 0; i < 10; i++)
     await as("usr_busy").saveCreation({ id: randomUUID(), content: { ...content, title: `Bozza ${i}` }, message: "" })
   assert.equal(

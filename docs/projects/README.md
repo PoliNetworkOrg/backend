@@ -43,8 +43,14 @@ order, which only Web › Projects sets. Only a new project may suggest a slug.
   (`MESSAGE_REQUIRED`, `VERIFICATION_REQUIRED`). An account has at most 10 new projects open (`OPEN_REQUEST_LIMIT`).
 - `saveChange({ projectId, content, revision? })`: any owner creates or updates the project's single open proposal
   (`NOT_OWNER` for anyone else), which every owner reads with `request` and `get(...).openChange`. The partial unique
-  index keeps one open per project; saves lock the project.
-- `submit({ id, revision })` sends a draft. A change stores the published content in `base` and becomes the sender's;
+  index keeps one open per project; saves lock the project. Whoever sent it and left the project reads it again, with
+  `request` and `mine`, only once it is decided.
+- A change draft keeps in `base` the published content it was prepared against, also once withdrawn or sent back, and
+  never returns it. The fields it leaves as they were there follow the direct edits made in Web › Projects since, when
+  its owners read it (`request`) and when it is sent; one edited on both sides keeps the proposal, and the review shows
+  it as a difference from the website. The resources are one field. A field saved as the website shows it proposes
+  nothing any more. The whitespace around a text is never a change. A draft without a base proposes every difference.
+- `submit({ id, revision })` sends a draft. A change stores the published content then in `base` and becomes the sender's;
   one that changes nothing is refused (`NO_CHANGES`). Only a draft is edited or sent (`REQUEST_SUBMITTED`).
 - `withdraw({ id, revision })`: a claim or a new project is withdrawn; a change waiting for the IT Lead goes back to a
   draft, and a draft change is discarded (withdrawn).

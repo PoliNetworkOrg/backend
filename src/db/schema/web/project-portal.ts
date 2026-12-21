@@ -53,7 +53,10 @@ export const projectRequests = createTable.web(
     message: text().notNull().default(""),
     /** The proposed content, for creations and changes. */
     content: jsonObject<ProjectContent>("content"),
-    /** The published content a change was prepared against, stored when it is submitted. */
+    /**
+     * For a change: the published content it was prepared against (per field, for one saved again after a direct edit),
+     * and from `submit` the one it was sent against.
+     */
     base: jsonObject<ProjectContent>("base"),
     /** How the requester proves the project is theirs; only they and the IT Lead read it. */
     verification: jsonObject<ProjectVerification>("verification"),
