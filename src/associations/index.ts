@@ -8,11 +8,9 @@ import { withSpan } from "@/telemetry"
 import type { RequesterIdentity } from "./contract"
 import { cachedCatalogue, pgCourseCatalogue } from "./courses"
 import { AssociationDelivery } from "./delivery"
-import type { AssociationDeliveryMode } from "./delivery/mode"
 import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
 import { createEventService } from "./events"
 import { createEventStore } from "./events-pg"
-import { drainAssociationMail } from "./mail-outbox"
 import { createAssociationService, type Mail } from "./service"
 import { createAssociationStore } from "./store-pg"
 import { createSupportContactStore } from "./support-contacts"
@@ -48,7 +46,7 @@ export const associationEvents = createEventService(
 )
 
 /**
- * The provider call of both outboxes, in a span (`association_mail.send`) that names the transport and never the mail:
+ * The provider call of the outbox, in a span (`association_mail.send`) that names the transport and never the mail:
  * no recipient, address or subject.
  */
 const transport = env.NODE_ENV === "development" && env.USE_DEV_MAILER ? "smtp" : "graph"
@@ -58,9 +56,8 @@ const sendTraced = (mail: Mail, signal: AbortSignal) =>
   )
 
 /**
- * Association mail delivery with delivery states, for `ASSOCIATION_DELIVERY_MODE=effect`: the process runtime
- * (src/server.ts, src/runtime/runtime.ts) builds this layer once and its cron job runs `AssociationDelivery.drain()`,
- * instead of `deliverAssociationMail`.
+ * Association mail delivery with delivery states, the outbox's only sender: the process runtime (src/server.ts,
+ * src/runtime/runtime.ts) builds this layer once and its cron job runs `AssociationDelivery.drain()`.
  */
 export const AssociationDeliveryLive = AssociationDelivery.layer({
   db: DB,
@@ -80,18 +77,6 @@ export {
   type DrainResult,
   emptyDrainResult,
 } from "./delivery"
-export { ASSOCIATION_DELIVERY_MODES, type AssociationDeliveryMode } from "./delivery/mode"
-
-/**
- * The legacy outbox. It claims only in `legacy` mode: `paused` sends nothing and only runs the retention (closed and
- * unknown mail past theirs, dispatches whose lease expired), and in `effect` mode the `AssociationDelivery` service is the only sender. It never claims a row being
- * dispatched or of unknown outcome.
- */
-export function deliverAssociationMail(mode: AssociationDeliveryMode = env.ASSOCIATION_DELIVERY_MODE) {
-  return drainAssociationMail(DB, associationStore, sendTraced, associationEvents.resolveInvite, {
-    claims: mode === "legacy",
-  })
-}
 
 const IDENTITY_TTL_MS = 60_000
 /** A new account is missing from a directory read before it signed up: reread it, at most this often. */

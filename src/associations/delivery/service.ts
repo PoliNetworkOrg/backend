@@ -14,7 +14,7 @@ import { AssociationMailRepository } from "./repository"
 import type { Database } from "./sql"
 
 /**
- * Association mail delivery with delivery states (`ASSOCIATION_DELIVERY_MODE=effect`). `drain` claims up to 20 due
+ * Association mail delivery with delivery states, the outbox's only sender. `drain` claims up to 20 due
  * rows, one at a time, and answers counts only. It never fails: a database failure is counted, and the rows it touched
  * are left to their lease. It is not retried as a whole: each row has its own attempts.
  *

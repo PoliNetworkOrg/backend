@@ -5,8 +5,8 @@
 PostgreSQL is the source of truth. The schema is TypeScript in [`src/db/schema`](../../src/db/schema). Drizzle Kit
 generates each migration into [`drizzle`](../../drizzle) with a journal entry. One runner
 ([`src/db/migrator.ts`](../../src/db/migrator.ts)) applies them, under an advisory lock, with large indexes built online
-first: the pre-deploy step `bun run db:deploy` (`db/deploy.js` in the image), and the server's startup while
-`DB_MIGRATE_ON_START` is true. The server checks the schema before it reports ready. Importing
+first: the server's startup, and the same runner as a one-off command, `bun run db:deploy` (`db/deploy.js` in the
+image). The server checks the schema before it reports ready. Importing
 [`src/db/db.ts`](../../src/db/db.ts) never migrates. See [Database migrations in
 deployment](../operations/migrations.md).
 

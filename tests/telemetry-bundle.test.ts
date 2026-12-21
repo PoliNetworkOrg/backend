@@ -67,12 +67,10 @@ describe.skipIf(!hasBun)("telemetry in the production bundle", () => {
         DB_HOST: "localhost",
         DB_USER: "u",
         DB_PASS: "p",
-        TELEMETRY_METRICS: "on",
         METRICS_TOKEN: TOKEN,
         METRICS_PORT: String(metricsPort),
-        TELEMETRY_TRACES: "otlp",
         OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}`,
-        TELEMETRY_RELEASE: "bundle-test",
+        BUILD_COMMIT: "bundle-test",
       },
       stdio: ["ignore", "pipe", "pipe"],
     })

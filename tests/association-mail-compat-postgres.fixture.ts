@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { withMigrationDatabase } from "./fixtures/migration-postgres"
 
-// The compatibility release: the legacy outbox on the delivery-state columns, next to a delivery-state worker.
+// The compatibility release's legacy outbox on the delivery-state columns, next to a delivery-state worker: what a pod
+// of that image does during the rolling update to this release.
 const checked: string[] = []
 
 Object.assign(process.env, {
@@ -17,7 +18,7 @@ Object.assign(process.env, {
   DB_NAME: "unused",
   ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 })
-const { drainAssociationMail } = await import("@/associations/mail-outbox")
+const { drainAssociationMail } = await import("./fixtures/legacy-mail-outbox-compat")
 const store = { byInvitation: async () => null, get: async () => null }
 const mail = (id: string, text = "Ciao") => ({ id, to: `${id}@example.org`, subject: "Prova", text })
 
@@ -60,24 +61,19 @@ await withMigrationDatabase("association_mail_compat", async (db) => {
     [expired, JSON.stringify(mail(expired, "Delivered"))]
   )
 
-  // Paused: no claim at all, only the retention of closed mail.
   const sent: string[] = []
   const send = async (m: { id: string }) => void sent.push(m.id)
-  await drainAssociationMail(orm as never, store, send, undefined, { claims: false })
-  assert.deepEqual(sent, [])
-  assert.equal((await row(ids.due)).attempts, 0)
-  assert.equal(await row(expired), undefined)
-  checked.push("paused, the legacy outbox claims and sends nothing and still deletes expired closed mail")
-
   // Running: it sends what it always did, and skips what a delivery-state worker owns, without failing.
   const before = { dispatching: await row(ids.dispatching), unknown: await row(ids.unknown) }
   await drainAssociationMail(orm as never, store, send)
   assert.deepEqual(sent.sort(), [ids.due, ids.expiredLease].sort())
   assert.equal((await row(ids.due)).state, "delivered")
   assert.equal((await row(ids.expiredLease)).state, "delivered")
-  assert.deepEqual(await row(ids.dispatching), before.dispatching)
+  // The dispatch whose lease expired is set aside by the sweep, never claimed.
+  assert.deepEqual(await row(ids.dispatching), { ...before.dispatching, state: "unknown" })
   assert.deepEqual(await row(ids.unknown), before.unknown)
   assert.equal((await row(ids.later)).state, "pending")
+  assert.equal(await row(expired), undefined)
   checked.push("the legacy outbox sends pending and expired leased rows and leaves dispatching and unknown ones alone")
 
   // A delivery-state worker takes over a row while the legacy outbox is sending it: the old close matches nothing.

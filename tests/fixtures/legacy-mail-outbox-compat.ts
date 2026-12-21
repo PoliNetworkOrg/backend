@@ -1,7 +1,8 @@
+// The association outbox as the compatibility release shipped it (the scaling release with
+// ASSOCIATION_DELIVERY_MODE=legacy, image sha256:6edca8b…): the legacy sender on the delivery-state columns. It is what
+// a pod of that image still runs during the rolling update to the release that made the delivery-state worker the only
+// sender. Frozen for the PostgreSQL suites that put the two side by side. Do not change it.
 import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm"
-import type { DB } from "@/db"
-import { associationMail } from "@/db/schema/web/association-portal"
-import { logger } from "@/logger"
 import {
   DUPLICATE_WINDOW_HOURS,
   LEASE_SECONDS,
@@ -10,12 +11,15 @@ import {
   retryDelaySeconds,
   SEND_TIMEOUT_SECONDS,
   scrub,
-} from "./delivery/policy"
-import { housekeeping, sweepExpiredDispatches } from "./delivery/sql"
-import type { EventInvite } from "./events"
-import { represents } from "./events"
-import { openMail } from "./mail-secret"
-import { canConfirmAccess, type Mail, type Store } from "./service"
+} from "@/associations/delivery/policy"
+import { housekeeping, sweepExpiredDispatches } from "@/associations/delivery/sql"
+import type { EventInvite } from "@/associations/events"
+import { represents } from "@/associations/events"
+import { openMail } from "@/associations/mail-secret"
+import { canConfirmAccess, type Mail, type Store } from "@/associations/service"
+import type { DB } from "@/db"
+import { associationMail } from "@/db/schema/web/association-portal"
+import { logger } from "@/logger"
 
 const LEASE_MS = LEASE_SECONDS * 1000
 const SEND_TIMEOUT_MS = SEND_TIMEOUT_SECONDS * 1000

@@ -1,12 +1,12 @@
 /**
  * Rebuilds the prepared group search text (./prepared-search.ts) with `common_group_search_refresh()`
  * (drizzle/0076_group_search_prepared.sql): in full, from one REPEATABLE READ snapshot, one worker at a time across
- * every backend process. The process wiring (src/cron.ts) calls `groupSearchRefresher.tick()` every few seconds.
+ * every backend process. Every backend server process runs it: src/cron.ts calls `groupSearchRefresher.tick()` every 2 s,
+ * and the try-lock leaves the work to one of them at a time.
  */
 import { sql } from "drizzle-orm"
 import { DB } from "@/db"
 import { GROUP_SEARCH_FORMAT_VERSION } from "@/db/schema/common/group-search"
-import { env } from "@/env"
 import { logger } from "@/logger"
 import { type PreparedTextState, readPreparedText, sqlState } from "./prepared-search"
 
@@ -84,15 +84,12 @@ export async function refreshOnce(options: RefreshOptions = {}): Promise<Refresh
 
 export type RefreshTick =
   | RefreshResult
-  | { status: "disabled" }
   /** A tick still running, or the wait after a refresh or a failure. */
   | { status: "running" }
   | { status: "waiting"; retryInMs: number }
   | { status: "failed"; failures: number; retryInMs: number }
 
 export type RefresherOptions = {
-  /** `GROUP_SEARCH_REFRESH=on` unless given. */
-  enabled?: boolean
   /** The least time between two refreshes, and the first wait after a failure. */
   minIntervalMs?: number
   /** The longest wait after failures, which double it each time. */
@@ -107,7 +104,6 @@ export type RefresherOptions = {
  * failures up to `maxBackoffMs`.
  */
 export function createGroupSearchRefresher(options: RefresherOptions = {}) {
-  const enabled = options.enabled ?? env.GROUP_SEARCH_REFRESH === "on"
   const minIntervalMs = options.minIntervalMs ?? 5_000
   const maxBackoffMs = options.maxBackoffMs ?? 5 * 60_000
   const refresh = options.refresh ?? (() => refreshOnce())
@@ -124,7 +120,6 @@ export function createGroupSearchRefresher(options: RefresherOptions = {}) {
   }
 
   async function tick(): Promise<RefreshTick> {
-    if (!enabled) return { status: "disabled" }
     if (running) return { status: "running" }
     if (now() < notBefore) return { status: "waiting", retryInMs: notBefore - now() }
     running = true
@@ -161,7 +156,7 @@ export function createGroupSearchRefresher(options: RefresherOptions = {}) {
 
   return {
     tick,
-    status: () => ({ enabled, running, failures, notBefore: notBefore || null, last: last ?? null }),
+    status: () => ({ running, failures, notBefore: notBefore || null, last: last ?? null }),
   }
 }
 

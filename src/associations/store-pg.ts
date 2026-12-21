@@ -55,6 +55,19 @@ export function readRecord(record: Record) {
   return record
 }
 
+/** A migrated record's public text, kept apart from the published profile until it is published again. */
+function withImportedText(record: Record) {
+  if (record.published && record.importedPublicationText) {
+    const text = record.importedPublicationText
+    record.published = {
+      ...record.published,
+      ...text,
+      name: text.name.trim() ? text.name : record.published.name,
+    }
+  }
+  return record
+}
+
 /**
  * Preserves the old numeric public IDs and API shape: the approved version is copied into the old catalog, and removed
  * from it once the record stops being published.
@@ -128,18 +141,16 @@ export function createAssociationStore(db: typeof DB): Store {
         .where(
           sql`(${associationRegistry.state}->>'registered')::boolean AND jsonb_typeof(${associationRegistry.state}->'published') = 'object'`
         )
-      return rows.map(({ state }) => {
-        const record = readRecord(state)
-        if (record.published && record.importedPublicationText) {
-          const text = record.importedPublicationText
-          record.published = {
-            ...record.published,
-            ...text,
-            name: text.name.trim() ? text.name : record.published.name,
-          }
-        }
-        return record
-      })
+      return rows.map(({ state }) => withImportedText(readRecord(state)))
+    },
+    async active() {
+      const rows = await db
+        .select({ state: associationRegistry.state })
+        .from(associationRegistry)
+        .where(
+          sql`(${associationRegistry.state}->>'registered')::boolean AND ${associationRegistry.state}->>'status' = 'active'`
+        )
+      return rows.map(({ state }) => withImportedText(readRecord(state)))
     },
     async create(state, commandId, actor, check) {
       const creationKey = `${actor}:${commandId}`
