@@ -5,8 +5,8 @@ safely.
 
 | Document | When to read it |
 |---|---|
-| [production-rollout.md](production-rollout.md) | Taking the scaling release to production: default changes, variables, polinetwork-cd changes, rollout order. |
-| [telemetry.md](telemetry.md) | Switches, metrics, outcomes, traces, error events, readiness, privacy rules, overhead. |
+| [production-rollout.md](production-rollout.md) | Deploying the scaling release: what happens by itself, the optional configuration, checks and rollback. |
+| [telemetry.md](telemetry.md) | Configuration, metrics, outcomes, traces, error events, readiness, privacy rules, overhead. |
 | [incident-runbook.md](incident-runbook.md) | An alert fired. One section per alert, mitigations, contacts, the incident record. |
 | [incident-drill.md](incident-drill.md) | Before relying on the alerts: the isolated-deployment drill (release gate, not run yet). |
 | [delivery-recovery.md](delivery-recovery.md) | Association e-mail delivery is stuck or ambiguous. Never resend automatically. |

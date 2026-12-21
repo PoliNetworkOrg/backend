@@ -301,12 +301,10 @@ async function insertResources(tx: Tx, projectId: number, resources: ProjectCont
 const withoutLogo = sql`jsonb_set(${projectRequests.content}, '{logo}', 'null'::jsonb)`
 
 /**
- * Closes a deleted project's open requests, in the deletion's transaction, before the row goes: lock the project
- * first, as every writer here does, so the project and then its requests are always locked in that order.
+ * Closes a deleted project's open requests, in the deletion's transaction, before the row goes. The caller locks first
+ * `lockAccountMerge(tx, "shared")` (a merge moves these requests too), then the project: the order of every writer here.
  */
 export async function closeProjectRequests(tx: Tx, projectId: number, actor: string) {
-  // Its requests are rows an account merge also moves: wait for one running, as every writer here does.
-  await lockAccountMerge(tx, "shared")
   const now = new Date()
   // The decided ones keep their outcome, but lose their project when it goes: a change their requester reads. Before
   // the open ones close, so that each request's revision rises once.

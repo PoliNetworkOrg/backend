@@ -5,6 +5,7 @@ import { audit } from "@/audit/option"
 import { deleteBlob, uploadBlob } from "@/azure/blob"
 import { DB, SCHEMA } from "@/db"
 import { projectResourceKinds, projectsCategories } from "@/db/schema/web/projects"
+import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { logger } from "@/logger"
@@ -326,6 +327,9 @@ export default createTRPCRouter({
       const { id } = input
       // The Progetti portal's requests still open on it close with it, in the same transaction.
       const { deleted, closed, logos } = await DB.transaction(async (tx) => {
+        // Before the project, as every portal write: the other way round, a merge waiting for this project's owners would
+        // deadlock with a deletion waiting for the merge.
+        await lockAccountMerge(tx, "shared")
         const [project] = await tx.select({ id: PROJECTS.id }).from(PROJECTS).where(eq(PROJECTS.id, id)).for("update")
         if (!project) return { deleted: [], closed: [], logos: [] }
         const { closed, logos } = await closeProjectRequests(tx, id, authorOf(ctx.actor).sub)

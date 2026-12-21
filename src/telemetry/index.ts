@@ -231,9 +231,9 @@ export async function startTelemetry(options: StartOptions): Promise<void> {
     )
     if (options.processMetrics !== false) next.stops.push(startProcessMetrics(registry))
     if (!config.metrics.token && !config.metrics.port)
-      logger.warn(
+      logger.info(
         { event: "telemetry_config" },
-        "[TELEMETRY] metrics are on but neither METRICS_TOKEN nor METRICS_PORT is set: /internal/metrics stays closed"
+        "[TELEMETRY] metrics are recorded but not served: set METRICS_PORT or METRICS_TOKEN to scrape them"
       )
   }
 
@@ -330,7 +330,7 @@ export function reportUnexpected(event: Omit<ErrorEvent, "release">) {
   state.errors?.report({ ...event, release: state.config.release })
 }
 
-/** One structured line for a call slower than `TELEMETRY_SLOW_CALL_MS`, carrying the request and trace ids. */
+/** One structured line for a call slower than `slowCallMs` (`SLOW_CALL_MS`, 1 s), carrying the request and trace ids. */
 export function reportSlowCall(fields: {
   procedure: string
   type: string

@@ -53,6 +53,8 @@ was merged since lands on the user it became.
     an active one for the same document, the longer-lasting one stays and the other is revoked by "PoliNetwork Auth").
   - **eSign:** pending signatures and open signing jobs. `into` gets `from`'s profile, with the CIE identity bound to
     it, when it has none, once: a later event for `from` doesn't bind an identity a manager reset since.
+  - **Progetti:** the projects `from` manages and the requests it sent (`src/projects/merge.ts`). A project both manage
+    is `into`'s once; where both have a claim waiting on the same project, `into`'s stays and `from`'s closes.
 - **Columns recording who did something** (`*_by`, `actor_sub`, `created_by_sub`, …) keep the old subject. `from` is
   kept in `common_merged_subjects` (a chain of merges points at the last user): names shown for it resolve to `into`,
   and rights that come from having done something (a draft's creator, a comment's author, an eSign request's
@@ -110,13 +112,13 @@ backups.
 ## Process lifecycle
 
 `src/server.ts` starts the backend one resource at a time and stops it in reverse order: the database (it applies the
-pending migrations while `DB_MIGRATE_ON_START` is true, checks that the schema has every migration of this build, then
-checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
+pending migrations under the migration lock, building a release's new indexes online first, checks that the schema has
+every migration of this build, then checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
 telemetry ([docs/operations/telemetry.md](docs/operations/telemetry.md)), the Effect runtime, the IdP client, the bot's
 socket server, HTTP and the cron jobs. When a step fails, what was already started is released and the process exits
 with code 1. It never serves requests or schedules jobs against a database it could not reach, nor against one that
-lacks a migration of this build (`SchemaIncompatibleError`): the previous release keeps serving until the pre-deploy
-migration has run ([docs/operations/migrations.md](docs/operations/migrations.md)). Importing `@/db` never migrates.
+lacks a migration of this build (`SchemaIncompatibleError`): the previous release keeps serving
+([docs/operations/migrations.md](docs/operations/migrations.md)). Importing `@/db` never migrates.
 
 There is one readiness state. It follows this process: not ready while starting, ready once every resource has started,
 not ready again from the moment a stop begins. While ready, it also checks the database (`select 1`, 1 s deadline,
@@ -125,38 +127,31 @@ failed check. `GET /ready` gives the same answer and is kept as an alias. `GET /
 liveness. All of them, and `/internal/metrics`, are in-cluster only. The collab service (`src/collab.ts`) and the
 regulations worker are separate entry points and are unchanged.
 
-On SIGTERM or SIGINT, readiness is withdrawn first. After `SHUTDOWN_READINESS_DELAY_MS`, the cron jobs stop scheduling
-and the server stops accepting connections. It then waits up to `SHUTDOWN_DRAIN_MS` for the requests in progress
-(streamed responses included) and the running jobs. Whatever is still running then gets its `AbortSignal` aborted: the
-retention job cancels its statement on the database, which rolls the batch back. After a short wait the remaining
-connections are closed and the other resources released. A second signal changes nothing. If the whole stop takes longer
-than `SHUTDOWN_TIMEOUT_MS`, the process exits and logs the work still open. Telemetry is flushed after the Effect runtime
-is disposed and before Redis and the database close, for at most 2.5 s; spans not exported by then are dropped and
-counted.
+On SIGTERM or SIGINT, readiness is withdrawn, the cron jobs stop scheduling and the server stops accepting
+connections. It then waits up to 15 s for the requests in progress (streamed responses included) and the running jobs.
+Whatever is still running then gets its `AbortSignal` aborted: the retention job cancels its statement on the database,
+which rolls the batch back. After a short wait the remaining connections are closed and the other resources released. A
+second signal changes nothing. If the whole stop takes longer than 25 s, the process exits and logs the work still open.
+Telemetry is flushed after the Effect runtime is disposed and before Redis and the database close, for at most 2.5 s;
+spans not exported by then are dropped and counted.
 
-| Exit code | Meaning                                                                                   |
-| --------- | ----------------------------------------------------------------------------------------- |
-| 0         | stopped                                                                                   |
-| 1         | startup failed; the log names the resource                                                |
-| 70        | stopped after an uncaught exception (or an unhandled rejection with the `exit` policy)    |
-| 124       | the stop exceeded `SHUTDOWN_TIMEOUT_MS`                                                   |
+These budgets are constants (`STOP_BUDGET` in `src/runtime/stop-budget.ts`), not settings: they fit Kubernetes' default
+termination grace period of 30 s. tRPC requests may run for up to 255 s (Bun's idle timeout), and those still running at
+the drain deadline are aborted. An uncaught exception is logged as a sanitized failure event and stops the process
+within the same budget (exit code 70), and Kubernetes restarts it; an unexpected unhandled rejection is only logged, and
+so is every cancellation (`AbortError`, timeouts). Each process runs the cron jobs, and their overlap protection is per
+process: two replicas run every job twice (the group search refresh shares its work through a lock).
 
-| Variable                      | Default  | Effect                                                                                     |
-| ----------------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `ASSOCIATION_DELIVERY_MODE`   | `legacy` | `legacy`: the association mail outbox as before. `paused`: claims nothing; closed and unknown mail still expire, and expired dispatches become unknown, as in every mode. `effect`: `AssociationDelivery.drain()` (src/associations/delivery) on the process runtime, the only sender. Any other value fails startup. |
-| `DB_MIGRATE_ON_START`         | `true`   | the database step applies pending migrations first. `false` once the deployment runs `db/deploy.js` before the API; the schema check runs either way |
-| `SHUTDOWN_READINESS_DELAY_MS` | `0`      | time between withdrawing readiness and refusing connections, for the load balancer to move traffic |
-| `SHUTDOWN_DRAIN_MS`           | `15000`  | how long a stop waits for requests and jobs before aborting them                           |
-| `SHUTDOWN_TIMEOUT_MS`         | `25000`  | the whole stop; keep it below the deployment's termination grace period                    |
-| `UNCAUGHT_EXCEPTION_POLICY`   | `exit`   | `exit`: log a sanitized failure event, withdraw readiness, stop within the budget (code 70). `log`: log only. |
-| `UNHANDLED_REJECTION_POLICY`  | `log`    | as above for unexpected rejections; cancellations (`AbortError`, timeouts) are only logged  |
+| Exit code | Meaning                                    |
+| --------- | ------------------------------------------ |
+| 0         | stopped                                    |
+| 1         | startup failed; the log names the resource |
+| 70        | stopped after an uncaught exception        |
+| 124       | the stop exceeded its 25 s budget          |
 
-In a deployment, the termination grace period must exceed `SHUTDOWN_TIMEOUT_MS`. Set `SHUTDOWN_READINESS_DELAY_MS` a
-little above the readiness probe's period times its failure threshold, and point the readiness probe at `/readyz`. tRPC
-requests may run for up to 255 s (Bun's idle timeout), and those still running at the drain deadline are aborted. To let
-them finish, raise `SHUTDOWN_DRAIN_MS`, `SHUTDOWN_TIMEOUT_MS` and the grace period together. The server logs a warning
-at startup when the delay and drain do not fit in the timeout. Each process runs the cron jobs, and their overlap
-protection is per process: two replicas run every job twice.
+The scaling release's rollout switches (`DB_MIGRATE_ON_START`, `ASSOCIATION_DELIVERY_MODE`, `GROUP_SEARCH_*`,
+`SHUTDOWN_*`, `*_EXCEPTION_POLICY`, `*_REJECTION_POLICY`, `TELEMETRY_*`) are gone: a deployment that still sets one
+starts normally, and logs `[PROCESS] ignoring settings of earlier releases` with their names.
 
 The nightly retention job deletes expired Telegram messages, moderation records and audit events in batches of 5,000
 rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. It skips rows
@@ -617,16 +612,16 @@ compile the plan on every search. The groups derived inside it are read through 
 estimated cost stays bounded (about 50,000 with 20,000 groups and 1,000 groups to derive) and below `jit_above_cost`
 (100,000) at any backlog. No `SET LOCAL jit = off` is needed.
 
-| Setting | Default | |
-| --- | --- | --- |
-| `GROUP_SEARCH_MODE` | `live` | `live`: the live query only. `compare`: serves the live result, and ranks the prepared one from the same statement (same snapshot) and compares every field, score and position. `prepared`: serves `GROUP_SEARCH_PERCENT` % of the eligible searches from the prepared text, and compares the others like `compare`. |
-| `GROUP_SEARCH_PERCENT` | `0` | 0-100. |
-| `GROUP_SEARCH_REFRESH` | `off` | `on` lets this process rebuild the prepared text. Serving it is separate: a process can serve text that another one refreshes. |
+**Serving.** Eligible searches read the prepared text, except a fixed 1 % sample (`COMPARE_SAMPLE_PERCENT`) that runs
+`compare`: it serves the live result, and ranks the prepared one from the same statement (same snapshot) and compares
+every field, score and position. That sample is the mismatch breaker's signal. When the prepared text is not ready, the
+prepared path serves the live query (`fallback`). This is `GROUP_SEARCH_SERVING` in `src/groups/prepared-search.ts`,
+not a setting; tests and the replay pass their own to measure one path.
 
 A comparison records only counts and field names (never the query, a title, a label or an id), logged once at error
-level. The first difference stops the process from serving prepared text until it restarts. A failed statement is retried
-with the live query alone and logged by SQLSTATE only. `groupSearchStatus()` in `src/groups/prepared-search.ts` reports
-the switches, the process's counters (`live`, `prepared`, `partial`, `fallback`, `compared`, `notReady`, `mismatches`,
+level. The first difference trips the breaker: every eligible search then runs `compare` (serves the live result) until
+the process restarts. A failed statement is retried with the live query alone and logged by SQLSTATE only.
+`groupSearchStatus()` in `src/groups/prepared-search.ts` reports the serving, the process's counters (`live`, `prepared`, `partial`, `fallback`, `compared`, `notReady`, `mismatches`,
 `errors`; `partial` counts the searches that derived some groups live), the breaker, and from the database `ready` (no
 invalidation left), `servable` (searches of both platforms are served now), `stale` (the groups they derive live), the
 rows, the age of the text and the backlog of invalidations. Each search also names what served it as its call's telemetry
@@ -639,15 +634,15 @@ invalidations its snapshot saw. A write committed during a refresh keeps naming 
 returns `refreshed`, `clean`, `busy` (another worker holds the lock) or `conflict` (serialization failures after 3
 attempts) with the counts, age and backlog, and throws only unexpected errors. `groupSearchRefresher.tick()` wraps it for
 the scheduler: it never throws or overlaps, refreshes at most every 5 seconds, and backs off up to 5 minutes after
-failures. With `GROUP_SEARCH_REFRESH=on` the cron job `group-search-refresh` ticks it every 2 seconds (`protect: true`);
-without it the job is not scheduled. Between refreshes, searches derive the changed groups live: each costs about as much
+failures. Every backend server process schedules the cron job `group-search-refresh`, which ticks it every 2 seconds
+(`protect: true`); the try-lock leaves each refresh to one process (the collab service runs no cron job). Between
+refreshes, searches derive the changed groups live: each costs about as much
 as one group of the live query, so a burst of writes costs little, and only a backlog beyond the limits (or a truncation)
 costs the live search's latency until the next refresh. The full refresh of 2,000 groups takes about 0.1 s.
 
-**Rollout.** Turn `GROUP_SEARCH_REFRESH=on` (one process is enough), then `GROUP_SEARCH_MODE=compare` and watch
-`mismatches` stay 0. Then `prepared` with a rising `GROUP_SEARCH_PERCENT`. **Rollback:** `GROUP_SEARCH_MODE=live` serves
-the live query again at once. `GROUP_SEARCH_REFRESH=off` stops the writes to the prepared tables, whose invalidations then
-just accumulate. `scripts/group-search-replay.ts` measures both paths on synthetic data, and
+**Checking it.** The log line `[groups] prepared search differs from the live one: serving the live search only` means
+the breaker tripped; `pn_rpc_calls_total{procedure=~"groups.search.search|tg.groups.search"}` shows the eligible searches
+as `variant="prepared"`, about 1 % as `compare`, and the others as `live`. `scripts/group-search-replay.ts` measures both paths on synthetic data, and
 `tests/group-search-serving-postgres.fixture.ts` checks their parity and the races with writers.
 
 ### Reserved labels
@@ -699,21 +694,17 @@ replacing the sample FAQ catalog.
 
 ## Association mail delivery
 
-The association portal queues its emails in `web_association_mail`; a cron sweep sends them. `ASSOCIATION_DELIVERY_MODE`
-picks the sender for the whole queue, and every pod must use the same one:
-
-- `legacy` (default): the outbox of `src/associations/mail-outbox.ts`, which never claims `dispatching` or `unknown`
-  mail.
-- `paused`: nothing is claimed or sent; old rows are still cleaned up. Any value that is not a mode fails startup, so a
-  typo never changes the sender silently.
-- `effect`: `AssociationDelivery` (`src/associations/delivery`). It claims up to 20 mails a sweep, one at a time, each
-  for five minutes, and counts the attempt before sending. Just before sending it checks the invitation, the
-  representation, suspensions and the recipient again, then marks the mail `dispatching`. An acceptance within 60
-  seconds closes it as `delivered`. A definite refusal is tried again after 1, 2, 4… minutes, at most an hour, and the
-  20th attempt closes it as `undeliverable`, as in the legacy outbox. A send whose outcome cannot be known (no answer,
-  a timeout, a crash after the mark, an acceptance the database could not save) becomes `unknown` and is never sent
-  again on its own. An answer that arrives within five minutes after a timeout still closes it, unless an operator
-  settled it first.
+The association portal queues its emails in `web_association_mail`; a cron sweep sends them with `AssociationDelivery`
+(`src/associations/delivery`), the only sender. Each sweep first applies the retention: a `dispatching` mail whose lease
+expired becomes `unknown`, closed mail is deleted 30 days after it closed, and unknown mail is reduced and expired (see
+below). It then claims up to 20 mails, one at a time, each for five minutes, and counts the attempt before sending. Just
+before sending it checks the invitation, the representation, suspensions and the recipient again, then marks the mail
+`dispatching`. An acceptance within 60 seconds closes it as `delivered`. A definite refusal is tried again after 1, 2,
+4… minutes, at most an hour, and the 20th attempt closes it as `undeliverable`. A send whose outcome cannot be known (no
+answer, a timeout, a crash after the mark, an acceptance the database could not save) becomes `unknown` and is never
+sent again on its own. An answer that arrives within five minutes after a timeout still closes it, unless an operator
+settled it first. Claims use `FOR UPDATE SKIP LOCKED` and every write is fenced by the attempt, so several processes
+never send a mail twice.
 
 Portal reviewers (`associations:review` with `admin:access`) see, with `associationPortal.delivery.overview`, how many
 mails are in each open state, how long the oldest unknown one has waited, and each unknown attempt's id. Once the
@@ -722,14 +713,15 @@ provider's message trace for its Message-ID (`<association-{id}@polinetwork.org>
 sent again (`resend: true`) within seven days. The resend needs permissions read from a fresh access snapshot and gets
 one more attempt. After seven days an unknown mail keeps only its id, and it is deleted after 30 days, like closed mail.
 
-Every sweep, in every mode, also exports the queue's state: `pn_job_oldest_age_seconds{queue="association_mail"}` (how
+Every sweep also exports the queue's state: `pn_job_oldest_age_seconds{queue="association_mail"}` (how
 long the oldest due mail has waited) and `pn_delivery_unknown_outcomes` (unknown outcomes no operator has settled),
 counts and ages only. The provider call is traced as `association_mail.send` with the transport, never the recipient.
-The `effect` sweep runs on the process runtime (src/runtime/association-delivery.ts); its log lines go to the process
-log.
+The sweep runs on the process runtime (src/runtime/association-delivery.ts); its log lines go to the process log.
 
-Switching implementation: pause first (`paused` everywhere), wait for the sweeps in progress to end, then choose the
-new mode. To roll back from `effect`, pause, then return to `legacy`: unknown and dispatching rows are never sent
-again, and stay for the operator until their expiry, which every mode applies: a dispatching row whose lease expired
-becomes unknown, and unknown mail keeps only its id after seven days and is deleted after 30. Never run two modes on one queue at once. An older release whose
-outbox does not know the new states must not run next to `effect`.
+During a rolling update from an image that still had the legacy sender, both run for a few seconds. Both claim only
+`pending` and `leased` rows with `SKIP LOCKED` and move `next_attempt` to a five-minute lease, so they don't take the same
+row at once. The one window left is the legacy sender's own: it doesn't recheck its lease before calling the provider, so
+if its recipient checks took longer than the five-minute lease, the new worker could claim the row and both could send.
+The trigger of migration `0075` fences database transitions, not provider calls; it refuses the oldest image's claims of
+`dispatching` or `unknown` rows
+([docs/operations/delivery-recovery.md](docs/operations/delivery-recovery.md)).
