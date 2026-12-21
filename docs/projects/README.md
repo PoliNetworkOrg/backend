@@ -93,9 +93,10 @@ from the requests afresh on every call.
 | `request.rejected` | The viewer's claim or new project, rejected in the last 30 days | `info` | decided |
 
 A claim or a new project appears only on its requester's Home; a proposal on every owner's, since they share it, and on
-nobody's once they leave. A rejected claim drops off once the account owns the project or claims it again. Approved,
-withdrawn and closed requests leave no item (an approved one is among `projects`). `counters` (submitted claims, new
-projects and changes) is for the IT Lead (`admin:access` with `projects:review`) only, null for everyone else.
+nobody's once they leave. A rejected claim drops off once the account owns the project or claims it again, however that
+later claim ends (rejected, it is the one shown). Approved, withdrawn and closed requests leave no item (an approved one
+is among `projects`). `counters` (submitted claims, new projects and changes) is for the IT Lead (`admin:access` with
+`projects:review`) only, null for everyone else.
 
 New kinds may ship before the admin knows them (PoliNetworkOrg/backend#251 adds `invite.pending`); the admin keeps an
 unknown kind with a generic sentence. A new kind is added to `PROJECT_HOME_ITEM_KINDS` and given its urgency in

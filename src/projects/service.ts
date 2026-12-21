@@ -1,6 +1,23 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
-import { and, asc, count, desc, eq, exists, gt, inArray, max, ne, notInArray, or, type SQL, sql } from "drizzle-orm"
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  exists,
+  gt,
+  inArray,
+  max,
+  ne,
+  not,
+  notInArray,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm"
+import { alias } from "drizzle-orm/pg-core"
 import { imageKind, normalizeLogo } from "@/associations/router"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
@@ -760,6 +777,28 @@ export function createProjectPortalService(deps: {
      * requests waiting, by kind. Nobody else's claim or new project ever appears.
      */
     async home(viewer: Viewer): Promise<ProjectHome> {
+      // The account's later claims on a claim's project, however they ended, or one waiting. A claim's creation is kept to
+      // the second, so two within it are told apart by when they were sent.
+      const later = alias(projectRequests, "later")
+      const claimedAgain = and(
+        eq(projectRequests.kind, "claim"),
+        exists(
+          db
+            .select({ id: later.id })
+            .from(later)
+            .where(
+              and(
+                eq(later.kind, "claim"),
+                eq(later.requesterSub, projectRequests.requesterSub),
+                eq(later.projectId, projectRequests.projectId),
+                or(
+                  eq(later.status, "submitted"),
+                  sql`(${later.createdAt}, ${later.submittedAt}) > (${projectRequests.createdAt}, ${projectRequests.submittedAt})`
+                )
+              )
+            )
+        )
+      ) as SQL
       const rejectedSince = new Date(Date.now() - HOME_REJECTED_DAYS * 86_400_000)
       const [owned, requests, waiting] = await snapshot(
         async (tx) =>
@@ -817,7 +856,11 @@ export function createProjectPortalService(deps: {
                   inArray(projectRequests.kind, ["claim", "creation"]),
                   or(
                     inArray(projectRequests.status, OPEN_STATUSES),
-                    and(eq(projectRequests.status, "rejected"), gt(projectRequests.decidedAt, rejectedSince))
+                    and(
+                      eq(projectRequests.status, "rejected"),
+                      gt(projectRequests.decidedAt, rejectedSince),
+                      not(claimedAgain)
+                    )
                   )
                 )
               )
@@ -852,9 +895,6 @@ export function createProjectPortalService(deps: {
         }
       })
       const ownedIds = new Set(owned.map((project) => project.id))
-      const claimed = new Set(
-        requests.filter((r) => r.kind === "claim" && r.status === "submitted").map((r) => r.projectId)
-      )
       for (const request of requests) {
         const fields = {
           projectId: request.projectId,
@@ -867,11 +907,8 @@ export function createProjectPortalService(deps: {
         else if (request.status === "draft" && request.kind === "creation")
           items.push(homeItem("creation.draft", request.updatedAt ?? request.createdAt, fields))
         else if (request.status === "rejected") {
-          // A rejected claim is old news once the account manages the project, or is waiting on it again.
-          const superseded =
-            request.kind === "claim" &&
-            request.projectId !== null &&
-            (ownedIds.has(request.projectId) || claimed.has(request.projectId))
+          // A rejected claim is old news once the account manages the project; one claimed again was not read.
+          const superseded = request.kind === "claim" && request.projectId !== null && ownedIds.has(request.projectId)
           if (!superseded)
             items.push(
               homeItem("request.rejected", request.decidedAt ?? request.updatedAt ?? request.createdAt, fields)
