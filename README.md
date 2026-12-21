@@ -53,6 +53,8 @@ was merged since lands on the user it became.
     an active one for the same document, the longer-lasting one stays and the other is revoked by "PoliNetwork Auth").
   - **eSign:** pending signatures and open signing jobs. `into` gets `from`'s profile, with the CIE identity bound to
     it, when it has none, once: a later event for `from` doesn't bind an identity a manager reset since.
+  - **Progetti:** the projects `from` manages and the requests it sent (`src/projects/merge.ts`). A project both manage
+    is `into`'s once; where both have a claim waiting on the same project, `into`'s stays and `from`'s closes.
 - **Columns recording who did something** (`*_by`, `actor_sub`, `created_by_sub`, …) keep the old subject. `from` is
   kept in `common_merged_subjects` (a chain of merges points at the last user): names shown for it resolve to `into`,
   and rights that come from having done something (a draft's creator, a comment's author, an eSign request's
