@@ -78,14 +78,15 @@ whose content then names none. A project's published logo is never deleted here.
 A decision emails, in Italian, whoever it concerns: the requester of a claim, a new project or a change when the IT Lead
 approves or rejects it (`review.approve`, `review.reject`), the requester of a new project marked as a duplicate
 (`review.markDuplicate`), and a claimant whose waiting claim `owners.add` approves. A change's decision also goes to
-the project's other owners, each only while they still own it. The account that decided gets none, so the IT Lead is
-never emailed about their own queue (the navigation's counter shows it). Each email links to the project, or to the
-portal for a rejected claim or new project; the reason is read there, never in the email.
+the project's other owners, each only while they still own it, and a rejected change's to its requester on the same
+condition: it went back to a draft that only the owners read and correct. The account that decided gets none, so the IT
+Lead is never emailed about their own queue (the navigation's counter shows it). Each email links to the project, or to
+the portal for a rejected claim or new project; the reason is read there, never in the email.
 
 The emails are queued in `web_project_mail` in the decision's transaction: a decision that fails queues nothing, and a
 saved one always has its emails. The `project-mail` cron job (`src/cron.ts`) sends them every minute with
-`drainProjectMail` (`src/projects/mail-outbox.ts`), which follows the associations' legacy outbox and its delivery
-policy (`src/associations/delivery/policy.ts`): at most 20 a run, each claim a counted attempt under a 5-minute lease,
+`drainProjectMail` (`src/projects/mail-outbox.ts`), with the associations' delivery policy
+(`src/associations/delivery/policy.ts`) but not their delivery states: at most 20 a run, each claim a counted attempt under a 5-minute lease,
 a minute's backoff doubling up to an hour after a failure, 20 attempts, and closed rows deleted 30 days after they close.
 
 No address is stored or logged. A queued email names an account (`to.sub`); its address is read from PoliNetwork Auth's
@@ -94,6 +95,10 @@ cannot be read fails the attempt, and the email is retried. A closed row keeps i
 account and how it ended: `Delivered`, `Canceled`, `Undeliverable`), and a failed send logs the email's id, never the
 provider's error, which may quote the address. The template is `ProjectUpdateEmail`
 (`src/emails/templates/project-update.tsx`) with the Progetti headers; Message-ID `<project-<id>@polinetwork.org>`.
+
+An email the provider accepted is not sent again when only recording it fails: the outbox tries to record it three times,
+then logs the email's id. It is sent twice only if it is still unrecorded when the lease expires, or if the provider
+answered after the 60-second timeout.
 
 An email may also name an address (`to.email`) instead of an account, for invitations to become an owner
 (PoliNetworkOrg/backend#251): the outbox sends to it and drops it when the email closes.

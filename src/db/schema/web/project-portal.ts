@@ -101,7 +101,7 @@ export const projectSettings = createTable.web("project_settings", {
 })
 
 /**
- * The Progetti portal's outbox (`src/projects/mail-outbox.ts`), shaped as the associations' legacy one: a row is queued
+ * The Progetti portal's outbox (`src/projects/mail-outbox.ts`), shaped as the associations' first one: a row is queued
  * in the transaction that decides, claimed with a lease (`next_attempt` moves past the lease while it is sent), retried
  * with a backoff, and closed with `sent_at` once delivered, canceled or out of attempts. A closed row keeps ids only and
  * is deleted 30 days later. No address is stored: the recipient is an account, whose address is read when sending.

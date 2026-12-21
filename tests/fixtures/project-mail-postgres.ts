@@ -360,6 +360,48 @@ try {
   assert.ok(!JSON.stringify(closedInvite.mail).includes("invitato"))
   assert.equal("result" in closedInvite.mail && closedInvite.mail.to, null)
 
+  // Accepted by the provider, but the database refuses to record it: recorded again, or left to its lease, never put
+  // back in the queue for another send.
+  let refused = 0
+  const flaky = new Proxy(DB, {
+    get(target, key) {
+      if (key === "update" && refused > 0)
+        return () => {
+          refused--
+          throw new Error("connection lost")
+        }
+      const value = Reflect.get(target, key)
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  })
+  for (const refusals of [1, 3]) {
+    const request = await proposal(`Consegna ${refusals}`)
+    await lead.review.reject({ id: request.id, revision: request.revision, reason: "No." })
+    const [mail] = await DB.select().from(T).where(sql`${T.sentAt} IS NULL`)
+    await DB.update(T)
+      .set({ nextAttempt: new Date(Date.now() - 1000) })
+      .where(eq(T.id, mail.id))
+    const already = delivered.length
+    await drainProjectMail(flaky, {
+      send: async (message) => {
+        await send(message)
+        refused = refusals
+      },
+      addresses,
+    })
+    assert.equal(refused, 0)
+    assert.equal(delivered.length, already + 1)
+    const [row] = await DB.select().from(T).where(eq(T.id, mail.id))
+    if (refusals === 1) assert.equal("result" in row.mail && row.mail.result, "Delivered")
+    else {
+      assert.equal(row.sentAt, null)
+      assert.ok(row.nextAttempt.getTime() > Date.now() + 200_000, "the lease stays, no retry is scheduled")
+      assert.ok(logged.some((line) => line.includes(mail.id) && line.includes("sent but not recorded")))
+      await DB.delete(T).where(eq(T.id, mail.id))
+    }
+  }
+  assert.ok(!logged.join("\n").includes(ADDRESS))
+
   // Retention: closed emails go 30 days after they closed; open ones stay.
   await DB.update(T)
     .set({ sentAt: new Date(Date.now() - 31 * 86_400_000) })
