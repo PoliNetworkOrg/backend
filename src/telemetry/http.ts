@@ -16,7 +16,7 @@ const headerGetter = {
  */
 export function traceHttp(route: string): MiddlewareHandler {
   return async (c, next) => {
-    // Every switch off: nothing to record.
+    // Before telemetry starts (and in tests), without traces: nothing to record.
     if (!tracingActive() && !telemetryConfig().metrics.enabled) return next()
     const start = performance.now()
     const headers = c.req.raw.headers
@@ -32,7 +32,9 @@ export function traceHttp(route: string): MiddlewareHandler {
       await context.with(trace.setSpan(parent, span), next)
     } finally {
       const status = c.res?.status ?? 500
-      const declared = Number(c.res?.headers.get("content-length"))
+      // An absent header is an unknown size, not 0 bytes.
+      const header = c.res?.headers.get("content-length")
+      const declared = header == null || header.trim() === "" ? Number.NaN : Number(header)
       const bytes = Number.isFinite(declared) && declared >= 0 ? declared : null
       try {
         span.setAttribute("http.response.status_code", status)

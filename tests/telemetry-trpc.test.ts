@@ -232,6 +232,18 @@ describe("a mixed HTTP batch", () => {
     expect(text).toMatch(/pn_rpc_call_duration_seconds_count\{procedure="ok",[^}]*\} 1/)
   })
 
+  it("records the response size only when the response declares it", async () => {
+    const hono = new Hono()
+    hono.use("/sized/*", traceHttp("/sized"))
+    hono.get("/sized/known", () => new Response("seven!!", { headers: { "content-length": "7" } }))
+    hono.get("/sized/unknown", () => new Response("seven!!"))
+    expect((await hono.request("http://backend/sized/unknown")).headers.get("content-length")).toBeNull()
+    await hono.request("http://backend/sized/known")
+    const text = await scrape()
+    expect(text).toMatch(/pn_http_response_bytes_count\{route="\/sized"[^}]*\} 1\n/)
+    expect(text).toMatch(/pn_http_response_bytes_sum\{route="\/sized"[^}]*\} 7\n/)
+  })
+
   it("reports unexpected errors as safe events, not refusals or denials", async () => {
     await app().request(batchUrl(procedures, { 10: "x" }))
     const events = logs.filter((log) => log.fields.event === "unexpected_error").map((log) => log.fields)

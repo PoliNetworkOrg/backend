@@ -11,7 +11,6 @@ vi.hoisted(() => {
     DB_USER: "postgres",
     DB_PASS: "postgres",
   })
-  for (const key of ["GROUP_SEARCH_MODE", "GROUP_SEARCH_PERCENT", "GROUP_SEARCH_REFRESH"]) delete process.env[key]
 })
 
 const log = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn(), debug: vi.fn(), info: vi.fn() }))
@@ -26,7 +25,9 @@ vi.mock("@/db", async () => ({
 }))
 
 const {
+  COMPARE_SAMPLE_PERCENT,
   compareSearches,
+  GROUP_SEARCH_SERVING,
   preparedEligible,
   preparedSearchState,
   recordDifference,
@@ -46,48 +47,30 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
-describe("switches", () => {
-  it("default to the live search, no prepared share and no refresh", async () => {
-    const { env } = await import("@/env")
-    expect([env.GROUP_SEARCH_MODE, env.GROUP_SEARCH_PERCENT, env.GROUP_SEARCH_REFRESH]).toEqual(["live", 0, "off"])
+describe("production serving", () => {
+  it("serves eligible searches from the prepared text and compares a fixed 1 % sample", () => {
+    expect(COMPARE_SAMPLE_PERCENT).toBe(1)
+    expect(GROUP_SEARCH_SERVING).toEqual({ mode: "prepared", percent: 99 })
+    const at = (value: number) => () => value
+    expect(searchPath(true, GROUP_SEARCH_SERVING, at(0))).toBe("prepared")
+    expect(searchPath(true, GROUP_SEARCH_SERVING, at(0.9899))).toBe("prepared")
+    expect(searchPath(true, GROUP_SEARCH_SERVING, at(0.99))).toBe("compare")
+    expect(searchPath(true, GROUP_SEARCH_SERVING, at(0.9999))).toBe("compare")
+    expect(searchPath(false, GROUP_SEARCH_SERVING, at(0.5))).toBe("live")
+    expect(searchPath(false, GROUP_SEARCH_SERVING, at(0.995))).toBe("live")
   })
 
-  it.each([
-    ["GROUP_SEARCH_MODE", "fast"],
-    ["GROUP_SEARCH_PERCENT", "101"],
-    ["GROUP_SEARCH_PERCENT", "12.5"],
-    ["GROUP_SEARCH_PERCENT", "half"],
-    ["GROUP_SEARCH_REFRESH", "yes"],
-  ])("refuse %s=%s", async (key, value) => {
-    vi.resetModules()
-    vi.spyOn(console, "error").mockImplementation(() => {})
-    process.env[key] = value
-    try {
-      await expect(import("@/env")).rejects.toThrow(/Invalid environment variables/)
-    } finally {
-      delete process.env[key]
-      vi.resetModules()
+  it("compares about 1 % of eligible searches over many draws", () => {
+    let seed = 42
+    // A small deterministic generator: the sample's share, not its luck, is under test.
+    const random = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+      return seed / 2_147_483_648
     }
-  })
-
-  it("accept every mode, a share and refresh on", async () => {
-    vi.resetModules()
-    Object.assign(process.env, {
-      GROUP_SEARCH_MODE: "prepared",
-      GROUP_SEARCH_PERCENT: "25",
-      GROUP_SEARCH_REFRESH: "on",
-    })
-    try {
-      const { env } = await import("@/env")
-      expect([env.GROUP_SEARCH_MODE, env.GROUP_SEARCH_PERCENT, env.GROUP_SEARCH_REFRESH]).toEqual([
-        "prepared",
-        25,
-        "on",
-      ])
-    } finally {
-      for (const key of ["GROUP_SEARCH_MODE", "GROUP_SEARCH_PERCENT", "GROUP_SEARCH_REFRESH"]) delete process.env[key]
-      vi.resetModules()
-    }
+    const paths = Array.from({ length: 100_000 }, () => searchPath(true, GROUP_SEARCH_SERVING, random))
+    const compared = paths.filter((path) => path === "compare").length
+    expect(compared).toBeGreaterThan(800)
+    expect(compared).toBeLessThan(1200)
   })
 })
 
@@ -102,7 +85,7 @@ describe("which searches the prepared text serves", () => {
     expect(preparedEligible({ ...publicSearch, excludedLabels: ["no-reco"] }, 1)).toBe(false)
   })
 
-  it("serves GROUP_SEARCH_PERCENT of them in prepared mode and compares the rest", () => {
+  it("serves the given share of them in prepared mode and compares the rest", () => {
     const at = (value: number) => () => value
     expect(searchPath(true, { mode: "live", percent: 100 }, at(0))).toBe("live")
     expect(searchPath(false, { mode: "prepared", percent: 100 }, at(0))).toBe("live")
@@ -164,17 +147,18 @@ describe("comparing a live and a prepared search", () => {
   })
 
   it("stops serving the prepared text at the first difference, until reset", () => {
-    const serving = { mode: "prepared" as const, percent: 100 }
-    expect(searchPath(true, serving, Math.random)).toBe("prepared")
+    const serving = GROUP_SEARCH_SERVING
+    expect(searchPath(true, serving, () => 0)).toBe("prepared")
     const difference = compareSearches(ranked(base), ranked(base.slice(1)), shape)
     if (!difference) throw new Error("expected a difference")
     recordDifference(difference)
     recordDifference(difference)
-    expect(searchPath(true, serving, Math.random)).toBe("compare")
+    // Every eligible search now serves the live result, compared, until the process restarts.
+    expect(searchPath(true, serving, () => 0)).toBe("compare")
     expect(preparedSearchState()).toMatchObject({ counters: { mismatches: 2 }, breaker: { reason: "mismatch" } })
     expect(log.error).toHaveBeenCalledTimes(1)
     resetPreparedSearch()
-    expect(searchPath(true, serving, Math.random)).toBe("prepared")
+    expect(searchPath(true, serving, () => 0)).toBe("prepared")
   })
 })
 
@@ -219,6 +203,17 @@ describe("searchGroups through the injected database", () => {
     expect(statements[0]).toContain("common_group_search_fold(")
     expect(statements[0]).not.toContain(GATE)
     expect(statements[0]).not.toContain("common_group_search_invalidations")
+  })
+
+  it("uses the production serving when none is given: prepared, and compared for the sample", async () => {
+    const open = fake(() => [{ source: "prepared", ready: null, stale: null, ...row(2, "Analisi II") }, gate(true)])
+    expect((await searchGroups(search, { db: open.db, random: () => 0 })).map((g) => g.id)).toEqual([2])
+    expect(preparedSearchState().counters).toMatchObject({ prepared: 1 })
+    const observe = { setVariant: vi.fn() }
+    const sampled = fake(() => [gate(false)])
+    await searchGroups(search, { db: sampled.db, random: () => 0.995, observe })
+    expect(observe.setVariant).toHaveBeenCalledExactlyOnceWith("compare")
+    expect(preparedSearchState().counters).toMatchObject({ prepared: 1, notReady: 1 })
   })
 
   it("serves the prepared rows when the gate is open, and the live rows when it is not", async () => {
@@ -420,17 +415,10 @@ describe("the scheduler-ready refresher", () => {
       backlogAgeMs: null,
     }) as const
 
-  it("does nothing when disabled", async () => {
-    const refresh = vi.fn()
-    const refresher = createGroupSearchRefresher({ enabled: false, refresh })
-    expect(await refresher.tick()).toEqual({ status: "disabled" })
-    expect(refresh).not.toHaveBeenCalled()
-  })
-
   it("refreshes at most once an interval, and checks again at once after a clean tick", async () => {
     let clock = 0
     const refresh = vi.fn(async () => result("refreshed"))
-    const refresher = createGroupSearchRefresher({ enabled: true, minIntervalMs: 5000, refresh, now: () => clock })
+    const refresher = createGroupSearchRefresher({ minIntervalMs: 5000, refresh, now: () => clock })
     expect((await refresher.tick()).status).toBe("refreshed")
     clock = 4999
     expect(await refresher.tick()).toEqual({ status: "waiting", retryInMs: 1 })
@@ -444,7 +432,6 @@ describe("the scheduler-ready refresher", () => {
   it("never overlaps itself", async () => {
     let finish: (value: ReturnType<typeof result>) => void = () => {}
     const refresher = createGroupSearchRefresher({
-      enabled: true,
       refresh: () =>
         new Promise((resolve) => {
           finish = resolve
@@ -462,7 +449,6 @@ describe("the scheduler-ready refresher", () => {
       throw new Error("down")
     })
     const refresher = createGroupSearchRefresher({
-      enabled: true,
       minIntervalMs: 1000,
       maxBackoffMs: 3000,
       refresh,

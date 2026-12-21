@@ -47,7 +47,7 @@ async function ready(process: Running) {
 
 describe("the production bundle", () => {
   it("boots, withdraws readiness, finishes the request in flight and stops once on repeated signals", async () => {
-    const process = start("boot", { SHUTDOWN_READINESS_DELAY_MS: "300" })
+    const process = start("boot", { FIXTURE_READINESS_DELAY_MS: "300" })
     const port = await ready(process)
     expect(await get(port, "/ready")).toEqual({ status: 200, text: "ready" })
 
@@ -85,7 +85,7 @@ describe("the production bundle", () => {
   }, 60_000)
 
   it("interrupts a drain whose sender ignores the abort, within the shutdown budget", async () => {
-    const process = start("hung-sender", { SHUTDOWN_DRAIN_MS: "300" })
+    const process = start("hung-sender", { FIXTURE_DRAIN_MS: "300" })
     await ready(process)
     await process.waitFor(event("send started"))
     const stoppedAt = Date.now()
@@ -143,7 +143,7 @@ describe("the production bundle", () => {
     logged.signal("SIGTERM")
     expect(await logged.exit()).toBe(0)
 
-    const strict = start("rejection", { UNHANDLED_REJECTION_POLICY: "exit" })
+    const strict = start("rejection", { FIXTURE_UNHANDLED_REJECTION_POLICY: "exit" })
     const strictPort = await ready(strict)
     await get(strictPort, "/reject?kind=abort")
     await strict.waitFor(msg("[PROCESS] unhandled cancellation"))
@@ -153,7 +153,7 @@ describe("the production bundle", () => {
   }, 60_000)
 
   it("exits 124 with what is still open when the stop sequence outlasts its budget", async () => {
-    const process = start("forced", { SHUTDOWN_TIMEOUT_MS: "1000" })
+    const process = start("forced", { FIXTURE_TIMEOUT_MS: "1000" })
     await ready(process)
     process.signal("SIGTERM")
     expect(await process.exit()).toBe(124)

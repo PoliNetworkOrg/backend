@@ -134,6 +134,18 @@ try {
   const withdrawn = await bob.claim({ projectId: guida.id, message: "Mio.", verification })
   await bob.withdraw({ id: withdrawn.id, revision: withdrawn.revision })
   assert.deepEqual(await bob.home(), empty)
+  // Only an account's last claim on a project counts: rejected again it replaces the first, withdrawn it leaves nothing.
+  const lost = []
+  for (const message of ["Mio.", "Ancora."]) {
+    const attempt = await bob.claim({ projectId: guida.id, message, verification })
+    await lead.review.reject({ id: attempt.id, revision: attempt.revision, reason: "No." })
+    lost.push(attempt.id)
+    assert.deepEqual(summary(await bob.home()), [`request.rejected ${guida.id}|${attempt.id} info`])
+  }
+  const givenUp = await bob.claim({ projectId: guida.id, message: "Mio, forse.", verification })
+  await bob.withdraw({ id: givenUp.id, revision: givenUp.revision })
+  assert.deepEqual(await bob.home(), empty)
+  assert.deepEqual((await bob.request({ id: lost[1] })).status, "rejected")
 
   // --- New projects --------------------------------------------------------------------------------------------
   const content = {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import type { Actor } from "@polinetwork/auth-kit"
 import { SQL } from "bun"
+import { eq, sql } from "drizzle-orm"
 import { migratedDb } from "./migrated-db"
 
 const port = process.env.SEED_TEST_DB_PORT
@@ -33,6 +34,7 @@ try {
   const { createProjectPortalService } = await import("@/projects/service")
   const { createProjectPortalRouter } = await import("@/projects/router")
   const { createProjectSupportContactStore } = await import("@/projects/support-contacts")
+  const { lockAccountMerge } = await import("@/idp/account-merge-lock")
   const { default: projectsRouter } = await import("@/routers/web/projects")
 
   const contacts = createProjectSupportContactStore(DB)
@@ -318,7 +320,27 @@ try {
     message: "La gestisco io.",
     verification: { method: "phone", phone },
   })
-  assert.deepEqual(await editorProjects.deleteProject({ id: app.id }), { error: null })
+  // Behind an account merge, a deletion waits before it locks the project, as every portal write.
+  let deleting: ReturnType<typeof editorProjects.deleteProject> | undefined
+  await DB.transaction(async (tx) => {
+    await lockAccountMerge(tx)
+    deleting = editorProjects.deleteProject({ id: app.id })
+    for (let n = 0; ; n++) {
+      const [{ waiting }] = (await tx.execute(
+        sql`select count(*)::int as waiting from pg_locks where locktype = 'advisory' and not granted
+          and database = (select oid from pg_database where datname = current_database())`
+      )) as unknown as { waiting: number }[]
+      if (waiting) break
+      assert.ok(n < 200, "the deletion never waited for the merge")
+      await Bun.sleep(10)
+    }
+    await tx
+      .select({ id: SCHEMA.WEB.projects.id })
+      .from(SCHEMA.WEB.projects)
+      .where(eq(SCHEMA.WEB.projects.id, app.id))
+      .for("update", { noWait: true })
+  })
+  assert.deepEqual(await deleting, { error: null })
   const closed = await carol.request({ id: open.id })
   assert.deepEqual([closed.status, closed.projectId, closed.revision], ["closed", null, 1])
   assert.ok(closed.decisionReason)

@@ -6,17 +6,20 @@ import {
   count,
   desc,
   eq,
+  exists,
   gt,
   inArray,
   isNull,
   lte,
   max,
   ne,
+  not,
   notInArray,
   or,
   type SQL,
   sql,
 } from "drizzle-orm"
+import { alias } from "drizzle-orm/pg-core"
 import { imageKind, normalizeLogo } from "@/associations/router"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
@@ -313,7 +316,8 @@ type DetailRow = RequestRow & {
 const requestDetail = (row: DetailRow): ProjectRequestDetail => ({
   ...myRequest(row),
   content: row.content,
-  base: row.base && published(row.base),
+  // A draft keeps its base for `submit`: only what was sent says what it was sent against.
+  base: row.status !== "draft" && row.base ? published(row.base) : null,
   duplicateOf: row.duplicateOf,
 })
 /** A request's row as `myRequest` reads it, from the row a write returned. */
@@ -342,6 +346,48 @@ const sameVerification = (a: ProjectVerification | null, b: ProjectVerification 
 
 /** The fields `review.approve` copies to the project when a change proposes them. */
 const SCALAR_FIELDS = ["title", "descriptionIt", "descriptionEn", "link", "logo"] as const
+/** What a change proposes, field by field: the resources, an ordered list, are one. */
+const CONTENT_FIELDS = [...SCALAR_FIELDS, "resources"] as const
+type ContentField = (typeof CONTENT_FIELDS)[number]
+/**
+ * A field as it is compared: Web › Projects saves text with the whitespace around it, which a proposal's inputs trim, so
+ * that alone is never a change.
+ */
+const comparable = (content: PublishedProjectContent, field: ContentField) =>
+  field === "resources"
+    ? published(content).resources.map((r) => ({ ...r, labelIt: r.labelIt?.trim(), labelEn: r.labelEn?.trim() }))
+    : content[field]?.trim()
+const sameField = (a: PublishedProjectContent, b: PublishedProjectContent, field: ContentField) =>
+  sameJson(comparable(a, field), comparable(b, field))
+/** `from` with the fields `take` picks as `other` has them. */
+const takeFields = (
+  from: PublishedProjectContent,
+  other: PublishedProjectContent,
+  take: (field: ContentField) => boolean
+): PublishedProjectContent =>
+  published({
+    ...from,
+    ...Object.fromEntries(CONTENT_FIELDS.filter(take).map((field) => [field, other[field]])),
+  })
+/**
+ * A change draft brought up to what the website shows (`live`): the fields it leaves as they were when it was prepared
+ * (`base`) follow the direct edits made since, and the ones it changes keep what it proposes, even where a direct edit
+ * changed them too (the review then compares the two). Without a base, every field that differs from `live` is proposed.
+ */
+const rebased = (
+  content: PublishedProjectContent,
+  base: PublishedProjectContent | null,
+  live: PublishedProjectContent
+) => takeFields(content, live, (field) => sameField(content, base ?? live, field))
+/**
+ * The base a saved draft keeps: `live` for a new one, and for the fields that propose nothing any more; for the others,
+ * what they were first prepared against.
+ */
+const baseOf = (
+  content: PublishedProjectContent,
+  base: PublishedProjectContent | null,
+  live: PublishedProjectContent
+) => (base ? takeFields(base, live, (field) => sameField(content, live, field)) : live)
 /** What the website shows of a project now, as a proposal would say it. */
 async function publishedContent(reader: Pick<Database, "select">, projectId: number) {
   const [project] = await reader
@@ -404,12 +450,10 @@ export function maskEmail(email: string) {
 const withoutLogo = sql`jsonb_set(${projectRequests.content}, '{logo}', 'null'::jsonb)`
 
 /**
- * Closes a deleted project's open requests, in the deletion's transaction, before the row goes: lock the project
- * first, as every writer here does, so the project and then its requests are always locked in that order.
+ * Closes a deleted project's open requests, in the deletion's transaction, before the row goes. The caller locks first
+ * `lockAccountMerge(tx, "shared")` (a merge moves these requests too), then the project: the order of every writer here.
  */
 export async function closeProjectRequests(tx: Tx, projectId: number, actor: string) {
-  // Its requests are rows an account merge also moves: wait for one running, as every writer here does.
-  await lockAccountMerge(tx, "shared")
   const now = new Date()
   // The decided ones keep their outcome, but lose their project when it goes: a change their requester reads. Before
   // the open ones close, so that each request's revision rises once.
@@ -427,6 +471,8 @@ export async function closeProjectRequests(tx: Tx, projectId: number, actor: str
     .update(projectRequests)
     .set({
       content: withoutLogo,
+      // A draft was never sent against anything.
+      base: sql`CASE WHEN ${projectRequests.status} = 'draft' THEN NULL ELSE ${projectRequests.base} END`,
       status: "closed",
       decisionReason: "Il progetto è stato eliminato.",
       decidedBy: actor,
@@ -769,7 +815,27 @@ export function createProjectPortalService(deps: {
               .select(requestColumns)
               .from(projectRequests)
               .leftJoin(projects, eq(projects.id, projectRequests.projectId))
-              .where(eq(projectRequests.requesterSub, viewer.sub))
+              .where(
+                and(
+                  eq(projectRequests.requesterSub, viewer.sub),
+                  // An open proposal is its owners': its sender loses it with the project, as in `request`.
+                  or(
+                    ne(projectRequests.kind, "change"),
+                    notInArray(projectRequests.status, OPEN_STATUSES),
+                    exists(
+                      tx
+                        .select({ sub: projectOwners.ownerSub })
+                        .from(projectOwners)
+                        .where(
+                          and(
+                            eq(projectOwners.projectId, projectRequests.projectId),
+                            eq(projectOwners.ownerSub, viewer.sub)
+                          )
+                        )
+                    )
+                  )
+                )
+              )
               .orderBy(
                 desc(projectRequests.createdAt),
                 sql`${projectRequests.submittedAt} DESC NULLS LAST`,
@@ -790,6 +856,28 @@ export function createProjectPortalService(deps: {
      * requests waiting, by kind. Nobody else's claim or new project ever appears.
      */
     async home(viewer: Viewer): Promise<ProjectHome> {
+      // The account's later claims on a claim's project, however they ended, or one waiting. A claim's creation is kept to
+      // the second, so two within it are told apart by when they were sent.
+      const later = alias(projectRequests, "later")
+      const claimedAgain = and(
+        eq(projectRequests.kind, "claim"),
+        exists(
+          db
+            .select({ id: later.id })
+            .from(later)
+            .where(
+              and(
+                eq(later.kind, "claim"),
+                eq(later.requesterSub, projectRequests.requesterSub),
+                eq(later.projectId, projectRequests.projectId),
+                or(
+                  eq(later.status, "submitted"),
+                  sql`(${later.createdAt}, ${later.submittedAt}) > (${projectRequests.createdAt}, ${projectRequests.submittedAt})`
+                )
+              )
+            )
+        )
+      ) as SQL
       const rejectedSince = new Date(Date.now() - HOME_REJECTED_DAYS * 86_400_000)
       // Invitations to the address PoliNetwork Auth knows for the viewer: the token is in the email, not here.
       const invitations = identity(viewer.sub).then(({ email }) => {
@@ -860,7 +948,11 @@ export function createProjectPortalService(deps: {
                     inArray(projectRequests.kind, ["claim", "creation"]),
                     or(
                       inArray(projectRequests.status, OPEN_STATUSES),
-                      and(eq(projectRequests.status, "rejected"), gt(projectRequests.decidedAt, rejectedSince))
+                      and(
+                        eq(projectRequests.status, "rejected"),
+                        gt(projectRequests.decidedAt, rejectedSince),
+                        not(claimedAgain)
+                      )
                     )
                   )
                 )
@@ -901,9 +993,6 @@ export function createProjectPortalService(deps: {
       for (const invite of invited)
         if (!ownedIds.has(invite.projectId))
           items.push(homeItem("invite.pending", invite.createdAt, { projectId: invite.projectId, title: invite.title }))
-      const claimed = new Set(
-        requests.filter((r) => r.kind === "claim" && r.status === "submitted").map((r) => r.projectId)
-      )
       for (const request of requests) {
         const fields = {
           projectId: request.projectId,
@@ -916,11 +1005,8 @@ export function createProjectPortalService(deps: {
         else if (request.status === "draft" && request.kind === "creation")
           items.push(homeItem("creation.draft", request.updatedAt ?? request.createdAt, fields))
         else if (request.status === "rejected") {
-          // A rejected claim is old news once the account manages the project, or is waiting on it again.
-          const superseded =
-            request.kind === "claim" &&
-            request.projectId !== null &&
-            (ownedIds.has(request.projectId) || claimed.has(request.projectId))
+          // A rejected claim is old news once the account manages the project; one claimed again was not read.
+          const superseded = request.kind === "claim" && request.projectId !== null && ownedIds.has(request.projectId)
           if (!superseded)
             items.push(
               homeItem("request.rejected", request.decidedAt ?? request.updatedAt ?? request.createdAt, fields)
@@ -991,8 +1077,10 @@ export function createProjectPortalService(deps: {
     },
 
     /**
-     * One of the viewer's requests, with what it proposes; a change also for every owner of its project, who share it.
-     * Anyone else's is not found.
+     * One of the viewer's requests, with what it proposes; a change also for every owner of its project, who share it. An
+     * open change is only theirs: whoever sent it reads it once decided, but not after leaving the project while it is
+     * open. Anyone else's is not found. A change draft reads as `submit` would send it now: the direct edits made in
+     * Web › Projects since show in the fields it doesn't change.
      */
     async request(viewer: Viewer, id: string): Promise<ProjectRequestDetail> {
       const [row] = await db
@@ -1000,11 +1088,16 @@ export function createProjectPortalService(deps: {
         .from(projectRequests)
         .leftJoin(projects, eq(projects.id, projectRequests.projectId))
         .where(eq(projectRequests.id, id))
+      if (!row) fail("REQUEST_NOT_FOUND")
+      const openChange = row.kind === "change" && OPEN_STATUSES.includes(row.status)
       const readable =
-        row &&
-        (row.requesterSub === viewer.sub ||
-          (row.kind === "change" && row.projectId !== null && (await owns(db, row.projectId, viewer.sub))))
-      return readable ? requestDetail(row) : fail("REQUEST_NOT_FOUND")
+        (row.requesterSub === viewer.sub && !openChange) ||
+        (row.kind === "change" && row.projectId !== null && (await owns(db, row.projectId, viewer.sub)))
+      if (!readable) fail("REQUEST_NOT_FOUND")
+      if (row.kind !== "change" || row.status !== "draft" || !row.content || row.projectId === null)
+        return requestDetail(row)
+      const live = await publishedContent(db, row.projectId)
+      return requestDetail(live ? { ...row, content: rebased(row.content, row.base, live) } : row)
     },
 
     /** Asks the IT Lead to make the viewer an owner of a project. */
@@ -1064,8 +1157,9 @@ export function createProjectPortalService(deps: {
           .update(projectRequests)
           .set(
             back
-              ? { status: "draft", base: null, updatedAt: now, revision: row.revision + 1 }
-              : { ...closeWithoutLogo, status: "withdrawn", updatedAt: now, revision: row.revision + 1 }
+              ? // Its base stays: sent again, it still follows the direct edits made since.
+                { status: "draft", updatedAt: now, revision: row.revision + 1 }
+              : { ...closeWithoutLogo, base: null, status: "withdrawn", updatedAt: now, revision: row.revision + 1 }
           )
           .where(eq(projectRequests.id, row.id))
           .returning()
@@ -1177,7 +1271,7 @@ export function createProjectPortalService(deps: {
         // Exclusive: two owners' saves, a decision and a change of owners wait for each other.
         const project = await lockProject(tx, input.projectId)
         if (!(await owns(tx, project.id, viewer.sub))) fail("NOT_OWNER")
-        const current = await publishedContent(tx, project.id)
+        const current = (await publishedContent(tx, project.id)) ?? fail("PROJECT_NOT_FOUND")
         const [row] = await tx
           .select()
           .from(projectRequests)
@@ -1196,12 +1290,17 @@ export function createProjectPortalService(deps: {
           if (row.revision !== input.revision) fail("STALE_REVISION")
           // The proposal was decided or withdrawn meanwhile: the client is showing one that no longer exists.
         } else if (input.revision !== undefined) fail("STALE_REVISION")
-        checkLogo(content.logo, row?.content?.logo, current?.logo)
+        checkLogo(content.logo, row?.content?.logo, current.logo)
         const now = new Date()
         const [saved] = row
           ? await tx
               .update(projectRequests)
-              .set({ content, updatedAt: now, revision: row.revision + 1 })
+              .set({
+                content,
+                base: baseOf(content, row.base, current),
+                updatedAt: now,
+                revision: row.revision + 1,
+              })
               .where(eq(projectRequests.id, row.id))
               .returning()
           : await tx
@@ -1213,6 +1312,7 @@ export function createProjectPortalService(deps: {
                 projectId: project.id,
                 requesterSub: viewer.sub,
                 content,
+                base: current,
                 createdAt: now,
                 updatedAt: now,
               })
@@ -1231,8 +1331,9 @@ export function createProjectPortalService(deps: {
     },
 
     /**
-     * Sends a draft to the IT Lead. A new project needs a message and a verification; a change stores the published
-     * content it is sent against (`base`), which `review.approve` compares it with, and becomes the sender's.
+     * Sends a draft to the IT Lead. A new project needs a message and a verification; a change first follows the direct
+     * edits made since it was prepared (`rebased`), then stores the published content it is sent against (`base`), which
+     * `review.approve` compares it with, and becomes the sender's.
      */
     async submit(viewer: Viewer, input: { id: string; revision: number }) {
       return db.transaction(async (tx) => {
@@ -1240,7 +1341,7 @@ export function createProjectPortalService(deps: {
         const { row, project } = await lockOwn(tx, viewer, input.id)
         draftOnly(row)
         if (row.revision !== input.revision) fail("STALE_REVISION")
-        const content = row.content ?? fail("REQUEST_NOT_FOUND")
+        let content = row.content ?? fail("REQUEST_NOT_FOUND")
         let base: PublishedProjectContent | null = null
         if (row.kind === "creation") {
           if (!row.message.trim()) fail("MESSAGE_REQUIRED")
@@ -1248,15 +1349,17 @@ export function createProjectPortalService(deps: {
           await checkContact(tx, row.verification)
           if (content.slug && (await slugTaken(tx, content.slug))) fail("DUPLICATE_SLUG")
         } else {
-          base = project && (await publishedContent(tx, project.id))
-          if (!base) fail("PROJECT_NOT_FOUND")
-          if (sameJson(published(content), base)) fail("NO_CHANGES")
+          const live = (project && (await publishedContent(tx, project.id))) ?? fail("PROJECT_NOT_FOUND")
+          content = rebased(content, row.base, live)
+          if (CONTENT_FIELDS.every((field) => sameField(content, live, field))) fail("NO_CHANGES")
+          base = live
         }
         const now = new Date()
         const [saved] = await tx
           .update(projectRequests)
           .set({
             status: "submitted",
+            content,
             base,
             // A change is the sender's from now on: the IT Lead's queue says who sent it.
             requesterSub: row.kind === "change" ? viewer.sub : row.requesterSub,
@@ -1546,8 +1649,8 @@ export function createProjectPortalService(deps: {
             const proposal = published(content)
             const scalars: Partial<Pick<PublishedProjectContent, (typeof SCALAR_FIELDS)[number]>> = {}
             for (const field of SCALAR_FIELDS)
-              if (proposal[field] !== base[field]) Object.assign(scalars, { [field]: proposal[field] })
-            const resources = !sameJson(proposal.resources, published(base).resources)
+              if (!sameField(proposal, base, field)) Object.assign(scalars, { [field]: proposal[field] })
+            const resources = !sameField(proposal, base, "resources")
             if (Object.keys(scalars).length > 0)
               await tx
                 .update(projects)
@@ -1589,7 +1692,7 @@ export function createProjectPortalService(deps: {
           if (row.revision !== input.revision) fail("STALE_REVISION")
           const saved =
             row.kind === "change"
-              ? await decide(tx, row, viewer, "draft", input.reason, { base: null })
+              ? await decide(tx, row, viewer, "draft", input.reason)
               : await decide(tx, row, viewer, "rejected", input.reason, closeWithoutLogo)
           const title = project?.title ?? row.content?.title ?? ""
           await queueMail(

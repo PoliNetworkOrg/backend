@@ -15,6 +15,9 @@ import { openInviteMail } from "./mail-secret"
 
 const LEASE_MS = LEASE_SECONDS * 1000
 const SEND_TIMEOUT_MS = SEND_TIMEOUT_SECONDS * 1000
+/** How often, and how far apart, an accepted email's delivery is recorded again after the database refused it. */
+const RECORD_TRIES = 3
+const RECORD_RETRY_MS = 1000
 
 /** An email ready for the provider: the queued one, its action opened, with the address it goes to. */
 export type ProjectMailMessage = Omit<ProjectMail, "to"> & { to: string }
@@ -26,9 +29,11 @@ export type ProjectMailMessage = Omit<ProjectMail, "to"> & { to: string }
 export type ProjectMailAddresses = () => Promise<(sub: string) => string | null>
 
 /**
- * Sends the Progetti portal's queued emails, at most 20 a run, and deletes closed ones 30 days after they closed: the
- * associations' legacy outbox and delivery policy (`@/associations/delivery/policy`). Every claim counts as an attempt,
- * even if the process dies before recording the result; the claim's lease keeps other replicas off the row meanwhile.
+ * Sends the Progetti portal's queued emails, at most 20 a run, and deletes closed ones 30 days after they closed, with
+ * the associations' delivery policy (`@/associations/delivery/policy`) but without their delivery states. Every claim
+ * counts as an attempt, even if the process dies before recording the result; the claim's lease keeps other replicas off
+ * the row meanwhile. As there, an email the provider accepted is not a failed one when only recording it fails: that is
+ * tried again, never the send. Only one still unrecorded when its lease expires is sent twice.
  * Nothing it logs names a recipient: only the mail's id.
  */
 export async function drainProjectMail(
@@ -137,7 +142,6 @@ export async function drainProjectMail(
       } finally {
         clearTimeout(timeout)
       }
-      await close("Delivered")
     } catch {
       // Not the error: a provider's message may quote the address.
       logger.error({ mailId: row.id, attempts: row.attempts }, "Project notification delivery failed")
@@ -147,6 +151,20 @@ export async function drainProjectMail(
           .update(projectMail)
           .set({ nextAttempt: new Date(Date.now() + retryDelaySeconds(row.attempts) * 1000) })
           .where(currentLease)
+      continue
+    }
+    // Outside the send's `try`: a failure here must not schedule the email again.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await close("Delivered")
+        break
+      } catch {
+        if (attempt < RECORD_TRIES) await new Promise((resolve) => setTimeout(resolve, RECORD_RETRY_MS))
+        else {
+          logger.error({ mailId: row.id, attempts: row.attempts }, "Project notification sent but not recorded")
+          break
+        }
+      }
     }
   }
 }

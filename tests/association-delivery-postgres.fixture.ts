@@ -33,7 +33,8 @@ const { emptyDrainResult } = await import("@/associations/delivery/model")
 const { scrub } = await import("@/associations/delivery/policy")
 const { createDeliveryOperator } = await import("@/associations/delivery/operator")
 const Sql = await import("@/associations/delivery/sql")
-const { drainAssociationMail } = await import("@/associations/mail-outbox")
+// The previous image's legacy sender, which runs beside this one's worker during a rolling update.
+const { drainAssociationMail } = await import("./fixtures/legacy-mail-outbox-compat")
 const { applyAssociationMerge } = await import("@/associations/merge")
 type Sender = import("@/associations/delivery/provider").AssociationMailSender
 type Repository = import("@/associations/delivery/repository").AssociationMailRepositoryShape
@@ -127,7 +128,7 @@ await withMigrationDatabase("association_delivery", async (db) => {
   assert.equal(delivered, 40)
   checked.push("four workers in parallel deliver each mail exactly once")
 
-  // A legacy worker next to a delivery-state one (a misconfigured rollout): still never twice.
+  // A legacy worker next to a delivery-state one (a rolling update from the compatibility release): still never twice.
   await clear()
   sent.length = 0
   const thirty = Array.from({ length: 30 }, () => randomUUID())
@@ -287,9 +288,9 @@ await withMigrationDatabase("association_delivery", async (db) => {
   assert.deepEqual(await Sql.housekeeping(orm), { expired: 0 })
   checked.push("closing scrubs the row as the legacy outbox does, and unknown outcomes expire on time")
 
-  // Paused and legacy (after a rollback): unknown and dispatching mail still expires, and a dispatch whose lease is
-  // live, an `effect` worker's during the rollout overlap, is left to its worker.
-  for (const claims of [false, true]) {
+  // The worker's retention, and the previous image's during a rolling update: unknown and dispatching mail expires, and
+  // a dispatch whose lease is live (another worker's) is left to its worker.
+  for (const legacy of [false, true]) {
     await clear()
     const ids = {
       closed: randomUUID(),
@@ -317,8 +318,15 @@ await withMigrationDatabase("association_delivery", async (db) => {
         VALUES (${id}, ${sealed(id)}::text::jsonb, 1, ${state}, ${attemptId}, now() - ${dispatched}::interval,
           date_trunc('milliseconds', now() - ${lease}::interval))`
     const resent: string[] = []
-    await drainAssociationMail(orm as never, store, async (m) => void resent.push(m.id), undefined, { claims })
-    const mode = claims ? "legacy" : "paused"
+    const send: Sender = async (m) => void resent.push(m.id)
+    if (legacy) await drainAssociationMail(orm as never, store, send)
+    else {
+      // The worker expires before it sweeps: a dispatch already past its retention is set aside, then goes next run.
+      await drainWith(send)
+      assert.equal((await row(ids.oldDispatching)).state, "unknown")
+      await drainWith(send)
+    }
+    const mode = legacy ? "legacy" : "worker"
     assert.deepEqual(resent, [], mode)
     for (const id of [ids.closed, ids.oldUnknown, ids.oldDispatching]) assert.equal(await row(id), undefined, mode)
     assert.deepEqual((await row(ids.weekUnknown)).mail, { id: ids.weekUnknown, to: "", subject: "", text: "Unknown" })
@@ -333,7 +341,7 @@ await withMigrationDatabase("association_delivery", async (db) => {
     assert.equal(await Sql.recordAccepted(orm, { id: ids.liveDispatching, attemptId: liveAttempt, attempts: 1 }), true)
   }
   checked.push(
-    "paused and legacy sweep expired dispatches and expire unknown mail, leaving a live dispatch to its worker"
+    "the worker, and the previous image's legacy sender, sweep expired dispatches and expire unknown mail, leaving a live dispatch to its worker"
   )
 
   // The operator's view and decisions.

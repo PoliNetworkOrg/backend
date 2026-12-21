@@ -44,8 +44,14 @@ order, which only Web › Projects sets. Only a new project may suggest a slug.
   (`MESSAGE_REQUIRED`, `VERIFICATION_REQUIRED`). An account has at most 10 new projects open (`OPEN_REQUEST_LIMIT`).
 - `saveChange({ projectId, content, revision? })`: any owner creates or updates the project's single open proposal
   (`NOT_OWNER` for anyone else), which every owner reads with `request` and `get(...).openChange`. The partial unique
-  index keeps one open per project; saves lock the project.
-- `submit({ id, revision })` sends a draft. A change stores the published content in `base` and becomes the sender's;
+  index keeps one open per project; saves lock the project. Whoever sent it and left the project reads it again, with
+  `request` and `mine`, only once it is decided.
+- A change draft keeps in `base` the published content it was prepared against, also once withdrawn or sent back, and
+  never returns it. The fields it leaves as they were there follow the direct edits made in Web › Projects since, when
+  its owners read it (`request`) and when it is sent; one edited on both sides keeps the proposal, and the review shows
+  it as a difference from the website. The resources are one field. A field saved as the website shows it proposes
+  nothing any more. The whitespace around a text is never a change. A draft without a base proposes every difference.
+- `submit({ id, revision })` sends a draft. A change stores the published content then in `base` and becomes the sender's;
   one that changes nothing is refused (`NO_CHANGES`). Only a draft is edited or sent (`REQUEST_SUBMITTED`).
 - `withdraw({ id, revision })`: a claim or a new project is withdrawn; a change waiting for the IT Lead goes back to a
   draft, and a draft change is discarded (withdrawn).
@@ -129,9 +135,10 @@ from the requests afresh on every call.
 | `invite.pending` | An open invitation to the viewer's address (Auth's directory), for a project they don't own | `action` | sent |
 
 A claim or a new project appears only on its requester's Home; a proposal on every owner's, since they share it, and on
-nobody's once they leave. A rejected claim drops off once the account owns the project or claims it again. Approved,
-withdrawn and closed requests leave no item (an approved one is among `projects`). `counters` (submitted claims, new
-projects and changes) is for the IT Lead (`admin:access` with `projects:review`) only, null for everyone else.
+nobody's once they leave. A rejected claim drops off once the account owns the project or claims it again, however that
+later claim ends (rejected, it is the one shown). Approved, withdrawn and closed requests leave no item (an approved one
+is among `projects`). `counters` (submitted claims, new projects and changes) is for the IT Lead (`admin:access` with
+`projects:review`) only, null for everyone else.
 
 An `invite.pending` item has the project and its title, no `requestId`: the link to accept is only in the email. New
 kinds may ship before the admin knows them; the admin keeps an unknown kind with a generic sentence. A new kind is added to `PROJECT_HOME_ITEM_KINDS` and given its urgency in
@@ -143,22 +150,28 @@ An invitation emails the invited address (see [Invitations](#invitations)). A de
 concerns: the requester of a claim, a new project or a change when the IT Lead
 approves or rejects it (`review.approve`, `review.reject`), the requester of a new project marked as a duplicate
 (`review.markDuplicate`), and a claimant whose waiting claim `owners.add` approves. A change's decision also goes to
-the project's other owners, each only while they still own it. The account that decided gets none, so the IT Lead is
-never emailed about their own queue (the navigation's counter shows it). Each email links to the project, or to the
-portal for a rejected claim or new project; the reason is read there, never in the email.
+the project's other owners, each only while they still own it, and a rejected change's to its requester on the same
+condition: it went back to a draft that only the owners read and correct. The account that decided gets none, so the IT
+Lead is never emailed about their own queue (the navigation's counter shows it). Each email links to the project, or to
+the portal for a rejected claim or new project; the reason is read there, never in the email.
 
 The emails are queued in `web_project_mail` in the transaction of the decision or invitation: one that fails queues
 nothing, and a saved one always has its emails. The `project-mail` cron job (`src/cron.ts`) sends them every minute with
-`drainProjectMail` (`src/projects/mail-outbox.ts`), which follows the associations' legacy outbox and its delivery
-policy (`src/associations/delivery/policy.ts`): at most 20 a run, each claim a counted attempt under a 5-minute lease,
-a minute's backoff doubling up to an hour after a failure, 20 attempts, and closed rows deleted 30 days after they close.
+`drainProjectMail` (`src/projects/mail-outbox.ts`), with the associations' delivery policy
+(`src/associations/delivery/policy.ts`) but not their delivery states: at most 20 a run, each claim a counted attempt
+under a 5-minute lease, a minute's backoff doubling up to an hour after a failure, 20 attempts, and closed rows deleted
+30 days after they close.
 
-No account's address is stored, and no address is logged. A decision's email names an account (`to.sub`); its address is read from PoliNetwork Auth's
-directory once per run that has something to send. An account without an address cancels its email; a directory that
-cannot be read fails the attempt, and the email is retried. A closed row keeps ids only (the email, the request or invitation, the
-account and how it ended: `Delivered`, `Canceled`, `Undeliverable`), and a failed send logs the email's id, never the
-provider's error, which may quote the address. The template is `ProjectUpdateEmail`
+No account's address is stored, and no address is logged. A decision's email names an account (`to.sub`); its address is
+read from PoliNetwork Auth's directory once per run that has something to send. An account without an address cancels its
+email; a directory that cannot be read fails the attempt, and the email is retried. A closed row keeps ids only (the
+email, the request or invitation, the account and how it ended: `Delivered`, `Canceled`, `Undeliverable`), and a failed
+send logs the email's id, never the provider's error, which may quote the address. The template is `ProjectUpdateEmail`
 (`src/emails/templates/project-update.tsx`) with the Progetti headers; Message-ID `<project-<id>@polinetwork.org>`.
+
+An email the provider accepted is not sent again when only recording it fails: the outbox tries to record it three times,
+then logs the email's id. It is sent twice only if it is still unrecorded when the lease expires, or if the provider
+answered after the 60-second timeout.
 
 An invitation's email (`kind: "invite"`) names the invited address (`to.email`) instead of an account, and the outbox
 drops it when the email closes. Its link carries the token, so its action is sealed while it waits

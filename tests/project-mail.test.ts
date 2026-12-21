@@ -49,6 +49,12 @@ describe("Progetti portal emails", () => {
     expect(mails.every((m) => m.action.url === "https://admin.example.org/dashboard/projects/7")).toBe(true)
   })
 
+  it("tells whoever sent a change of its rejection only while they own the project, whose draft it is again", () => {
+    const [rejected] = decisionMail({ ...base, decision: { kind: "change", outcome: "rejected" } })
+    expect(rejected.to).toEqual({ sub: "usr_alice", ownerOf: 7 })
+    expect(rejected.text).toContain("tornata una bozza")
+  })
+
   it("sends a requester nothing about a decision they took themselves", () => {
     const mails = decisionMail({ ...base, deciderSub: "usr_alice", decision: { kind: "claim", outcome: "approved" } })
     expect(mails).toEqual([])

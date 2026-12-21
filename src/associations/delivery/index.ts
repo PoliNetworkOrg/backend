@@ -1,5 +1,4 @@
 export * from "./errors"
-export * from "./mode"
 export type { ClaimResult, DrainResult, ProviderOutcome, RecipientDecision } from "./model"
 export { emptyDrainResult } from "./model"
 export * from "./operator"
