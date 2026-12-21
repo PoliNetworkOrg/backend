@@ -736,12 +736,24 @@ export function createProjectPortalService(deps: {
     return true
   }
 
+  /**
+   * Whether an address means this account: the only one the directory, read fresh, finds for it. An address more than one
+   * account uses says nothing about which one is meant. Throws when the directory cannot be read.
+   */
+  const usesAddress = async (sub: string, email: string) => {
+    const account = await findAccount(email).catch((error: unknown) => {
+      if (error instanceof TRPCError && error.code === "CONFLICT") return null
+      throw error
+    })
+    return account?.sub === sub
+  }
+
   /** An open invitation as its project's owners and the IT Lead read it. */
-  const inviteOut = async (row: typeof projectInvites.$inferSelect): Promise<ProjectInvite> => ({
+  const inviteOut = (row: typeof projectInvites.$inferSelect, inviterName: string): ProjectInvite => ({
     id: row.id,
     projectId: row.projectId,
     email: row.email,
-    invitedBy: { sub: row.invitedBy, name: (await identity(row.invitedBy)).name },
+    invitedBy: { sub: row.invitedBy, name: inviterName },
     expiresAt: row.expiresAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
   })
@@ -1889,7 +1901,8 @@ export function createProjectPortalService(deps: {
 
     /**
      * An open invitation, for its landing page: the project, who invited, the address masked, and whether the viewer
-     * uses it (accepting then makes them an owner at once). Never the token or the full address.
+     * uses it (accepting then makes them an owner at once), as `invites.accept` judges it. Never the token or the full
+     * address.
      */
     async invitation(viewer: Viewer, token: string): Promise<ProjectInvitation> {
       const [row] = await db
@@ -1906,8 +1919,11 @@ export function createProjectPortalService(deps: {
         .innerJoin(projects, eq(projects.id, projectInvites.projectId))
         .where(and(eq(projectInvites.tokenHash, tokenHash(token)), openInvite()))
       if (!row) fail("INVITE_NOT_FOUND")
-      const [account, inviter, mine] = await Promise.all([
-        identity(viewer.sub),
+      const [addressMatches, inviter, mine] = await Promise.all([
+        // Only a preview: without the directory, the address last known for the viewer. `accept` never settles for it.
+        usesAddress(viewer.sub, row.email).catch(
+          async () => (await identity(viewer.sub)).email?.trim().toLowerCase() === row.email.toLowerCase()
+        ),
         identity(row.invitedBy),
         owns(db, row.projectId, viewer.sub),
       ])
@@ -1919,7 +1935,7 @@ export function createProjectPortalService(deps: {
         email: maskEmail(row.email),
         invitedBy: inviter.name,
         expiresAt: row.expiresAt.toISOString(),
-        addressMatches: account.email?.trim().toLowerCase() === row.email.toLowerCase(),
+        addressMatches,
         mine,
       }
     },
@@ -1935,7 +1951,7 @@ export function createProjectPortalService(deps: {
           .from(projectInvites)
           .where(and(eq(projectInvites.projectId, projectId), openInvite()))
           .orderBy(asc(projectInvites.createdAt), asc(projectInvites.id))
-        return Promise.all(rows.map(inviteOut))
+        return Promise.all(rows.map(async (row) => inviteOut(row, (await identity(row.invitedBy)).name)))
       },
 
       /**
@@ -1949,6 +1965,8 @@ export function createProjectPortalService(deps: {
         const token = randomBytes(32).toString("base64url")
         // Imported here, as the cipher reads its key when loaded: `closeProjectRequests` and the tests need none.
         const { sealInviteMail } = await import("./mail-secret")
+        // Before the transaction, so that it finds the directory and the merges already cached.
+        const { name: inviterName } = await identity(viewer.sub)
         return db
           .transaction(async (tx) => {
             await awaitMerges(tx, viewer.sub)
@@ -2020,12 +2038,12 @@ export function createProjectPortalService(deps: {
               email,
               token,
               title: project.title,
-              inviterName: (await identity(viewer.sub)).name,
+              inviterName,
               expiresAt,
             })
             await queueMail(tx, [sealInviteMail(mail)])
             return {
-              invite: await inviteOut(row),
+              invite: inviteOut(row, inviterName),
               target: inviteTarget(row.id, project.title),
               after: { projectId: project.id, state: "open", expiresAt: expiresAt.toISOString() },
             }
@@ -2070,7 +2088,9 @@ export function createProjectPortalService(deps: {
        * Accepts an invitation, once. The account that uses the invited address (as PoliNetwork Auth's directory knows it)
        * becomes an owner at once, vouched for by whoever invited it, and a claim it had waiting on the project is
        * approved with it. Any other account opens a claim for the IT Lead instead, with a verification as every claim
-       * needs. The same account accepting again gets the same answer (`replay`).
+       * needs. While the directory cannot be read nobody accepts (`SERVICE_UNAVAILABLE`) and the invitation stays open: a
+       * guess could make the invited account wait for the IT Lead, and use up its invitation. The same account accepting
+       * again gets the same answer (`replay`).
        */
       async accept(
         viewer: Viewer,
@@ -2092,16 +2112,7 @@ export function createProjectPortalService(deps: {
         // Told before the verification is asked for; the transaction checks both again under its locks.
         if (!peek.open) fail("INVITE_NOT_FOUND")
         if (await owns(db, peek.projectId, viewer.sub)) fail("ALREADY_OWNER")
-        const { email } = await identity(viewer.sub)
-        const sameAddress =
-          email?.trim().toLowerCase() === peek.email.toLowerCase() &&
-          // Read fresh: an address more than one account uses says nothing about which one is meant.
-          (
-            await findAccount(peek.email).catch((error: unknown) => {
-              if (error instanceof TRPCError && error.code === "CONFLICT") return null
-              throw error
-            })
-          )?.sub === viewer.sub
+        const sameAddress = await usesAddress(viewer.sub, peek.email)
         const verification = input.verification ?? null
         if (!sameAddress && !verification) fail("VERIFICATION_REQUIRED")
         const outcome = await db

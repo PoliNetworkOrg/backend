@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
+import { TRPCError } from "@trpc/server"
 import { SQL } from "bun"
 import { migratedDb } from "./migrated-db"
 
@@ -44,11 +45,19 @@ try {
 
   const ADDRESS = "@accounts.example.org"
   const contacts = createProjectSupportContactStore(DB)
+  // Accounts whose address changed since the cached identities were read, and how the fresh directory answers.
+  const staleIdentities = new Set<string>()
+  let directory: "ok" | "down" | "ambiguous" = "ok"
   const service = createProjectPortalService({
     db: DB,
     dashboardUrl: "https://admin.example.org/",
-    identity: async (sub) => ({ name: `Nome ${sub}`, email: `${sub}${ADDRESS}` }),
+    identity: async (sub) => ({
+      name: `Nome ${sub}`,
+      email: staleIdentities.has(sub) ? `old${ADDRESS}` : `${sub}${ADDRESS}`,
+    }),
     findAccount: async (email) => {
+      if (directory === "down") throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "No directory" })
+      if (directory === "ambiguous") throw new TRPCError({ code: "CONFLICT", message: "More than one account" })
       const match = /^(usr_[a-z0-9]+)@accounts\.example\.org$/.exec(email.toLowerCase())
       return match ? { sub: match[1], name: `Nome ${match[1]}`, email } : null
     },
@@ -272,6 +281,25 @@ try {
     outcome: "owner",
     request: null,
   })
+
+  // --- Whose address it is comes from the directory read fresh, not from the cached identities --------------------------
+  const toOlga = await invite(lead, guida.id, address("usr_olga"))
+  const olga = as("usr_olga")
+  directory = "down"
+  // Nobody accepts on a guess, with or without a verification, and the invitation stays open.
+  assert.equal(await reason(olga.invites.accept({ token: toOlga.token })), "SERVICE_UNAVAILABLE")
+  assert.equal(await reason(bob.invites.accept({ token: toOlga.token, verification })), "SERVICE_UNAVAILABLE")
+  // The landing page still opens, with the address last known.
+  assert.equal((await olga.invitation({ token: toOlga.token })).addressMatches, true)
+  assert.equal((await bob.invitation({ token: toOlga.token })).addressMatches, false)
+  // An address several accounts use means none of them, on the page as when accepting.
+  directory = "ambiguous"
+  assert.equal((await olga.invitation({ token: toOlga.token })).addressMatches, false)
+  assert.equal(await reason(olga.invites.accept({ token: toOlga.token })), "VERIFICATION_REQUIRED")
+  directory = "ok"
+  staleIdentities.add("usr_olga")
+  assert.equal((await olga.invitation({ token: toOlga.token })).addressMatches, true)
+  assert.equal((await olga.invites.accept({ token: toOlga.token })).outcome, "owner")
 
   // --- Open invitations count towards the owner limit --------------------------------------------------------------
   // Mappe: alice and 7 other owners, and two open invitations make 10.
