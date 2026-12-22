@@ -153,7 +153,7 @@ try {
   const [rejected] = await since(1)
   assert.deepEqual(
     [rejected.to, rejected.outcome, rejected.url],
-    [{ sub: "usr_bob" }, "rejected", "https://admin.example.org/dashboard/projects"]
+    [{ sub: "usr_bob" }, "rejected", "https://admin.example.org/dashboard/projects?view=requests"]
   )
   // The reason is read in the portal, never carried by the email.
   assert.ok(!rejected.text.includes("Non risulta"))
@@ -235,7 +235,12 @@ try {
   assert.deepEqual(
     creations.map((m) => [m.to, m.outcome, m.subject, m.url]),
     [
-      [{ sub: "usr_dave" }, "rejected", "Richiesta respinta — Orari", "https://admin.example.org/dashboard/projects"],
+      [
+        { sub: "usr_dave" },
+        "rejected",
+        "Richiesta respinta — Orari",
+        "https://admin.example.org/dashboard/projects?view=requests",
+      ],
       [
         { sub: "usr_dave" },
         "update",
@@ -332,6 +337,31 @@ try {
   const [exhausted] = await DB.select().from(T).where(eq(T.id, waiting.id))
   assert.equal("result" in exhausted.mail && exhausted.mail.result, "Undeliverable")
   assert.equal(delivered.length, before)
+
+  // An account merged while its email is being sent: the directory no longer lists it, or lists no address for it. The
+  // email isn't canceled: the next attempt goes to the account it was merged into.
+  for (const gone of [undefined, null]) {
+    const moving = await proposal(gone === null ? "Mense" : "Biblioteche")
+    await lead.review.reject({ id: moving.id, revision: moving.revision, reason: "No." })
+    const [mail] = await DB.select().from(T).where(sql`${T.sentAt} IS NULL`)
+    const already = delivered.length
+    await drainProjectMail(DB, {
+      send,
+      addresses: async () => {
+        await DB.update(T)
+          .set({ mail: sql`jsonb_set(${T.mail}, '{to,sub}', '"usr_merged"')` })
+          .where(eq(T.id, mail.id))
+        return () => gone
+      },
+    })
+    const [open] = await DB.select().from(T).where(eq(T.id, mail.id))
+    assert.deepEqual([open.sentAt, open.attempts, delivered.length], [null, 1, already])
+    await DB.update(T)
+      .set({ nextAttempt: new Date(Date.now() - 1000) })
+      .where(eq(T.id, mail.id))
+    await drainProjectMail(DB, { send, addresses })
+    assert.deepEqual(delivered.at(-1)?.to, `usr_merged${ADDRESS}`)
+  }
 
   // An address recipient (an invitation) is sent there and forgotten once the email closes. Due by the runner's clock:
   // the column's default is the database's, which may run ahead of it.

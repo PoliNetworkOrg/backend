@@ -97,7 +97,7 @@ export function decisionMail(input: {
     action,
   })
   const open = { label: "Apri il progetto", url: projectUrl(input.projectId) }
-  const requests = { label: "Apri le tue richieste", url: portal }
+  const requests = { label: "Apri le tue richieste", url: `${portal}?view=requests` }
   const mails: ProjectMail[] = []
   const requester = { sub: input.requesterSub }
 
