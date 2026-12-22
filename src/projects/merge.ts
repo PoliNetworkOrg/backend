@@ -5,7 +5,7 @@ import type { RegulationsTx } from "@/regulations/db"
 /**
  * Follows an account merge in PoliNetwork Auth (see `applyAccountMerge`): the projects `from` manages and the requests
  * it sent move to `into`. A project both manage keeps `into`'s row; a claim both have waiting on the same project keeps
- * `into`'s, and `from`'s closes. Who decided or added something keeps the subject it was written with (the aliases
+ * `into`'s, and `from`'s closes; so does a claim on a project the other account managed. Who decided or added something keeps the subject it was written with (the aliases
  * resolve it). Applying it again changes nothing.
  */
 export async function applyProjectMerge(tx: RegulationsTx, merge: { from: string; into: string }) {
@@ -24,6 +24,7 @@ export async function applyProjectMerge(tx: RegulationsTx, merge: { from: string
     .update(projectRequests)
     .set({
       status: "closed",
+      verification: null,
       decisionReason: "Richiesta duplicata dopo l’unione degli account.",
       decidedAt: now,
       updatedAt: now,
@@ -57,5 +58,29 @@ export async function applyProjectMerge(tx: RegulationsTx, merge: { from: string
     .set({ ownerSub: merge.into, updatedAt: now })
     .where(eq(projectOwners.ownerSub, merge.from))
     .returning({ projectId: projectOwners.projectId })
-  return { owners: shared.length + moved.length, requests: requests.length, closedClaims: closedClaims.length }
+  // Whichever account managed the project and whichever asked to: nothing is left to ask.
+  const answeredClaims = await tx
+    .update(projectRequests)
+    .set({
+      status: "closed",
+      verification: null,
+      decisionReason: "Gestisci già il progetto dopo l’unione degli account.",
+      decidedAt: now,
+      updatedAt: now,
+      revision: sql`${projectRequests.revision} + 1`,
+    })
+    .where(
+      and(
+        eq(projectRequests.requesterSub, merge.into),
+        eq(projectRequests.kind, "claim"),
+        eq(projectRequests.status, "submitted"),
+        inArray(projectRequests.projectId, intoProjects)
+      )
+    )
+    .returning({ id: projectRequests.id })
+  return {
+    owners: shared.length + moved.length,
+    requests: requests.length,
+    closedClaims: closedClaims.length + answeredClaims.length,
+  }
 }
