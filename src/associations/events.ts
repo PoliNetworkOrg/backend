@@ -589,8 +589,12 @@ export function createEventService(
       const byAssociation = new Map<string, PresentedEvent[]>()
       if (!represented.size && !v.operator) return byAssociation
       for (const e of await store.pending({ associationIds: [...represented], ownDrafts: v.operator })) {
-        const shown = present(e, associations, v)
-        if (!shown) continue
+        const presented = present(e, associations, v)
+        if (!presented) continue
+        // An organizer archived or deleted takes its events off the website (see `upcoming`).
+        const organizer = e.associationId ? associations.get(e.associationId) : null
+        const offline = !!e.associationId && (!organizer || organizer.status === "archived")
+        const shown = offline ? { ...presented, published: null } : presented
         const concerned = new Set([...(e.associationId ? [e.associationId] : []), ...coOrganizerIdsOf(e)])
         for (const id of concerned) {
           const prepared = v.operator && byPoliNetwork(e) && id === e.associationId

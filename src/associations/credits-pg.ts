@@ -16,13 +16,12 @@ import { pgCourseCatalogue } from "./courses"
 import {
   type CreditBook,
   type CreditStore,
-  currentPeriod,
   DEFAULT_CREDIT_RULES,
   getsCredits,
   mayGiveBonus,
   type StoredCreditEntry,
   type StoredSanction,
-  semesterEntries,
+  settlementEntries,
 } from "./credits"
 import { requireLiveAssociationActor } from "./live-actor"
 import type { Record } from "./service"
@@ -41,10 +40,10 @@ async function readRules(reader: Reader): Promise<CreditRules> {
 const readOpened = async (reader: Reader) =>
   (
     await reader
-      .select({ period: associationCreditPeriod.period })
+      .select({ period: associationCreditPeriod.period, openedAt: associationCreditPeriod.openedAt })
       .from(associationCreditPeriod)
       .orderBy(asc(associationCreditPeriod.period))
-  ).map(({ period }) => period)
+  ).map(({ period, openedAt }) => ({ period, openedAt: openedAt.toISOString() }))
 
 const toSanction = (row: typeof associationCreditSanction.$inferSelect): StoredSanction => ({
   associationId: row.associationId,
@@ -114,19 +113,18 @@ const lockPeriods = (tx: Tx, mode: "exclusive" | "shared") =>
 export const beforeRegisteredInsert = (tx: Tx) => lockPeriods(tx, "shared")
 
 /**
- * The association was just registered, in the same transaction and under its row lock (or before anyone can see it):
- * with credits on and today's semester open, it gets that semester's credits now.
+ * The association was just registered or restored, or published other courses, in the same transaction and under its
+ * row lock (or before anyone can see it): it gets now what an opening would give it (see `settlementEntries`). An
+ * application approved while a semester is being opened may see neither: opening the semester again gives it its
+ * credits.
  */
-export async function grantAtRegistration(tx: Tx, r: Record, actorSub: string) {
+export async function settleCredits(tx: Tx, r: Record, actorSub: string) {
   if (!getsCredits(r)) return
   const rules = await readRules(tx)
   if (!rules.enabled) return
-  const now = new Date()
-  const period = currentPeriod(rules, now)
-  if (!(await readOpened(tx)).includes(period)) return
   const catalogue = mayGiveBonus(rules) && r.published?.courses.length ? await pgCourseCatalogue(tx)() : []
   const book = await lockedBook(tx, r.id)
-  await postEntries(tx, semesterEntries(book, r, period, catalogue, { actorSub, at: now }).entries)
+  await postEntries(tx, settlementEntries(book, r, catalogue, { actorSub, at: new Date() }))
 }
 
 export function createCreditStore(db: typeof DB): CreditStore {
@@ -189,7 +187,10 @@ export function createCreditStore(db: typeof DB): CreditStore {
         await requireLiveAssociationActor(tx, actor.sub)
         if (!dryRun) await lockPeriods(tx, "exclusive")
         const opened = await readOpened(tx)
-        check(await readRules(tx), opened)
+        check(
+          await readRules(tx),
+          opened.map((o) => o.period)
+        )
         // Shared locks on every association, before their credits: one being registered, archived or deleted at this
         // moment is waited for, and then read as it became. A preview reads without them, so that it stops no one.
         const query = tx
@@ -197,7 +198,7 @@ export function createCreditStore(db: typeof DB): CreditStore {
           .from(associationRegistry)
           .orderBy(associationRegistry.id)
         const records = (await (dryRun ? query : query.for("share"))).map(({ state }) => state).filter(getsCredits)
-        const alreadyOpen = opened.includes(period)
+        const alreadyOpen = opened.some((o) => o.period === period)
         if (!dryRun && !alreadyOpen)
           await tx
             .insert(associationCreditPeriod)

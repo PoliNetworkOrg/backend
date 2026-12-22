@@ -33,12 +33,13 @@ export type StoredSanction = {
   actorSub: string
   at: string
 }
+export type OpenedPeriod = { period: string; openedAt: string }
 /** One association's credits, with what decides its next movements. */
 export type CreditBook = {
   associationId: string
   rules: CreditRules
   /** Every semester opened, ascending. */
-  opened: string[]
+  opened: OpenedPeriod[]
   /** In the order they were written. */
   entries: StoredCreditEntry[]
   sanctions: StoredSanction[]
@@ -234,7 +235,7 @@ export function balanceOf(book: Pick<CreditBook, "entries">) {
   for (const e of book.entries) balance[e.bucket] += e.amount
   return balance
 }
-const lastOpened = (book: Pick<CreditBook, "opened">) => book.opened.at(-1) ?? null
+const lastOpened = (book: Pick<CreditBook, "opened">) => book.opened.at(-1)?.period ?? null
 /** The semester a debit, an adjustment or a sanction belongs to: the last one opened, or today's before the first. */
 export const ledgerPeriod = (book: Pick<CreditBook, "opened" | "rules">, now: Date) =>
   lastOpened(book) ?? currentPeriod(book.rules, now)
@@ -256,18 +257,40 @@ const newEntry = (
   ...entry,
 })
 
-const sanctionedIn = ({ rules, sanctions }: Pick<CreditBook, "rules" | "sanctions">, period: string) =>
-  sanctions.some((s) => periodsFrom(rules, s.fromPeriod, s.periods).includes(period))
-/** The sanction still skipping a semester from today's on, the latest if more than one, and the last it skips. */
-export function sanctionInForce(rules: CreditRules, sanctions: readonly StoredSanction[], now: Date) {
+/**
+ * The semesters opened since a sanction, which skips the first `periods` of them. It counts openings, not dates: the
+ * rules may move the semesters' starts while it lasts.
+ */
+const openedSince = (opened: readonly OpenedPeriod[], s: StoredSanction) =>
+  opened
+    .filter((o) => o.period >= s.fromPeriod || Date.parse(o.openedAt) > Date.parse(s.at))
+    .map(({ period }) => period)
+/** Whether a sanction skips `period`, the last semester opened or the one being opened; the one it came in, too. */
+const sanctionedIn = ({ opened, sanctions }: Pick<CreditBook, "opened" | "sanctions">, period: string) =>
+  sanctions.some((s) => {
+    const since = openedSince(opened, s)
+    return (opened.some((o) => o.period === period) ? since.indexOf(period) : since.length) < s.periods
+  })
+/** The sanction still skipping a semester from today's on, the one that ends last if more than one, and its last. */
+export function sanctionInForce(
+  { opened, rules, sanctions }: Pick<CreditBook, "opened" | "rules" | "sanctions">,
+  now: Date
+) {
   const current = currentPeriod(rules, now)
+  const last = lastOpened({ opened })
+  const next = last ? nextPeriod(rules, last) : current
   return (
     sanctions
       .flatMap((s) => {
-        const until = periodsFrom(rules, s.fromPeriod, s.periods).at(-1)
+        const since = openedSince(opened, s)
+        // Those still to open are expected at the rules' dates.
+        const until = [
+          ...since,
+          ...periodsFrom(rules, next > current ? next : current, Math.max(0, s.periods - since.length)),
+        ][s.periods - 1]
         return until && until >= current ? [{ ...s, until }] : []
       })
-      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+      .sort((a, b) => a.until.localeCompare(b.until) || Date.parse(a.at) - Date.parse(b.at))
       .at(-1) ?? null
   )
 }
@@ -310,6 +333,17 @@ export function semesterEntries(
   if (!sanctioned && !has("bonus", "bonus") && eligibleForBonus(book.rules, r, catalogue))
     entries.push(newEntry(r.id, by, { period, kind: "bonus", bucket: "bonus", amount: bonus.amount }))
   return { entries, sanctioned }
+}
+
+/**
+ * What an association gets outside an opening, once it is registered or restored or publishes other courses: what it
+ * lacks of the last semester opened, or only the expiry of what it had left if that semester is over.
+ */
+export function settlementEntries(book: CreditBook, r: Record, catalogue: readonly CatalogueCourse[], by: By) {
+  const period = lastOpened(book)
+  if (!period || !book.rules.enabled) return []
+  const { entries } = semesterEntries(book, r, period, catalogue, by)
+  return period >= currentPeriod(book.rules, by.at) ? entries : entries.filter((e) => e.kind === "expiry")
 }
 
 /** The movements an approval's cost writes, one per bucket it takes from. */
@@ -444,7 +478,7 @@ export function createCreditService(deps: CreditDependencies) {
       const [book, submitted] = await Promise.all([store.book(associationId), deps.submitted(associationId)])
       const pricing = await deps.pricing(submitted.map((p) => p.content))
       const balance = balanceOf(book)
-      const sanction = sanctionInForce(book.rules, book.sanctions, new Date())
+      const sanction = sanctionInForce(book, new Date())
       return {
         associationId,
         period: lastOpened(book),
@@ -469,6 +503,7 @@ export function createCreditService(deps: CreditDependencies) {
       ])
       const now = new Date()
       const current = currentPeriod(rules, now)
+      const opened = periods.toReversed()
       return {
         current,
         open: periods.some((p) => p.period === current),
@@ -485,14 +520,14 @@ export function createCreditService(deps: CreditDependencies) {
               general,
               bonus,
               lastGrant,
-              sanctionedUntil: sanctionInForce(rules, own, now)?.until ?? null,
+              sanctionedUntil: sanctionInForce({ opened, rules, sanctions: own }, now)?.until ?? null,
             }
           }),
       }
     },
     /**
      * Assigns a semester's credits to every association that gets them (see `semesterEntries`). Run again, only those
-     * still without theirs get them: one restored since, or that published a bonus course. `dryRun` only counts.
+     * still without theirs get them, as after the rules changed. `dryRun` only counts.
      */
     async openPeriod(v: Viewer, input: { period: string; dryRun: boolean }): Promise<CreditOpenPeriodResult> {
       requireManager(v)

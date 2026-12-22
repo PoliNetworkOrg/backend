@@ -8,6 +8,7 @@ import {
   nextPeriod,
   periodsFrom,
   promotionCost,
+  settlementEntries,
 } from "@/associations/credits"
 import type { Viewer } from "@/associations/service"
 import { collaborator, outsider, owner, staff } from "./associations-fixture"
@@ -222,6 +223,74 @@ describe("Opening a semester", () => {
     expect([t.balance(archived, "general"), t.balance(deleted, "general")]).toEqual([0, 0])
   })
 
+  it("counts the semesters a sanction skips by opening, however the rules move their starts", async () => {
+    for (const day of [25, 15]) {
+      const t = await open()
+      const { associationId } = t
+      await t.credits.sanction(manager, { associationId, reason: "Violazione" })
+      const semester = async (period: string) => {
+        at(period)
+        return (await t.credits.openPeriod(manager, { period, dryRun: false })).sanctioned
+      }
+      const until = async () => (await t.credits.overview(manager)).associations[0]?.sanctionedUntil
+      const second = { month: 2, day: 1 }
+      const skipped: number[] = []
+      if (day === 25) {
+        // Moved earlier before the first one opens.
+        await t.credits.saveRules(manager, { ...ON, semesterStarts: [second, { month: 8, day }] })
+        skipped.push(await semester("2027-08-25"))
+        expect(await until()).toBe("2028-02-01")
+      } else {
+        // Moved later once the first one is open: that date then opens the second.
+        skipped.push(await semester("2027-09-01"))
+        await t.credits.saveRules(manager, { ...ON, semesterStarts: [second, { month: 9, day }] })
+        expect(await until()).toBe("2027-09-15")
+        skipped.push(await semester("2027-09-15"))
+      }
+      if (day === 25) skipped.push(await semester("2028-02-01"))
+      expect(skipped).toEqual([1, 1])
+      expect(await semester(day === 25 ? "2028-08-25" : "2028-02-01")).toBe(0)
+      expect(t.balance(associationId, "general")).toBe(300)
+      expect(await until()).toBeNull()
+      vi.setSystemTime(new Date("2027-03-10T12:00:00Z"))
+    }
+  })
+
+  it("settles outside an opening what an association lacks, and a sanctioned one never", async () => {
+    const t = await open()
+    const { associationId } = t
+    const r = t.h.rows.get(associationId)!
+    const settle = (rules = t.credit.rules) => {
+      const book = { ...t.book(associationId), rules }
+      return settlementEntries(book, r, [course(531)], { actorSub: "staff", at: new Date() }).map((e) => [
+        e.period,
+        e.kind,
+        e.bucket,
+        e.amount,
+      ])
+    }
+    expect(settle()).toEqual([])
+    // It publishes a bonus course.
+    const bonus = { ...ON, bonus: { amount: 100, courseCodes: [531] } }
+    expect(settle(bonus)).toEqual([[PERIOD, "bonus", "bonus", 100]])
+    expect(settle({ ...bonus, enabled: false })).toEqual([])
+    // Archived while the next semester opened, then restored: what was left expires, and it gets its grant.
+    r.status = "archived"
+    at("2027-09-02")
+    await t.credits.openPeriod(manager, { period: "2027-09-01", dryRun: false })
+    r.status = "active"
+    expect(settle()).toEqual([
+      ["2027-09-01", "expiry", "general", -300],
+      ["2027-09-01", "grant", "general", 300],
+    ])
+    // Restored after that semester ended, before the next is opened: only the expiry.
+    at("2028-02-02")
+    expect(settle()).toEqual([["2027-09-01", "expiry", "general", -300]])
+    at("2027-09-03")
+    await t.credits.sanction(manager, { associationId, reason: "Violazione" })
+    expect(settle(bonus)).toEqual([])
+  })
+
   it("previews without changing anything", async () => {
     const t = promotionHarness()
     await t.association()
@@ -277,6 +346,16 @@ describe("Promotions and credits", () => {
     expect(t.credit.entries.at(-1)).toMatchObject({ kind: "debit", promotionId: id, amount: -250, period: PERIOD })
     expect((await t.promotions.get(owner, id)).cost?.final).toMatchObject({ amount: 250, period: PERIOD })
     expect(await t.credits.account(owner, t.associationId)).toMatchObject({ expected: 0 })
+  })
+
+  it("refuses a group chosen twice for a target, which would be charged twice", async () => {
+    const t = await open()
+    const id = await t.submitted(t.associationId, content([level]))
+    const [group] = groupsFor([level])
+    await expect(t.command(reviewer, id, { action: "approve", groups: [group, group] })).rejects.toThrow(
+      "Choose each group once for a target"
+    )
+    expect(t.balance(t.associationId, "general")).toBe(300)
   })
 
   it("takes what the bonus covers from it, and the rest from the general credits", async () => {
@@ -463,8 +542,24 @@ describe("Managing credits", () => {
     ])
     const [row] = (await t.credits.overview(manager)).associations
     expect(row).toMatchObject({ general: 0, bonus: 0, lastGrant: PERIOD, sanctionedUntil: "2028-02-01" })
+    for (const period of ["2027-09-01", "2028-02-01"]) {
+      at(period)
+      await t.credits.openPeriod(manager, { period, dryRun: false })
+      expect((await t.credits.account(owner, associationId)).sanction).not.toBeNull()
+    }
     at("2028-09-01")
     expect((await t.credits.account(owner, associationId)).sanction).toBeNull()
+  })
+
+  it("shows the sanction that ends last", async () => {
+    const t = await open()
+    const { associationId } = t
+    await t.credits.sanction(manager, { associationId, reason: "Lunga" })
+    await t.credits.saveRules(manager, { ...ON, sanctionSemesters: 1 })
+    at("2027-03-11")
+    await t.credits.sanction(manager, { associationId, reason: "Breve" })
+    expect((await t.credits.overview(manager)).associations[0]?.sanctionedUntil).toBe("2028-02-01")
+    expect((await t.credits.account(owner, associationId)).sanction).toMatchObject({ reason: "Lunga", periods: 2 })
   })
 
   it("before any semester was opened, a sanction skips today's too", async () => {

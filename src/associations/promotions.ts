@@ -669,6 +669,9 @@ export function createPromotionService(deps: PromotionDependencies) {
           if (isGroupTarget(target) && (choice.telegramId === null || !knownGroups.has(choice.telegramId)))
             fail("BAD_REQUEST", "Choose a Telegram group the bot knows for each group target")
         }
+        // Each confirmed group is published to, and charged, once.
+        const chosen = c.groups.filter((g) => g.telegramId !== null).map((g) => `${g.targetIndex}:${g.telegramId}`)
+        if (new Set(chosen).size !== chosen.length) fail("BAD_REQUEST", "Choose each group once for a target")
         if (p.content.targets.some((_, index) => !c.groups.some((choice) => choice.targetIndex === index)))
           fail("BAD_REQUEST", "Confirm at least one group or channel for each target")
         await requireFree(c.groups, effectiveAt(p))
