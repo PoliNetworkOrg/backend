@@ -102,8 +102,9 @@ approves or rejects it (`review.approve`, `review.reject`), the requester of a n
 (`review.markDuplicate`), and a claimant whose waiting claim `owners.add` approves. A change's decision also goes to
 the project's other owners, each only while they still own it, and a rejected change's to its requester on the same
 condition: it went back to a draft that only the owners read and correct. The account that decided gets none, so the IT
-Lead is never emailed about their own queue (the navigation's counter shows it). Each email links to the project, or to
-the portal for a rejected claim or new project; the reason is read there, never in the email.
+Lead is never emailed about their own queue (the navigation's counter shows it). Each email links to the project, a
+rejected change's to its requests (`?tab=requests`), and a rejected claim's or new project's to the requester's own
+(`/dashboard/projects?view=requests`); the reason is read there, never in the email.
 
 The emails are queued in `web_project_mail` in the decision's transaction: a decision that fails queues nothing, and a
 saved one always has its emails. The `project-mail` cron job (`src/cron.ts`) sends them every minute with

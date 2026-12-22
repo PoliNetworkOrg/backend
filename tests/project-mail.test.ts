@@ -48,6 +48,13 @@ describe("Progetti portal emails", () => {
     expect(rejected.text).toContain("tornata una bozza")
   })
 
+  it("points everyone who hears of a rejected change to the project's requests, and of an approved one to the project", () => {
+    const urls = (outcome: "approved" | "rejected") =>
+      decisionMail({ ...base, decision: { kind: "change", outcome }, owners: ["usr_carol"] }).map((m) => m.action.url)
+    expect(new Set(urls("rejected"))).toEqual(new Set(["https://admin.example.org/dashboard/projects/7?tab=requests"]))
+    expect(new Set(urls("approved"))).toEqual(new Set(["https://admin.example.org/dashboard/projects/7"]))
+  })
+
   it("sends a requester nothing about a decision they took themselves", () => {
     const mails = decisionMail({ ...base, deciderSub: "usr_alice", decision: { kind: "claim", outcome: "approved" } })
     expect(mails).toEqual([])
