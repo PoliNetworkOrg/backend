@@ -28,9 +28,12 @@ export function uniqueContacts(contacts: Contact[]): Contact[] {
 export const allContacts = (r: AssociationRecord): Contact[] =>
   uniqueContacts([...workingProfile(r).contacts, ...r.contacts])
 
-/** Every contact the association has anywhere: those above, and those its published profile still shows. */
+/**
+ * Every contact the association has anywhere: those above, and those an open proposal removes, still in the registered
+ * profile or on the website until it is approved.
+ */
 export const knownContacts = (r: AssociationRecord): Contact[] =>
-  uniqueContacts([...allContacts(r), ...(r.published?.contacts ?? [])])
+  uniqueContacts([...allContacts(r), ...r.profile.contacts, ...(r.published?.contacts ?? [])])
 
 /** Contacts without the account each is linked to, which only the association's representatives and approvers know. */
 export const withoutLinks = <T extends Contact>(contacts: T[]): T[] => contacts.map((c) => ({ ...c, linkedSub: null }))
@@ -59,7 +62,7 @@ export function dropReplacedContacts(r: AssociationRecord) {
   if (r.contacts.some((c) => listed.has(c.id))) r.contacts = r.contacts.filter((c) => !listed.has(c.id))
 }
 
-/** The contact for collaborations is cleared once it is nowhere: not in the working profile, the others or the website. */
+/** The contact for collaborations is cleared once it is nowhere: no proposal, profile or website has it. */
 export function dropRemovedCollaborationContact(r: AssociationRecord) {
   const { contactId } = r.collaboration
   if (contactId && !knownContacts(r).some((c) => c.id === contactId))
