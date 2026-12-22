@@ -562,8 +562,8 @@ try {
 
   // Contacts and the collaboration flag round-trip as saved, and a record stored before them reads with none.
   assert.deepEqual(
-    [messy.profile.contacts, messy.contacts, messy.staleContacts, messy.collaboration],
-    [[], [], [], { open: false, contactId: null, updatedAt: null }]
+    [messy.profile.contacts, messy.contacts, messy.collaboration],
+    [[], [], { open: false, contactId: null, updatedAt: null }]
   )
   const contactsStore = createAssociationStore(db)
   const contactsService = createAssociationService(contactsStore, "https://admin.example.org", undefined, async () => ({
@@ -610,10 +610,7 @@ try {
   })
   await contactsCommand(staff, { action: "contacts", contacts: [publicContact, reservedContact] })
   const savedContacts = await contactsRecord()
-  assert.deepEqual(
-    [savedContacts.published?.contacts, savedContacts.contacts, savedContacts.staleContacts],
-    [[publicContact], [reservedContact], []]
-  )
+  assert.deepEqual([savedContacts.published?.contacts, savedContacts.contacts], [[publicContact], [reservedContact]])
   // The public ones did not change, though jsonb returns their keys in another order: nothing to review.
   assert.equal(savedContacts.requests.filter((q) => q.kind === "content" && q.status === "draft").length, 0)
   await contactsCommand(
@@ -626,14 +623,14 @@ try {
     [
       mergedContacts.published?.contacts[0]?.linkedSub,
       mergedContacts.contacts[0]?.linkedSub,
-      mergedContacts.staleContacts,
       mergedContacts.collaboration.contactId,
     ],
-    ["contact-rep-new", "contact-rep-new", [], reservedContact.id]
+    ["contact-rep-new", "contact-rep-new", reservedContact.id]
   )
-  // Marked stale by the same write that revokes the representative.
+  const stale = async () => (await contactsService.get(staff, contactsId)).contacts.map((c) => c.stale)
+  assert.deepEqual(await stale(), [false, false])
   await contactsCommand(staff, { action: "revoke", sub: "contact-rep-new", reason: "Graduated" })
-  assert.deepEqual((await contactsRecord()).staleContacts.toSorted(), [publicContact.id, reservedContact.id].toSorted())
+  assert.deepEqual(await stale(), [true, true])
 
   console.log(
     JSON.stringify({

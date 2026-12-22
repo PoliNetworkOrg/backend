@@ -1,7 +1,6 @@
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm"
 import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
-import { refreshStaleContacts } from "./contacts"
 import { closePendingRepresentation, type Record } from "./service"
 
 /**
@@ -76,7 +75,6 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     } else receipts.set(nextKey, next)
   }
   if (!changed) return false
-  refreshStaleContacts(r)
   r.commands = [...receipts.values()]
   // A proposal the account sponsored for someone else closes whenever it was sent: an inactive sponsor cannot complete it.
   if (inactive)

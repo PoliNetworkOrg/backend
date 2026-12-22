@@ -359,6 +359,7 @@ export type PublicContact = z.infer<typeof publicContactSchema>
 export type Collaboration = z.infer<typeof collaborationSchema>
 /** What a merge would move, and leave behind, asked before confirming it. */
 export const mergePreviewSchema = z.object({
+  /** The source's who represent the destination afterwards, those who already did included. */
   representatives: z.number().int(),
   /** Those who had left the destination or were revoked there: they are not brought back. */
   excludedRepresentatives: z.number().int(),

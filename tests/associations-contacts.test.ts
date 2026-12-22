@@ -96,6 +96,29 @@ describe("Contacts by visibility", () => {
     expect((await h.service.get(owner, id)).contacts).toEqual([{ ...first, stale: false }])
   })
 
+  it("keeps a contact made public as it was until the proposal is approved", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const other = await h.registered()
+    await addPartner(h, other)
+    const before = contact("associations")
+    const after = { ...before, visibility: "public" as const, email: "nuova@private.example.org" }
+    await save(h, id, [before])
+    await h.command(owner, id, { action: "collaboration", open: true, contactId: before.id })
+    for (const decision of ["reject", "approve"] as const) {
+      await save(h, id, [after])
+      // Its representatives work on the public copy; other associations still see the one saved before.
+      expect((await h.service.get(owner, id)).contacts).toEqual([{ ...after, stale: false }])
+      expect(await seen(h, partner, id)).toEqual(["associations"])
+      await approve(h, id, decision)
+      const now = decision === "approve" ? after : before
+      expect((await h.service.get(owner, id)).contacts).toEqual([{ ...now, stale: false }])
+      expect(await seen(h, partner, id)).toEqual([now.visibility])
+      expect((await h.service.get(owner, id)).collaboration.contactId).toBe(before.id)
+    }
+    expect(h.rows.get(id)!.contacts).toEqual([])
+  })
+
   it("saves the other contacts at once, opening a proposal only when the public ones change", async () => {
     const h = harness()
     const id = await h.registered()
@@ -206,16 +229,18 @@ describe("Contacts linked to a representative", () => {
     const hidden = contact("polinetwork", { linkedSub: partner.sub })
     const mine = contact("associations", { linkedSub: owner.sub })
     await save(h, id, [shown, hidden, mine])
-    expect(h.rows.get(id)!.staleContacts).toEqual([])
+    const stale = async () => (await h.service.get(owner, id)).contacts.map((c) => c.stale)
+    // Published too, so that the website's copy keeps the old link while the new one is reviewed.
+    await approve(h, id)
+    expect(await stale()).toEqual([false, false, false])
     if (how === "leave") await h.command(partner, id, { action: "leave", reason: "Graduated" })
     else await h.command(staff, id, { action: "revoke", sub: partner.sub, reason: "Removed" })
-    expect(h.rows.get(id)!.staleContacts.toSorted()).toEqual([shown.id, hidden.id].toSorted())
-    expect((await h.service.get(owner, id)).contacts.map((c) => c.stale)).toEqual([true, true, false])
+    expect(await stale()).toEqual([true, true, false])
     // Left as it is, a stale link does not stop other edits, and stays marked.
     await save(h, id, [shown, { ...hidden, label: "Segreteria" }, mine])
-    expect(h.rows.get(id)!.staleContacts).toHaveLength(2)
-    await save(h, id, [{ ...shown, linkedSub: null }, { ...hidden, linkedSub: owner.sub }, mine])
-    expect(h.rows.get(id)!.staleContacts).toEqual([])
+    expect(await stale()).toEqual([true, true, false])
+    await save(h, id, [{ ...shown, linkedSub: owner.sub }, { ...hidden, linkedSub: null }, mine])
+    expect(await stale()).toEqual([false, false, false])
   })
 
   it("follows an account merge", async () => {
@@ -235,14 +260,14 @@ describe("Contacts linked to a representative", () => {
     expect(record.published?.contacts[0]?.linkedSub).toBe("owner-google")
     expect(record.requests.at(-1)?.profile?.contacts[0]?.linkedSub).toBe("owner-google")
     expect(record.contacts.map((c) => c.linkedSub)).toEqual(["owner-google", null])
-    expect(record.staleContacts).toEqual([])
 
     // The surviving account had been revoked here, and stays so: the contacts it takes over go stale.
     const revoked = structuredClone(h.rows.get(id)!)
     revoked.members.push({ sub: "owner-google", name: "Owner", role: "collaborator", active: false })
     mergeAccountInto(revoked, { from: owner.sub, into: "owner-google" })
     expect(revoked.members.some((m) => m.active)).toBe(false)
-    expect(revoked.staleContacts).toHaveLength(2)
+    h.rows.set(id, revoked)
+    expect((await h.service.get(staff, id)).contacts.map((c) => c.stale)).toEqual([true, true, false])
   })
 })
 
@@ -269,6 +294,14 @@ describe("Merging associations with contacts", () => {
     expect(h.rows.get(destination)!.events.at(-1)?.detail).toContain("contatti non trasferiti: 2")
     await expect(h.service.mergePreview(staff, input)).rejects.toMatchObject({
       message: "Only a registered association can be merged",
+    })
+    // Refused as the merge would be: `kept` with its representative and ten more, one too many.
+    const crowded = await h.registered()
+    for (let i = 0; i < 9; i++)
+      h.rows.get(crowded)!.members.push({ sub: `rep-${i}`, name: `Rep ${i}`, role: "collaborator", active: true })
+    h.rows.get(destination)!.members.push({ sub: "one-more", name: "One more", role: "collaborator", active: true })
+    await expect(h.service.mergePreview(staff, { id: crowded, destinationId: destination })).rejects.toMatchObject({
+      message: "An association can have at most 10 representatives. Remove some first.",
     })
   })
 })

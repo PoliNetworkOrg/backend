@@ -211,11 +211,11 @@ export function createAssociationRouter(
             ? current.emails.some((email) => email.toLowerCase() === to.toLowerCase())
             : current.whatsapp.some((number) => sameNumber(number, to)))
         }
-        const { id, replayed, before, after, movedEvents } = await service.command(ctx.viewer, input, {
+        const { id, replayed, unchanged, before, after, movedEvents } = await service.command(ctx.viewer, input, {
           unlistedContact,
         })
         // A retried command changed nothing the first call did not already record.
-        if (replayed) ctx.audit.skip()
+        if (replayed || unchanged) ctx.audit.skip()
         // The Direttivo's direct changes name what they changed: a representative's role, the deletion, the merge.
         else if (before !== undefined || after !== undefined) ctx.audit.set({ before, after })
         // A merge moves the source's calendar events too: each one is recorded, and the merge counts them.

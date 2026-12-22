@@ -89,7 +89,6 @@ const record = (legacyId: number, published: Profile, working: Profile = publish
     events: [],
     invitations: [],
     contacts: [],
-    staleContacts: [],
     collaboration: { open: false, contactId: null, updatedAt: null },
     notes: "",
     commands: [],

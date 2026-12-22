@@ -179,7 +179,6 @@ try {
         linkedSub: B.id,
       },
     ],
-    staleContacts: [],
     collaboration: { open: false, contactId: null, updatedAt: null },
     notes: "",
     commands: [`${B.id}:command-1`],
@@ -349,7 +348,10 @@ try {
     [club?.state.creator, club?.state.members.map((m) => m.sub), club?.state.commands, club?.state.revision],
     [A.id, [A.id], [`${A.id}:command-1`], 4]
   )
-  assert.deepEqual([club?.state.contacts.map((c) => c.linkedSub), club?.state.staleContacts], [[A.id], []])
+  assert.deepEqual(
+    club?.state.contacts.map((c) => c.linkedSub),
+    [A.id]
+  )
   const oldViewer = { sub: B.id, name: B.name, operator: false }
   const associationService = createAssociationService(createAssociationStore(DB), "https://admin.example.org")
   await assert.rejects(

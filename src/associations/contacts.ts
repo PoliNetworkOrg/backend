@@ -36,15 +36,27 @@ export const knownContacts = (r: AssociationRecord): Contact[] =>
 export const withoutLinks = <T extends Contact>(contacts: T[]): T[] => contacts.map((c) => ({ ...c, linkedSub: null }))
 
 /**
- * Recomputes which contacts are linked to someone who no longer represents the association. Run after every change of
- * the record or of its representatives, under the same lock, so it never drifts. Tolerates a record saved before
- * contacts existed, as an account merge reads it.
+ * Whether a contact is linked to someone who no longer represents the association. Worked out when it is read, from the
+ * link shown: linking it again, or to no one, clears it at once.
  */
-export function refreshStaleContacts(r: AssociationRecord) {
-  const active = new Set(r.members.flatMap((m) => (m.active ? [m.sub] : [])))
-  const profiles = [r.profile, r.published, workingProposal(r)?.profile]
-  const contacts: Contact[] = [...profiles.flatMap((p) => p?.contacts ?? []), ...(r.contacts ?? [])]
-  r.staleContacts = [...new Set(contacts.flatMap((c) => (c.linkedSub && !active.has(c.linkedSub) ? [c.id] : [])))]
+export const isStaleContact = (r: Pick<AssociationRecord, "members">, c: Contact) =>
+  !!c.linkedSub && !r.members.some((m) => m.sub === c.linkedSub && m.active)
+
+/**
+ * The non-public copies of contacts made public but not on the website yet. They are kept, and shown to whoever saw
+ * them, until the proposal is approved: rejected or withdrawn, the contact stays as it was.
+ */
+export function awaitingPublication(r: AssociationRecord, shown: PublicContact[]): Contact[] {
+  const online = new Set([r.profile, r.published].flatMap((p) => p?.contacts.map((c) => c.id) ?? []))
+  const proposed = new Set(shown.flatMap((c) => (online.has(c.id) ? [] : [c.id])))
+  return r.contacts.filter((c) => proposed.has(c.id))
+}
+
+/** Without an open proposal, a contact has one copy: the public one if the profile lists it. */
+export function dropReplacedContacts(r: AssociationRecord) {
+  if (workingProposal(r)) return
+  const listed = new Set(r.profile.contacts.map((c) => c.id))
+  if (r.contacts.some((c) => listed.has(c.id))) r.contacts = r.contacts.filter((c) => !listed.has(c.id))
 }
 
 /** The contact for collaborations is cleared once it is nowhere: not in the working profile, the others or the website. */

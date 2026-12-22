@@ -4,12 +4,14 @@ import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
 import {
   allContacts,
+  awaitingPublication,
   contactCounts,
   describeContactChanges,
   dropRemovedCollaborationContact,
+  dropReplacedContacts,
   isPublicContact,
+  isStaleContact,
   knownContacts,
-  refreshStaleContacts,
   uniqueContacts,
   withoutLinks,
   workingProfile,
@@ -63,8 +65,6 @@ export type Record = {
   invitations: Invitation[]
   /** The contacts other associations or PoliNetwork only may see; the public ones are in the profile. */
   contacts: Contact[]
-  /** The contacts, public ones too, linked to someone who no longer represents it (see `refreshStaleContacts`). */
-  staleContacts: string[]
   collaboration: Collaboration
   notes: string
   commands: (string | CommandReceipt)[]
@@ -92,6 +92,8 @@ export type MovedEvent = { id: string; invite: boolean; waiting: boolean }
 export type CommandResult = {
   id: string
   replayed: boolean
+  /** Saved what was already there: nothing to record. */
+  unchanged?: boolean
   before?: unknown
   after?: unknown
   movedEvents?: MovedEvent[]
@@ -462,7 +464,7 @@ function summary(r: Record, v: Viewer) {
 /**
  * Moves a merged association's representatives to the destination: the stronger role for someone already in both.
  * Someone who left the destination or was revoked there stays out, as an account merge never undoes it: they can ask
- * again.
+ * again. Their pending requests to join it close.
  */
 function moveRepresentatives(source: Record, destination: Record) {
   const moved = new Set<string>()
@@ -477,6 +479,14 @@ function moveRepresentatives(source: Record, destination: Record) {
     } else destination.members.push({ ...member })
     moved.add(member.sub)
   }
+  closePendingRepresentation(
+    destination,
+    "Referente aggiunto con l’unione delle associazioni",
+    (q) => !!q.targetSub && moved.has(q.targetSub) && (q.kind === "access" || q.membershipSource === "invite")
+  )
+  // Those awaiting approval count too, as for any other addition.
+  if (representatives(destination) > MAX_REPRESENTATIVES)
+    fail("CONFLICT", `An association can have at most ${MAX_REPRESENTATIVES} representatives. Remove some first.`)
   return { moved, excluded }
 }
 function checkMerge(source: Record, destination: Record) {
@@ -565,7 +575,7 @@ export function present(r: Record, v: Viewer) {
           }),
     publishedProfile: published,
     members: insider ? r.members : [],
-    contacts: insider ? allContacts(r).map((c) => ({ ...c, stale: r.staleContacts.includes(c.id) })) : [],
+    contacts: insider ? allContacts(r).map((c) => ({ ...c, stale: isStaleContact(r, c) })) : [],
     collaboration: insider ? r.collaboration : { ...r.collaboration, contactId: null },
     requests: requests.map((stored) => {
       const q = awaitingResponsible(r, stored) ? { ...stored, awaitingResponsible: true } : stored
@@ -774,7 +784,6 @@ export function createAssociationService(
         events: [],
         invitations: [],
         contacts: [],
-        staleContacts: [],
         collaboration: { open: false, contactId: null, updatedAt: null },
         notes: "",
         commands: [],
@@ -831,19 +840,7 @@ export function createAssociationService(
             // The destination keeps its own contacts, as its profile: the source's stay with its deleted record.
             const droppedContacts = knownContacts(source).length
             const { moved, excluded } = moveRepresentatives(source, destination)
-            closePendingRepresentation(
-              destination,
-              "Referente aggiunto con l’unione delle associazioni",
-              (q) => !!q.targetSub && moved.has(q.targetSub) && (q.kind === "access" || q.membershipSource === "invite")
-            )
-            // Those awaiting approval count too, as for any other addition.
-            if (representatives(destination) > MAX_REPRESENTATIVES)
-              fail(
-                "CONFLICT",
-                `An association can have at most ${MAX_REPRESENTATIVES} representatives. Remove some first.`
-              )
             retire(source, `Associazione unita a ${destination.profile.name}`, c.reason, destination.id)
-            for (const r of [source, destination]) refreshStaleContacts(r)
             remember(source, { key, fingerprint: digest, id: destination.id })
             source.revision++
             destination.revision++
@@ -888,6 +885,7 @@ export function createAssociationService(
         if (!added) fail("NOT_FOUND", "No account uses this address: send an invitation instead")
       }
       let states: Pick<CommandResult, "before" | "after"> = {}
+      let unchanged = false
       if (c.action === "redirect") {
         operator(v)
         // Canonical IDs: the store returns them lowercase, and the same association must not pass as two.
@@ -1330,21 +1328,29 @@ export function createAssociationService(
               proposal.profile = { ...working, contacts: shown }
               proposal.updatedAt = new Date().toISOString()
             }
-            r.contacts = hidden
-            states = {
-              before: { contacts: contactCounts(before) },
-              after: { contacts: contactCounts(c.contacts) },
+            const saved = [...hidden, ...awaitingPublication(r, shown)]
+            unchanged = !proposal && isDeepStrictEqual(r.contacts, saved)
+            if (!unchanged) {
+              r.contacts = saved
+              states = {
+                before: { contacts: contactCounts(before) },
+                after: { contacts: contactCounts(c.contacts) },
+              }
+              event(r, v, "contacts.saved", JSON.stringify(describeContactChanges(before, c.contacts)), proposal?.id)
             }
-            event(r, v, "contacts.saved", JSON.stringify(describeContactChanges(before, c.contacts)), proposal?.id)
           } else if (c.action === "collaboration") {
             // Its representatives' choice, never an approver's on their behalf.
             if (!r.registered || r.status !== "active" || !activeMember(r, v))
               fail("FORBIDDEN", "You cannot edit this association")
             if (c.contactId && !knownContacts(r).some((x) => x.id === c.contactId))
               fail("BAD_REQUEST", "Choose one of the association's contacts")
-            states = { before: { open: r.collaboration.open }, after: { open: c.open } }
-            r.collaboration = { open: c.open, contactId: c.contactId, updatedAt: new Date().toISOString() }
-            event(r, v, c.open ? "Open to collaborations" : "Closed to collaborations")
+            const { open, contactId } = r.collaboration
+            unchanged = open === c.open && contactId === c.contactId
+            if (!unchanged) {
+              states = { before: { open }, after: { open: c.open } }
+              r.collaboration = { open: c.open, contactId: c.contactId, updatedAt: new Date().toISOString() }
+              event(r, v, c.open ? "Open to collaborations" : "Closed to collaborations")
+            }
           } else if (c.action === "publish") {
             operator(v)
             if (!r.registered) fail("BAD_REQUEST", "Register the association first")
@@ -1446,10 +1452,11 @@ export function createAssociationService(
             states = { before: { deleted: true }, after: { deleted: false, status: r.status } }
           }
           closeApplicantProfile(r, v, "Registrazione chiusa senza approvazione")
-          // Any command may end a representation, or remove, publish or discard a contact.
-          refreshStaleContacts(r)
+          // Any command may publish or discard the public contacts of the open proposal.
+          dropReplacedContacts(r)
           dropRemovedCollaborationContact(r)
           remember(r, { key, fingerprint: digest, id: r.id })
+          if (unchanged) return { id: r.id, replayed: false, unchanged }
           r.revision++
           return { id: r.id, replayed: false, ...states }
         },
@@ -1530,7 +1537,6 @@ export function createAssociationService(
             q.response = "Hai accettato l’invito con l’account atteso. Ora hai accesso all’associazione."
             q.decidedBy = q.byName
             q.activatedByInvite = true
-            refreshStaleContacts(r)
           }
           event(
             r,
