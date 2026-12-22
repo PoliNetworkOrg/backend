@@ -122,6 +122,7 @@ type ReviewDecision = Extract<Command, { action: "review" }>["decision"]
 /** An email in the outbox; `text` is one paragraph per line, `action` the button (its URL scrubbed once sent). */
 export type Mail = {
   id: string
+  /** Empty when the address is read from the account in `recipient` as it is sent. */
   to: string
   subject: string
   text: string
@@ -130,7 +131,7 @@ export type Mail = {
   reviewDecision?: ReviewDecision
   /** A calendar event notification, sent with the standard email layout instead of `text`. */
   event?: EventNotice
-  /** A promotion's notification, likewise; its `to` is read from the account in `recipient` when it is sent. */
+  /** A promotion's notification, likewise, always with an empty `to`. */
   promotion?: PromotionNotice
   /** A sanction on the association's credits, likewise. */
   credits?: CreditNotice
@@ -324,7 +325,7 @@ export const hasOpenRepresentationRequest = (r: Record, sub: string) =>
   r.requests.some((q) => isRepresentationRequest(q) && q.targetSub === sub && awaitingDecision(q))
 
 /** Accepted requests count without a token; unaccepted invitations count only while their link still works. */
-const liveMembershipRequest = (r: Record, q: Request, now: string) =>
+export const liveMembershipRequest = (r: Record, q: Request, now: string) =>
   q.kind === "membership" &&
   awaitingDecision(q) &&
   (q.accepted || r.invitations.some((invite) => invite.requestId === q.id && invite.expiresAt > now))
@@ -994,10 +995,8 @@ export function createAssociationService(
         )
       }
       const requesting = ["access", "invite", "membership"].includes(c.action) && !v.operator
-      // Read before the change, as the mail needs their addresses: the responsibles asked to confirm an access request,
-      // or told that a handover was completed.
-      const notifying =
-        (c.action === "access" && c.verification?.method === "responsible") || c.action === "handoverComplete"
+      // Read before the change, as the mail needs their addresses: the responsibles asked to confirm an access request.
+      const notifying = c.action === "access" && c.verification?.method === "responsible"
       const record = notifying ? await store.get(c.id) : null
       const recipients = record ? await confirmationRecipients(record) : []
       // Read before the change, used after its receipt: a retry its receipt answers never reads it, and a saved
@@ -1536,11 +1535,12 @@ export function createAssociationService(
               r.handover = null
               event(r, v, "handover.completed", JSON.stringify({ leave: c.leave }))
               if (c.leave) leave(r, v, "Passaggio di consegne completato")
-              for (const { sub, email } of recipients)
-                if (email && sub !== v.sub && isActiveResponsible(r, sub))
+              for (const { sub } of r.members)
+                if (sub !== v.sub && isActiveResponsible(r, sub))
                   mail.push({
                     id: randomUUID(),
-                    to: email,
+                    // Read from the account when it is sent.
+                    to: "",
                     subject: `${r.profile.name}: passaggio di consegne completato`,
                     text: `${v.name} ha completato il passaggio di consegne.`,
                     action: {

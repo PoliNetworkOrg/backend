@@ -241,9 +241,12 @@ export const handoverChecklistSchema = z.object({
       accepted: z.boolean(),
     })
   ),
-  /** Which of `contacts` to review: linked to the outgoing responsible, or with a name or a phone number. */
+  /**
+   * The contacts to review: linked to the outgoing responsible, or with a name or a phone number. From `contacts`, or
+   * only from `publishedProfile` when the website still shows one an open proposal removes or changes.
+   */
   personalContacts: z.array(z.uuid()),
-  /** What stays with the association: open profile proposals, events not decided yet, promotions not published. */
+  /** What stays with the association: open profile proposals, its own events not decided yet nor over, promotions not published. */
   openItems: z.object({
     profileRequests: z.array(z.object({ id: z.uuid(), title: z.string(), status: requestStatus })),
     events: z.array(z.object({ id: z.uuid(), title: z.string(), status: z.string() })),

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import type { Contact } from "@/associations/contract"
+import { ownUpcoming } from "@/associations/events"
 import { handoverChecklist, type OpenWork } from "@/associations/handover"
 import { mergeAccountInto } from "@/associations/merge"
 import type { Viewer } from "@/associations/service"
@@ -189,6 +190,44 @@ describe("What a handover shows", () => {
       ...checklist,
       openItems: { ...checklist.openItems, events: [], promotions: [] },
     })
+    // An invitation no one can accept any more is not a successor on the way.
+    r.invitations = r.invitations.map((i) => ({ ...i, expiresAt: "2020-01-01T00:00:00.000Z" }))
+    expect(handoverChecklist(r, r.handover!, requests, work).pendingSuccessors.map((s) => s.kind)).toEqual(["role"])
+  })
+
+  it("lists a contact the website still shows, until the proposal removing it is approved", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const presidency = { ...contact({ name: "Nome", linkedSub: owner.sub }), visibility: "public" as const }
+    const listed = { ...profile, contacts: [presidency] }
+    await h.command(staff, id, { action: "publish", profile: listed, note: "Known" })
+    await start(h, id)
+    const toReview = async () => (await h.service.get(owner, id)).handoverChecklist?.personalContacts
+    // Without the name and the link, or without the contact at all: only in the proposal so far.
+    for (const contacts of [[{ ...presidency, name: "", linkedSub: null }], []]) {
+      await h.command(owner, id, { action: "contacts", contacts })
+      expect(await toReview()).toEqual([presidency.id])
+    }
+    await h.command(staff, id, { action: "publish", profile: { ...profile, contacts: [] }, note: "Known" })
+    await h.command(owner, id, { action: "contacts", contacts: [] })
+    expect(await toReview()).toEqual([])
+  })
+
+  it("counts as open work only the association's own events that are not over", () => {
+    const now = Date.parse("2026-05-10T12:00:00.000Z")
+    const event = (startsAt: string | null, endsAt: string | null, patch = {}) => ({
+      associationId: "a",
+      managedBy: "association" as const,
+      content: { startsAt, endsAt } as Parameters<typeof ownUpcoming>[0][number]["content"],
+      ...patch,
+    })
+    const undated = event(null, null)
+    const running = event("2026-05-10T10:00:00.000Z", "2026-05-10T14:00:00.000Z")
+    const over = event("2026-05-09T10:00:00.000Z", "2026-05-09T14:00:00.000Z")
+    const next = "2026-06-01T10:00:00.000Z"
+    const theirs = event(next, null, { associationId: "b" })
+    const poliNetworks = event(next, null, { managedBy: "polinetwork" as const })
+    expect(ownUpcoming([undated, running, over, theirs, poliNetworks], "a", now)).toEqual([undated, running])
   })
 
   it("reaches the outgoing responsible's home and the approvers' counter", async () => {
@@ -258,6 +297,13 @@ describe("Completing a handover", () => {
     // As `leave`, also while the association is suspended.
     await h.command(staff, id, { action: "status", status: "suspended", hide: false, reason: "Paused" })
     const before = h.mails.length
+    // One that went stale since the confirmation has to be updated first.
+    const r = h.rows.get(id)!
+    r.contacts = [contact({ name: "Nome", linkedSub: "gone" })]
+    await expect(complete(h, id, false)).rejects.toMatchObject({
+      message: "Update the stale contacts before confirming the handover",
+    })
+    r.contacts = []
     await complete(h, id, false)
     expect(h.mails.length).toBe(before)
     expect(h.rows.get(id)).toMatchObject({ handover: null })
@@ -269,7 +315,8 @@ describe("Completing a handover", () => {
     await confirm(h, id, "openItems")
     await complete(h, id, false)
     expect(h.mails.slice(before).map((m) => [m.to, m.text, m.recipient])).toEqual([
-      [partner.email, "Owner ha completato il passaggio di consegne.", { associationId: id, sub: partner.sub }],
+      // The address is read from the account when it is sent.
+      ["", "Owner ha completato il passaggio di consegne.", { associationId: id, sub: partner.sub }],
     ])
     expect(history(h, id).at(-1)).toEqual(["handover.completed", { leave: false }])
   })

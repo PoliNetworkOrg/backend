@@ -13,7 +13,7 @@ import { createCreditService, createPricing } from "./credits"
 import { createCreditStore } from "./credits-pg"
 import { AssociationDelivery } from "./delivery"
 import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
-import { createEventService } from "./events"
+import { createEventService, ownUpcoming } from "./events"
 import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
 import { pgPromotionExams, pgPromotionGroups } from "./promotion-sources"
@@ -55,8 +55,7 @@ export const associationPortal = createAssociationService(
       status,
     })
     return {
-      // Not those it only co-organizes: they are another association's work.
-      events: events.filter((e) => e.associationId === associationId).map(item),
+      events: ownUpcoming(events, associationId).map(item),
       promotions: promotions.map(item),
     }
   }
