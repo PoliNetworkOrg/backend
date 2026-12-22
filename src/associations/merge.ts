@@ -1,6 +1,7 @@
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm"
 import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
+import { refreshStaleContacts } from "./contacts"
 import { closePendingRepresentation, type Record } from "./service"
 
 /**
@@ -47,6 +48,10 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     q.by = swap(q.by)
     q.targetSub = swap(q.targetSub)
   }
+  // A record saved before contacts existed has none.
+  for (const profile of [r.profile, r.published, ...r.requests.map((q) => q.profile)])
+    for (const contact of profile?.contacts ?? []) contact.linkedSub = swap(contact.linkedSub)
+  for (const contact of r.contacts ?? []) contact.linkedSub = swap(contact.linkedSub)
   for (const accepted of r.acceptedInvitations ?? []) accepted.sub = swap(accepted.sub)
   const receipts = new Map<string, Record["commands"][number]>()
   for (const entry of r.commands) {
@@ -71,6 +76,7 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     } else receipts.set(nextKey, next)
   }
   if (!changed) return false
+  refreshStaleContacts(r)
   r.commands = [...receipts.values()]
   // A proposal the account sponsored for someone else closes whenever it was sent: an inactive sponsor cannot complete it.
   if (inactive)

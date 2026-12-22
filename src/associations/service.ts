@@ -1,8 +1,24 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
+import {
+  allContacts,
+  contactCounts,
+  describeContactChanges,
+  dropRemovedCollaborationContact,
+  isPublicContact,
+  knownContacts,
+  refreshStaleContacts,
+  uniqueContacts,
+  withoutLinks,
+  workingProfile,
+  workingProposal,
+} from "./contacts"
 import type {
+  Collaboration,
   Command,
+  Contact,
   createSchema,
   Event,
   Member,
@@ -11,6 +27,7 @@ import type {
   Request,
   RequesterIdentity,
 } from "./contract"
+import { MAX_OTHER_CONTACTS, MAX_PUBLIC_CONTACTS } from "./contract"
 import { type CourseCatalogue, campusesOf, checkProfileCourses, namesCourses, sortCatalogue } from "./courses"
 import type { EventInvite, EventNotice } from "./events"
 
@@ -44,6 +61,11 @@ export type Record = {
   requests: Request[]
   events: Event[]
   invitations: Invitation[]
+  /** The contacts other associations or PoliNetwork only may see; the public ones are in the profile. */
+  contacts: Contact[]
+  /** The contacts, public ones too, linked to someone who no longer represents it (see `refreshStaleContacts`). */
+  staleContacts: string[]
+  collaboration: Collaboration
   notes: string
   commands: (string | CommandReceipt)[]
   creationFingerprint?: string
@@ -211,12 +233,12 @@ export const fingerprint = (input: unknown) =>
     )
   )
 /**
- * The fingerprint of a registration. The course fields count only once they leave their defaults, as a profile was
- * fingerprinted before they existed: a retry of a registration saved then still finds it. A command needs none of this:
+ * The fingerprint of a registration. The course fields and the contacts count only once they leave their defaults, as a
+ * profile was fingerprinted before they existed: a retry of a registration saved then still finds it. A command needs none of this:
  * it leaves out the fields its client does not know, as it did then.
  */
 function registrationFingerprint(input: { profile: Profile }) {
-  const { courses, crossProgramme, campuses, ...rest } = input.profile
+  const { courses, crossProgramme, campuses, contacts, ...rest } = input.profile
   return fingerprint({
     ...input,
     profile: {
@@ -224,12 +246,13 @@ function registrationFingerprint(input: { profile: Profile }) {
       ...(courses.length ? { courses } : {}),
       ...(crossProgramme ? { crossProgramme } : {}),
       ...(campuses.length ? { campuses } : {}),
+      ...(contacts.length ? { contacts } : {}),
     },
   })
 }
 /**
- * The profile a `save` or `publish` leaves, with the course fields its client left out (see `profileInputSchema`) as
- * they are now: in the request being edited, else in the published profile, else in the registered one.
+ * The profile a `save` or `publish` leaves, with the course fields and contacts its client left out (see
+ * `profileInputSchema`) as they are now: in the request being edited, else in the published profile, else in the registered one.
  */
 function completeProfile(input: ProfileInput, r: Record, requestId: string | null = null): Profile {
   const current = r.requests.find((q) => q.id === requestId)?.profile ?? r.published ?? r.profile
@@ -238,6 +261,7 @@ function completeProfile(input: ProfileInput, r: Record, requestId: string | nul
     courses: input.courses ?? current.courses,
     crossProgramme: input.crossProgramme ?? current.crossProgramme,
     campuses: input.campuses ?? current.campuses,
+    contacts: input.contacts ?? current.contacts,
   }
 }
 /** A read whose failure waits for the caller that needs the value: a retry answered by its receipt never does. */
@@ -331,6 +355,16 @@ const responsible = (r: Record, v: Viewer) =>
   v.operator || (r.status === "active" && activeMember(r, v)?.role === "responsible")
 /** Whether the directory lists an association: registered, active and not deleted, published or not. */
 const listed = (r: Record) => r.registered && r.status === "active" && !r.deletedAt
+/**
+ * A contact is linked to someone who represents the association then; one whose link went stale since may stay as it
+ * is, in any copy the association has.
+ */
+function checkContactLinks(r: Record, contacts: Contact[]) {
+  const stored = [r.profile, r.published, workingProfile(r)].flatMap((p) => p?.contacts ?? [])
+  const links = new Set([...stored, ...r.contacts].map((c) => `${c.id} ${c.linkedSub}`))
+  if (contacts.some((c) => c.linkedSub && !links.has(`${c.id} ${c.linkedSub}`) && !memberOf(r, c.linkedSub)))
+    fail("BAD_REQUEST", "Contact linked to someone who doesn't represent the association")
+}
 /** The name the directory shows: the published one, else the registered one. */
 const directoryName = (r: Record) => r.published?.name ?? r.profile.name
 const isActiveResponsible = (r: Record, sub: string) =>
@@ -426,6 +460,31 @@ function summary(r: Record, v: Viewer) {
   }
 }
 /**
+ * Moves a merged association's representatives to the destination: the stronger role for someone already in both.
+ * Someone who left the destination or was revoked there stays out, as an account merge never undoes it: they can ask
+ * again.
+ */
+function moveRepresentatives(source: Record, destination: Record) {
+  const moved = new Set<string>()
+  let excluded = 0
+  for (const member of source.members.filter((m) => m.active)) {
+    const there = destination.members.find((m) => m.sub === member.sub)
+    if (there?.active) {
+      if (member.role === "responsible") there.role = "responsible"
+    } else if (there) {
+      excluded++
+      continue
+    } else destination.members.push({ ...member })
+    moved.add(member.sub)
+  }
+  return { moved, excluded }
+}
+function checkMerge(source: Record, destination: Record) {
+  if (source.deletedAt || !source.registered) fail("CONFLICT", "Only a registered association can be merged")
+  if (destination.deletedAt || !destination.registered || destination.status === "archived")
+    fail("CONFLICT", "Merge into a registered association that is not archived")
+}
+/**
  * Deletes a record without erasing it: what archiving does, and its open requests close too. It leaves every list but
  * the approvers' and the website (its published profile goes), and its calendar events are hidden with it.
  */
@@ -469,6 +528,7 @@ const roleName = (role: Member["role"]) => (role === "responsible" ? "responsabi
 export function present(r: Record, v: Viewer) {
   if (!accessible(r, v)) fail("NOT_FOUND", "Association not found")
   const member = !!activeMember(r, v)
+  const insider = v.operator || member
   // A claimant sees their own application, never another claimant's evidence or the private working profile. The
   // profile they prepared with a registration stays theirs to read once it closes with it, so they know why.
   const requests = r.requests.filter(
@@ -482,13 +542,16 @@ export function present(r: Record, v: Viewer) {
   const onlyToConfirm = new Set(
     requests.filter((q) => !v.operator && q.by !== v.sub && askedToConfirm(r, q, v.sub)).map((q) => q.id)
   )
+  // Outside the association, the published contacts without the representative each is linked to.
+  const published =
+    r.published && !insider ? { ...r.published, contacts: withoutLinks(r.published.contacts) } : r.published
   return {
     ...summary(r, v),
     revision: r.revision,
     profile:
       v.operator || member || (!r.registered && r.creator === v.sub)
         ? r.profile
-        : (r.published ?? {
+        : (published ?? {
             ...r.profile,
             descriptionIt: "",
             descriptionEn: "",
@@ -498,9 +561,12 @@ export function present(r: Record, v: Viewer) {
             courses: [],
             crossProgramme: false,
             campuses: [],
+            contacts: [],
           }),
-    publishedProfile: r.published,
-    members: v.operator || member ? r.members : [],
+    publishedProfile: published,
+    members: insider ? r.members : [],
+    contacts: insider ? allContacts(r).map((c) => ({ ...c, stale: r.staleContacts.includes(c.id) })) : [],
+    collaboration: insider ? r.collaboration : { ...r.collaboration, contactId: null },
     requests: requests.map((stored) => {
       const q = awaitingResponsible(r, stored) ? { ...stored, awaitingResponsible: true } : stored
       const canConfirm = canConfirmAccess(r, q, v.sub)
@@ -623,26 +689,44 @@ export function createAssociationService(
     /**
      * Every registered, active association, published on the website or not, so an applicant can ask to represent one
      * and a representative can name it as a co-organizer. Before the profile is published it shows the registered name
-     * and no logo.
+     * and no logo. Its contacts are those this viewer may see: the published profile's for any account, `associations`
+     * ones for whoever represents an active association, every one for its own representatives and approvers.
      */
-    async directory() {
-      return (await store.active()).flatMap((r) =>
-        listed(r)
-          ? [
-              {
-                id: r.id,
-                name: directoryName(r),
-                logo: r.published?.logo ?? null,
-                revision: r.revision,
-                courses: r.published?.courses ?? [],
-                crossProgramme: r.published?.crossProgramme ?? false,
-                campuses: r.published?.campuses ?? [],
-                // Every responsible has an address in Auth: the request checks it, when it is sent.
-                ...(r.members.some((m) => isActiveResponsible(r, m.sub)) && { canAskResponsible: true }),
-              },
-            ]
-          : []
-      )
+    async directory(v: Viewer) {
+      const records = (await store.active()).filter(listed)
+      const represents = records.some((r) => memberOf(r, v.sub))
+      return records.map((r) => {
+        const own = v.operator || !!memberOf(r, v.sub)
+        const contacts = uniqueContacts([
+          ...(r.published?.contacts ?? []),
+          ...r.contacts.filter((c) => own || (represents && c.visibility === "associations")),
+        ])
+        const { open, contactId } = r.collaboration
+        return {
+          id: r.id,
+          name: directoryName(r),
+          logo: r.published?.logo ?? null,
+          revision: r.revision,
+          courses: r.published?.courses ?? [],
+          crossProgramme: r.published?.crossProgramme ?? false,
+          campuses: r.published?.campuses ?? [],
+          // Every responsible has an address in Auth: the request checks it, when it is sent.
+          ...(r.members.some((m) => isActiveResponsible(r, m.sub)) && { canAskResponsible: true }),
+          contacts: contacts.map(({ linkedSub: _, ...c }) => c),
+          collaboration: { open, contactId: open && contacts.some((c) => c.id === contactId) ? contactId : null },
+        }
+      })
+    },
+    /** What merging `id` into `destinationId` would move and drop, changing nothing. */
+    async mergePreview(v: Viewer, { id, destinationId }: { id: string; destinationId: string }) {
+      operator(v)
+      if (id === destinationId) fail("BAD_REQUEST", "Choose a different association")
+      const [source, destination] = await Promise.all([store.get(id), store.get(destinationId)])
+      if (!source || !destination) return fail("NOT_FOUND", "Association not found")
+      checkMerge(source, destination)
+      const droppedContacts = knownContacts(source).length
+      const { moved, excluded } = moveRepresentatives(source, destination)
+      return { representatives: moved.size, excludedRepresentatives: excluded, droppedContacts }
     },
     /**
      * The courses a profile may name: those still offered, and those no longer offered that a profile the viewer can see
@@ -689,6 +773,9 @@ export function createAssociationService(
         requests: [q],
         events: [],
         invitations: [],
+        contacts: [],
+        staleContacts: [],
+        collaboration: { open: false, contactId: null, updatedAt: null },
         notes: "",
         commands: [],
       }
@@ -706,6 +793,9 @@ export function createAssociationService(
             ? "Registration submitted"
             : "Registration draft saved"
       )
+      // Nobody represents it yet.
+      if (input.profile.contacts.some((contact) => contact.linkedSub))
+        fail("BAD_REQUEST", "Contact linked to someone who doesn't represent the association")
       const { commandId, ...registration } = input
       r.creationFingerprint = registrationFingerprint(registration)
       // Read only once no saved registration answers the command: its retry never waits for the catalogue, which may have
@@ -737,24 +827,10 @@ export function createAssociationService(
             const prior = replay(source, key, digest)
             if (prior) return prior
             if (source.revision !== c.revision) fail("CONFLICT", "The association changed. Reload before continuing.")
-            if (source.deletedAt || !source.registered) fail("CONFLICT", "Only a registered association can be merged")
-            if (destination.deletedAt || !destination.registered || destination.status === "archived")
-              fail("CONFLICT", "Merge into a registered association that is not archived")
-            // Its representatives keep representing, there: the stronger role for someone already in both. Someone who
-            // left the destination or was revoked there stays out, as an account merge never undoes it: they can ask
-            // again.
-            const moved = new Set<string>()
-            let excluded = 0
-            for (const member of source.members.filter((m) => m.active)) {
-              const there = destination.members.find((m) => m.sub === member.sub)
-              if (there?.active) {
-                if (member.role === "responsible") there.role = "responsible"
-              } else if (there) {
-                excluded++
-                continue
-              } else destination.members.push({ ...member })
-              moved.add(member.sub)
-            }
+            checkMerge(source, destination)
+            // The destination keeps its own contacts, as its profile: the source's stay with its deleted record.
+            const droppedContacts = knownContacts(source).length
+            const { moved, excluded } = moveRepresentatives(source, destination)
             closePendingRepresentation(
               destination,
               "Referente aggiunto con l’unione delle associazioni",
@@ -767,6 +843,7 @@ export function createAssociationService(
                 `An association can have at most ${MAX_REPRESENTATIVES} representatives. Remove some first.`
               )
             retire(source, `Associazione unita a ${destination.profile.name}`, c.reason, destination.id)
+            for (const r of [source, destination]) refreshStaleContacts(r)
             remember(source, { key, fingerprint: digest, id: destination.id })
             source.revision++
             destination.revision++
@@ -775,7 +852,7 @@ export function createAssociationService(
               destination,
               v,
               "Association merged into this one",
-              `${source.profile.name}. ${c.reason}${excluded ? ` (${excluded} referenti non riammessi: avevano lasciato l’associazione o erano stati revocati)` : ""}`
+              `${source.profile.name}. ${c.reason}${excluded ? ` (${excluded} referenti non riammessi: avevano lasciato l’associazione o erano stati revocati)` : ""}${droppedContacts ? ` (contatti non trasferiti: ${droppedContacts})` : ""}`
             )
             return {
               id: destination.id,
@@ -786,6 +863,7 @@ export function createAssociationService(
                 mergedInto: destination.id,
                 representatives: moved.size,
                 ...(excluded && { excludedRepresentatives: excluded }),
+                ...(droppedContacts && { droppedContacts }),
               },
             }
           },
@@ -916,6 +994,7 @@ export function createAssociationService(
             // Before a new request is added, so that only logos already in the record count as kept.
             checkLogo(profile, r)
             checkProfileCourses(profile, courses(), r.published)
+            checkContactLinks(r, profile.contacts)
             if (!q) {
               if (c.requestId) fail("NOT_FOUND", "Request not found")
               if (r.requests.some((q) => q.kind === "content" && ["draft", "changes", "submitted"].includes(q.status)))
@@ -1224,6 +1303,48 @@ export function createAssociationService(
             end(member)
             endRepresentation(r, member.sub)
             event(r, v, c.action === "leave" ? "Representative left" : "Representative revoked", c.reason)
+          } else if (c.action === "contacts") {
+            // As `save`, and only while the association is active, whoever asks.
+            if (!r.registered || r.status !== "active" || !writable(r, v))
+              fail("FORBIDDEN", "You cannot edit this association")
+            if (new Set(c.contacts.map((x) => x.id)).size !== c.contacts.length)
+              fail("BAD_REQUEST", "List each contact once")
+            const shown = c.contacts.filter(isPublicContact)
+            const hidden = c.contacts.filter((x) => !isPublicContact(x))
+            if (shown.length > MAX_PUBLIC_CONTACTS)
+              fail("BAD_REQUEST", `An association can have at most ${MAX_PUBLIC_CONTACTS} public contacts`)
+            if (hidden.length > MAX_OTHER_CONTACTS)
+              fail("BAD_REQUEST", `An association can have at most ${MAX_OTHER_CONTACTS} non-public contacts`)
+            checkContactLinks(r, c.contacts)
+            const before = allContacts(r)
+            const working = workingProfile(r)
+            let proposal: Request | undefined
+            // Compared by value: PostgreSQL returns the keys of a saved contact in its own order.
+            if (!isDeepStrictEqual(working.contacts, shown)) {
+              proposal = workingProposal(r)
+              if (proposal?.status === "submitted") fail("CONFLICT", "Withdraw the submitted request before editing")
+              if (!proposal) {
+                proposal = request(v, "content", "Aggiornamento dei contatti pubblici.")
+                r.requests.push(proposal)
+              }
+              proposal.profile = { ...working, contacts: shown }
+              proposal.updatedAt = new Date().toISOString()
+            }
+            r.contacts = hidden
+            states = {
+              before: { contacts: contactCounts(before) },
+              after: { contacts: contactCounts(c.contacts) },
+            }
+            event(r, v, "contacts.saved", JSON.stringify(describeContactChanges(before, c.contacts)), proposal?.id)
+          } else if (c.action === "collaboration") {
+            // Its representatives' choice, never an approver's on their behalf.
+            if (!r.registered || r.status !== "active" || !activeMember(r, v))
+              fail("FORBIDDEN", "You cannot edit this association")
+            if (c.contactId && !knownContacts(r).some((x) => x.id === c.contactId))
+              fail("BAD_REQUEST", "Choose one of the association's contacts")
+            states = { before: { open: r.collaboration.open }, after: { open: c.open } }
+            r.collaboration = { open: c.open, contactId: c.contactId, updatedAt: new Date().toISOString() }
+            event(r, v, c.open ? "Open to collaborations" : "Closed to collaborations")
           } else if (c.action === "publish") {
             operator(v)
             if (!r.registered) fail("BAD_REQUEST", "Register the association first")
@@ -1233,6 +1354,7 @@ export function createAssociationService(
             const profile = completeProfile(c.profile, r)
             checkLogo(profile, r)
             checkProfileCourses(profile, courses(), r.published)
+            checkContactLinks(r, profile.contacts)
             validatePublication(profile)
             r.profile = profile
             r.published = profile
@@ -1324,6 +1446,9 @@ export function createAssociationService(
             states = { before: { deleted: true }, after: { deleted: false, status: r.status } }
           }
           closeApplicantProfile(r, v, "Registrazione chiusa senza approvazione")
+          // Any command may end a representation, or remove, publish or discard a contact.
+          refreshStaleContacts(r)
+          dropRemovedCollaborationContact(r)
           remember(r, { key, fingerprint: digest, id: r.id })
           r.revision++
           return { id: r.id, replayed: false, ...states }
@@ -1405,6 +1530,7 @@ export function createAssociationService(
             q.response = "Hai accettato l’invito con l’account atteso. Ora hai accesso all’associazione."
             q.decidedBy = q.byName
             q.activatedByInvite = true
+            refreshStaleContacts(r)
           }
           event(
             r,

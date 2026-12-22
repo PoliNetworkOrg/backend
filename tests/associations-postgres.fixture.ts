@@ -125,6 +125,7 @@ try {
     courses: [],
     crossProgramme: false,
     campuses: [],
+    contacts: [],
   }
   const commandId = randomUUID()
   const [a, b] = await Promise.all([
@@ -308,7 +309,7 @@ try {
   assert.equal((await db.select().from(associationRegistry)).length, 4)
   assert.equal((await db.select().from(associations).where(eq(associations.id, oldPublicId))).length, 0)
   // Off the website, still in the directory: under its registered name, without the published logo.
-  assert.equal((await restarted.directory()).find((r) => r.id === a.id)?.logo, null)
+  assert.equal((await restarted.directory(user)).find((r) => r.id === a.id)?.logo, null)
   type Change = Command extends infer T ? (T extends Command ? Omit<T, "id" | "revision" | "commandId"> : never) : never
   const nextCommand = async (command: Change) => {
     const current = await store.get(a.id)
@@ -558,6 +559,82 @@ try {
   } finally {
     await single.close({ timeout: 0 })
   }
+
+  // Contacts and the collaboration flag round-trip as saved, and a record stored before them reads with none.
+  assert.deepEqual(
+    [messy.profile.contacts, messy.contacts, messy.staleContacts, messy.collaboration],
+    [[], [], [], { open: false, contactId: null, updatedAt: null }]
+  )
+  const contactsStore = createAssociationStore(db)
+  const contactsService = createAssociationService(contactsStore, "https://admin.example.org", undefined, async () => ({
+    sub: "contact-rep",
+    name: "Referente",
+    email: "contact-rep@example.org",
+  }))
+  const { id: contactsId } = await contactsService.create(staff, {
+    profile: { ...profile, name: "Contatti" },
+    explanation: "Registered by PoliNetwork",
+    submit: true,
+    commandId: randomUUID(),
+  })
+  const contactsRecord = async () => (await contactsStore.get(contactsId))!
+  const contactsCommand = async (v: typeof staff, action: object) =>
+    contactsService.command(v, {
+      ...action,
+      id: contactsId,
+      revision: (await contactsRecord()).revision,
+      commandId: randomUUID(),
+    } as never)
+  await contactsCommand(staff, {
+    action: "add",
+    email: "contact-rep@example.org",
+    role: "responsible",
+    reason: "Verified",
+  })
+  const linkedContact = <V extends "public" | "associations">(visibility: V) => ({
+    id: randomUUID(),
+    function: "events" as const,
+    label: "Ufficio eventi",
+    email: "eventi@example.org",
+    name: "Nome",
+    phone: "+39 02 0000000",
+    visibility,
+    linkedSub: "contact-rep",
+  })
+  const publicContact = linkedContact("public")
+  const reservedContact = linkedContact("associations")
+  await contactsCommand(staff, {
+    action: "publish",
+    profile: { ...profile, name: "Contatti", contacts: [publicContact] },
+    note: "",
+  })
+  await contactsCommand(staff, { action: "contacts", contacts: [publicContact, reservedContact] })
+  const savedContacts = await contactsRecord()
+  assert.deepEqual(
+    [savedContacts.published?.contacts, savedContacts.contacts, savedContacts.staleContacts],
+    [[publicContact], [reservedContact], []]
+  )
+  // The public ones did not change, though jsonb returns their keys in another order: nothing to review.
+  assert.equal(savedContacts.requests.filter((q) => q.kind === "content" && q.status === "draft").length, 0)
+  await contactsCommand(
+    { sub: "contact-rep", name: "Referente", email: "contact-rep@example.org", operator: false } as never,
+    { action: "collaboration", open: true, contactId: reservedContact.id }
+  )
+  await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "contact-rep", into: "contact-rep-new" }))
+  const mergedContacts = await contactsRecord()
+  assert.deepEqual(
+    [
+      mergedContacts.published?.contacts[0]?.linkedSub,
+      mergedContacts.contacts[0]?.linkedSub,
+      mergedContacts.staleContacts,
+      mergedContacts.collaboration.contactId,
+    ],
+    ["contact-rep-new", "contact-rep-new", [], reservedContact.id]
+  )
+  // Marked stale by the same write that revokes the representative.
+  await contactsCommand(staff, { action: "revoke", sub: "contact-rep-new", reason: "Graduated" })
+  assert.deepEqual((await contactsRecord()).staleContacts.toSorted(), [publicContact.id, reservedContact.id].toSorted())
+
   console.log(
     JSON.stringify({
       checked: [
@@ -573,6 +650,7 @@ try {
         "jsonb objects and invitation lookup",
         "concurrent requests over the daily limit",
         "courses and campuses",
+        "contacts and the collaboration flag",
       ],
     })
   )

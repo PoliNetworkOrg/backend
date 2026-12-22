@@ -88,6 +88,9 @@ const record = (legacyId: number, published: Profile, working: Profile = publish
     requests: [],
     events: [],
     invitations: [],
+    contacts: [],
+    staleContacts: [],
+    collaboration: { open: false, contactId: null, updatedAt: null },
     notes: "",
     commands: [],
   }) satisfies AssociationRecord
@@ -112,6 +115,31 @@ it("names the published profile's courses on the website, never those of a profi
     campuses: ["Milano Leonardo"],
   })
   expect(cross).toMatchObject({ courses: [], crossProgramme: true, campuses: [] })
+})
+
+it("gives the website the published profile's public contacts only, without whom they are linked to", async () => {
+  const contact = (visibility: "public" | "associations", label: string) => ({
+    id: crypto.randomUUID(),
+    function: "events" as const,
+    label,
+    email: "eventi@example.org",
+    name: "",
+    phone: "",
+    visibility,
+    linkedSub: "owner",
+  })
+  const shown = { ...contact("public", "Eventi"), visibility: "public" as const }
+  const proposed = { ...contact("public", "Proposto"), visibility: "public" as const }
+  state.records = [
+    {
+      ...record(1, { ...profile, contacts: [shown] }, { ...profile, contacts: [proposed] }),
+      contacts: [contact("associations", "Riservato")],
+    },
+  ]
+  const [listed] = await router.createCaller(website).getAllAssociations()
+  expect(listed?.contacts).toEqual([
+    { function: "events", label: "Eventi", email: "eventi@example.org", name: "", phone: "" },
+  ])
 })
 
 it("does not read the catalogue when no published profile names a course", async () => {

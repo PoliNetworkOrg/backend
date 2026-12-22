@@ -26,13 +26,14 @@ const legacyText = (value: string, limit: number) =>
     .slice(0, limit)
     .replace(/[\uD800-\uDBFF]$/, "")
 
-/** A profile saved before courses and campuses existed lists none. */
-function withCourseDefaults(value: Profile): Profile {
+/** A profile saved before courses, campuses and contacts existed lists none. */
+function withDefaults(value: Profile): Profile {
   return {
     ...value,
     courses: value.courses ?? [],
     crossProgramme: value.crossProgramme ?? false,
     campuses: value.campuses ?? [],
+    contacts: value.contacts ?? [],
   }
 }
 
@@ -40,7 +41,7 @@ function withCourseDefaults(value: Profile): Profile {
 export function readRecord(record: Record) {
   function profile(value: Profile) {
     return {
-      ...withCourseDefaults(value),
+      ...withDefaults(value),
       name: legacyText(value.name, 200) || "Association",
       descriptionIt: legacyText(value.descriptionIt, 20_000),
       descriptionEn: legacyText(value.descriptionEn, 20_000),
@@ -51,7 +52,10 @@ export function readRecord(record: Record) {
   }
   record.profile = profile(record.profile)
   if (record.published) record.published = profile(record.published)
-  for (const q of record.requests) if (q.profile) q.profile = withCourseDefaults(q.profile)
+  for (const q of record.requests) if (q.profile) q.profile = withDefaults(q.profile)
+  record.contacts ??= []
+  record.staleContacts ??= []
+  record.collaboration ??= { open: false, contactId: null, updatedAt: null }
   return record
 }
 

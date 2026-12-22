@@ -247,6 +247,18 @@
       },
       "type": "query"
     },
+    "associationPortal.mergePreview": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "associationPortal.setSupportContacts": {
       "audit": {
         "capture": "full",
@@ -4557,6 +4569,15 @@
         "[]": {
           "campuses?": {
             "[]": "string"
+          },
+          "contacts?": {
+            "[]": {
+              "email": "string",
+              "function": "enum(collaborations|communication|events|other|presidency)",
+              "label": "string",
+              "name?": "string",
+              "phone?": "string"
+            }
           },
           "courses?": {
             "[]": {

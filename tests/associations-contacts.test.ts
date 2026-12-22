@@ -1,0 +1,366 @@
+import { randomUUID } from "node:crypto"
+import type { Actor } from "@polinetwork/auth-kit"
+import { beforeAll, describe, expect, it, vi } from "vitest"
+import type { Contact, PublicContact } from "@/associations/contract"
+import { mergeAccountInto } from "@/associations/merge"
+import type { Viewer } from "@/associations/service"
+import type { Context } from "@/trpc"
+import { harness, outsider, owner, partner, profile, staff, stranger } from "./associations-fixture"
+
+const audited: unknown[] = []
+vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: unknown) => audited.push(event) }))
+
+Object.assign(process.env, {
+  NODE_ENV: "test",
+  ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  DB_HOST: "localhost",
+  DB_USER: "postgres",
+  DB_PASS: "postgres",
+  DB_NAME: "test",
+})
+let makeRouter: typeof import("@/associations/router").createAssociationRouter
+beforeAll(async () => {
+  ;({ createAssociationRouter: makeRouter } = await import("@/associations/router"))
+})
+
+type Harness = ReturnType<typeof harness>
+/** Personal data that must never leave the record: see `secrets`. */
+const contact = <V extends Contact["visibility"]>(visibility: V, patch: Partial<Contact> = {}) =>
+  ({
+    id: randomUUID(),
+    function: "events",
+    label: `Ufficio ${visibility}`,
+    email: `${visibility}@private.example.org`,
+    name: `Nome ${visibility}`,
+    phone: "+39 333 0000000",
+    linkedSub: null,
+    ...patch,
+    visibility,
+  }) satisfies Contact as Contact & { visibility: V }
+const secrets = ["private.example.org", "Nome ", "333 0000000"]
+const save = (h: Harness, id: string, contacts: Contact[], v: Viewer = owner) =>
+  h.command(v, id, { action: "contacts", contacts })
+const openProposal = (h: Harness, id: string) => h.rows.get(id)!.requests.find((q) => q.kind === "content")!
+async function approve(h: Harness, id: string, decision: "approve" | "reject" = "approve") {
+  const requestId = h.rows
+    .get(id)!
+    .requests.findLast((q) => q.kind === "content" && ["draft", "changes"].includes(q.status))!.id
+  await h.command(owner, id, { action: "submit", requestId })
+  await h.command(staff, id, { action: "review", requestId, decision, reason: "Checked" })
+}
+const addPartner = (h: Harness, id: string, role: "responsible" | "collaborator" = "collaborator") =>
+  h.command(staff, id, { action: "add", email: partner.email!, role, reason: "Known" })
+const seen = async (h: Harness, v: Viewer, id: string) =>
+  (await h.service.directory(v)).find((a) => a.id === id)!.contacts.map((c) => c.visibility)
+
+describe("Contacts by visibility", () => {
+  it("shows each viewer of the directory exactly the contacts they may see", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const other = await h.registered()
+    // `partner` represents another active association, `stranger` a suspended one; `outsider` represents nothing.
+    await addPartner(h, other)
+    const suspended = await h.registered()
+    await h.command(staff, suspended, { action: "add", email: stranger.email!, role: "responsible", reason: "Known" })
+    await h.command(staff, suspended, { action: "status", status: "suspended", hide: false, reason: "Check" })
+    const contacts = [contact("public"), contact("associations"), contact("polinetwork")]
+    await save(h, id, contacts)
+    // Not published yet: nobody finds the public one in the directory, not even its own representatives.
+    expect(await seen(h, outsider, id)).toEqual([])
+    expect(await seen(h, owner, id)).toEqual(["associations", "polinetwork"])
+    await approve(h, id)
+    expect(await seen(h, outsider, id)).toEqual(["public"])
+    expect(await seen(h, stranger, id)).toEqual(["public"])
+    expect(await seen(h, partner, id)).toEqual(["public", "associations"])
+    expect(await seen(h, owner, id)).toEqual(["public", "associations", "polinetwork"])
+    expect(await seen(h, staff, id)).toEqual(["public", "associations", "polinetwork"])
+    // Revoked, a representative of another association goes back to the public ones.
+    await h.command(staff, other, { action: "revoke", sub: partner.sub, reason: "Removed" })
+    expect(await seen(h, partner, id)).toEqual(["public"])
+  })
+
+  it("keeps the published contacts until the proposal is approved, and leaves them when it is rejected", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const first = contact("public", { label: "Presidenza" })
+    await save(h, id, [first])
+    expect(h.rows.get(id)!.published?.contacts ?? []).toEqual([])
+    await approve(h, id)
+    expect(h.rows.get(id)!.published?.contacts).toEqual([first])
+    const changed = { ...first, email: "nuova@private.example.org" }
+    await save(h, id, [changed])
+    expect((await h.service.get(owner, id)).contacts).toEqual([{ ...changed, stale: false }])
+    expect(h.rows.get(id)!.published?.contacts).toEqual([first])
+    await approve(h, id, "reject")
+    expect(h.rows.get(id)!.published?.contacts).toEqual([first])
+    expect((await h.service.get(owner, id)).contacts).toEqual([{ ...first, stale: false }])
+  })
+
+  it("saves the other contacts at once, opening a proposal only when the public ones change", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const shown = contact("public")
+    const hidden = contact("polinetwork")
+    await save(h, id, [hidden])
+    expect(openProposal(h, id)).toBeUndefined()
+    expect(h.rows.get(id)!.contacts).toEqual([hidden])
+    await save(h, id, [shown, hidden])
+    const proposal = openProposal(h, id)
+    expect(proposal).toMatchObject({ status: "draft", profile: { contacts: [shown] } })
+    // While it is under review the public ones are locked; the others are not.
+    await h.command(owner, id, { action: "submit", requestId: proposal.id })
+    await save(h, id, [shown, contact("associations")])
+    await expect(save(h, id, [])).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "Withdraw the submitted request before editing",
+    })
+    expect(h.rows.get(id)!.requests.filter((q) => q.kind === "content")).toHaveLength(1)
+  })
+
+  it("keeps the contacts of a profile saved by a client that does not know them", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const shown = contact("public")
+    await save(h, id, [shown])
+    const { contacts: _, ...known } = profile
+    await h.command(owner, id, {
+      action: "save",
+      requestId: openProposal(h, id).id,
+      profile: { ...known, acronym: "B" },
+      explanation: "New acronym",
+    })
+    expect(openProposal(h, id).profile).toMatchObject({ acronym: "B", contacts: [shown] })
+  })
+
+  it("refuses duplicates, too many contacts, and associations that are not active", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const one = contact("associations")
+    await expect(save(h, id, [one, one])).rejects.toMatchObject({ message: "List each contact once" })
+    await expect(
+      save(
+        h,
+        id,
+        Array.from({ length: 11 }, () => contact("public"))
+      )
+    ).rejects.toMatchObject({ message: "An association can have at most 10 public contacts" })
+    await expect(
+      save(
+        h,
+        id,
+        Array.from({ length: 21 }, () => contact("polinetwork"))
+      )
+    ).rejects.toMatchObject({ message: "An association can have at most 20 non-public contacts" })
+    await expect(save(h, id, [one], outsider)).rejects.toMatchObject({ code: "NOT_FOUND" })
+    await h.command(staff, id, { action: "status", status: "suspended", hide: false, reason: "Check" })
+    for (const v of [owner, staff])
+      await expect(save(h, id, [one], v)).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        message: "You cannot edit this association",
+      })
+  })
+
+  it("never shows an outsider the contacts of an association, nor whom a published one is linked to", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const linked = contact("public", { linkedSub: owner.sub })
+    await save(h, id, [linked, contact("associations")])
+    await approve(h, id)
+    // An applicant opens the association's page, with its published profile only.
+    await h.command(outsider, id, { action: "access", explanation: "I represent it too" })
+    const detail = await h.service.get(outsider, id)
+    expect(detail.contacts).toEqual([])
+    expect(detail.publishedProfile?.contacts).toEqual([{ ...linked, linkedSub: null }])
+    expect(detail.profile.contacts).toEqual([{ ...linked, linkedSub: null }])
+    expect(JSON.stringify(await h.service.directory(outsider))).not.toContain("linkedSub")
+  })
+})
+
+describe("Contacts linked to a representative", () => {
+  const refused = { message: "Contact linked to someone who doesn't represent the association" }
+  it("links only an active representative", async () => {
+    const h = harness()
+    const id = await h.registered()
+    await expect(save(h, id, [contact("associations", { linkedSub: partner.sub })])).rejects.toMatchObject(refused)
+    await expect(save(h, id, [contact("public", { linkedSub: partner.sub })])).rejects.toMatchObject(refused)
+    await expect(
+      h.service.create(owner, {
+        profile: { ...profile, contacts: [contact("public", { linkedSub: owner.sub }) as PublicContact] },
+        explanation: "I represent this association",
+        submit: false,
+        commandId: randomUUID(),
+      })
+    ).rejects.toMatchObject(refused)
+    await addPartner(h, id)
+    await save(h, id, [contact("associations", { linkedSub: partner.sub })])
+  })
+
+  it.each([
+    "leave",
+    "revoke",
+  ] as const)("goes stale when the representative goes (%s), until linked again", async (how) => {
+    const h = harness()
+    const id = await h.registered()
+    await addPartner(h, id)
+    const shown = contact("public", { linkedSub: partner.sub })
+    const hidden = contact("polinetwork", { linkedSub: partner.sub })
+    const mine = contact("associations", { linkedSub: owner.sub })
+    await save(h, id, [shown, hidden, mine])
+    expect(h.rows.get(id)!.staleContacts).toEqual([])
+    if (how === "leave") await h.command(partner, id, { action: "leave", reason: "Graduated" })
+    else await h.command(staff, id, { action: "revoke", sub: partner.sub, reason: "Removed" })
+    expect(h.rows.get(id)!.staleContacts.toSorted()).toEqual([shown.id, hidden.id].toSorted())
+    expect((await h.service.get(owner, id)).contacts.map((c) => c.stale)).toEqual([true, true, false])
+    // Left as it is, a stale link does not stop other edits, and stays marked.
+    await save(h, id, [shown, { ...hidden, label: "Segreteria" }, mine])
+    expect(h.rows.get(id)!.staleContacts).toHaveLength(2)
+    await save(h, id, [{ ...shown, linkedSub: null }, { ...hidden, linkedSub: owner.sub }, mine])
+    expect(h.rows.get(id)!.staleContacts).toEqual([])
+  })
+
+  it("follows an account merge", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const contacts = [
+      contact("public", { linkedSub: owner.sub }),
+      contact("associations", { linkedSub: owner.sub }),
+      contact("polinetwork"),
+    ]
+    await save(h, id, contacts)
+    await approve(h, id)
+    await save(h, id, [{ ...contacts[0], label: "Presidenza" }, contacts[1], contacts[2]])
+    const record = structuredClone(h.rows.get(id)!)
+    expect(mergeAccountInto(record, { from: owner.sub, into: "owner-google" })).toBe(true)
+    expect(JSON.stringify([record.profile, record.published, record.contacts])).not.toContain(`"${owner.sub}"`)
+    expect(record.published?.contacts[0]?.linkedSub).toBe("owner-google")
+    expect(record.requests.at(-1)?.profile?.contacts[0]?.linkedSub).toBe("owner-google")
+    expect(record.contacts.map((c) => c.linkedSub)).toEqual(["owner-google", null])
+    expect(record.staleContacts).toEqual([])
+
+    // The surviving account had been revoked here, and stays so: the contacts it takes over go stale.
+    const revoked = structuredClone(h.rows.get(id)!)
+    revoked.members.push({ sub: "owner-google", name: "Owner", role: "collaborator", active: false })
+    mergeAccountInto(revoked, { from: owner.sub, into: "owner-google" })
+    expect(revoked.members.some((m) => m.active)).toBe(false)
+    expect(revoked.staleContacts).toHaveLength(2)
+  })
+})
+
+describe("Merging associations with contacts", () => {
+  it("keeps the destination's, and says before and after how many of the source's are dropped", async () => {
+    const h = harness()
+    const source = await h.registered()
+    const destination = await h.registered()
+    await save(h, source, [contact("public"), contact("associations")])
+    const kept = contact("polinetwork")
+    await save(h, destination, [kept])
+    const input = { id: source, destinationId: destination }
+    await expect(h.service.mergePreview(owner, input)).rejects.toMatchObject({ code: "FORBIDDEN" })
+    const before = structuredClone([...h.rows.values()])
+    expect(await h.service.mergePreview(staff, input)).toEqual({
+      representatives: 1,
+      excludedRepresentatives: 0,
+      droppedContacts: 2,
+    })
+    expect([...h.rows.values()]).toEqual(before)
+    const result = await h.command(staff, source, { action: "merge", destinationId: destination, reason: "Doppione" })
+    expect(result).toMatchObject({ after: { droppedContacts: 2 } })
+    expect(h.rows.get(destination)!.contacts).toEqual([kept])
+    expect(h.rows.get(destination)!.events.at(-1)?.detail).toContain("contatti non trasferiti: 2")
+    await expect(h.service.mergePreview(staff, input)).rejects.toMatchObject({
+      message: "Only a registered association can be merged",
+    })
+  })
+})
+
+describe("Open to collaborations", () => {
+  it("is its representatives' choice, with one of its contacts, shown to whoever may see that contact", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const other = await h.registered()
+    await addPartner(h, other)
+    const reserved = contact("associations")
+    await save(h, id, [reserved])
+    const set = (v: Viewer, contactId: string | null, open = true) =>
+      h.command(v, id, { action: "collaboration", open, contactId })
+    await expect(set(owner, randomUUID())).rejects.toMatchObject({
+      message: "Choose one of the association's contacts",
+    })
+    await expect(set(staff, null)).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(set(partner, null)).rejects.toMatchObject({ code: "NOT_FOUND" })
+    await set(owner, reserved.id)
+    const flag = async (v: Viewer) => (await h.service.directory(v)).find((a) => a.id === id)!.collaboration
+    expect(await flag(partner)).toEqual({ open: true, contactId: reserved.id })
+    expect(await flag(outsider)).toEqual({ open: true, contactId: null })
+    // Closed, the association keeps its choice and the directory names no one.
+    await set(owner, reserved.id, false)
+    expect(await flag(partner)).toEqual({ open: false, contactId: null })
+    expect((await h.service.get(owner, id)).collaboration).toMatchObject({ open: false, contactId: reserved.id })
+    // Its contact removed, it stays open without one.
+    await set(owner, reserved.id)
+    await save(h, id, [])
+    expect((await h.service.get(owner, id)).collaboration).toMatchObject({ open: true, contactId: null })
+  })
+})
+
+describe("Contacts in the history and the audit log", () => {
+  const as = (sub: string, permissions: string[] = []): Context => ({
+    auth: {
+      kind: "token",
+      actor: { kind: "user", sub, client: "admin", telegramId: null } satisfies Actor,
+      scopes: new Set(["backend:admin"]),
+    },
+    access: {
+      has: (_, permission) => permissions.includes(permission),
+      current: () => null,
+      subjectBySub: () => undefined,
+      subjectByTelegramId: () => undefined,
+      status: () => ({ fresh: true, generation: 1, subjects: 1, lastSyncAt: 1 }),
+    },
+  })
+  it("name labels, visibility and counts, never a name, a phone or an address", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const router = makeRouter(h.service)
+    const send = (action: object) =>
+      router
+        .createCaller(as(owner.sub))
+        .command({ ...action, id, revision: h.rows.get(id)!.revision, commandId: randomUUID() } as never)
+    audited.length = 0
+    const shown = contact("public")
+    const hidden = contact("polinetwork")
+    const reserved = contact("associations")
+    await send({ action: "contacts", contacts: [shown, hidden] })
+    await send({ action: "contacts", contacts: [{ ...shown, phone: "02 333 0000000" }, reserved] })
+    await send({ action: "collaboration", open: true, contactId: reserved.id })
+    await vi.waitFor(() => expect(audited).toHaveLength(3))
+    expect(audited).toMatchObject([
+      { targetId: id, after: { contacts: { public: 1, associations: 0, polinetwork: 1 } } },
+      {
+        before: { contacts: { public: 1, associations: 0, polinetwork: 1 } },
+        after: { contacts: { public: 1, associations: 1, polinetwork: 0 } },
+      },
+      { before: { open: false }, after: { open: true } },
+    ])
+    const events = h.rows.get(id)!.events
+    const [first, second] = events.filter((e) => e.action === "contacts.saved")
+    expect(JSON.parse(first!.detail!)).toEqual({
+      added: [
+        { label: "Ufficio public", visibility: "public" },
+        { label: "Ufficio polinetwork", visibility: "polinetwork" },
+      ],
+      removed: [],
+      changed: [],
+    })
+    expect(JSON.parse(second!.detail!)).toEqual({
+      added: [{ label: "Ufficio associations", visibility: "associations" }],
+      removed: [{ label: "Ufficio polinetwork", visibility: "polinetwork" }],
+      changed: [{ label: "Ufficio public", visibility: "public" }],
+    })
+    for (const secret of secrets) {
+      expect(JSON.stringify(events)).not.toContain(secret)
+      expect(JSON.stringify(audited)).not.toContain(secret)
+      expect(JSON.stringify(h.mails)).not.toContain(secret)
+    }
+  })
+})

@@ -62,6 +62,7 @@ try {
     courses: [],
     crossProgramme: false,
     campuses: [],
+    contacts: [],
   }
   async function association(name: string, responsible = owner) {
     const { id } = await portal.create(responsible, {

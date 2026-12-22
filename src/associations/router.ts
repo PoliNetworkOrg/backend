@@ -172,7 +172,12 @@ export function createAssociationRouter(
         return { url: uploaded.url }
       }),
     list: scoped.output(C.dashboardSchema).query(({ ctx }) => service.list(ctx.viewer)),
-    directory: signedIn.output(C.directorySchema).query(() => service.directory()),
+    directory: scoped.output(C.directorySchema).query(({ ctx }) => service.directory(ctx.viewer)),
+    /** What a merge would move and drop, for the approver about to confirm it. */
+    mergePreview: scoped
+      .input(z.object({ id: C.refSchema.shape.id, destinationId: C.refSchema.shape.id }))
+      .output(C.mergePreviewSchema)
+      .query(({ ctx, input }) => service.mergePreview(ctx.viewer, input)),
     /** Politecnico's courses and campuses a profile may name. */
     courses: scoped.output(C.coursesSchema).query(({ ctx }) => service.courses(ctx.viewer)),
     get: scoped
@@ -186,7 +191,7 @@ export function createAssociationRouter(
       .output(C.refSchema)
       .mutation(({ ctx, input }) => service.create(ctx.viewer, input, () => ctx.audit.skip())),
     command: user
-      // Profiles and free text stay in the association's own history; the audit keeps the decision.
+      // Profiles, contacts and free text stay in the association's own history; the audit keeps the decision.
       .meta(
         audit.full({
           fields: ["action", "requestId", "decision", "status", "hide", "role", "remove", "sub", "destinationId"],
