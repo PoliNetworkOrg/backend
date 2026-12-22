@@ -40,7 +40,7 @@ Then, with no configuration:
 | Errors | An uncaught exception stops the process (exit 70) and Kubernetes restarts it. Unhandled rejections are logged. |
 | Database down at startup | Startup fails (exit 1) and the pod restarts; it no longer serves without a database. |
 | Telemetry | Metrics are recorded but not served; no traces, no Sentry. Calls over 1 s log a `slow_call` line, unexpected errors an `unexpected_error` line. The `release` label is the image's commit. |
-| Retention (04:23 Europe/Rome) | Deletes in batches of 5,000 rows, at most 200 per table a night, skipping locked rows. |
+| Retention (04:23 Europe/Rome) | Deletes in batches of 5,000 rows, at most 200 per table a night, skipping locked rows; clears the verification of project requests decided over 30 days ago the same way. |
 | Endpoints | `GET /livez`, `GET /readyz` (alias `/ready`) and `GET /internal/metrics` (404 without `METRICS_TOKEN`), in-cluster only. `GET /` still answers `hi`. |
 
 If polinetwork-cd still sets a variable from the earlier version of this guide (`DB_MIGRATE_ON_START`,

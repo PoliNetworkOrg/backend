@@ -155,7 +155,8 @@ The scaling release's rollout switches (`DB_MIGRATE_ON_START`, `ASSOCIATION_DELI
 starts normally, and logs `[PROCESS] ignoring settings of earlier releases` with their names.
 
 The nightly retention job deletes expired Telegram messages, moderation records and audit events in batches of 5,000
-rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. It skips rows
+rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. In the same way it
+clears the contact details of project requests decided more than 30 days ago (`docs/projects/README.md`). It skips rows
 that another transaction holds, logs how many it deleted, and leaves the rest for the next night.
 
 ## People

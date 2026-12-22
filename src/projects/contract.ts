@@ -211,6 +211,10 @@ export const myRequestSchema = z.object({
   projectId: z.number().int().nullable(),
   projectTitle: z.string().nullable(),
   message: z.string(),
+  /**
+   * Null once the request no longer waits: cleared at once when it is withdrawn or closed, and 30 days after it is
+   * approved or rejected.
+   */
   verification: projectVerificationSchema.nullable(),
   /** The IT Lead's reason for a rejection, or why the request was closed. */
   decisionReason: z.string().nullable(),

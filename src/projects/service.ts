@@ -194,6 +194,8 @@ export async function closeProjectRequests(tx: Tx, projectId: number, actor: str
     .update(projectRequests)
     .set({
       status: "closed",
+      // Nobody will contact the requester any more: their address or number goes at once.
+      verification: null,
       decisionReason: "Il progetto è stato eliminato.",
       decidedBy: actor,
       decidedAt: now,
@@ -534,7 +536,7 @@ export function createProjectPortalService(deps: {
         const now = new Date()
         const [saved] = await tx
           .update(projectRequests)
-          .set({ status: "withdrawn", updatedAt: now, revision: row.revision + 1 })
+          .set({ status: "withdrawn", verification: null, updatedAt: now, revision: row.revision + 1 })
           .where(eq(projectRequests.id, row.id))
           .returning()
         return {
