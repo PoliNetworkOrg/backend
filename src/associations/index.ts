@@ -6,6 +6,7 @@ import { idp } from "@/idp"
 import { logger } from "@/logger"
 import { withSpan } from "@/telemetry"
 import type { RequesterIdentity } from "./contract"
+import { cachedCatalogue, pgCourseCatalogue } from "./courses"
 import { AssociationDelivery } from "./delivery"
 import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
 import { createEventService } from "./events"
@@ -17,6 +18,7 @@ import { uploadedImages } from "./uploads"
 
 export const associationStore = createAssociationStore(DB)
 export const supportContacts = createSupportContactStore(DB)
+export const courseCatalogue = cachedCatalogue(pgCourseCatalogue(DB))
 const dashboardUrl = env.ESIGN_DASHBOARD_URL.replace(/\/$/, "")
 const isUpload = uploadedImages(env.AZURE_BLOB_STORAGE_ACCOUNT, env.AZURE_BLOB_STORAGE_CONTAINER)
 export const associationPortal = createAssociationService(
@@ -32,7 +34,8 @@ export const associationPortal = createAssociationService(
         "Association merge: event invitations or publication not done"
       )
     }),
-  associationContact
+  associationContact,
+  courseCatalogue
 )
 export const associationEvents = createEventService(
   createEventStore(DB),

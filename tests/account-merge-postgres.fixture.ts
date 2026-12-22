@@ -145,7 +145,18 @@ try {
     creator: B.id,
     registered: true,
     status: "active" as const,
-    profile: { name: "Club", acronym: "", descriptionIt: "", descriptionEn: "", logo: null, email: "", links: [] },
+    profile: {
+      name: "Club",
+      acronym: "",
+      descriptionIt: "",
+      descriptionEn: "",
+      logo: null,
+      email: "",
+      links: [],
+      courses: [],
+      crossProgramme: false,
+      campuses: [],
+    },
     published: null,
     members: [{ sub: B.id, name: B.name, role: "responsible" as const, active: true }],
     requests: [],
@@ -154,12 +165,14 @@ try {
     notes: "",
     commands: [`${B.id}:command-1`],
   }
+  // Saved before profiles had courses: its fingerprint covers the profile without them.
+  const { courses: _, crossProgramme: __, campuses: ___, ...savedProfile } = association.profile
   await DB.insert(associationRegistry).values({
     id: associationId,
     state: {
       ...association,
       creationFingerprint: fingerprint({
-        profile: association.profile,
+        profile: savedProfile,
         explanation: "Retrying a draft after signing in again",
         submit: false,
       }),
