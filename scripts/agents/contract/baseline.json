@@ -4563,6 +4563,7 @@
               "code": "number",
               "level": "enum(bachelor|master|single-cycle)",
               "name": "string",
+              "regulation": "string",
               "school": "enum(3i|auic|design|icat)"
             }
           },

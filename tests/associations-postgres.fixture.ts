@@ -483,6 +483,17 @@ try {
     `SELECT code, campuses[1] AS campus FROM polimi_courses WHERE active AND cardinality(campuses) > 0 ORDER BY code LIMIT 1`
   )
   assert(offered)
+  // Ingegneria Informatica runs under both regulations: two codes, told apart by it.
+  assert.deepEqual(
+    (await pgCourseCatalogue(db)())
+      .filter((c) => c.name === "Ingegneria Informatica" && c.level === "bachelor")
+      .map((c) => [c.code, c.regulation])
+      .sort(),
+    [
+      [358, "270"],
+      [531, "96/23"],
+    ]
+  )
   const withCourses = createAssociationService(
     createAssociationStore(db),
     "https://admin.example.org",

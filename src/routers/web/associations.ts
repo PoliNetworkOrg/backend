@@ -36,6 +36,8 @@ const associationSchema = z.object({
         name: z.string(),
         level: z.enum(["bachelor", "master", "single-cycle"]),
         school: z.enum(["auic", "icat", "3i", "design"]),
+        /** "96/23" (current) or "270" (older): the same degree can be listed under both, with different codes. */
+        regulation: z.string(),
       })
     )
     .optional(),
@@ -122,7 +124,17 @@ export default createTRPCRouter({
                 ? undefined
                 : p.courses.flatMap((code) => {
                     const course = byCode.get(code)
-                    return course ? [{ code, name: course.name, level: course.level, school: course.school }] : []
+                    return course
+                      ? [
+                          {
+                            code,
+                            name: course.name,
+                            level: course.level,
+                            school: course.school,
+                            regulation: course.regulation,
+                          },
+                        ]
+                      : []
                   }),
             crossProgramme: p.crossProgramme,
             campuses: p.campuses,

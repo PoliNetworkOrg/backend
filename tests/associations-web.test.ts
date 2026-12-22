@@ -12,9 +12,42 @@ vi.mock("@/associations", () => ({
     state.catalogueReads++
     if (state.catalogueDown) throw new Error("catalogue unavailable")
     return [
-      { code: 358, name: "Ingegneria Informatica", level: "bachelor", school: "3i", campuses: [], active: true },
-      { code: 900, name: "Corso chiuso", level: "master", school: "auic", campuses: [], active: false },
-      { code: 366, name: "Ingegneria Matematica", level: "bachelor", school: "3i", campuses: [], active: true },
+      {
+        code: 358,
+        name: "Ingegneria Informatica",
+        level: "bachelor",
+        school: "3i",
+        regulation: "270",
+        campuses: [],
+        active: true,
+      },
+      {
+        code: 531,
+        name: "Ingegneria Informatica",
+        level: "bachelor",
+        school: "3i",
+        regulation: "96/23",
+        campuses: [],
+        active: true,
+      },
+      {
+        code: 900,
+        name: "Corso chiuso",
+        level: "master",
+        school: "auic",
+        regulation: "270",
+        campuses: [],
+        active: false,
+      },
+      {
+        code: 366,
+        name: "Ingegneria Matematica",
+        level: "bachelor",
+        school: "3i",
+        regulation: "96/23",
+        campuses: [],
+        active: true,
+      },
     ] satisfies CatalogueCourse[]
   },
 }))
@@ -57,7 +90,7 @@ it("names the published profile's courses on the website, never those of a profi
   state.records = [
     record(
       1,
-      { ...profile, courses: [900, 358], campuses: ["Milano Leonardo"] },
+      { ...profile, courses: [900, 531, 358], campuses: ["Milano Leonardo"] },
       { ...profile, courses: [366], campuses: ["Piacenza"] }
     ),
     record(2, { ...profile, name: "Trasversale", crossProgramme: true }),
@@ -65,8 +98,9 @@ it("names the published profile's courses on the website, never those of a profi
   const [listed, cross] = await router.createCaller(website).getAllAssociations()
   expect(listed).toMatchObject({
     courses: [
-      { code: 900, name: "Corso chiuso", level: "master", school: "auic" },
-      { code: 358, name: "Ingegneria Informatica", level: "bachelor", school: "3i" },
+      { code: 900, name: "Corso chiuso", level: "master", school: "auic", regulation: "270" },
+      { code: 531, name: "Ingegneria Informatica", level: "bachelor", school: "3i", regulation: "96/23" },
+      { code: 358, name: "Ingegneria Informatica", level: "bachelor", school: "3i", regulation: "270" },
     ],
     crossProgramme: false,
     campuses: ["Milano Leonardo"],

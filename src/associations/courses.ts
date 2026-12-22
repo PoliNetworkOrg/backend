@@ -33,6 +33,7 @@ export function pgCourseCatalogue(db: typeof DB): CourseCatalogue {
           name: courses.name,
           level: courses.level,
           school: courses.school,
+          regulation: courses.regulation,
           campuses: courses.campuses,
           active: courses.active,
         })

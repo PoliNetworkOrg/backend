@@ -61,12 +61,17 @@ export const profileInputSchema = profileSchema.extend({
   crossProgramme: profileSchema.shape.crossProgramme.removeDefault().optional(),
   campuses: profileSchema.shape.campuses.removeDefault().optional(),
 })
-/** A Politecnico course, as the profile editor offers it. */
+/**
+ * A Politecnico course, as the profile editor offers it. A profile refers to the degree: two codes with the same name,
+ * level and school are one degree under two regulations, whichever of them a profile stores.
+ */
 export const catalogueCourseSchema = z.object({
   code: z.number().int(),
   name: z.string(),
   level: z.enum(["bachelor", "master", "single-cycle"]),
   school: z.enum(["auic", "icat", "3i", "design"]),
+  /** The regulation it runs under, as in People: "96/23" for the current courses, "270" for the older ones. */
+  regulation: z.string(),
   campuses: z.array(z.string()),
   /** False for a course no longer offered: it stays on the profiles that list it, but cannot be chosen again. */
   active: z.boolean(),

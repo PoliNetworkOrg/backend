@@ -22,6 +22,7 @@ const course = (code: number, patch: Partial<CatalogueCourse> = {}): CatalogueCo
   name: `Corso ${code}`,
   level: "bachelor",
   school: "3i",
+  regulation: "96/23",
   campuses: ["Milano Leonardo"],
   active: true,
   ...patch,
@@ -60,8 +61,8 @@ function context(sub: string, permissions: string[] = []): Context {
 const approver = ["admin:access", "associations:review"]
 
 /** A registered association with `published` as its published profile. */
-async function setup(published?: Partial<Profile>) {
-  const h = harness({ catalogue })
+async function setup(published?: Partial<Profile>, courses = catalogue) {
+  const h = harness({ catalogue: courses })
   const id = await h.registered()
   if (published) {
     const row = h.rows.get(id)!
@@ -171,6 +172,18 @@ describe("Courses and campuses on an association's profile", () => {
     expect(await codes(owner.sub)).toContain(901)
     expect(await codes(staff.sub, approver)).toContain(901)
     expect(await codes(outsider.sub)).not.toContain(901)
+  })
+
+  it("tells the two codes of one degree apart by regulation, and stores both as chosen", async () => {
+    const degree = { name: "Ingegneria Informatica" }
+    const twice = [course(358, { ...degree, regulation: "270" }), course(531, degree)]
+    const { h, id, save, caller } = await setup({}, async () => structuredClone(twice))
+    expect((await caller(owner.sub).courses()).courses).toMatchObject([
+      { code: 358, ...degree, regulation: "270", active: true },
+      { code: 531, ...degree, regulation: "96/23", active: true },
+    ])
+    await save({ courses: [531, 358] })
+    expect(h.rows.get(id)!.requests.find((q) => q.kind === "content")?.profile?.courses).toEqual([531, 358])
   })
 
   it("carries the published courses in the directory", async () => {
