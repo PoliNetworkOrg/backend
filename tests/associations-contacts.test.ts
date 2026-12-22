@@ -174,6 +174,15 @@ describe("Contacts by visibility", () => {
         Array.from({ length: 21 }, () => contact("polinetwork"))
       )
     ).rejects.toMatchObject({ message: "An association can have at most 20 non-public contacts" })
+    // A contact proposed as public still holds its place among the others, which it takes back if withdrawn.
+    const others = Array.from({ length: 20 }, () => contact("polinetwork"))
+    await save(h, id, others)
+    const [first, ...rest] = others as [Contact, ...Contact[]]
+    const proposed = [{ ...first, visibility: "public" as const }, ...rest]
+    await save(h, id, proposed)
+    await expect(save(h, id, [...proposed, contact("polinetwork")])).rejects.toMatchObject({
+      message: "An association can have at most 20 non-public contacts",
+    })
     await expect(save(h, id, [one], outsider)).rejects.toMatchObject({ code: "NOT_FOUND" })
     await h.command(staff, id, { action: "status", status: "suspended", hide: false, reason: "Check" })
     for (const v of [owner, staff])
