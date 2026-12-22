@@ -210,7 +210,19 @@ export function createAssociationRouter(
       // Profiles, contacts and free text stay in the association's own history; the audit keeps the decision.
       .meta(
         audit.full({
-          fields: ["action", "requestId", "decision", "status", "hide", "role", "remove", "sub", "destinationId"],
+          fields: [
+            "action",
+            "requestId",
+            "decision",
+            "status",
+            "hide",
+            "role",
+            "remove",
+            "sub",
+            "destinationId",
+            "step",
+            "leave",
+          ],
           target,
         })
       )

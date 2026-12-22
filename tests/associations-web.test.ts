@@ -90,6 +90,7 @@ const record = (legacyId: number, published: Profile, working: Profile = publish
     invitations: [],
     contacts: [],
     collaboration: { open: false, contactId: null, updatedAt: null },
+    handover: null,
     notes: "",
     commands: [],
   }) satisfies AssociationRecord

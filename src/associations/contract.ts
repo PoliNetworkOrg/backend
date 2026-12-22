@@ -213,6 +213,42 @@ export const summarySchema = z.object({
   deletedAt: z.string().nullable(),
   /** The association it was merged into, for one deleted that way. */
   mergedInto: z.uuid().nullable(),
+  /** For approvers, false for anyone else: a handover is in progress. */
+  handoverOngoing: z.boolean(),
+})
+/** What `handoverConfirm` records. */
+export const handoverSteps = ["contacts", "openItems"] as const
+/** The guided handover of an association, from a responsible who is leaving that role to another. */
+export const handoverSchema = z.object({
+  id: z.uuid(),
+  /** The responsible who started it, the only one who confirms its steps and completes it. */
+  outgoingSub: z.string(),
+  startedAt: z.string(),
+  contactsConfirmedAt: z.string().nullable(),
+  openItemsReviewedAt: z.string().nullable(),
+})
+export const handoverChecklistSchema = z.object({
+  /** Another active responsible exists. */
+  successorReady: z.boolean(),
+  /** The open requests that would make someone responsible, among those in `requests`. */
+  pendingSuccessors: z.array(
+    z.object({
+      requestId: z.uuid(),
+      kind: z.enum(["invitation", "access", "role"]),
+      name: z.string(),
+      status: requestStatus,
+      /** An invitation already accepted, waiting for PoliNetwork. */
+      accepted: z.boolean(),
+    })
+  ),
+  /** Which of `contacts` to review: linked to the outgoing responsible, or with a name or a phone number. */
+  personalContacts: z.array(z.uuid()),
+  /** What stays with the association: open profile proposals, events not decided yet, promotions not published. */
+  openItems: z.object({
+    profileRequests: z.array(z.object({ id: z.uuid(), title: z.string(), status: requestStatus })),
+    events: z.array(z.object({ id: z.uuid(), title: z.string(), status: z.string() })),
+    promotions: z.array(z.object({ id: z.uuid(), title: z.string(), status: z.string() })),
+  }),
 })
 /** Whether an association is open to collaborations, and which of its contacts (any visibility) to write to. */
 export const collaborationSchema = z.object({
@@ -234,6 +270,10 @@ export const detailSchema = summarySchema.extend({
   contacts: z.array(contactSchema.extend({ stale: z.boolean() })),
   /** `contactId` only for its representatives and approvers. */
   collaboration: collaborationSchema,
+  /** The handover in progress, for its representatives and approvers. */
+  handover: handoverSchema.nullable(),
+  /** Only for the outgoing responsible of the handover in progress. */
+  handoverChecklist: handoverChecklistSchema.nullable(),
   notes: z.string().nullable(),
   canEdit: z.boolean(),
   canSubmit: z.boolean(),
@@ -351,12 +391,35 @@ export const commandSchema = z.discriminatedUnion("action", [
   z.object({ ...base, action: z.literal("delete"), reason }),
   /** Brings a deleted association back, archived: representations stay ended. */
   z.object({ ...base, action: z.literal("restore"), reason }),
+  // The guided handover: an active responsible starts it, and only they confirm its steps and complete it.
+  z.object({ ...base, action: z.literal("handoverStart") }),
+  /** `contactIds`, for `contacts`: the personal contacts reviewed, which must still be the current ones. */
+  z.object({
+    ...base,
+    action: z.literal("handoverConfirm"),
+    step: z.enum(handoverSteps),
+    contactIds: z
+      .array(commandUuid)
+      .max(MAX_PUBLIC_CONTACTS + MAX_OTHER_CONTACTS)
+      .default([]),
+  }),
+  /** Needs both steps and another active responsible. `leave` also ends the representation, as the `leave` action. */
+  z.object({ ...base, action: z.literal("handoverComplete"), leave: z.boolean() }),
+  /** By the outgoing responsible, or by an approver, who must give a reason. */
+  z.object({
+    ...base,
+    action: z.literal("handoverCancel"),
+    reason: storedText(z.string().trim().max(4000)).default(""),
+  }),
 ])
 export const inviteSchema = z.object({ token: z.string().min(32).max(128) })
 export const invitationSchema = z.object({ associationName: z.string(), role: roleSchema, expiresAt: z.string() })
 export type Contact = z.infer<typeof contactSchema>
 export type PublicContact = z.infer<typeof publicContactSchema>
 export type Collaboration = z.infer<typeof collaborationSchema>
+export type Handover = z.infer<typeof handoverSchema>
+export type HandoverChecklist = z.infer<typeof handoverChecklistSchema>
+export type HandoverStep = (typeof handoverSteps)[number]
 /** What a merge would move, and leave behind, asked before confirming it. */
 export const mergePreviewSchema = z.object({
   /** The source's who represent the destination afterwards, those who already did included. */
@@ -935,16 +998,17 @@ export const homeItemKinds = [
   "promotion.draft",
   "promotion.scheduled",
   "promotion.published",
+  "handover.ongoing",
 ] as const
 export const homeItemSchema = z.object({
   kind: z.enum(homeItemKinds),
   associationId: z.uuid(),
   associationName: z.string(),
-  /** The request, event, promotion or contact the item is about, when there is one. */
+  /** The request, event, promotion, contact or handover the item is about, when there is one. */
   targetId: z.string().nullable(),
   /** "action": someone waits on this account. "todo": unfinished work. "info": no action needed. */
   urgency: z.enum(["action", "todo", "info"]),
-  /** When it matters: an event's start, a promotion's publication, or when a request was opened. */
+  /** When it matters: an event's start, a promotion's publication, or when a request or handover was opened. */
   at: z.string().nullable(),
 })
 const homeCount = z.number().int().nonnegative()
@@ -954,12 +1018,14 @@ export const homeSchema = z.object({
   /** How long the approvers' queues are. Null for everyone else; a counter is there only for who reviews its queue. */
   counters: z
     .object({
-      /** Profile proposals to review (`associations:review`, as the next three). */
+      /** Profile proposals to review (`associations:review`, as the next four). */
       profiles: homeCount.optional(),
       registrations: homeCount.optional(),
       /** Access and representative requests waiting for the Direttivo, not for a responsible or an invited person. */
       access: homeCount.optional(),
       events: homeCount.optional(),
+      /** Associations with a handover in progress. */
+      handovers: homeCount.optional(),
       /** Promotion requests waiting for a decision (`associations:promotions:review`, as the next two). */
       promotions: homeCount.optional(),
       /** Approved, not yet scheduled. */

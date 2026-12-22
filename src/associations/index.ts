@@ -43,7 +43,23 @@ export const associationPortal = createAssociationService(
       )
     }),
   associationContact,
-  courseCatalogue
+  courseCatalogue,
+  async (viewer, associationId) => {
+    const [events, promotions] = await Promise.all([
+      associationEvents.list(viewer, associationId),
+      promotionStore.list({ associationId }),
+    ])
+    const item = ({ id, status, content }: { id: string; status: string; content: { title: string } }) => ({
+      id,
+      title: content.title,
+      status,
+    })
+    return {
+      // Not those it only co-organizes: they are another association's work.
+      events: events.filter((e) => e.associationId === associationId).map(item),
+      promotions: promotions.map(item),
+    }
+  }
 )
 const eventStore = createEventStore(DB)
 export const associationEvents = createEventService(

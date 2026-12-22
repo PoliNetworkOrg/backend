@@ -52,6 +52,7 @@ export function readRecord(record: Record) {
   for (const q of record.requests) if (q.profile) q.profile = withDefaults(q.profile)
   record.contacts ??= []
   record.collaboration ??= { open: false, contactId: null, updatedAt: null }
+  record.handover ??= null
   return record
 }
 
