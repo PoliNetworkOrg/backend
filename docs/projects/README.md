@@ -90,8 +90,9 @@ saved one always has its emails. The `project-mail` cron job (`src/cron.ts`) sen
 a minute's backoff doubling up to an hour after a failure, 20 attempts, and closed rows deleted 30 days after they close.
 
 No address is stored or logged. A queued email names an account (`to.sub`); its address is read from PoliNetwork Auth's
-directory once per run that has something to send. An account without an address cancels its email; a directory that
-cannot be read fails the attempt, and the email is retried. A closed row keeps ids only (the email, the request, the
+directory once per run that has something to send. An account without an address cancels its email. A directory that
+cannot be read fails the attempt, and so does an account it doesn't list: the email is retried, by then for the account
+it was merged into, if it was. A closed row keeps ids only (the email, the request, the
 account and how it ended: `Delivered`, `Canceled`, `Undeliverable`), and a failed send logs the email's id, never the
 provider's error, which may quote the address. The template is `ProjectUpdateEmail`
 (`src/emails/templates/project-update.tsx`) with the Progetti headers; Message-ID `<project-<id>@polinetwork.org>`.
