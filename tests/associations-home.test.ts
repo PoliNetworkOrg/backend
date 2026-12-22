@@ -142,8 +142,9 @@ describe("Home items about associations", () => {
     ])
     // Neither the collaborators nor whoever asks.
     expect([await kinds(h, collaborator), await kinds(h, stranger)]).toEqual([[], []])
-    await h.h.command(owner, id, { action: "confirmAccess", requestId: requestId(h, id), decision: "approve" } as never)
+    await h.h.command(owner, id, { action: "confirmAccess", requestId: requestId(h, id), decision: "confirm" })
     expect(await kinds(h, owner)).toEqual([])
+    expect(h.h.rows.get(id)!.members.find((m) => m.sub === stranger.sub)).toMatchObject({ active: true })
   })
 
   it("request.changes: the applicant alone, for their own registration and access requests", async () => {
@@ -318,6 +319,9 @@ describe("Home items about events", () => {
     const start = h.rows.get(soon)!.published!.content.startsAt
     await h.command(owner, soon, { action: "save", content: content({ startsAt: inDays(20), endsAt: null }) })
     expect(await itemsOf(h, owner, id)).toMatchObject([{ kind: "event.upcoming", targetId: soon, at: start }])
+    // Archived, its organizer takes it off the website, for the co-organizers too.
+    await h.h.command(staff, id, { action: "status", status: "archived", hide: true, reason: "Closed" })
+    expect(await itemsOf(h, partner, other)).toEqual([])
   })
 
   it("port the admin's cases one by one", () => {
