@@ -37,7 +37,47 @@ export const profileSchema = z.object({
   logo: httpUrl.nullable(),
   email: z.union([z.literal(""), z.email().max(320)]),
   links: z.array(linkSchema).max(30),
+  /** Polimi course codes (`polimi_courses.code`), at most 20, no duplicates. Empty when `crossProgramme`. */
+  courses: z
+    .array(z.number().int().positive())
+    .max(20)
+    .refine((values) => new Set(values).size === values.length, "List each course once")
+    .default([]),
+  /** True when the association refers to every course: `courses` must then be empty. */
+  crossProgramme: z.boolean().default(false),
+  /** Campus names exactly as in `polimi_courses.campuses`, at most 6, no duplicates. */
+  campuses: z
+    .array(z.string().min(1).max(64))
+    .max(6)
+    .refine((values) => new Set(values).size === values.length, "List each campus once")
+    .default([]),
 })
+/**
+ * A profile as `save` and `publish` take it. A client that does not know the course fields, such as an admin tab opened
+ * before they existed, leaves them out: the association keeps its current values. An empty list clears them.
+ */
+export const profileInputSchema = profileSchema.extend({
+  courses: profileSchema.shape.courses.removeDefault().optional(),
+  crossProgramme: profileSchema.shape.crossProgramme.removeDefault().optional(),
+  campuses: profileSchema.shape.campuses.removeDefault().optional(),
+})
+/**
+ * A Politecnico course, as the profile editor offers it. A profile refers to the degree: two codes with the same name,
+ * level and school are one degree under two regulations, whichever of them a profile stores.
+ */
+export const catalogueCourseSchema = z.object({
+  code: z.number().int(),
+  name: z.string(),
+  level: z.enum(["bachelor", "master", "single-cycle"]),
+  school: z.enum(["auic", "icat", "3i", "design"]),
+  /** The regulation it runs under, as in People: "96/23" for the current courses, "270" for the older ones. */
+  regulation: z.string(),
+  campuses: z.array(z.string()),
+  /** False for a course no longer offered: it stays on the profiles that list it, but cannot be chosen again. */
+  active: z.boolean(),
+})
+export type CatalogueCourse = z.infer<typeof catalogueCourseSchema>
+export const coursesSchema = z.object({ courses: z.array(catalogueCourseSchema), campuses: z.array(z.string()) })
 export const requestStatus = z.enum(["draft", "submitted", "changes", "approved", "rejected", "withdrawn"])
 export const roleSchema = z.enum(["responsible", "collaborator"])
 export const memberSchema = z.object({ sub: z.string(), name: z.string(), role: roleSchema, active: z.boolean() })
@@ -166,6 +206,9 @@ export const directorySchema = z.array(
     name: z.string(),
     logo: z.string().nullable(),
     revision: z.number(),
+    courses: z.array(z.number()),
+    crossProgramme: z.boolean(),
+    campuses: z.array(z.string()),
     canAskResponsible: z.boolean().optional(),
   })
 )
@@ -183,7 +226,7 @@ export const commandSchema = z.discriminatedUnion("action", [
     ...base,
     action: z.literal("save"),
     requestId: commandUuid.nullable(),
-    profile: profileSchema,
+    profile: profileInputSchema,
     explanation: text,
   }),
   z.object({ ...base, action: z.literal("submit"), requestId: commandUuid }),
@@ -232,7 +275,7 @@ export const commandSchema = z.discriminatedUnion("action", [
   z.object({ ...base, action: z.literal("revoke"), sub: z.string().min(1).max(200), reason }),
   // The Direttivo's direct changes, without a request to approve.
   /** Saves and publishes the profile at once. */
-  z.object({ ...base, action: z.literal("publish"), profile: profileSchema, note: text }),
+  z.object({ ...base, action: z.literal("publish"), profile: profileInputSchema, note: text }),
   /** Changes an active representative's role. */
   z.object({ ...base, action: z.literal("role"), sub: z.string().min(1).max(200), role: roleSchema, reason }),
   /** Adds the account that uses `email` as a representative at once, without an invitation to accept. */
@@ -253,6 +296,7 @@ export const commandSchema = z.discriminatedUnion("action", [
 export const inviteSchema = z.object({ token: z.string().min(32).max(128) })
 export const invitationSchema = z.object({ associationName: z.string(), role: roleSchema, expiresAt: z.string() })
 export type Profile = z.infer<typeof profileSchema>
+export type ProfileInput = z.infer<typeof profileInputSchema>
 export type Request = z.infer<typeof requestSchema>
 export type Detail = z.infer<typeof detailSchema>
 export type Command = z.infer<typeof commandSchema>
