@@ -206,7 +206,9 @@ try {
   // Single use: the same account again gets the same answer; anyone else finds nothing.
   assert.deepEqual(await dave.invites.accept({ token: toDave.token }), accepted)
   assert.equal(await reason(erin.invites.accept({ token: toDave.token, verification })), "INVITE_NOT_FOUND")
-  assert.equal(await reason(dave.invitation({ token: toDave.token })), "INVITE_NOT_FOUND")
+  // Used, its link still tells an owner that the project is theirs, and nobody else anything.
+  assert.equal((await dave.invitation({ token: toDave.token })).mine, true)
+  assert.equal(await reason(erin.invitation({ token: toDave.token })), "INVITE_NOT_FOUND")
   assert.deepEqual(await alice.invites.list({ projectId: bot.id }), [])
 
   // --- Accepted by another account: a claim for the IT Lead, with a verification --------------------------------

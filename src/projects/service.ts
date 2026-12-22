@@ -2042,8 +2042,8 @@ export function createProjectPortalService(deps: {
     /**
      * An open invitation, for its landing page: the project, who invited, the address masked, and whether the viewer
      * uses it (accepting then makes them an owner at once), as `invites.accept` judges it. Never the token or the full
-     * address. One revoked or expired is still told to an owner of the project, who has nothing left to accept (adding
-     * someone as an owner revokes their invitation); anyone else finds nothing.
+     * address. One no longer open (accepted, revoked or expired) is still told to an owner of the project, who has nothing
+     * left to accept (adding someone as an owner revokes their invitation); anyone else finds nothing.
      */
     async invitation(viewer: Viewer, token: string): Promise<ProjectInvitation> {
       const [row] = await db
@@ -2059,7 +2059,7 @@ export function createProjectPortalService(deps: {
         })
         .from(projectInvites)
         .innerJoin(projects, eq(projects.id, projectInvites.projectId))
-        .where(and(eq(projectInvites.tokenHash, tokenHash(token)), isNull(projectInvites.acceptedAt)))
+        .where(eq(projectInvites.tokenHash, tokenHash(token)))
       if (!row) fail("INVITE_NOT_FOUND")
       const mine = await owns(db, row.projectId, viewer.sub)
       if (!row.open && !mine) fail("INVITE_NOT_FOUND")
