@@ -61,6 +61,19 @@ export function cachedCatalogue(load: CourseCatalogue, ttlMs = 5 * 60_000): Cour
   }
 }
 
+/** `read`, given up on after `ms`: for callers that can do without the courses, while the read itself goes on. */
+export async function catalogueWithin(read: Promise<CatalogueCourse[]>, ms = 2_000): Promise<CatalogueCourse[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`The course catalogue did not answer within ${ms} ms`)), ms)
+  })
+  try {
+    return await Promise.race([read, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const refuse = (message: string): never => {
   throw new TRPCError({ code: "BAD_REQUEST", message })
 }

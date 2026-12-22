@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server"
 import z from "zod"
 import { associationEvents, associationStore, courseCatalogue } from "@/associations"
 import { httpUrl, linkSchema } from "@/associations/contract"
+import { catalogueWithin } from "@/associations/courses"
 import { audit } from "@/audit/option"
 import { dashboard, publicData } from "@/idp/policies"
 import { logger } from "@/logger"
@@ -83,10 +84,10 @@ export default createTRPCRouter({
     .query(async () => {
       const records = await associationStore.published()
       // Course names are joined here, from the published profile only: a profile under review names none.
-      // The list never depends on it: when the catalogue cannot be read, the courses are left out (not emptied), and
+      // The list never depends on it: when the catalogue cannot be read, or takes too long, the courses are left out (not emptied), and
       // every association is still listed.
       const named = records.some((r) => r.published?.courses.length)
-        ? await courseCatalogue().catch((error: unknown) => {
+        ? await catalogueWithin(courseCatalogue()).catch((error: unknown) => {
             logger.warn({ err: error }, "Course catalogue unavailable: associations listed without their courses")
             return null
           })

@@ -4,13 +4,19 @@ import type { Record as AssociationRecord } from "@/associations/service"
 import type { Context } from "@/trpc"
 import { profile } from "./associations-fixture"
 
-const state = vi.hoisted(() => ({ records: [] as unknown[], catalogueReads: 0, catalogueDown: false }))
+const state = vi.hoisted(() => ({
+  records: [] as unknown[],
+  catalogueReads: 0,
+  catalogueDown: false,
+  catalogueStuck: false,
+}))
 vi.mock("@/associations", () => ({
   associationStore: { published: async () => structuredClone(state.records) },
   associationEvents: { upcoming: async () => [] },
   courseCatalogue: async () => {
     state.catalogueReads++
     if (state.catalogueDown) throw new Error("catalogue unavailable")
+    if (state.catalogueStuck) return new Promise<never>(() => {})
     return [
       {
         code: 358,
@@ -129,5 +135,21 @@ it("still lists every association when the catalogue cannot be read, leaving out
     expect(plain).toMatchObject({ name: "Senza corsi", courses: [] })
   } finally {
     state.catalogueDown = false
+  }
+})
+
+it("still lists every association when the catalogue does not answer", async () => {
+  state.records = [record(1, { ...profile, courses: [358] }), record(2, { ...profile, name: "Senza corsi" })]
+  state.catalogueStuck = true
+  vi.useFakeTimers()
+  try {
+    const listing = router.createCaller(website).getAllAssociations()
+    await vi.advanceTimersByTimeAsync(2_000)
+    const [named, plain] = await listing
+    expect(named?.courses).toBeUndefined()
+    expect(plain).toMatchObject({ name: "Senza corsi", courses: [] })
+  } finally {
+    vi.useRealTimers()
+    state.catalogueStuck = false
   }
 })
