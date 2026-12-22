@@ -9,6 +9,7 @@ import {
   exists,
   gt,
   inArray,
+  isNotNull,
   max,
   ne,
   not,
@@ -778,7 +779,8 @@ export function createProjectPortalService(deps: {
      */
     async home(viewer: Viewer): Promise<ProjectHome> {
       // The account's later claims on a claim's project, however they ended, or one waiting. A claim's creation is kept to
-      // the second, so two within it are told apart by when they were sent.
+      // the second, so two within it are told apart by when they were sent. One closed by an account merge was never
+      // decided: it says nothing about the claim that stayed.
       const later = alias(projectRequests, "later")
       const claimedAgain = and(
         eq(projectRequests.kind, "claim"),
@@ -789,6 +791,7 @@ export function createProjectPortalService(deps: {
             .where(
               and(
                 eq(later.kind, "claim"),
+                ne(later.status, "closed"),
                 eq(later.requesterSub, projectRequests.requesterSub),
                 eq(later.projectId, projectRequests.projectId),
                 or(
@@ -859,6 +862,8 @@ export function createProjectPortalService(deps: {
                     and(
                       eq(projectRequests.status, "rejected"),
                       gt(projectRequests.decidedAt, rejectedSince),
+                      // A deleted project leaves nothing to follow or claim again.
+                      or(ne(projectRequests.kind, "claim"), isNotNull(projectRequests.projectId)),
                       not(claimedAgain)
                     )
                   )

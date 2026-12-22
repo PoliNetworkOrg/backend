@@ -147,6 +147,31 @@ try {
   assert.deepEqual(await bob.home(), empty)
   assert.deepEqual((await bob.request({ id: lost[1] })).status, "rejected")
 
+  // The accounts' claims on one project, the newer closed by their merge: the one that stayed, once rejected, still shows.
+  const { applyProjectMerge } = await import("@/projects/merge")
+  const [mappa] = await DB.insert(SCHEMA.WEB.projects)
+    .values({
+      title: "Mappa",
+      slug: "mappa",
+      descriptionIt: "Mappa",
+      descriptionEn: "Map",
+      category: "news",
+      order: 9,
+      createdBySub: "usr_editor",
+    })
+    .returning()
+  assert.ok(mappa)
+  const nina = as("usr_nina")
+  const stayed = await nina.claim({ projectId: mappa.id, message: "Mia.", verification })
+  await as("usr_old").claim({ projectId: mappa.id, message: "Mia.", verification })
+  const merged = await DB.transaction((tx) => applyProjectMerge(tx, { from: "usr_old", into: "usr_nina" }))
+  assert.equal(merged.closedClaims, 1)
+  await lead.review.reject({ id: stayed.id, revision: stayed.revision, reason: "No." })
+  assert.deepEqual(summary(await nina.home()), [`request.rejected ${mappa.id}|${stayed.id} info`])
+  // The project deleted, the rejection goes with it.
+  await DB.delete(SCHEMA.WEB.projects).where(eq(SCHEMA.WEB.projects.id, mappa.id))
+  assert.deepEqual(await nina.home(), empty)
+
   // --- New projects --------------------------------------------------------------------------------------------
   const content = {
     title: "Orari",

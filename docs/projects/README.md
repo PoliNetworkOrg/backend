@@ -93,8 +93,9 @@ from the requests afresh on every call.
 | `request.rejected` | The viewer's claim or new project, rejected in the last 30 days | `info` | decided |
 
 A claim or a new project appears only on its requester's Home; a proposal on every owner's, since they share it, and on
-nobody's once they leave. A rejected claim drops off once the account owns the project or claims it again, however that
-later claim ends (rejected, it is the one shown). Approved, withdrawn and closed requests leave no item (an approved one
+nobody's once they leave. A rejected claim is left out while the account owns the project (an owner who leaves within the
+30 days sees it again), once the account claims it again, however that later claim ends (rejected, it is the one shown;
+one an account merge closed doesn't count), and once the project is deleted. Approved, withdrawn and closed requests leave no item (an approved one
 is among `projects`). `counters` (submitted claims, new projects and changes) is for the IT Lead (`admin:access` with
 `projects:review`) only, null for everyone else.
 
