@@ -12,7 +12,7 @@ vi.mock("@/logger", () => ({ logger: state.logger }))
 const { auditLog } = await import("@/db/schema/tg/audit-log")
 const { messages } = await import("@/db/schema/tg/messages")
 const { batchDelete, cleanAuditEvents, cleanMessages, deleteInBatches } = await import("@/retention")
-const { lt } = await import("drizzle-orm")
+const { lt, sql: drizzleSql } = await import("drizzle-orm")
 
 /** A Bun SQL stand-in: each batch answers the next count; queries can hang until cancelled. */
 function fakeClient(counts: number[], options: { hang?: boolean } = {}) {
@@ -61,6 +61,12 @@ describe("batchDelete", () => {
       sql: 'with "batch" as (select "tg_messages"."chat_id", "tg_messages"."message_id" from "tg_messages" where "tg_messages"."timestamp" < $1 limit $2 for update skip locked), "deleted" as (delete from "tg_messages" using "batch" where "tg_messages"."chat_id" = "batch"."chat_id" and "tg_messages"."message_id" = "batch"."message_id" returning 1) select count(*)::int as "deleted" from "deleted"',
       params: ["1970-01-01T00:00:00.000Z", 5000],
     })
+  })
+
+  it("clears columns instead of deleting when the target says which", () => {
+    const { sql } = new PgDialect().sqlToQuery(batchDelete({ ...target, set: drizzleSql`"message" = null` }, 10))
+    expect(sql).toContain('"deleted" as (update "tg_messages" set "message" = null from "batch" where')
+    expect(sql).not.toContain("delete from")
   })
 
   it("takes the oldest rows first when the target has an order", () => {

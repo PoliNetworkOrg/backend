@@ -5523,7 +5523,7 @@
     "web.projectPortal.uploadLogo": {
       "audit": {
         "capture": "full",
-        "fields": ["requestId"],
+        "fields": ["requestId", "revision"],
         "target": true
       },
       "input": null,
