@@ -12,7 +12,7 @@ import {
   type ItemKind,
   type ItemSnapshot,
   type ItemView,
-  itemSnapshotSchema,
+  itemSnapshotFields,
 } from "./contract"
 
 const ITEMS = SCHEMA.TG.moderationItems
@@ -25,23 +25,26 @@ export function itemContentContext(id: string): CipherContext {
 }
 
 const contentSchema = z.object({
-  ...itemSnapshotSchema.pick({ target: true, chat: true, reporter: true, message: true, review: true, done: true })
+  ...itemSnapshotFields.pick({ target: true, chat: true, reporter: true, message: true, review: true, done: true })
     .shape,
   closedByName: z.string().nullable(),
 })
 type ItemContent = z.infer<typeof contentSchema>
 
-/** The permission each button needs, the same the bot asks for (RFC v3 §10.2); null for a button open to any moderator. */
-const ACTION_PERMISSION: Record<ItemKind, Partial<Record<ItemAction, string | null>>> = {
+/**
+ * The permissions behind each button, one of which is enough: the same the bot asks for (RFC v3 §10.2). The bot lets
+ * anyone in the log group ignore a report; here it takes a permission to act on reports.
+ */
+const ACTION_PERMISSIONS: Record<ItemKind, Partial<Record<ItemAction, string[]>>> = {
   report: {
-    ignore: null,
-    delete: "tg:messages:delete",
-    kick: "tg:moderate",
-    ban: "tg:moderate",
-    ban_all: "tg:moderate:global",
+    ignore: ["tg:messages:delete", "tg:moderate", "tg:moderate:global"],
+    delete: ["tg:messages:delete"],
+    kick: ["tg:moderate"],
+    ban: ["tg:moderate"],
+    ban_all: ["tg:moderate:global"],
   },
-  campaign_review: { confirm: "tg:moderate:global", release: "tg:moderate:global" },
-  granted_message: { delete: "tg:grants:manage", interrupt: "tg:grants:manage" },
+  campaign_review: { confirm: ["tg:moderate:global"], release: ["tg:moderate:global"] },
+  granted_message: { delete: ["tg:grants:manage"], interrupt: ["tg:grants:manage"] },
 }
 
 /** Who sees the items: whoever may take one of their actions. */
@@ -55,9 +58,9 @@ export function mayView(can: Can): boolean {
 
 /** Whether the card has this button at all, and the viewer may press it. */
 export function mayAct(kind: ItemKind, action: ItemAction, can: Can): "yes" | "no" | "not_an_action" {
-  const permission = ACTION_PERMISSION[kind][action]
-  if (permission === undefined) return "not_an_action"
-  return permission === null ? (mayView(can) ? "yes" : "no") : can(permission) ? "yes" : "no"
+  const permissions = ACTION_PERMISSIONS[kind][action]
+  if (permissions === undefined) return "not_an_action"
+  return permissions.some(can) ? "yes" : "no"
 }
 
 const endedAt = sql<Date>`coalesce(${ITEMS.closedAt}, ${ITEMS.expiresAt})`
@@ -74,8 +77,7 @@ function isOpen(row: Pick<ItemRow, "outcome" | "expiresAt">, now: Date): boolean
  * Stores an item's state, unless a newer one is stored already: the bot retries, and an action's answer can arrive
  * before the update it caused. Returns whether it was stored.
  *
- * A person has one campaign review at a time in a group, the newest: storing one closes the others as superseded,
- * whatever order they arrive in.
+ * The person's other items follow, in whatever order they arrive (see {@link closeSettled}).
  */
 export async function storeItem(item: ItemSnapshot): Promise<boolean> {
   const content: ItemContent = {
@@ -103,6 +105,8 @@ export async function storeItem(item: ItemSnapshot): Promise<boolean> {
     closedVia: item.resolution?.via ?? null,
   }
   return DB.transaction(async (tx) => {
+    // One item of a person at a time: two that arrive together would not see each other.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`tg_moderation:${item.target.id}`}, 0))`)
     const [stored] = await tx
       .insert(ITEMS)
       .values({ id: item.id, ...values })
@@ -112,26 +116,52 @@ export async function storeItem(item: ItemSnapshot): Promise<boolean> {
         setWhere: lt(ITEMS.version, item.version),
       })
       .returning({ id: ITEMS.id })
-    if (stored && item.kind === "campaign_review") {
-      const sameReview = and(
-        eq(ITEMS.kind, item.kind),
-        eq(ITEMS.chatId, item.chat.id),
-        eq(ITEMS.targetId, item.target.id)
-      )
-      const [newest] = await tx
-        .select({ id: ITEMS.id, openedAt: ITEMS.openedAt })
-        .from(ITEMS)
-        .where(sameReview)
-        .orderBy(desc(ITEMS.openedAt), desc(ITEMS.id))
-        .limit(1)
-      if (newest)
-        await tx
-          .update(ITEMS)
-          .set({ outcome: "superseded", closedAt: newest.openedAt, closedVia: "telegram" })
-          .where(and(sameReview, isNull(ITEMS.outcome), ne(ITEMS.id, newest.id)))
-    }
+    if (stored) await closeSettled(tx, item)
     return stored !== undefined
   })
+}
+
+type Transaction = Parameters<Parameters<typeof DB.transaction>[0]>[0]
+
+/**
+ * Closes the person's open items that no longer need a decision:
+ * - a person has one campaign review at a time in a group, the newest: the earlier ones are superseded;
+ * - a ban from all groups settles the reports and reviews opened before it, whatever their group.
+ */
+async function closeSettled(tx: Transaction, item: ItemSnapshot): Promise<void> {
+  const target = eq(ITEMS.targetId, item.target.id)
+  /** Still waiting at that moment: an item that had already expired stays expired. */
+  const waitingAt = (at: Date) => and(isNull(ITEMS.outcome), gt(ITEMS.expiresAt, at))
+
+  if (item.kind === "campaign_review") {
+    const sameReview = and(target, eq(ITEMS.kind, item.kind), eq(ITEMS.chatId, item.chat.id))
+    const [newest] = await tx
+      .select({ id: ITEMS.id, openedAt: ITEMS.openedAt })
+      .from(ITEMS)
+      .where(sameReview)
+      .orderBy(desc(ITEMS.openedAt), desc(ITEMS.id))
+      .limit(1)
+    if (newest)
+      await tx
+        .update(ITEMS)
+        .set({ outcome: "superseded", closedAt: newest.openedAt, closedVia: "telegram" })
+        .where(and(sameReview, waitingAt(newest.openedAt), ne(ITEMS.id, newest.id)))
+  }
+
+  if (item.kind === "granted_message") return
+  const [ban] = await tx
+    .select({ at: ITEMS.closedAt, by: ITEMS.closedByTgId, via: ITEMS.closedVia })
+    .from(ITEMS)
+    .where(and(target, inArray(ITEMS.outcome, ["ban_all", "confirmed"]), isNotNull(ITEMS.closedAt)))
+    .orderBy(desc(ITEMS.closedAt))
+    .limit(1)
+  if (ban?.at)
+    await tx
+      .update(ITEMS)
+      .set({ outcome: "handled", closedAt: ban.at, closedByTgId: ban.by, closedVia: ban.via })
+      .where(
+        and(target, inArray(ITEMS.kind, ["report", "campaign_review"]), lte(ITEMS.openedAt, ban.at), waitingAt(ban.at))
+      )
 }
 
 /** Ends an item whose buttons no longer work: the bot lost its state. */

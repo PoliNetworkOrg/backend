@@ -75,7 +75,7 @@ try {
   })
   const { DB, SCHEMA } = await migratedDb()
   closeBackend = () => DB.$client.close()
-  const { eq } = await import("drizzle-orm")
+  const { eq, inArray } = await import("drizzle-orm")
   const { SCOPE } = await import("@/idp/policies")
   const { registerTelegram } = await import("@/websocket/registry")
   const { encryptUser } = await import("@/utils/users")
@@ -175,6 +175,62 @@ try {
   assert.deepEqual((await moderator.moderation.list({ state: "open" })).items[0]?.actions, [])
   checked.push("a newer campaign review supersedes the earlier ones of the same person in the same group")
 
+  // Arriving together, and one that had already expired when the next opened.
+  const pair = { id: 601, name: "Pair", username: null }
+  for (let round = 0; round < 10; round++)
+    await Promise.all([
+      bot.moderation.sync(review(`pair-old-${round}`, { target: pair, openedAt: ago((40 - round) * MINUTE) })),
+      bot.moderation.sync(review(`pair-new-${round}`, { target: pair, openedAt: ago((20 - round) * MINUTE) })),
+    ])
+  assert.deepEqual(
+    (await open()).filter((name) => name.startsWith("pair")),
+    ["pair-new-9"]
+  )
+  const late = { target: { id: 602, name: "Late", username: null } }
+  await bot.moderation.sync(review("late-1", { ...late, openedAt: ago(9 * DAY), expiresAt: ago(6 * DAY) }))
+  await bot.moderation.sync(review("late-2", { ...late, openedAt: ago(MINUTE) }))
+  assert.deepEqual(
+    (await ended()).find(([name]) => name === "late-1"),
+    ["late-1", null]
+  )
+  checked.push("reviews that arrive together leave one open, and an expired one stays expired")
+
+  // A ban from all groups leaves nothing to decide about that person, in any group and any order of arrival.
+  const spammer = { target: { id: 603, name: "Everywhere", username: null } }
+  const elsewhere = { chat: { id: -1002, title: "Analisi" } }
+  await bot.moderation.sync(review("all-review", { ...spammer, ...elsewhere, openedAt: ago(9 * MINUTE) }))
+  await bot.moderation.sync(report("all-ban", { ...spammer, openedAt: ago(8 * MINUTE) }))
+  await bot.moderation.sync(
+    report("all-ban", {
+      ...spammer,
+      version: 2,
+      openedAt: ago(8 * MINUTE),
+      resolution: { outcome: "ban_all", at: ago(5 * MINUTE), via: "telegram", by: { id: 900, name: "Grace Hopper" } },
+    })
+  )
+  await bot.moderation.sync(report("all-late", { ...spammer, ...elsewhere, openedAt: ago(7 * MINUTE) }))
+  await bot.moderation.sync(report("all-after", { ...spammer, openedAt: ago(MINUTE) }))
+  assert.deepEqual(
+    (await open()).filter((name) => name.startsWith("all-")),
+    ["all-after"]
+  )
+  const settled = (await owner.moderation.list({ state: "ended" })).items.filter(
+    (item) => item.target.id === 603 && item.resolution?.outcome === "handled"
+  )
+  assert.deepEqual(
+    settled.map((item) => item.resolution?.by?.id),
+    [900, 900]
+  )
+  checked.push("a ban from all groups settles the person's other open reports and reviews")
+
+  const granter = caller(["tg:grants:manage"])
+  assert.deepEqual(
+    (await granter.moderation.list({ state: "open", kind: "report" })).items.map((item) => item.actions),
+    [[]]
+  )
+  checked.push("ignoring a report takes a permission to act on reports")
+  await DB.delete(ITEMS).where(inArray(ITEMS.targetId, [601, 602, 603]))
+
   // Pressing a button reaches the bot as the signed-in moderator, and its answer is stored at once.
   const pressed: PressModerationButton[] = []
   let answer: (data: PressModerationButton) => PressAnswer = () => ({ status: "gone", message: null, item: null })
@@ -238,6 +294,13 @@ try {
   await bot.moderation.sync(report("report-d"))
   assert.equal((await moderator.moderation.act({ id: report("report-d").id, action: "ban" })).error, "offline")
   checked.push("a refusal, a timeout and a missing bot leave the item open; one the bot lost expires")
+
+  const { env } = await import("@/env")
+  Object.assign(env, { TG_DASHBOARD_ACTIONS: "off" })
+  const off = await moderator.moderation.act({ id: report("report-d").id, action: "ban" })
+  assert.deepEqual([off.error, off.item.resolution], ["refused", null])
+  Object.assign(env, { TG_DASHBOARD_ACTIONS: "on" })
+  checked.push("the setting that turns dashboard actions off refuses them and leaves the item open")
 
   // Paging, over items that ended in different ways.
   const all = (await owner.moderation.list({ state: "ended" })).items.map((item) => item.id)

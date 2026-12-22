@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { audit } from "@/audit/option"
+import { env } from "@/env"
 import { describeActor } from "@/idp/actor-info"
 import { dashboard, SCOPE } from "@/idp/policies"
 import {
@@ -79,6 +80,9 @@ export default createTRPCRouter({
         ctx.audit.skip()
         return { error: "ended", message: null, item: view }
       }
+
+      if (env.TG_DASHBOARD_ACTIONS === "off")
+        return { error: "refused", message: "Actions from the dashboard are off for now: act in Telegram", item: view }
 
       const by = await describeActor(actor)
       if (by.telegramId === null) {

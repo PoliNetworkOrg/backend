@@ -73,40 +73,44 @@ export const itemReviewSchema = z.object({
   joinedAt: z.date().nullable(),
 })
 
+/** The fields of a snapshot, without the check across them: zod does not pick from a refined object. */
+export const itemSnapshotFields = z.object({
+  /** The bot's id of the item. */
+  id: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
+  kind: z.enum(ITEM_KINDS),
+  /** Grows with every change: an older snapshot never replaces a newer one. */
+  version: z.int().positive().max(2_147_483_647),
+  openedAt: z.date(),
+  /** When its buttons stop working. */
+  expiresAt: z.date(),
+  target: personSchema,
+  chat: z.object({ id: telegramId, title: z.string().max(256) }),
+  reporter: personSchema.nullable(),
+  /** The card in the log group. */
+  cardUrl: telegramUrl.nullable(),
+  message: itemMessageSchema.nullable(),
+  review: itemReviewSchema.nullable(),
+  /** Actions already taken on a card that stays open (a granted message). */
+  done: z.array(itemActionSchema).max(ACTIONS.length),
+  resolution: z
+    .object({
+      outcome: z.enum(ITEM_OUTCOMES),
+      at: z.date(),
+      via: z.enum(["telegram", "dashboard"]),
+      /** Null when the bot closed it itself. */
+      by: z.object({ id: userId, name: z.string().max(256) }).nullable(),
+    })
+    .nullable(),
+})
+
 /** An item's whole state, sent by the bot each time it changes. */
-export const itemSnapshotSchema = z
-  .object({
-    /** The bot's id of the item. */
-    id: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
-    kind: z.enum(ITEM_KINDS),
-    /** Grows with every change: an older snapshot never replaces a newer one. */
-    version: z.int().positive().max(2_147_483_647),
-    openedAt: z.date(),
-    /** When its buttons stop working. */
-    expiresAt: z.date(),
-    target: personSchema,
-    chat: z.object({ id: telegramId, title: z.string().max(256) }),
-    reporter: personSchema.nullable(),
-    /** The card in the log group. */
-    cardUrl: telegramUrl.nullable(),
-    message: itemMessageSchema.nullable(),
-    review: itemReviewSchema.nullable(),
-    /** Actions already taken on a card that stays open (a granted message). */
-    done: z.array(itemActionSchema).max(ACTIONS.length),
-    resolution: z
-      .object({
-        outcome: z.enum(ITEM_OUTCOMES),
-        at: z.date(),
-        via: z.enum(["telegram", "dashboard"]),
-        /** Null when the bot closed it itself. */
-        by: z.object({ id: userId, name: z.string().max(256) }).nullable(),
-      })
-      .nullable(),
-  })
-  .refine((item) => (item.kind === "campaign_review") === (item.review !== null), {
+export const itemSnapshotSchema = itemSnapshotFields.refine(
+  (item) => (item.kind === "campaign_review") === (item.review !== null),
+  {
     message: "Only a campaign review has review details, and it always does",
     path: ["review"],
-  })
+  }
+)
 export type ItemSnapshot = z.infer<typeof itemSnapshotSchema>
 
 /** A name is null when neither the item nor the bot's users have it any more. */
