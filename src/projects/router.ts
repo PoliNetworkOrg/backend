@@ -159,6 +159,61 @@ export function createProjectPortalRouter(service: ProjectPortalService, contact
         return result
       }),
 
+    /** An open invitation, for its landing page: the project and the invited address, masked. Never the token. */
+    invitation: signedIn
+      .input(C.invitationRefSchema)
+      .output(C.invitationSchema)
+      .query(({ ctx, input }) => service.invitation(ctx.viewer, input.token)),
+
+    /**
+     * Invitations to become an owner, by email: any owner of the project, or the IT Lead, invites and revokes; the
+     * invited account accepts with the token from the email. Never the address or the token in the log.
+     */
+    invites: createTRPCRouter({
+      /** The project's open invitations, for its owners and the IT Lead. */
+      list: signedIn
+        .input(C.projectRefSchema)
+        .output(z.array(C.projectInviteSchema))
+        .query(({ ctx, input }) => service.invites.list(ctx.viewer, input.projectId)),
+      create: signedIn
+        .meta(audit.full({ fields: ["projectId"] }))
+        .input(C.createInviteSchema)
+        .output(C.projectInviteSchema)
+        .mutation(async ({ ctx, input }) => {
+          const { invite, target, after } = await service.invites.create(ctx.viewer, input)
+          ctx.audit.set({ target, after })
+          return invite
+        }),
+      revoke: signedIn
+        .meta(audit.full({ fields: ["id"] }))
+        .input(C.inviteRefSchema)
+        .output(C.revokeInviteResultSchema)
+        .mutation(async ({ ctx, input }) => {
+          const { result, target, before, after } = await service.invites.revoke(ctx.viewer, input.id)
+          ctx.audit.set({ target, before, after })
+          return result
+        }),
+      // Never the token, which is the invitation itself, nor the claim's message and verification.
+      accept: signedIn
+        .meta(audit.full({ fields: [] }))
+        .input(C.acceptInviteSchema)
+        .output(C.acceptInviteResultSchema)
+        .mutation(async ({ ctx, input }) => {
+          const outcome = await service.invites.accept(ctx.viewer, input)
+          // A retry by the account that accepted changed nothing.
+          if (outcome.replay) {
+            ctx.audit.skip()
+            return outcome.result
+          }
+          ctx.audit.set({ target: outcome.target, before: outcome.before, after: outcome.after })
+          if (outcome.owner) ctx.audit.add({ action: "web.projectPortal.owners.add", target: outcome.owner })
+          if (outcome.claim) ctx.audit.add({ action: "web.projectPortal.claim", target: outcome.claim })
+          for (const claim of outcome.approvedClaims)
+            ctx.audit.add({ action: "web.projectPortal.review.approve", target: claim })
+          return outcome.result
+        }),
+    }),
+
     review: createTRPCRouter({
       list: review
         .input(C.reviewFilterSchema)

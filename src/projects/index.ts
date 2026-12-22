@@ -32,9 +32,10 @@ export const projectPortal = createProjectPortalService({
     const identity = await associationIdentity(current, { wait: "first" })
     return identity.name === current ? { ...identity, name: UNNAMED } : identity
   },
+  address: async (sub) => (await associationIdentity(await resolveSubject(sub))).email,
   findAccount: (email) =>
     associationAccount(email).catch((error: unknown) => {
-      // The associations' refusals carry no reason, and suggest an invitation, which projects do not have.
+      // The associations' refusals carry no reason, and their messages are about associations.
       if (error instanceof TRPCError && error.code === "CONFLICT") fail("ACCOUNT_AMBIGUOUS")
       if (error instanceof TRPCError && error.code === "SERVICE_UNAVAILABLE") fail("DIRECTORY_UNAVAILABLE")
       throw error

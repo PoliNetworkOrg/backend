@@ -105,7 +105,8 @@ export const projectSettings = createTable.web("project_settings", {
  * The Progetti portal's outbox (`src/projects/mail-outbox.ts`), shaped as the associations' first one: a row is queued
  * in the transaction that decides, claimed with a lease (`next_attempt` moves past the lease while it is sent), retried
  * with a backoff, and closed with `sent_at` once delivered, canceled or out of attempts. A closed row keeps ids only and
- * is deleted 30 days later. No address is stored: the recipient is an account, whose address is read when sending.
+ * is deleted 30 days later. No account's address is stored: it is read when sending. An invitation's email keeps the
+ * invited address (`to.email`), which may have no account yet, until the row closes.
  */
 export const projectMail = createTable.web(
   "project_mail",
@@ -124,5 +125,50 @@ export const projectMail = createTable.web(
     index("web_project_mail_open_idx")
       .on(t.nextAttempt, t.id)
       .where(sql`${t.sentAt} IS NULL`),
+  ]
+)
+
+/**
+ * An owner's invitation to manage a project (`invites.create`). The token exists only in the email: the row keeps its
+ * SHA-256 (`token_hash`). An invitation is open until it is accepted, revoked or expires; open ones count towards the
+ * project's owner limit, and an address has at most one open per project (an expired one is deleted when the address is
+ * invited again). Accepted by the account that uses the address, it makes that account an owner; by any other, it opens
+ * a claim for the IT Lead (`request_id`).
+ */
+export const projectInvites = createTable.web(
+  "project_invites",
+  {
+    id: uuid().primaryKey(),
+    projectId: integer("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    /** The invited address, as the inviting owner wrote it. Never logged or audited. */
+    email: varchar({ length: 320 }).notNull(),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull(),
+    /** The owner (or the IT Lead) who invited. The invitation stays valid if they leave the project. */
+    invitedBy: text("invited_by").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    acceptedBy: text("accepted_by"),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    /** The claim an acceptance by another account opened, for the IT Lead to decide. */
+    requestId: uuid("request_id").references(() => projectRequests.id, { onDelete: "set null" }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    ...timeColumns,
+  },
+  (t) => [
+    uniqueIndex("web_project_invites_token_idx").on(t.tokenHash),
+    // One open invitation per address and project; expiry is checked by the service.
+    uniqueIndex("web_project_invites_open_idx")
+      .on(t.projectId, sql`lower(${t.email})`)
+      .where(sql`${t.acceptedAt} IS NULL AND ${t.revokedAt} IS NULL`),
+    // The invitations an account sent in the last day.
+    index("web_project_invites_inviter_idx").on(t.invitedBy, t.createdAt),
+    // The invitations to the viewer's address, for their Home.
+    index("web_project_invites_email_idx").on(sql`lower(${t.email})`),
+    index("web_project_invites_request_idx").on(t.requestId),
+    check(
+      "web_project_invites_accepted_check",
+      sql`(${t.acceptedAt} IS NULL) = (${t.acceptedBy} IS NULL) AND NOT (${t.acceptedAt} IS NOT NULL AND ${t.revokedAt} IS NOT NULL)`
+    ),
   ]
 )

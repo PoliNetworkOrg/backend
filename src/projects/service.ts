@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import {
   and,
@@ -10,6 +10,8 @@ import {
   gt,
   inArray,
   isNotNull,
+  isNull,
+  lte,
   max,
   ne,
   not,
@@ -22,7 +24,7 @@ import { alias } from "drizzle-orm/pg-core"
 import { imageKind, normalizeLogo } from "@/associations/router"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
-import { projectMail, projectOwners, projectRequests } from "@/db/schema/web/project-portal"
+import { projectInvites, projectMail, projectOwners, projectRequests } from "@/db/schema/web/project-portal"
 import { projectResources, projects } from "@/db/schema/web/projects"
 import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { logger } from "@/logger"
@@ -30,10 +32,12 @@ import { violatedUnique } from "@/utils/db"
 import { ReasonError } from "@/utils/reason"
 import { freeSlug, projectSlugFromTitle } from "@/utils/slug"
 import {
+  MAX_DAILY_PROJECT_INVITES,
   MAX_OPEN_CREATIONS,
   MAX_PROJECT_LOGO_BYTES,
   MAX_PROJECT_OWNERS,
   type MyProjectRequest,
+  PROJECT_INVITE_DAYS,
   type ProjectChangeState,
   type ProjectContent,
   type ProjectDetail,
@@ -42,6 +46,9 @@ import {
   type ProjectHomeItem,
   type ProjectHomeItemKind,
   type ProjectHomeUrgency,
+  type ProjectInvitation,
+  type ProjectInvite,
+  type ProjectInviteAcceptance,
   type ProjectMine,
   type ProjectOwner,
   type ProjectOwnerSource,
@@ -57,7 +64,7 @@ import {
   whatsappNumberSchema,
 } from "./contract"
 import { logoDiscarder } from "./logos"
-import { decisionMail, type ProjectMail } from "./mail"
+import { decisionMail, inviteMail, type QueuedProjectMail } from "./mail"
 
 /** Who is calling. `reviewer`: the IT Lead, with `admin:access` and `projects:review`. Owners hold no permission. */
 export type Viewer = { sub: string; reviewer: boolean }
@@ -105,6 +112,7 @@ const HOME_REJECTED_DAYS = 30
 /** How soon each Home item needs the viewer: a new kind must say. */
 const HOME_URGENCY: Record<ProjectHomeItemKind, ProjectHomeUrgency> = {
   "change.rejected": "action",
+  "invite.pending": "action",
   "creation.draft": "todo",
   "change.draft": "todo",
   "request.submitted": "info",
@@ -150,7 +158,7 @@ const changeState = (row: {
 
 const STATUS_OF: Record<
   ProjectPortalReason,
-  "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "SERVICE_UNAVAILABLE"
+  "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "TOO_MANY_REQUESTS" | "SERVICE_UNAVAILABLE"
 > = {
   ALREADY_OWNER: "CONFLICT",
   CLAIM_OPEN: "CONFLICT",
@@ -172,6 +180,9 @@ const STATUS_OF: Record<
   DESCRIPTION_REQUIRED: "BAD_REQUEST",
   NO_CHANGES: "BAD_REQUEST",
   OPEN_REQUEST_LIMIT: "CONFLICT",
+  INVITE_NOT_FOUND: "NOT_FOUND",
+  INVITE_OPEN: "CONFLICT",
+  INVITE_LIMIT: "TOO_MANY_REQUESTS",
   ACCOUNT_AMBIGUOUS: "CONFLICT",
   ACCOUNT_MERGED: "CONFLICT",
   DIRECTORY_UNAVAILABLE: "SERVICE_UNAVAILABLE",
@@ -197,6 +208,9 @@ const MESSAGES: Record<ProjectPortalReason, string> = {
   DESCRIPTION_REQUIRED: "Write both the Italian and the English description",
   NO_CHANGES: "The proposal changes nothing",
   OPEN_REQUEST_LIMIT: `An account can have at most ${MAX_OPEN_CREATIONS} new projects open`,
+  INVITE_NOT_FOUND: "Invitation expired, revoked or already used",
+  INVITE_OPEN: "This address already has an invitation to the project",
+  INVITE_LIMIT: "Too many invitations: try again tomorrow",
   ACCOUNT_AMBIGUOUS:
     "More than one account uses this address: ask the person to claim the project from the portal, then approve their request",
   ACCOUNT_MERGED: "This account was merged. Sign in again before continuing.",
@@ -218,6 +232,8 @@ const ownerTarget = (projectId: number, sub: string, label?: string) => ({
   label,
 })
 const requestTarget = (id: string, label?: string | null) => ({ type: "web.project.request", id, label })
+/** An invitation, named by its project: never by its address. */
+const inviteTarget = (id: string, label: string) => ({ type: "web.project.invite", id, label })
 const projectTarget = (id: number, label: string) => ({ type: "web.project", id, label })
 type AuditTarget = { type: string; id: string | number; label?: string | null }
 /** What an approval records besides the request: the owner it added and the project it created or changed. */
@@ -438,6 +454,22 @@ async function insertResources(tx: Tx, projectId: number, resources: ProjectCont
   )
 }
 
+const DAY_MS = 86_400_000
+/** What `web_project_invites` keeps of a token: its SHA-256. The token itself is only in the email. */
+const tokenHash = (token: string) => createHash("sha256").update(token).digest("hex")
+/** An invitation that can still be accepted: not accepted, not revoked, not expired. */
+const openInvite = (now = new Date()) =>
+  and(isNull(projectInvites.acceptedAt), isNull(projectInvites.revokedAt), gt(projectInvites.expiresAt, now))
+/** The claim's message when an invitation accepted with another account comes without one. */
+const INVITE_CLAIM_MESSAGE = "Ho accettato un invito a gestire il progetto con un account diverso da quello invitato."
+
+/** An address as the invitation's landing page shows it: its first character and its domain (`m•••@polimi.it`). */
+export function maskEmail(email: string) {
+  const at = email.lastIndexOf("@")
+  const [first = ""] = Array.from(email.slice(0, Math.max(at, 0)))
+  return `${first}•••@${at < 0 ? "" : email.slice(at + 1)}`
+}
+
 /** A request's content without its logo, for a request closed without approval: its upload is deleted. */
 const withoutLogo = sql`jsonb_set(${projectRequests.content}, '{logo}', 'null'::jsonb)`
 
@@ -488,6 +520,11 @@ export function createProjectPortalService(deps: {
   /** The admin dashboard's address, for the links in the emails. */
   dashboardUrl: string
   identity: Identity
+  /**
+   * An account's address where a missing one matters more than an answer at once: unlike `identity`, it waits for the
+   * directory when it doesn't know the account. Without a readable directory, the address last known, if any.
+   */
+  address?: (sub: string) => Promise<string | undefined>
   findAccount: FindAccount
   contacts: SupportContactStore
   /** Whether a URL names an image `storage` holds (see `uploadedImages`): only those are ever deleted. */
@@ -497,6 +534,11 @@ export function createProjectPortalService(deps: {
   reserveUpload?: (sub: string) => Promise<boolean>
 }) {
   const { db, identity, findAccount, contacts } = deps
+  /** An account's address as invitations are compared with; null when nothing is known, which stops nothing. */
+  const addressOf = async (sub: string) => {
+    const read = deps.address ?? (async (id: string) => (await identity(id)).email)
+    return (await read(sub).catch(() => undefined))?.trim().toLowerCase() || null
+  }
   /**
    * Reads that must agree with each other (owners and claims, the queue's two halves) from one snapshot: an approval
    * writes both at once, and Read Committed would let each read see a different side of it.
@@ -518,7 +560,7 @@ export function createProjectPortalService(deps: {
    * Queues a decision's emails (`web_project_mail`) in its transaction: they are sent only if the decision is saved,
    * and always then. The outbox (`./mail-outbox.ts`) reads each recipient's address when it sends.
    */
-  const queueMail = async (tx: Tx, mails: ProjectMail[]) => {
+  const queueMail = async (tx: Tx, mails: QueuedProjectMail[]) => {
     if (mails.length) await tx.insert(projectMail).values(mails.map((mail) => ({ id: mail.id, mail })))
   }
   const decisionMails = (
@@ -711,13 +753,94 @@ export function createProjectPortalService(deps: {
   const closeWithoutLogo = { content: withoutLogo }
   const resultOf = (row: Request) => ({ id: row.id, status: row.status, revision: row.revision })
 
-  /** Inserts an owner, under the project's lock, unless the project already has as many as it may. */
-  const addOwner = async (tx: Tx, projectId: number, sub: string, source: ProjectOwnerSource, addedBy: string) => {
+  /** The project's open invitations, which hold a place among its owners until they are accepted or close. */
+  const openInvites = async (reader: Pick<Database, "select">, projectId: number) => {
+    const [row] = await reader
+      .select({ count: count() })
+      .from(projectInvites)
+      .where(and(eq(projectInvites.projectId, projectId), openInvite()))
+    return row?.count ?? 0
+  }
+
+  /** Revokes, under the project's lock, its open invitations that `which` picks; how many there were. */
+  const revokeInvites = async (tx: Tx, projectId: number, which: SQL | undefined) => {
+    if (!which) return 0
+    const now = new Date()
+    const revoked = await tx
+      .update(projectInvites)
+      .set({ revokedAt: now, updatedAt: now })
+      .where(and(eq(projectInvites.projectId, projectId), openInvite(now), which))
+      .returning({ id: projectInvites.id })
+    return revoked.length
+  }
+  /** The invitations sent to an account, by its addresses as `addressOf` gives them; none when they are unknown. */
+  const sentTo = (addresses: (string | null)[]) => {
+    const known = addresses.filter((address) => address !== null)
+    return known.length ? inArray(sql`lower(${projectInvites.email})`, known) : undefined
+  }
+
+  /**
+   * Inserts an owner, under the project's lock, unless the project already has as many as it may, counting its open
+   * invitations. The ones to the new owner's `addresses` (read before the transaction) are revoked first: the owner takes
+   * the place they held, and once removed cannot come back through them.
+   */
+  const addOwner = async (
+    tx: Tx,
+    projectId: number,
+    account: { sub: string; addresses: (string | null)[] },
+    source: ProjectOwnerSource,
+    addedBy: string
+  ) => {
+    const revokedInvites = await revokeInvites(tx, projectId, sentTo(account.addresses))
     const owners = await ownersOf(projectId, tx)
-    if (owners.some((owner) => owner.sub === sub)) return false
-    if (owners.length >= MAX_PROJECT_OWNERS) fail("OWNER_LIMIT")
-    await tx.insert(projectOwners).values({ projectId, ownerSub: sub, source, addedBy, updatedAt: new Date() })
-    return true
+    if (owners.some((owner) => owner.sub === account.sub)) return { added: false, revokedInvites }
+    if (owners.length + (await openInvites(tx, projectId)) >= MAX_PROJECT_OWNERS) fail("OWNER_LIMIT")
+    await tx.insert(projectOwners).values({ projectId, ownerSub: account.sub, source, addedBy, updatedAt: new Date() })
+    return { added: true, revokedInvites }
+  }
+
+  /**
+   * Whether an address means this account: the only one the directory, read fresh, finds for it. An address more than one
+   * account uses says nothing about which one is meant. Throws when the directory cannot be read.
+   */
+  const usesAddress = async (sub: string, email: string) => {
+    const account = await findAccount(email).catch((error: unknown) => {
+      if (error instanceof TRPCError && error.code === "CONFLICT") return null
+      throw error
+    })
+    return account?.sub === sub
+  }
+
+  /** An open invitation as its project's owners and the IT Lead read it. */
+  const inviteOut = (row: typeof projectInvites.$inferSelect, inviterName: string): ProjectInvite => ({
+    id: row.id,
+    projectId: row.projectId,
+    email: row.email,
+    invitedBy: { sub: row.invitedBy, name: inviterName },
+    expiresAt: row.expiresAt.toISOString(),
+    createdAt: row.createdAt.toISOString(),
+  })
+
+  /** What an acceptance answered, for the account that made it: the claim it opened, or that it became an owner. */
+  const replayAcceptance = async (viewer: Viewer, inviteId: string) => {
+    const [invite] = await db
+      .select({ projectId: projectInvites.projectId, requestId: projectInvites.requestId })
+      .from(projectInvites)
+      .where(eq(projectInvites.id, inviteId))
+    if (!invite) fail("INVITE_NOT_FOUND")
+    const [request] = invite.requestId
+      ? await db
+          .select(requestColumns)
+          .from(projectRequests)
+          .leftJoin(projects, eq(projects.id, projectRequests.projectId))
+          .where(and(eq(projectRequests.id, invite.requestId), eq(projectRequests.requesterSub, viewer.sub)))
+      : []
+    const result: ProjectInviteAcceptance = {
+      projectId: invite.projectId,
+      outcome: invite.requestId ? "claim" : "owner",
+      request: request ? myRequest(request) : null,
+    }
+    return { result, replay: true as const }
   }
 
   return {
@@ -833,83 +956,97 @@ export function createProjectPortalService(deps: {
         )
       ) as SQL
       const rejectedSince = new Date(Date.now() - HOME_REJECTED_DAYS * 86_400_000)
-      const [owned, requests, waiting] = await snapshot(
-        async (tx) =>
-          [
-            // At most one open change per project (`web_project_requests_open_change_idx`): one row per project.
-            await tx
-              .select({
-                id: projects.id,
-                title: projects.title,
-                slug: projects.slug,
-                logo: projects.logo,
-                since: projectOwners.createdAt,
-                change: {
+      // Invitations to the address PoliNetwork Auth knows for the viewer: the token is in the email, not here.
+      const invitations = addressOf(viewer.sub).then((address) => {
+        if (!address) return []
+        return db
+          .select({ projectId: projects.id, title: projects.title, createdAt: projectInvites.createdAt })
+          .from(projectInvites)
+          .innerJoin(projects, eq(projects.id, projectInvites.projectId))
+          .where(and(sql`lower(${projectInvites.email}) = ${address}`, openInvite()))
+          .orderBy(desc(projectInvites.createdAt), desc(projectInvites.id))
+          .limit(MINE_LIMIT)
+      })
+      const [[owned, requests, waiting], invited] = await Promise.all([
+        snapshot(
+          async (tx) =>
+            [
+              // At most one open change per project (`web_project_requests_open_change_idx`): one row per project.
+              await tx
+                .select({
+                  id: projects.id,
+                  title: projects.title,
+                  slug: projects.slug,
+                  logo: projects.logo,
+                  since: projectOwners.createdAt,
+                  change: {
+                    id: projectRequests.id,
+                    status: projectRequests.status,
+                    revision: projectRequests.revision,
+                    decisionReason: projectRequests.decisionReason,
+                    submittedAt: projectRequests.submittedAt,
+                    decidedAt: projectRequests.decidedAt,
+                    updatedAt: projectRequests.updatedAt,
+                    createdAt: projectRequests.createdAt,
+                  },
+                })
+                .from(projectOwners)
+                .innerJoin(projects, eq(projects.id, projectOwners.projectId))
+                .leftJoin(
+                  projectRequests,
+                  and(
+                    eq(projectRequests.projectId, projects.id),
+                    eq(projectRequests.kind, "change"),
+                    inArray(projectRequests.status, OPEN_STATUSES)
+                  )
+                )
+                .where(eq(projectOwners.ownerSub, viewer.sub))
+                .orderBy(asc(sql`lower(${projects.title})`), asc(projects.id))
+                .limit(MINE_LIMIT),
+              await tx
+                .select({
                   id: projectRequests.id,
+                  kind: projectRequests.kind,
                   status: projectRequests.status,
-                  revision: projectRequests.revision,
-                  decisionReason: projectRequests.decisionReason,
+                  projectId: projectRequests.projectId,
+                  projectTitle: projects.title,
+                  proposedTitle: sql<string | null>`${projectRequests.content}->>'title'`,
                   submittedAt: projectRequests.submittedAt,
                   decidedAt: projectRequests.decidedAt,
                   updatedAt: projectRequests.updatedAt,
                   createdAt: projectRequests.createdAt,
-                },
-              })
-              .from(projectOwners)
-              .innerJoin(projects, eq(projects.id, projectOwners.projectId))
-              .leftJoin(
-                projectRequests,
-                and(
-                  eq(projectRequests.projectId, projects.id),
-                  eq(projectRequests.kind, "change"),
-                  inArray(projectRequests.status, OPEN_STATUSES)
-                )
-              )
-              .where(eq(projectOwners.ownerSub, viewer.sub))
-              .orderBy(asc(sql`lower(${projects.title})`), asc(projects.id))
-              .limit(MINE_LIMIT),
-            await tx
-              .select({
-                id: projectRequests.id,
-                kind: projectRequests.kind,
-                status: projectRequests.status,
-                projectId: projectRequests.projectId,
-                projectTitle: projects.title,
-                proposedTitle: sql<string | null>`${projectRequests.content}->>'title'`,
-                submittedAt: projectRequests.submittedAt,
-                decidedAt: projectRequests.decidedAt,
-                updatedAt: projectRequests.updatedAt,
-                createdAt: projectRequests.createdAt,
-              })
-              .from(projectRequests)
-              .leftJoin(projects, eq(projects.id, projectRequests.projectId))
-              .where(
-                and(
-                  eq(projectRequests.requesterSub, viewer.sub),
-                  inArray(projectRequests.kind, ["claim", "creation"]),
-                  or(
-                    inArray(projectRequests.status, OPEN_STATUSES),
-                    and(
-                      eq(projectRequests.status, "rejected"),
-                      gt(projectRequests.decidedAt, rejectedSince),
-                      // A deleted project leaves nothing to follow or claim again.
-                      or(ne(projectRequests.kind, "claim"), isNotNull(projectRequests.projectId)),
-                      not(claimedAgain)
+                })
+                .from(projectRequests)
+                .leftJoin(projects, eq(projects.id, projectRequests.projectId))
+                .where(
+                  and(
+                    eq(projectRequests.requesterSub, viewer.sub),
+                    inArray(projectRequests.kind, ["claim", "creation"]),
+                    or(
+                      inArray(projectRequests.status, OPEN_STATUSES),
+                      and(
+                        eq(projectRequests.status, "rejected"),
+                        gt(projectRequests.decidedAt, rejectedSince),
+                        // A deleted project leaves nothing to follow or claim again.
+                        or(ne(projectRequests.kind, "claim"), isNotNull(projectRequests.projectId)),
+                        not(claimedAgain)
+                      )
                     )
                   )
                 )
-              )
-              .orderBy(desc(projectRequests.createdAt), desc(projectRequests.id))
-              .limit(MINE_LIMIT),
-            viewer.reviewer
-              ? await tx
-                  .select({ kind: projectRequests.kind, count: count() })
-                  .from(projectRequests)
-                  .where(eq(projectRequests.status, "submitted"))
-                  .groupBy(projectRequests.kind)
-              : null,
-          ] as const
-      )
+                .orderBy(desc(projectRequests.createdAt), desc(projectRequests.id))
+                .limit(MINE_LIMIT),
+              viewer.reviewer
+                ? await tx
+                    .select({ kind: projectRequests.kind, count: count() })
+                    .from(projectRequests)
+                    .where(eq(projectRequests.status, "submitted"))
+                    .groupBy(projectRequests.kind)
+                : null,
+            ] as const
+        ),
+        invitations,
+      ])
 
       const items: ProjectHomeItem[] = []
       const homeProjects = owned.map(({ change, since, ...project }) => {
@@ -930,6 +1067,10 @@ export function createProjectPortalService(deps: {
         }
       })
       const ownedIds = new Set(owned.map((project) => project.id))
+      // An invitation to a project the viewer already manages has nothing left to give them.
+      for (const invite of invited)
+        if (!ownedIds.has(invite.projectId))
+          items.push(homeItem("invite.pending", invite.createdAt, { projectId: invite.projectId, title: invite.title }))
       for (const request of requests) {
         const fields = {
           projectId: request.projectId,
@@ -1048,7 +1189,7 @@ export function createProjectPortalService(deps: {
           await checkContact(tx, verification)
           const owners = await ownersOf(project.id, tx)
           if (owners.some((owner) => owner.sub === viewer.sub)) fail("ALREADY_OWNER")
-          if (owners.length >= MAX_PROJECT_OWNERS) fail("OWNER_LIMIT")
+          if (owners.length + (await openInvites(tx, project.id)) >= MAX_PROJECT_OWNERS) fail("OWNER_LIMIT")
           const now = new Date()
           const [row] = await tx
             .insert(projectRequests)
@@ -1492,8 +1633,26 @@ export function createProjectPortalService(deps: {
                 .from(projects)
                 .where(eq(projects.id, row.projectId))
         const owners = project ? await ownersOf(project.id) : []
+        const [invite] =
+          row.kind === "claim"
+            ? await db
+                .select({
+                  email: projectInvites.email,
+                  invitedBy: projectInvites.invitedBy,
+                  createdAt: projectInvites.createdAt,
+                })
+                .from(projectInvites)
+                .where(eq(projectInvites.requestId, row.id))
+            : []
         return {
           ...requestDetail(row),
+          invite: invite
+            ? {
+                email: invite.email,
+                invitedBy: { sub: invite.invitedBy, name: (await identity(invite.invitedBy)).name },
+                createdAt: invite.createdAt.toISOString(),
+              }
+            : null,
           published: row.kind === "change" && project ? await publishedContent(db, project.id) : null,
           requester: {
             sub: row.requesterSub,
@@ -1530,12 +1689,19 @@ export function createProjectPortalService(deps: {
        * Web › Projects since it was sent stays; the category, the slug and the order never change.
        */
       async approve(viewer: Viewer, input: { id: string; revision: number; slug?: string }) {
+        // Before the transaction, which must not wait for the directory: only a claim's requester can have invitations.
+        const [peek] = await db
+          .select({ sub: projectRequests.requesterSub })
+          .from(projectRequests)
+          .where(and(eq(projectRequests.id, input.id), eq(projectRequests.kind, "claim")))
+        const address = peek ? await addressOf(peek.sub) : null
         return db
           .transaction(async (tx) => {
             await awaitMerges(tx)
             const { row, project } = await lockRequest(tx, input.id, wasSent)
             if (row.status !== "submitted") fail("REQUEST_DECIDED")
             if (row.revision !== input.revision) fail("STALE_REVISION")
+            const requester = { sub: row.requesterSub, addresses: [address] }
             const decided = (saved: Request, label: string, extra: Partial<ApproveAudit & { after: object }> = {}) => ({
               result: resultOf(saved),
               target: requestTarget(row.id, label),
@@ -1549,13 +1715,14 @@ export function createProjectPortalService(deps: {
             if (row.kind === "claim") {
               if (!project) fail("PROJECT_NOT_FOUND")
               // An owner already (added by the IT Lead meanwhile): the claim is granted all the same.
-              const added = await addOwner(tx, project.id, row.requesterSub, "claim", viewer.sub)
+              const { added, revokedInvites } = await addOwner(tx, project.id, requester, "claim", viewer.sub)
               const saved = await decide(tx, row, viewer, "approved")
               await queueMail(
                 tx,
                 decisionMails(row, viewer, { kind: "claim", outcome: "approved" }, project.id, project.title)
               )
               return decided(saved, project.title, {
+                after: { ...auditState(saved), revokedInvites },
                 owner: added ? ownerTarget(project.id, row.requesterSub, project.title) : null,
               })
             }
@@ -1590,7 +1757,7 @@ export function createProjectPortalService(deps: {
                 })
                 .returning()
               await insertResources(tx, created.id, content.resources, viewer.sub)
-              await addOwner(tx, created.id, row.requesterSub, "creation", viewer.sub)
+              await addOwner(tx, created.id, requester, "creation", viewer.sub)
               const saved = await decide(tx, row, viewer, "approved", null, { projectId: created.id })
               await queueMail(
                 tx,
@@ -1790,10 +1957,18 @@ export function createProjectPortalService(deps: {
       async add(viewer: Viewer, input: { projectId: number; email: string }) {
         const account = await findAccount(input.email)
         if (!account) fail("ACCOUNT_NOT_FOUND")
+        const addresses = [input.email, account.email].map((email) => email?.trim().toLowerCase() || null)
         return db.transaction(async (tx) => {
           await awaitMerges(tx, account.sub)
           const project = await lockProject(tx, input.projectId)
-          if (!(await addOwner(tx, project.id, account.sub, "operator", viewer.sub))) fail("ALREADY_OWNER")
+          const { added, revokedInvites } = await addOwner(
+            tx,
+            project.id,
+            { sub: account.sub, addresses },
+            "operator",
+            viewer.sub
+          )
+          if (!added) fail("ALREADY_OWNER")
           const now = new Date()
           const claims = await tx
             .update(projectRequests)
@@ -1822,13 +1997,15 @@ export function createProjectPortalService(deps: {
             result: { projectId: project.id, sub: account.sub },
             target: ownerTarget(project.id, account.sub, project.title),
             before: { owner: false },
-            after: { owner: true, source: "operator" as const },
+            after: { owner: true, source: "operator" as const, revokedInvites },
             approvedClaims: claims.map((claim) => requestTarget(claim.id, project.title)),
           }
         })
       },
 
       async remove(input: { projectId: number; sub: string }) {
+        // Before the transaction, and never in the way of the removal.
+        const address = await addressOf(input.sub)
         return db.transaction(async (tx) => {
           await awaitMerges(tx)
           const project = await lockProject(tx, input.projectId)
@@ -1837,13 +2014,354 @@ export function createProjectPortalService(deps: {
             .where(and(eq(projectOwners.projectId, project.id), eq(projectOwners.ownerSub, input.sub)))
             .returning()
           if (!removed) fail("NOT_OWNER", "NOT_FOUND")
+          // Whoever is removed must not come back, or bring someone in, through an invitation sent before: one to their
+          // address (sent before they became an owner another way), or one they sent, also as an account since merged into
+          // theirs.
+          const revokedInvites = await revokeInvites(
+            tx,
+            project.id,
+            or(
+              sentTo([address]),
+              eq(projectInvites.invitedBy, input.sub),
+              inArray(
+                projectInvites.invitedBy,
+                tx.select({ sub: mergedSubjects.sub }).from(mergedSubjects).where(eq(mergedSubjects.intoSub, input.sub))
+              )
+            )
+          )
           return {
             result: { projectId: project.id, sub: input.sub },
             target: ownerTarget(project.id, input.sub, project.title),
             before: { owner: true, source: removed.source },
-            after: { owner: false },
+            after: { owner: false, revokedInvites },
           }
         })
+      },
+    },
+
+    /**
+     * An open invitation, for its landing page: the project, who invited, the address masked, and whether the viewer
+     * uses it (accepting then makes them an owner at once), as `invites.accept` judges it. Never the token or the full
+     * address. One no longer open (accepted, revoked or expired) is still told to an owner of the project, who has nothing
+     * left to accept (adding someone as an owner revokes their invitation); anyone else finds nothing.
+     */
+    async invitation(viewer: Viewer, token: string): Promise<ProjectInvitation> {
+      const [row] = await db
+        .select({
+          projectId: projects.id,
+          title: projects.title,
+          slug: projects.slug,
+          logo: projects.logo,
+          email: projectInvites.email,
+          invitedBy: projectInvites.invitedBy,
+          expiresAt: projectInvites.expiresAt,
+          open: sql<boolean>`${openInvite()}`,
+        })
+        .from(projectInvites)
+        .innerJoin(projects, eq(projects.id, projectInvites.projectId))
+        .where(eq(projectInvites.tokenHash, tokenHash(token)))
+      if (!row) fail("INVITE_NOT_FOUND")
+      const mine = await owns(db, row.projectId, viewer.sub)
+      if (!row.open && !mine) fail("INVITE_NOT_FOUND")
+      const [addressMatches, inviter] = await Promise.all([
+        // Only a preview: without the directory, the address last known for the viewer. `accept` never settles for it.
+        usesAddress(viewer.sub, row.email).catch(
+          async () => (await identity(viewer.sub)).email?.trim().toLowerCase() === row.email.toLowerCase()
+        ),
+        identity(row.invitedBy),
+      ])
+      return {
+        projectId: row.projectId,
+        title: row.title,
+        slug: row.slug,
+        logo: row.logo,
+        email: maskEmail(row.email),
+        invitedBy: inviter.name,
+        expiresAt: row.expiresAt.toISOString(),
+        addressMatches,
+        mine,
+      }
+    },
+
+    invites: {
+      /** A project's open invitations, oldest first: for its owners and the IT Lead. */
+      async list(viewer: Viewer, projectId: number): Promise<ProjectInvite[]> {
+        const [project] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId))
+        if (!project) fail("PROJECT_NOT_FOUND")
+        if (!viewer.reviewer && !(await owns(db, projectId, viewer.sub))) fail("NOT_OWNER")
+        const rows = await db
+          .select()
+          .from(projectInvites)
+          .where(and(eq(projectInvites.projectId, projectId), openInvite()))
+          .orderBy(asc(projectInvites.createdAt), asc(projectInvites.id))
+        return Promise.all(rows.map(async (row) => inviteOut(row, (await identity(row.invitedBy)).name)))
+      },
+
+      /**
+       * Invites an address to manage a project, for 14 days, and queues the email with the link to accept it: any owner
+       * of the project, or the IT Lead. The invitation holds one of the project's owner places while it is open. An
+       * address is invited to a project at most once a day, and an account sends at most 20 invitations a day.
+       */
+      async create(viewer: Viewer, input: { projectId: number; email: string }) {
+        const email = input.email.trim()
+        const address = email.toLowerCase()
+        const token = randomBytes(32).toString("base64url")
+        // Imported here, as the cipher reads its key when loaded: `closeProjectRequests` and the tests need none.
+        const { sealInviteMail } = await import("./mail-secret")
+        // Before the transaction, so that it finds the directory and the merges already cached.
+        const { name: inviterName } = await identity(viewer.sub)
+        await Promise.all((await ownersOf(input.projectId)).map((owner) => addressOf(owner.sub)))
+        return db
+          .transaction(async (tx) => {
+            await awaitMerges(tx, viewer.sub)
+            const project = await lockProject(tx, input.projectId)
+            if (!viewer.reviewer && !(await owns(tx, project.id, viewer.sub))) fail("NOT_OWNER")
+            const owners = await ownersOf(project.id, tx)
+            const addresses = await Promise.all(owners.map(async (owner) => (await identity(owner.sub)).email))
+            if (addresses.some((owner) => owner?.trim().toLowerCase() === address)) fail("ALREADY_OWNER")
+            const now = new Date()
+            const sameAddress = and(
+              eq(projectInvites.projectId, project.id),
+              sql`lower(${projectInvites.email}) = ${address}`
+            )
+            // An expired invitation to the address gives way to the new one: it holds nothing any more.
+            await tx
+              .delete(projectInvites)
+              .where(
+                and(
+                  sameAddress,
+                  isNull(projectInvites.acceptedAt),
+                  isNull(projectInvites.revokedAt),
+                  lte(projectInvites.expiresAt, now)
+                )
+              )
+            const previous = await tx
+              .select({ acceptedAt: projectInvites.acceptedAt, revokedAt: projectInvites.revokedAt })
+              .from(projectInvites)
+              .where(
+                and(
+                  sameAddress,
+                  or(
+                    and(isNull(projectInvites.acceptedAt), isNull(projectInvites.revokedAt)),
+                    gt(projectInvites.createdAt, new Date(now.getTime() - DAY_MS))
+                  )
+                )
+              )
+            if (previous.some((invite) => !invite.acceptedAt && !invite.revokedAt)) fail("INVITE_OPEN")
+            if (previous.length) fail("INVITE_LIMIT")
+            // The account's invitations of the last day, counted one call at a time across its projects.
+            await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`project-invites:${viewer.sub}`}, 0))`)
+            const [sent] = await tx
+              .select({ count: count() })
+              .from(projectInvites)
+              .where(
+                and(
+                  eq(projectInvites.invitedBy, viewer.sub),
+                  gt(projectInvites.createdAt, new Date(now.getTime() - DAY_MS))
+                )
+              )
+            if ((sent?.count ?? 0) >= MAX_DAILY_PROJECT_INVITES) fail("INVITE_LIMIT")
+            if (owners.length + (await openInvites(tx, project.id)) >= MAX_PROJECT_OWNERS) fail("OWNER_LIMIT")
+
+            const expiresAt = new Date(now.getTime() + PROJECT_INVITE_DAYS * DAY_MS)
+            const [row] = await tx
+              .insert(projectInvites)
+              .values({
+                id: randomUUID(),
+                projectId: project.id,
+                email,
+                tokenHash: tokenHash(token),
+                invitedBy: viewer.sub,
+                expiresAt,
+                updatedAt: now,
+              })
+              .returning()
+            const mail = inviteMail({
+              dashboardUrl: deps.dashboardUrl,
+              inviteId: row.id,
+              email,
+              token,
+              title: project.title,
+              inviterName,
+              expiresAt,
+            })
+            await queueMail(tx, [sealInviteMail(mail)])
+            return {
+              invite: inviteOut(row, inviterName),
+              target: inviteTarget(row.id, project.title),
+              after: { projectId: project.id, state: "open", expiresAt: expiresAt.toISOString() },
+            }
+          })
+          .catch((error: unknown) => {
+            if (error instanceof TRPCError) throw error
+            if (violatedUnique(error) === "web_project_invites_open_idx") fail("INVITE_OPEN")
+            // Not the error: the driver's message and parameters carry the address and the sealed link.
+            logger.error({ projectId: input.projectId }, "Project invitation not saved")
+            throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Could not save the invitation" })
+          })
+      },
+
+      /** Revokes an open invitation: any owner of its project, or the IT Lead. Its email, if not sent yet, is not. */
+      async revoke(viewer: Viewer, id: string) {
+        return db.transaction(async (tx) => {
+          await awaitMerges(tx, viewer.sub)
+          const [peek] = await tx
+            .select({ projectId: projectInvites.projectId })
+            .from(projectInvites)
+            .where(eq(projectInvites.id, id))
+          if (!peek) fail("INVITE_NOT_FOUND")
+          const project = await lockProject(tx, peek.projectId)
+          if (!viewer.reviewer && !(await owns(tx, project.id, viewer.sub))) fail("NOT_OWNER")
+          const now = new Date()
+          const [revoked] = await tx
+            .update(projectInvites)
+            .set({ revokedAt: now, updatedAt: now })
+            .where(and(eq(projectInvites.id, id), openInvite(now)))
+            .returning({ id: projectInvites.id })
+          if (!revoked) fail("INVITE_NOT_FOUND")
+          return {
+            result: { id, projectId: project.id },
+            target: inviteTarget(id, project.title),
+            before: { state: "open" },
+            after: { state: "revoked" },
+          }
+        })
+      },
+
+      /**
+       * Accepts an invitation, once. The account that uses the invited address (as PoliNetwork Auth's directory knows it)
+       * becomes an owner at once, vouched for by whoever invited it, and a claim it had waiting on the project is
+       * approved with it. Any other account opens a claim for the IT Lead instead, with a verification as every claim
+       * needs. While the directory cannot be read nobody accepts (`SERVICE_UNAVAILABLE`) and the invitation stays open: a
+       * guess could make the invited account wait for the IT Lead, and use up its invitation. The same account accepting
+       * again gets the same answer (`replay`).
+       */
+      async accept(
+        viewer: Viewer,
+        input: { token: string; verification?: ProjectVerification | null; message?: string }
+      ) {
+        const digest = tokenHash(input.token)
+        const [peek] = await db
+          .select({
+            id: projectInvites.id,
+            projectId: projectInvites.projectId,
+            email: projectInvites.email,
+            acceptedBy: projectInvites.acceptedBy,
+            open: sql<boolean>`${openInvite()}`,
+          })
+          .from(projectInvites)
+          .where(eq(projectInvites.tokenHash, digest))
+        if (!peek) fail("INVITE_NOT_FOUND")
+        if (peek.acceptedBy === viewer.sub) return replayAcceptance(viewer, peek.id)
+        // Told before the verification is asked for; the transaction checks both again under its locks.
+        if (await owns(db, peek.projectId, viewer.sub)) fail("ALREADY_OWNER")
+        if (!peek.open) fail("INVITE_NOT_FOUND")
+        const sameAddress = await usesAddress(viewer.sub, peek.email)
+        const verification = input.verification ?? null
+        if (!sameAddress && !verification) fail("VERIFICATION_REQUIRED")
+        const outcome = await db
+          .transaction(async (tx) => {
+            await awaitMerges(tx, viewer.sub)
+            const [invite] = await tx.select().from(projectInvites).where(eq(projectInvites.id, peek.id))
+            if (!invite) fail("INVITE_NOT_FOUND")
+            // The project, then the invitation: the order every writer here locks them in.
+            const [project] = await tx
+              .select({ id: projects.id, title: projects.title })
+              .from(projects)
+              .where(eq(projects.id, invite.projectId))
+              .for("update")
+            if (!project) fail("INVITE_NOT_FOUND")
+            const [locked] = await tx.select().from(projectInvites).where(eq(projectInvites.id, peek.id)).for("update")
+            if (locked?.acceptedBy === viewer.sub) return null
+            const now = new Date()
+            if (await owns(tx, project.id, viewer.sub)) fail("ALREADY_OWNER")
+            if (!locked || locked.acceptedAt || locked.revokedAt || locked.expiresAt <= now) fail("INVITE_NOT_FOUND")
+            // Only once this is no replay, which keeps its answer whatever the Recapiti are now. They stay as they are until
+            // this commits.
+            if (!sameAddress) await checkContact(tx, verification)
+            const accepted = { acceptedBy: viewer.sub, acceptedAt: now, updatedAt: now }
+            const target = inviteTarget(locked.id, project.title)
+
+            if (sameAddress) {
+              await tx.update(projectInvites).set(accepted).where(eq(projectInvites.id, locked.id))
+              // Its own place is free now that it is accepted: the owner takes it.
+              await addOwner(
+                tx,
+                project.id,
+                { sub: viewer.sub, addresses: [locked.email.toLowerCase()] },
+                "invite",
+                locked.invitedBy
+              )
+              const claims = await tx
+                .update(projectRequests)
+                .set({
+                  status: "approved",
+                  decidedBy: locked.invitedBy,
+                  decidedAt: now,
+                  updatedAt: now,
+                  revision: sql`${projectRequests.revision} + 1`,
+                })
+                .where(
+                  and(
+                    eq(projectRequests.projectId, project.id),
+                    eq(projectRequests.requesterSub, viewer.sub),
+                    eq(projectRequests.kind, "claim"),
+                    eq(projectRequests.status, "submitted")
+                  )
+                )
+                .returning({ id: projectRequests.id })
+              return {
+                result: { projectId: project.id, outcome: "owner" as const, request: null },
+                target,
+                after: { state: "accepted", outcome: "owner" },
+                owner: ownerTarget(project.id, viewer.sub, project.title),
+                claim: null,
+                approvedClaims: claims.map((claim) => requestTarget(claim.id, project.title)),
+              }
+            }
+
+            const owners = await ownersOf(project.id, tx)
+            // This invitation's place is given up: the IT Lead decides the claim within the limit, as any other.
+            if (owners.length + (await openInvites(tx, project.id)) - 1 >= MAX_PROJECT_OWNERS) fail("OWNER_LIMIT")
+            const [claim] = await tx
+              .insert(projectRequests)
+              .values({
+                id: randomUUID(),
+                kind: "claim",
+                status: "submitted",
+                projectId: project.id,
+                requesterSub: viewer.sub,
+                message: input.message?.trim() || INVITE_CLAIM_MESSAGE,
+                verification,
+                submittedAt: now,
+                createdAt: now,
+                updatedAt: now,
+              })
+              .returning()
+            await tx
+              .update(projectInvites)
+              .set({ ...accepted, requestId: claim.id })
+              .where(eq(projectInvites.id, locked.id))
+            return {
+              result: {
+                projectId: project.id,
+                outcome: "claim" as const,
+                request: myRequest({ ...claim, projectTitle: project.title, proposedTitle: null }),
+              },
+              target,
+              after: { state: "accepted", outcome: "claim", verification: verification?.method ?? null },
+              owner: null,
+              claim: requestTarget(claim.id, project.title),
+              approvedClaims: [],
+            }
+          })
+          .catch((error: unknown) => {
+            if (violatedUnique(error) === "web_project_requests_open_claim_idx") fail("CLAIM_OPEN")
+            throw error
+          })
+        // Accepted by this account in the meantime: answered as the first time.
+        if (!outcome) return replayAcceptance(viewer, peek.id)
+        return { ...outcome, replay: false as const, before: { state: "open" } }
       },
     },
   }

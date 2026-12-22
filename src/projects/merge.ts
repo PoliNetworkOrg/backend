@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm"
-import { projectMail, projectOwners, projectRequests } from "@/db/schema/web/project-portal"
+import { projectInvites, projectMail, projectOwners, projectRequests } from "@/db/schema/web/project-portal"
 import type { RegulationsTx } from "@/regulations/db"
 
 /**
@@ -79,6 +79,11 @@ export async function applyProjectMerge(tx: RegulationsTx, merge: { from: string
       )
     )
     .returning({ id: projectRequests.id })
+  // Whoever accepted an invitation reads its answer again by asking again (`invites.accept`).
+  await tx
+    .update(projectInvites)
+    .set({ acceptedBy: merge.into, updatedAt: now })
+    .where(eq(projectInvites.acceptedBy, merge.from))
   // Unsent emails name their recipient by account, and an owner's copy is checked against the owners when it is sent:
   // they follow the projects. Their lease stays: an attempt already sending must not be sent again.
   await tx

@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto"
 import { parse } from "node-html-parser"
 import { createElement } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderEmail } from "@/emails/render"
 import ProjectUpdate from "@/emails/templates/project-update"
-import { closedMail, decisionMail } from "@/projects/mail"
+import { closedMail, decisionMail, inviteMail } from "@/projects/mail"
+import { openInviteMail, sealInviteMail } from "@/projects/mail-secret"
 
 const { request, logged } = vi.hoisted(() => ({
   request: { post: vi.fn(), middlewareOptions: vi.fn(), option: vi.fn() },
@@ -11,7 +13,12 @@ const { request, logged } = vi.hoisted(() => ({
 }))
 const post = request.post
 vi.mock("@/env", () => ({
-  env: { NODE_ENV: "test", USE_DEV_MAILER: false, AZURE_EMAIL_SENDER: "noreply@polinetwork.org" },
+  env: {
+    NODE_ENV: "test",
+    USE_DEV_MAILER: false,
+    AZURE_EMAIL_SENDER: "noreply@polinetwork.org",
+    ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  },
 }))
 vi.mock("@/logger", () => ({ logger: { info: logged, warn: logged, error: logged, debug: logged } }))
 vi.mock("@/azure/client", () => ({ getAzureClient: () => ({ api: () => ({ header: () => request }) }) }))
@@ -81,6 +88,41 @@ describe("Progetti portal emails", () => {
     expect(closedMail({ ...mail, to: { email: "x@example.org" } }, "Canceled").to).toBeNull()
   })
 
+  it("invites an address with a single-use link, sealed while it waits in the outbox", () => {
+    const token = "A".repeat(43)
+    const mail = inviteMail({
+      dashboardUrl: "https://admin.example.org/",
+      inviteId: "22222222-2222-4222-8222-222222222222",
+      email: "nuovo@example.org",
+      token,
+      title: "Bot",
+      inviterName: "Alice Rossi",
+      expiresAt: new Date("2026-12-30T09:00:00Z"),
+    })
+    expect(mail).toMatchObject({
+      kind: "invite",
+      to: { email: "nuovo@example.org" },
+      outcome: "invite",
+      subject: "Invito a gestire Bot",
+      action: { label: "Accetta l’invito", url: `https://admin.example.org/projects/invite?token=${token}` },
+    })
+    expect(mail.text).toContain("Alice Rossi ti invita a gestire «Bot»")
+    expect(mail.text).toContain("scade il 30 dicembre 2026 alle ore 10:00 (ora italiana)")
+    const queued = sealInviteMail(mail)
+    expect(JSON.stringify(queued)).not.toContain(token)
+    expect(queued).not.toHaveProperty("action")
+    expect(openInviteMail(queued)).toEqual(mail)
+    // Bound to its email: moved to another, it no longer opens.
+    expect(() => openInviteMail({ ...queued, id: randomUUID() })).toThrow()
+    expect(closedMail(queued, "Delivered")).toEqual({
+      id: mail.id,
+      kind: "invite",
+      inviteId: "22222222-2222-4222-8222-222222222222",
+      to: null,
+      result: "Delivered",
+    })
+  })
+
   it.each(["approved", "rejected", "update"] as const)("renders the Progetti header for %s", async (outcome) => {
     const url = "https://admin.example.org/dashboard/projects/7"
     const rendered = await renderEmail(
@@ -99,6 +141,21 @@ describe("Progetti portal emails", () => {
     expect(rendered.inlineImages.map((image) => image.cid)).toEqual([
       `polinetwork-header-project-request-${outcome}@polinetwork.org`,
     ])
+  })
+
+  it("renders the invitation's header", async () => {
+    const rendered = await renderEmail(
+      createElement(ProjectUpdate, {
+        outcome: "invite",
+        subject: "Invito a gestire Bot",
+        text: "Riga.",
+        action: { label: "Accetta l’invito", url: "https://admin.example.org/projects/invite?token=x" },
+      })
+    )
+    expect(rendered.inlineImages.map((image) => image.cid)).toEqual([
+      "polinetwork-header-project-invite@polinetwork.org",
+    ])
+    expect(rendered.text).toContain("Invito come owner")
   })
 
   it("sends through Graph without retrying or logging the recipient, with a stable Message-ID", async () => {

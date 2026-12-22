@@ -9,43 +9,57 @@ import type { ProjectRequestKind } from "./contract"
  */
 export type ProjectMailRecipient = { sub: string; ownerOf?: number } | { email: string }
 
-/** What an email is about: the outcome of a request. Invitations to become an owner will add their own kind. */
-export type ProjectMailKind = "decision"
-/** The header of a decision: approved, rejected, or anything else that changed a request. */
-export type ProjectMailOutcome = "approved" | "rejected" | "update"
+/** What an email is about: the outcome of a request, or an invitation to become an owner. */
+export type ProjectMailKind = "decision" | "invite"
+/** The email's header: a decision approved, rejected or anything else that changed a request, or an invitation. */
+export type ProjectMailOutcome = "approved" | "rejected" | "update" | "invite"
 
-/** A queued email of the Progetti portal, in Italian, as `web_project_mail` keeps it until it is sent. */
-export type ProjectMail = {
+type MailContent = {
   id: string
-  kind: ProjectMailKind
   to: ProjectMailRecipient
-  /** The request it is about. */
-  requestId: string
   outcome: ProjectMailOutcome
   subject: string
   /** Paragraphs, one per line. */
   text: string
   action: { label: string; url: string }
 }
+/** A decision's email: about a request. */
+export type DecisionMail = MailContent & { kind: "decision"; requestId: string }
+/** An invitation's email, to the invited address: its link carries the invitation's token. */
+export type InviteMail = MailContent & { kind: "invite"; inviteId: string; to: { email: string } }
+/** An email of the Progetti portal, in Italian, ready to send. */
+export type ProjectMail = DecisionMail | InviteMail
+/**
+ * An invitation's email as the outbox keeps it while it waits: its action, whose link carries the token, sealed
+ * (`./mail-secret.ts`), so that the token is never stored in the clear.
+ */
+export type QueuedInviteMail = Omit<InviteMail, "action"> & { sealedAction: string }
+/** An open email as `web_project_mail` keeps it until it is sent. */
+export type QueuedProjectMail = DecisionMail | QueuedInviteMail
 
 /** How a closed email ended: sent, no longer to be sent, or out of attempts. */
 export type ProjectMailResult = "Delivered" | "Canceled" | "Undeliverable"
-/** What a closed email keeps: ids only, never the recipient's address, the subject, the text or the link. */
+/**
+ * What a closed email keeps: ids only (the request or the invitation it was about, and the account it went to), never
+ * the recipient's address, the subject, the text or the link.
+ */
 export type ClosedProjectMail = {
   id: string
   kind: ProjectMailKind
-  requestId: string
+  requestId?: string
+  inviteId?: string
   to: { sub: string } | null
   result: ProjectMailResult
 }
-export type StoredProjectMail = ProjectMail | ClosedProjectMail
+export type StoredProjectMail = QueuedProjectMail | ClosedProjectMail
 
-export const isOpenMail = (mail: StoredProjectMail): mail is ProjectMail => !("result" in mail)
+export const isOpenMail = (mail: StoredProjectMail): mail is QueuedProjectMail => !("result" in mail)
 
 export const closedMail = (mail: StoredProjectMail, result: ProjectMailResult): ClosedProjectMail => ({
   id: mail.id,
   kind: mail.kind,
-  requestId: mail.requestId,
+  ...("requestId" in mail && mail.requestId !== undefined && { requestId: mail.requestId }),
+  ...("inviteId" in mail && mail.inviteId !== undefined && { inviteId: mail.inviteId }),
   to: mail.to && "sub" in mail.to ? { sub: mail.to.sub } : null,
   result,
 })
@@ -56,7 +70,7 @@ export type ProjectDecision =
   | { kind: "change"; outcome: "approved" | "rejected" }
   | { kind: "creation"; outcome: "duplicate"; claim: "opened" | "waiting" | "owner" }
 
-const SUBJECT: Record<ProjectMailOutcome, string> = {
+const SUBJECT: Record<Exclude<ProjectMailOutcome, "invite">, string> = {
   approved: "Richiesta approvata",
   rejected: "Richiesta respinta",
   update: "Aggiornamento richiesta",
@@ -80,13 +94,13 @@ export function decisionMail(input: {
   title: string
   existing?: { id: number; title: string }
   owners?: readonly string[]
-}): ProjectMail[] {
+}): DecisionMail[] {
   const { decision, requestId, title } = input
   const base = input.dashboardUrl.replace(/\/$/, "")
   const portal = `${base}/dashboard/projects`
   const projectUrl = (id: number | null) => (id === null ? portal : `${portal}/${id}`)
   const outcome: ProjectMailOutcome = decision.outcome === "duplicate" ? "update" : decision.outcome
-  const mail = (to: ProjectMailRecipient, text: string[], action: ProjectMail["action"]): ProjectMail => ({
+  const mail = (to: ProjectMailRecipient, text: string[], action: DecisionMail["action"]): DecisionMail => ({
     id: randomUUID(),
     kind: "decision",
     to,
@@ -98,7 +112,7 @@ export function decisionMail(input: {
   })
   const open = { label: "Apri il progetto", url: projectUrl(input.projectId) }
   const requests = { label: "Apri le tue richieste", url: `${portal}?view=requests` }
-  const mails: ProjectMail[] = []
+  const mails: DecisionMail[] = []
   const requester = { sub: input.requesterSub }
 
   if (decision.kind === "claim")
@@ -178,4 +192,37 @@ export function decisionMail(input: {
         )
   }
   return mails.filter((m) => !("sub" in m.to) || m.to.sub !== input.deciderSub)
+}
+
+const inviteDate = new Intl.DateTimeFormat("it-IT", { dateStyle: "long", timeStyle: "short", timeZone: "Europe/Rome" })
+
+/**
+ * The email that invites an address to manage a project, with the link to accept it (`/projects/invite?token=`). The
+ * outbox seals its action while it waits (`sealInviteMail`).
+ */
+export function inviteMail(input: {
+  dashboardUrl: string
+  inviteId: string
+  email: string
+  token: string
+  title: string
+  inviterName: string
+  expiresAt: Date
+}): InviteMail {
+  const base = input.dashboardUrl.replace(/\/$/, "")
+  return {
+    id: randomUUID(),
+    kind: "invite",
+    inviteId: input.inviteId,
+    to: { email: input.email },
+    outcome: "invite",
+    subject: `Invito a gestire ${input.title}`,
+    text: [
+      `${input.inviterName} ti invita a gestire «${input.title}» nel portale Progetti di PoliNetwork, insieme agli altri owner del progetto.`,
+      "Accedi con il tuo account PoliNetwork o con un account Google.",
+      "Se accetti con l’account che usa questo indirizzo, diventerai subito owner del progetto. Se usi un account diverso, l’IT Lead di PoliNetwork verificherà la richiesta.",
+      `L’invito si può usare una sola volta e scade il ${inviteDate.format(input.expiresAt)} (ora italiana).`,
+    ].join("\n"),
+    action: { label: "Accetta l’invito", url: `${base}/projects/invite?token=${encodeURIComponent(input.token)}` },
+  }
 }

@@ -1,4 +1,4 @@
-import { and, eq, isNull, lte, sql } from "drizzle-orm"
+import { and, eq, gt, isNull, lte, sql } from "drizzle-orm"
 import {
   LEASE_SECONDS,
   MAX_ATTEMPTS,
@@ -8,9 +8,10 @@ import {
   SEND_TIMEOUT_SECONDS,
 } from "@/associations/delivery/policy"
 import type { DB } from "@/db"
-import { projectMail, projectOwners } from "@/db/schema/web/project-portal"
+import { projectInvites, projectMail, projectOwners } from "@/db/schema/web/project-portal"
 import { logger } from "@/logger"
 import { closedMail, isOpenMail, type ProjectMail, type ProjectMailResult } from "./mail"
+import { openInviteMail } from "./mail-secret"
 
 const LEASE_MS = LEASE_SECONDS * 1000
 const SEND_TIMEOUT_MS = SEND_TIMEOUT_SECONDS * 1000
@@ -18,7 +19,7 @@ const SEND_TIMEOUT_MS = SEND_TIMEOUT_SECONDS * 1000
 const RECORD_TRIES = 3
 const RECORD_RETRY_MS = 1000
 
-/** An email ready for the provider: the queued one with the address it goes to. */
+/** An email ready for the provider: the queued one, its action opened, with the address it goes to. */
 export type ProjectMailMessage = Omit<ProjectMail, "to"> & { to: string }
 
 /**
@@ -98,7 +99,25 @@ export async function drainProjectMail(
       if (!canceled) throw new Error("The email changed recipient")
     }
     try {
-      const { to, ...message } = row.mail
+      // An invitation goes only while it can still be accepted: not once it is accepted, revoked or expired.
+      if (row.mail.kind === "invite") {
+        const [open] = await db
+          .select({ id: projectInvites.id })
+          .from(projectInvites)
+          .where(
+            and(
+              eq(projectInvites.id, row.mail.inviteId),
+              isNull(projectInvites.acceptedAt),
+              isNull(projectInvites.revokedAt),
+              gt(projectInvites.expiresAt, new Date())
+            )
+          )
+        if (!open) {
+          await close("Canceled")
+          continue
+        }
+      }
+      const { to, ...message }: ProjectMail = row.mail.kind === "invite" ? openInviteMail(row.mail) : row.mail
       let address: string
       if ("email" in to) address = to.email
       else {

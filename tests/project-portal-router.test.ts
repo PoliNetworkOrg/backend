@@ -143,6 +143,47 @@ function stubService() {
         return 2
       },
     },
+    invitation: async (_viewer: unknown, token: string) => {
+      calls.push(`invitation ${token.length}`)
+      // A careless service returning the token or the full address: the output keeps neither the token nor more.
+      return { ...invitationOut, token, tokenHash: "f".repeat(64) }
+    },
+    invites: {
+      list: async () => {
+        calls.push("invites.list")
+        return [{ ...inviteOut, tokenHash: "f".repeat(64) }]
+      },
+      create: async (_viewer: unknown, input: { projectId: number; email: string }) => {
+        calls.push(`invites.create ${input.projectId}`)
+        return {
+          invite: { ...inviteOut, email: input.email },
+          target: { type: "web.project.invite", id: inviteOut.id, label: published.title },
+          after: { projectId: 7, state: "open", expiresAt: inviteOut.expiresAt },
+        }
+      },
+      revoke: async (_viewer: unknown, id: string) => {
+        calls.push("invites.revoke")
+        return {
+          result: { id, projectId: 7 },
+          target: { type: "web.project.invite", id, label: published.title },
+          before: { state: "open" },
+          after: { state: "revoked" },
+        }
+      },
+      accept: async (_viewer: unknown, input: { token: string; verification?: unknown }) => {
+        calls.push(`invites.accept ${input.verification ? "claim" : "owner"}`)
+        return {
+          replay: false,
+          result: { projectId: 7, outcome: "owner", request: null },
+          target: { type: "web.project.invite", id: inviteOut.id, label: published.title },
+          before: { state: "open" },
+          after: { state: "accepted", outcome: "owner" },
+          owner: { type: "web.project.owner", id: "7:usr_someone", label: published.title },
+          claim: null,
+          approvedClaims: [],
+        }
+      },
+    },
     owners: {
       list: async () => {
         calls.push("owners.list")
@@ -164,6 +205,27 @@ function stubService() {
   }
   return { service: service as unknown as ProjectPortalService, calls }
 }
+
+const inviteOut = {
+  id: "0b6f0e3c-3a3e-4f43-9a51-0c0f6d8b3f11",
+  projectId: 7,
+  email: "nuovo@example.org",
+  invitedBy: { sub: "usr_owner", name: "Owner" },
+  expiresAt: "2026-12-30T10:00:00.000Z",
+  createdAt: "2026-12-16T10:00:00.000Z",
+}
+const invitationOut = {
+  projectId: 7,
+  title: published.title,
+  slug: published.slug,
+  logo: null,
+  email: "n•••@example.org",
+  invitedBy: "Owner",
+  expiresAt: inviteOut.expiresAt,
+  addressMatches: true,
+  mine: false,
+}
+const token = "t".repeat(43)
 
 const contacts = { emails: ["progetti@example.org"], whatsapp: ["+39 300 000 0000"] }
 const requestId = "6f1c7a52-55a4-4bb4-a8bd-2a1de1f25f0e"
@@ -255,6 +317,7 @@ describe("Progetti portal policies", () => {
       "change.draft",
       "change.submitted",
       "change.rejected",
+      "invite.pending",
     ])
   })
 
@@ -413,5 +476,70 @@ describe("Progetti portal policies", () => {
   it("keeps the contract's resource kinds in step with the database", async () => {
     const { projectResourceKinds } = await import("@/db/schema/web/projects")
     expect(contract.PROJECT_RESOURCE_KINDS).toEqual(projectResourceKinds)
+  })
+})
+
+describe("Progetti portal invitations", () => {
+  it("lets any signed-in account call them, the service judging who owns what, and nobody without a token", async () => {
+    const { service, calls } = stubService()
+    const router = makeRouter(service, memoryContacts())
+    for (const caller of [router.createCaller({}), router.createCaller(context([], user(), ["backend:public:read"]))]) {
+      await expect(caller.invitation({ token })).rejects.toMatchObject({ code: expect.any(String) })
+      await expect(caller.invites.create({ projectId: 7, email: "nuovo@example.org" })).rejects.toBeTruthy()
+      await expect(caller.invites.accept({ token })).rejects.toBeTruthy()
+    }
+    expect(calls).toEqual([])
+    const someone = router.createCaller(context())
+    expect(await someone.invites.list({ projectId: 7 })).toEqual([inviteOut])
+    await someone.invites.create({ projectId: 7, email: "nuovo@example.org" })
+    await someone.invites.revoke({ id: inviteOut.id })
+    await someone.invites.accept({ token })
+    expect(calls).toEqual(["invites.list", "invites.create 7", "invites.revoke", "invites.accept owner"])
+  })
+
+  it("never returns the token, and checks its shape and the address before the service", async () => {
+    const { service, calls } = stubService()
+    const caller = makeRouter(service, memoryContacts()).createCaller(context())
+    const invitation = await caller.invitation({ token })
+    expect(invitation).toEqual(invitationOut)
+    expect(JSON.stringify(invitation)).not.toContain(token)
+    for (const bad of ["short", "x".repeat(129)]) {
+      await expect(caller.invitation({ token: bad })).rejects.toMatchObject({ code: "BAD_REQUEST" })
+      await expect(caller.invites.accept({ token: bad })).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    }
+    await expect(caller.invites.create({ projectId: 7, email: "not an address" })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    })
+    await expect(
+      caller.invites.accept({ token, verification: { method: "responsible" } as never })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    expect(calls).toEqual([`invitation ${token.length}`])
+  })
+
+  it("records invitations by their project, never the address, the token or the claim's details", async () => {
+    const { service } = stubService()
+    const caller = makeRouter(service, memoryContacts()).createCaller(context())
+    audited.length = 0
+    await caller.invites.create({ projectId: 7, email: "nuovo@example.org" })
+    await caller.invites.revoke({ id: inviteOut.id })
+    await caller.invites.accept({
+      token,
+      verification: { method: "email", email: "contatto@example.org" },
+      message: "Sono io.",
+    })
+    await vi.waitFor(() => expect(audited).toHaveLength(3))
+    // An acceptance that made an owner records the owner too, with the invitation's event.
+    const events = audited.flat() as Record<string, unknown>[]
+    expect(events.map((event) => [event.action, event.targetType, event.targetLabel])).toEqual([
+      ["invites.create", "web.project.invite", published.title],
+      ["invites.revoke", "web.project.invite", published.title],
+      ["invites.accept", "web.project.invite", published.title],
+      ["web.projectPortal.owners.add", "web.project.owner", published.title],
+    ])
+    expect(events[0]).toMatchObject({ input: { projectId: 7 }, after: { projectId: 7, state: "open" } })
+    expect(events[2]).toMatchObject({ input: {}, after: { state: "accepted", outcome: "owner" } })
+    const recorded = JSON.stringify(audited)
+    for (const secret of ["nuovo@example.org", token, "contatto@example.org", "Sono io."])
+      expect(recorded).not.toContain(secret)
   })
 })

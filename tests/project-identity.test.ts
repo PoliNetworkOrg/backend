@@ -32,7 +32,7 @@ async function deps() {
   await import("@/projects")
   return service.mock.calls[0][0] as Pick<
     Parameters<typeof import("@/projects/service").createProjectPortalService>[0],
-    "identity" | "findAccount"
+    "identity" | "address" | "findAccount"
   >
 }
 
@@ -63,6 +63,27 @@ it("waits for the directory only until its first answer, and never shows a subje
     expect(await identity("newcomer")).toEqual({ name: "Account senza nome", email: undefined })
     expect(directory).toHaveBeenCalledTimes(2)
     expect((await identity("ada")).name).toBe("Ada")
+  } finally {
+    now.mockRestore()
+  }
+})
+
+it("waits for the address of an account it doesn't know yet, and keeps the last known one without a directory", async () => {
+  directory.mockResolvedValueOnce([{ sub: "ada", name: "Ada", email: "ada@example.org" }])
+  const { identity, address } = await deps()
+  const now = vi.spyOn(Date, "now").mockReturnValue(100_000)
+  try {
+    await identity("ada")
+    now.mockReturnValue(110_000)
+    directory.mockResolvedValueOnce([
+      { sub: "ada", name: "Ada", email: "ada@example.org" },
+      { sub: "newcomer", name: "Nuova", email: "nuova@example.org" },
+    ])
+    expect(await address?.("newcomer")).toBe("nuova@example.org")
+    now.mockReturnValue(200_000)
+    directory.mockRejectedValue(new Error("down"))
+    expect(await address?.("newcomer")).toBe("nuova@example.org")
+    expect(await address?.("unknown")).toBeUndefined()
   } finally {
     now.mockRestore()
   }
