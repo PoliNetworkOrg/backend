@@ -167,6 +167,7 @@ describe("cron", () => {
       "regulations-reconcile",
       "webhook-deliveries",
       "association-mail",
+      "project-mail",
       "people-mail",
       "soci-mail",
       "soci-daily",
@@ -177,6 +178,7 @@ describe("cron", () => {
       ["0 */10 * * * *", {}],
       ["* * * * * *", { protect: true, interval: 60 }],
       ["0 41 4 * * *", {}],
+      ["0 * * * * *", { protect: true }],
       ["0 * * * * *", { protect: true }],
       ["0 * * * * *", { protect: true }],
       ["0 * * * * *", {}],
@@ -205,7 +207,7 @@ describe("wiring other lanes' jobs", () => {
   it("ticks the group search refresher every 2 s without overlap, in every server process", async () => {
     const { jobs, scheduler } = fakeScheduler()
     const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
-    expect(handle.jobs).toHaveLength(9)
+    expect(handle.jobs).toHaveLength(10)
     expect(handle.jobs.at(-1)).toBe("group-search-refresh")
     const refresh = jobs.at(-1)
     expect([refresh?.pattern, refresh?.options]).toEqual(["*/2 * * * * *", { protect: true }])
@@ -220,7 +222,7 @@ describe("wiring other lanes' jobs", () => {
     try {
       const { jobs, scheduler } = fakeScheduler()
       const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
-      await jobs[5].run()
+      await jobs[handle.jobs.indexOf("people-mail")].run()
       const rendered = telemetryRegistry().render()
       expect(rendered).toContain('pn_job_oldest_age_seconds{queue="people_commands",release="unknown"} 90')
       expect(rendered).toContain('pn_job_oldest_age_seconds{queue="people_mail",release="unknown"} 0')

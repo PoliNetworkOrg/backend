@@ -8,6 +8,7 @@ import type {
   ProjectRequestStatus,
   ProjectVerification,
 } from "@/projects/contract"
+import type { StoredProjectMail } from "@/projects/mail"
 import { createTable } from "../create-table"
 import { jsonObject } from "./association-portal"
 import { projects } from "./projects"
@@ -99,3 +100,29 @@ export const projectSettings = createTable.web("project_settings", {
   updatedBy: text("updated_by").notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
 })
+
+/**
+ * The Progetti portal's outbox (`src/projects/mail-outbox.ts`), shaped as the associations' first one: a row is queued
+ * in the transaction that decides, claimed with a lease (`next_attempt` moves past the lease while it is sent), retried
+ * with a backoff, and closed with `sent_at` once delivered, canceled or out of attempts. A closed row keeps ids only and
+ * is deleted 30 days later. No address is stored: the recipient is an account, whose address is read when sending.
+ */
+export const projectMail = createTable.web(
+  "project_mail",
+  {
+    id: uuid().primaryKey(),
+    mail: jsonObject<StoredProjectMail>().notNull(),
+    attempts: integer().notNull().default(0),
+    /** When an open row is due, or when the lease of the attempt sending it expires. */
+    nextAttempt: timestamp("next_attempt", { withTimezone: true }).notNull().defaultNow(),
+    /** Set exactly when the row is closed (delivered, canceled or undeliverable). */
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // The open rows only, in the order the outbox claims them: keep `sent_at IS NULL` in the claim to use it.
+    index("web_project_mail_open_idx")
+      .on(t.nextAttempt, t.id)
+      .where(sql`${t.sentAt} IS NULL`),
+  ]
+)

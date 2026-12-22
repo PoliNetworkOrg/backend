@@ -1,12 +1,13 @@
-import { and, eq, inArray, sql } from "drizzle-orm"
-import { projectOwners, projectRequests } from "@/db/schema/web/project-portal"
+import { and, eq, inArray, isNull, sql } from "drizzle-orm"
+import { projectMail, projectOwners, projectRequests } from "@/db/schema/web/project-portal"
 import type { RegulationsTx } from "@/regulations/db"
 
 /**
  * Follows an account merge in PoliNetwork Auth (see `applyAccountMerge`): the projects `from` manages and the requests
  * it sent move to `into`. A project both manage keeps `into`'s row; a claim both have waiting on the same project keeps
- * `into`'s, and `from`'s closes; so does a claim on a project the other account managed. Who decided or added something keeps the subject it was written with (the aliases
- * resolve it). Applying it again changes nothing.
+ * `into`'s, and `from`'s closes; so does a claim on a project the other account managed. Who decided or added something
+ * keeps the subject it was written with (the aliases resolve it), and unsent emails follow the account. Applying it
+ * again changes nothing.
  */
 export async function applyProjectMerge(tx: RegulationsTx, merge: { from: string; into: string }) {
   const now = new Date()
@@ -78,6 +79,12 @@ export async function applyProjectMerge(tx: RegulationsTx, merge: { from: string
       )
     )
     .returning({ id: projectRequests.id })
+  // Unsent emails name their recipient by account, and an owner's copy is checked against the owners when it is sent:
+  // they follow the projects. Their lease stays: an attempt already sending must not be sent again.
+  await tx
+    .update(projectMail)
+    .set({ mail: sql`jsonb_set(${projectMail.mail}, '{to,sub}', to_jsonb(${merge.into}::text))` })
+    .where(and(isNull(projectMail.sentAt), sql`${projectMail.mail} #>> '{to,sub}' = ${merge.from}`))
   return {
     owners: shared.length + moved.length,
     requests: requests.length,

@@ -19,7 +19,7 @@ import {
 import { imageKind, normalizeLogo } from "@/associations/router"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
-import { projectOwners, projectRequests } from "@/db/schema/web/project-portal"
+import { projectMail, projectOwners, projectRequests } from "@/db/schema/web/project-portal"
 import { projectResources, projects } from "@/db/schema/web/projects"
 import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { logger } from "@/logger"
@@ -49,6 +49,7 @@ import {
   whatsappNumberSchema,
 } from "./contract"
 import { logoDiscarder } from "./logos"
+import { decisionMail, type ProjectMail } from "./mail"
 
 /** Who is calling. `reviewer`: the IT Lead, with `admin:access` and `projects:review`. Owners hold no permission. */
 export type Viewer = { sub: string; reviewer: boolean }
@@ -428,6 +429,8 @@ export async function closeProjectRequests(tx: Tx, projectId: number, actor: str
  */
 export function createProjectPortalService(deps: {
   db: Database
+  /** The admin dashboard's address, for the links in the emails. */
+  dashboardUrl: string
   identity: Identity
   findAccount: FindAccount
   contacts: SupportContactStore
@@ -454,6 +457,32 @@ export function createProjectPortalService(deps: {
   const reserveUpload = deps.reserveUpload ?? (async () => true)
 
   const discardLogos = logoDiscarder(db, isUpload, storage.remove)
+
+  /**
+   * Queues a decision's emails (`web_project_mail`) in its transaction: they are sent only if the decision is saved,
+   * and always then. The outbox (`./mail-outbox.ts`) reads each recipient's address when it sends.
+   */
+  const queueMail = async (tx: Tx, mails: ProjectMail[]) => {
+    if (mails.length) await tx.insert(projectMail).values(mails.map((mail) => ({ id: mail.id, mail })))
+  }
+  const decisionMails = (
+    row: Request,
+    viewer: Viewer,
+    decision: Parameters<typeof decisionMail>[0]["decision"],
+    projectId: number | null,
+    title: string,
+    extra: Pick<Parameters<typeof decisionMail>[0], "existing" | "owners"> = {}
+  ) =>
+    decisionMail({
+      dashboardUrl: deps.dashboardUrl,
+      decision,
+      requestId: row.id,
+      requesterSub: row.requesterSub,
+      deciderSub: viewer.sub,
+      projectId,
+      title,
+      ...extra,
+    })
 
   /**
    * A logo the content may name: none, the one the request already has (uploaded with `uploadLogo`, the only way a new
@@ -1309,6 +1338,10 @@ export function createProjectPortalService(deps: {
               // An owner already (added by the IT Lead meanwhile): the claim is granted all the same.
               const added = await addOwner(tx, project.id, row.requesterSub, "claim", viewer.sub)
               const saved = await decide(tx, row, viewer, "approved")
+              await queueMail(
+                tx,
+                decisionMails(row, viewer, { kind: "claim", outcome: "approved" }, project.id, project.title)
+              )
               return decided(saved, project.title, {
                 owner: added ? ownerTarget(project.id, row.requesterSub, project.title) : null,
               })
@@ -1346,6 +1379,10 @@ export function createProjectPortalService(deps: {
               await insertResources(tx, created.id, content.resources, viewer.sub)
               await addOwner(tx, created.id, row.requesterSub, "creation", viewer.sub)
               const saved = await decide(tx, row, viewer, "approved", null, { projectId: created.id })
+              await queueMail(
+                tx,
+                decisionMails(row, viewer, { kind: "creation", outcome: "approved" }, created.id, created.title)
+              )
               return decided(saved, created.title, {
                 owner: ownerTarget(created.id, row.requesterSub, created.title),
                 project: { action: "create", target: projectTarget(created.id, created.title) },
@@ -1371,6 +1408,12 @@ export function createProjectPortalService(deps: {
             }
             const saved = await decide(tx, row, viewer, "approved")
             const title = scalars.title ?? project.title
+            await queueMail(
+              tx,
+              decisionMails(row, viewer, { kind: "change", outcome: "approved" }, project.id, title, {
+                owners: (await ownersOf(project.id, tx)).map((owner) => owner.sub),
+              })
+            )
             return decided(saved, title, {
               after: { ...auditState(saved), fields: [...Object.keys(scalars), ...(resources ? ["resources"] : [])] },
               project: { action: "update", target: projectTarget(project.id, title) },
@@ -1397,6 +1440,17 @@ export function createProjectPortalService(deps: {
             row.kind === "change"
               ? await decide(tx, row, viewer, "draft", input.reason, { submittedAt: null })
               : await decide(tx, row, viewer, "rejected", input.reason, closeWithoutLogo)
+          const title = project?.title ?? row.content?.title ?? ""
+          await queueMail(
+            tx,
+            row.kind === "change"
+              ? project
+                ? decisionMails(row, viewer, { kind: "change", outcome: "rejected" }, project.id, title, {
+                    owners: (await ownersOf(project.id, tx)).map((owner) => owner.sub),
+                  })
+                : []
+              : decisionMails(row, viewer, { kind: row.kind, outcome: "rejected" }, project?.id ?? null, title)
+          )
           return {
             result: resultOf(saved),
             target: requestTarget(row.id, project?.title ?? row.content?.title),
@@ -1463,6 +1517,17 @@ export function createProjectPortalService(deps: {
                     updatedAt: new Date(),
                   })
                   .returning()
+          await queueMail(
+            tx,
+            decisionMails(
+              row,
+              viewer,
+              { kind: "creation", outcome: "duplicate", claim: owner ? "owner" : waiting ? "waiting" : "opened" },
+              project.id,
+              row.content?.title ?? project.title,
+              { existing: { id: project.id, title: project.title } }
+            )
+          )
           return {
             result: { ...resultOf(saved), claim: claim ? resultOf(claim) : null },
             target: requestTarget(row.id, row.content?.title),
@@ -1534,7 +1599,12 @@ export function createProjectPortalService(deps: {
                 eq(projectRequests.status, "submitted")
               )
             )
-            .returning({ id: projectRequests.id })
+            .returning()
+          for (const claim of claims)
+            await queueMail(
+              tx,
+              decisionMails(claim, viewer, { kind: "claim", outcome: "approved" }, project.id, project.title)
+            )
           return {
             result: { projectId: project.id, sub: account.sub },
             target: ownerTarget(project.id, account.sub, project.title),
