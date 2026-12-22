@@ -385,10 +385,12 @@ try {
   assert.equal(await reason(rita.invitation({ token: toRita.token })), "INVITE_NOT_FOUND")
   assert.equal(await reason(rita.invites.accept({ token: toRita.token })), "INVITE_NOT_FOUND")
   assert.ok(!(await rita.home()).items.some((item) => item.kind === "invite.pending"))
-  // The same with a claim approved.
+  // The same with a claim approved, also when the cached identities still have the claimant's old address.
   const saraClaim = await sara.claim({ projectId: orari.id, message: "Mio.", verification })
   const toSara = await invite(gino, orari.id, address("usr_sara"))
+  staleIdentities.add("usr_sara")
   await lead.review.approve({ id: saraClaim.id, revision: saraClaim.revision })
+  staleIdentities.delete("usr_sara")
   assert.deepEqual(await openOnOrari(), [toOther.id])
   await lead.owners.remove({ projectId: orari.id, sub: "usr_sara" })
   assert.equal(await reason(sara.invites.accept({ token: toSara.token })), "INVITE_NOT_FOUND")
