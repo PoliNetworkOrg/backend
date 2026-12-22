@@ -8,6 +8,7 @@ import { eq, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { type Command, profileSchema } from "@/associations/contract"
+import { pgCourseCatalogue } from "@/associations/courses"
 import { openMail } from "@/associations/mail-secret"
 import { applyAssociationMerge } from "@/associations/merge"
 import { createAssociationService, MAX_DAILY_REQUESTS, type Mail, type Viewer } from "@/associations/service"
@@ -121,6 +122,9 @@ try {
     email: "",
     logo: null,
     links: [],
+    courses: [],
+    crossProgramme: false,
+    campuses: [],
   }
   const commandId = randomUUID()
   const [a, b] = await Promise.all([
@@ -471,6 +475,89 @@ try {
   const again = await askClub(applicant(6))
   assert.deepEqual(await drainClub(), [])
   assert.deepEqual(await closedAs(again), ["Canceled"])
+
+  // Courses and campuses are checked against polimi_courses and round-trip in the stored profile. Profiles stored before
+  // them (the legacy backfill) read with none.
+  assert.deepEqual([messy.profile.courses, messy.profile.crossProgramme, messy.profile.campuses], [[], false, []])
+  const [offered] = await fixtureClient.unsafe(
+    `SELECT code, campuses[1] AS campus FROM polimi_courses WHERE active AND cardinality(campuses) > 0 ORDER BY code LIMIT 1`
+  )
+  assert(offered)
+  // Ingegneria Informatica runs under both regulations: two codes, told apart by it.
+  assert.deepEqual(
+    (await pgCourseCatalogue(db)())
+      .filter((c) => c.name === "Ingegneria Informatica" && c.level === "bachelor")
+      .map((c) => [c.code, c.regulation])
+      .sort(),
+    [
+      [358, "270"],
+      [531, "96/23"],
+    ]
+  )
+  const withCourses = createAssociationService(
+    createAssociationStore(db),
+    "https://admin.example.org",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    pgCourseCatalogue(db)
+  )
+  const courseProfile = { ...profile, name: "Corsi", courses: [offered.code], campuses: [offered.campus] }
+  const { id: withCoursesId } = await withCourses.create(staff, {
+    profile: courseProfile,
+    explanation: "Registered by PoliNetwork",
+    submit: true,
+    commandId: randomUUID(),
+  })
+  const coursesRecord = await createAssociationStore(db).get(withCoursesId)
+  assert.deepEqual(
+    [coursesRecord?.profile.courses, coursesRecord?.profile.campuses],
+    [[offered.code], [offered.campus]]
+  )
+  await assert.rejects(
+    withCourses.create(staff, {
+      profile: { ...courseProfile, courses: [999_999_999] },
+      explanation: "Registered by PoliNetwork",
+      submit: true,
+      commandId: randomUUID(),
+    }),
+    { message: "Unknown course 999999999" }
+  )
+  // The catalogue is read without holding a connection, so registrations arriving together on a cold cache cannot wait
+  // for each other: with a pool of one, reading it inside the transaction would never end.
+  const single = new SQL({ ...connection, database: name, max: 1 })
+  try {
+    const singleDb = drizzle({ client: single, schema })
+    const cold = createAssociationService(
+      createAssociationStore(singleDb),
+      "https://admin.example.org",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      pgCourseCatalogue(singleDb)
+    )
+    const registration = (name: string) => ({
+      profile: { ...courseProfile, name },
+      explanation: "Registered by PoliNetwork",
+      submit: true,
+      commandId: randomUUID(),
+    })
+    const first = registration("Insieme 1")
+    const together = await Promise.race([
+      Promise.all([
+        cold.create(staff, first),
+        cold.create(staff, registration("Insieme 2")),
+        cold.create(staff, first),
+      ]),
+      Bun.sleep(10_000).then(() => assert.fail("Registrations wait for each other's connection")),
+    ])
+    assert.equal(together[0].id, together[2].id)
+    assert.notEqual(together[0].id, together[1].id)
+  } finally {
+    await single.close({ timeout: 0 })
+  }
   console.log(
     JSON.stringify({
       checked: [
@@ -485,6 +572,7 @@ try {
         "unpublish without deletion",
         "jsonb objects and invitation lookup",
         "concurrent requests over the daily limit",
+        "courses and campuses",
       ],
     })
   )
