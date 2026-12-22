@@ -1889,11 +1889,34 @@ export function createProjectPortalService(deps: {
             .where(and(eq(projectOwners.projectId, project.id), eq(projectOwners.ownerSub, input.sub)))
             .returning()
           if (!removed) fail("NOT_OWNER", "NOT_FOUND")
+          // Whoever is removed must not come back, or bring someone in, through an invitation sent before; also one sent
+          // as an account since merged into theirs.
+          const now = new Date()
+          const revoked = await tx
+            .update(projectInvites)
+            .set({ revokedAt: now, updatedAt: now })
+            .where(
+              and(
+                eq(projectInvites.projectId, project.id),
+                openInvite(now),
+                or(
+                  eq(projectInvites.invitedBy, input.sub),
+                  inArray(
+                    projectInvites.invitedBy,
+                    tx
+                      .select({ sub: mergedSubjects.sub })
+                      .from(mergedSubjects)
+                      .where(eq(mergedSubjects.intoSub, input.sub))
+                  )
+                )
+              )
+            )
+            .returning({ id: projectInvites.id })
           return {
             result: { projectId: project.id, sub: input.sub },
             target: ownerTarget(project.id, input.sub, project.title),
             before: { owner: true, source: removed.source },
-            after: { owner: false },
+            after: { owner: false, revokedInvites: revoked.length },
           }
         })
       },

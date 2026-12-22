@@ -282,6 +282,18 @@ try {
     request: null,
   })
 
+  // --- The IT Lead removes the sender: their open invitations go, the others stay ------------------------------------
+  await lead.owners.add({ projectId: guida.id, email: address("usr_alice") })
+  const fromAlice = await invite(alice, guida.id, "zoe@example.org")
+  const fromLead = await invite(lead, guida.id, "yan@example.org")
+  await lead.owners.remove({ projectId: guida.id, sub: "usr_alice" })
+  assert.equal(await reason(as("usr_zoe").invitation({ token: fromAlice.token })), "INVITE_NOT_FOUND")
+  assert.deepEqual(
+    (await lead.invites.list({ projectId: guida.id })).map((open) => open.id),
+    [fromLead.id]
+  )
+  await lead.invites.revoke({ id: fromLead.id })
+
   // --- Whose address it is comes from the directory read fresh, not from the cached identities --------------------------
   const toOlga = await invite(lead, guida.id, address("usr_olga"))
   const olga = as("usr_olga")
