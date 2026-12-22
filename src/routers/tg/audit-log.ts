@@ -1,7 +1,8 @@
 import { TRPCError } from "@trpc/server"
-import { desc, eq } from "drizzle-orm"
+import { and, desc, eq, isNotNull, lt, ne } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 import { z } from "zod"
+import { telegramNames } from "@/audit/names"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
 import {
@@ -171,5 +172,60 @@ export default createTRPCRouter({
           admin: e.admin ? copy(await decrypt(e.admin)) : null,
         }))
       )
+    }),
+
+  /**
+   * Every recorded moderation action, newest first, paged by `cursor` (the previous page's `nextCursor`). `by` keeps the
+   * automatic ones or those people took; `review` only the ones flagged for a human look.
+   */
+  list: policy(dashboard("tg:audit:read"))
+    .input(
+      z.object({
+        cursor: z.number().int().positive().optional(),
+        limit: z.number().int().min(1).max(100).default(50),
+        type: z.enum(ARRAY_AUDIT_TYPE).optional(),
+        by: z.enum(["people", "automatic"]).optional(),
+        targetId: z.number().int().optional(),
+        review: z.boolean().default(false),
+      })
+    )
+    .query(async ({ input }) => {
+      const rows = await DB.select({ record: AUDIT_LOG, groupTitle: SCHEMA.TG.groups.title })
+        .from(AUDIT_LOG)
+        .leftJoin(SCHEMA.TG.groups, eq(AUDIT_LOG.groupId, SCHEMA.TG.groups.telegramId))
+        .where(
+          and(
+            input.cursor ? lt(AUDIT_LOG.id, input.cursor) : undefined,
+            input.type ? eq(AUDIT_LOG.type, input.type) : undefined,
+            input.by ? (input.by === "automatic" ? eq : ne)(AUDIT_LOG.basis, AUDIT_BASIS.AUTOMATIC) : undefined,
+            input.targetId === undefined ? undefined : eq(AUDIT_LOG.targetId, input.targetId),
+            input.review ? isNotNull(AUDIT_LOG.review) : undefined
+          )
+        )
+        .orderBy(desc(AUDIT_LOG.id))
+        .limit(input.limit + 1)
+      const page = rows.slice(0, input.limit)
+      const names = await telegramNames([
+        ...new Set(
+          page.flatMap(({ record }) => [record.targetId, ...(record.actorTgId === null ? [] : [record.actorTgId])])
+        ),
+      ])
+      return {
+        records: page.map(({ record, groupTitle }) => ({
+          id: record.id,
+          createdAt: record.createdAt,
+          type: record.type,
+          target: { id: record.targetId, name: names.get(record.targetId) ?? null },
+          /** Null for the actions on every group. */
+          group: record.groupId === null ? null : { id: record.groupId, title: groupTitle },
+          until: record.until,
+          reason: record.reason,
+          basis: record.basis,
+          review: record.review,
+          /** Null for an automatic action, and for one made in Telegram whose author is unknown. */
+          actor: record.actorTgId === null ? null : { id: record.actorTgId, name: names.get(record.actorTgId) ?? null },
+        })),
+        nextCursor: rows.length > input.limit ? (page.at(-1)?.record.id ?? null) : null,
+      }
     }),
 })

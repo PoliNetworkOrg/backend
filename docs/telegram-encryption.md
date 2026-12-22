@@ -1,7 +1,7 @@
 # Telegram data encryption
 
-`tg_users.first_name`, `last_name`, `username` and `tg_messages.message` are encrypted by the backend
-(`src/utils/cipher.ts`). Until backend#136 they used AES-256-GCM with a fixed all-zero IV, which reuses one keystream for
+`tg_users.first_name`, `last_name`, `username`, `tg_messages.message` and `tg_moderation_items.content` are encrypted by
+the backend (`src/utils/cipher.ts`). Until backend#136 the first four used AES-256-GCM with a fixed all-zero IV, which reuses one keystream for
 every value. This page describes the format that replaced it, how existing rows were moved to it, and what that means
 for restoring old backups.
 
@@ -20,6 +20,7 @@ v2.<kid>.<base64url(nonce[12] ‖ tag[16] ‖ ciphertext)>
   claimed once at startup, so two purposes can't share a key:
   - `polinetwork-backend/tg.users/aes-256-gcm/k1`
   - `polinetwork-backend/tg.messages/aes-256-gcm/k1`
+  - `polinetwork-backend/tg.moderation/aes-256-gcm/k1`
   - `polinetwork-backend/tg.users.username/hmac-sha256/k1` (blind index)
 
   The same helpers (`subkey`, `sealBody`, `openBody`) also seal the invitation links waiting in the association mail
@@ -30,6 +31,7 @@ v2.<kid>.<base64url(nonce[12] ‖ tag[16] ‖ ciphertext)>
   ids of the stored row:
   - users, `userFieldContext`: `["tg_users", userId, "first_name" | "last_name" | "username"]`
   - messages, `messageContext`: `["tg_messages", chatId, messageId, authorId]`
+  - moderation cards, `itemContentContext`: `["tg_moderation_items", id, "content"]`
 
   A value copied into another row or column doesn't decrypt.
 - `tg_users.username_index` is the blind index of the username: `hex(HMAC-SHA256(k_idx, normalized))`, where

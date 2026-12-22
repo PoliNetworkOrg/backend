@@ -1,4 +1,5 @@
-import type { PostRegulation, SocketActor } from "./telegram"
+import type { ActAnswer } from "@/moderation/contract"
+import type { PostRegulation, PressModerationButton, SocketActor } from "./telegram"
 
 /**
  * The bot's socket server, registered by `server.ts` while it runs, for modules that would otherwise import the server
@@ -17,7 +18,13 @@ export type TelegramCommands = {
   logGrantInterrupt(data: { userId: number; actor: SocketActor }): Promise<boolean>
   /** Throws with the reason when the bot does not post it. */
   postRegulation(data: PostRegulation): Promise<{ messageIds: number[] }>
+  pressModerationButton(data: PressModerationButton): Promise<PressAnswer>
 }
+
+/** The bot's answer, or why there is none: `offline`, nothing was asked; `timeout`, it may still act. */
+export type PressAnswer = ActAnswer | { status: "offline" | "timeout"; message: null; item: null }
+
+export const OFFLINE: PressAnswer = { status: "offline", message: null, item: null }
 
 const NOT_ACTIVE = "Il canale con il bot Telegram non è attivo"
 let server: TelegramCommands | null = null
@@ -38,11 +45,12 @@ export function telegram(): TelegramCommands {
 
 /**
  * The bot, for best-effort commands: without a running socket server they fail as they do when no bot is connected
- * (false, or the reason for `postRegulation`).
+ * (false, `offline`, or the reason for `postRegulation`).
  */
 export const telegramBot: TelegramCommands = {
   leaveChat: async (data) => (server ? server.leaveChat(data) : false),
   logGrantCreate: async (data) => (server ? server.logGrantCreate(data) : false),
   logGrantInterrupt: async (data) => (server ? server.logGrantInterrupt(data) : false),
   postRegulation: async (data) => telegram().postRegulation(data),
+  pressModerationButton: async (data) => (server ? server.pressModerationButton(data) : OFFLINE),
 }
