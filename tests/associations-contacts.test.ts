@@ -396,4 +396,29 @@ describe("Contacts in the history and the audit log", () => {
       expect(JSON.stringify(h.mails)).not.toContain(secret)
     }
   })
+
+  it("record nothing when a command saves what was already there", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const router = makeRouter(h.service)
+    const send = (action: object) =>
+      router
+        .createCaller(as(owner.sub))
+        .command({ ...action, id, revision: h.rows.get(id)!.revision, commandId: randomUUID() } as never)
+    const contacts = [contact("public"), contact("polinetwork")]
+    const collaboration = { action: "collaboration", open: true, contactId: contacts[1]!.id }
+    audited.length = 0
+    await send({ action: "contacts", contacts })
+    await send(collaboration)
+    await vi.waitFor(() => expect(audited).toHaveLength(2))
+    const { revision, events } = structuredClone(h.rows.get(id)!)
+    await send({ action: "contacts", contacts })
+    await send(collaboration)
+    // Recorded after them: whatever they wrote would be there before it.
+    await send({ ...collaboration, open: false })
+    await vi.waitFor(() => expect(audited.length).toBeGreaterThan(2))
+    expect(audited).toHaveLength(3)
+    expect(h.rows.get(id)!.revision).toBe(revision + 1)
+    expect(h.rows.get(id)!.events).toHaveLength(events.length + 1)
+  })
 })
