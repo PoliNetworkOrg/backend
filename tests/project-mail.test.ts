@@ -65,7 +65,7 @@ describe("Progetti portal emails", () => {
     expect(mail).toMatchObject({
       outcome: "rejected",
       subject: "Richiesta respinta — Bot",
-      action: { label: "Apri le tue richieste", url: "https://admin.example.org/dashboard/projects" },
+      action: { label: "Apri le tue richieste", url: "https://admin.example.org/dashboard/projects?view=requests" },
     })
   })
 

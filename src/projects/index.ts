@@ -62,7 +62,7 @@ export function deliverProjectMail() {
       const directory = idp?.directory
       if (!directory) throw new Error("The account directory is unavailable")
       const accounts = new Map((await directory()).map((account) => [account.sub, account.email ?? null]))
-      return (sub) => accounts.get(sub) ?? null
+      return (sub) => accounts.get(sub)
     },
   })
 }

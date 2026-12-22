@@ -138,8 +138,9 @@ from the requests afresh on every call.
 | `invite.pending` | An open invitation to the viewer's address (Auth's directory), for a project they don't own | `action` | sent |
 
 A claim or a new project appears only on its requester's Home; a proposal on every owner's, since they share it, and on
-nobody's once they leave. A rejected claim drops off once the account owns the project or claims it again, however that
-later claim ends (rejected, it is the one shown). Approved, withdrawn and closed requests leave no item (an approved one
+nobody's once they leave. A rejected claim is left out while the account owns the project (an owner who leaves within the
+30 days sees it again), once the account claims it again, however that later claim ends (rejected, it is the one shown;
+one an account merge closed doesn't count), and once the project is deleted. Approved, withdrawn and closed requests leave no item (an approved one
 is among `projects`). `counters` (submitted claims, new projects and changes) is for the IT Lead (`admin:access` with
 `projects:review`) only, null for everyone else.
 
@@ -167,7 +168,8 @@ under a 5-minute lease, a minute's backoff doubling up to an hour after a failur
 
 No account's address is stored, and no address is logged. A decision's email names an account (`to.sub`); its address is
 read from PoliNetwork Auth's directory once per run that has something to send. An account without an address cancels its
-email; a directory that cannot be read fails the attempt, and the email is retried. A closed row keeps ids only (the
+email. A directory that cannot be read fails the attempt, and so does an account it doesn't list: the email is retried,
+by then for the account it was merged into, if it was. A closed row keeps ids only (the
 email, the request or invitation, the account and how it ended: `Delivered`, `Canceled`, `Undeliverable`), and a failed
 send logs the email's id, never the provider's error, which may quote the address. The template is `ProjectUpdateEmail`
 (`src/emails/templates/project-update.tsx`) with the Progetti headers; Message-ID `<project-<id>@polinetwork.org>`.

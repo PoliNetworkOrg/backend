@@ -24,9 +24,10 @@ export type ProjectMailMessage = Omit<ProjectMail, "to"> & { to: string }
 
 /**
  * Reads PoliNetwork Auth's directory once per drain, the first time an email needs an address: a lookup that answers an
- * account's address, or null when it has none. It throws when the directory cannot be read, and the email is retried.
+ * account's address, null when it has none, or undefined when the directory doesn't list the account. It throws when the
+ * directory cannot be read, and the email is retried.
  */
-export type ProjectMailAddresses = () => Promise<(sub: string) => string | null>
+export type ProjectMailAddresses = () => Promise<(sub: string) => string | null | undefined>
 
 /**
  * Sends the Progetti portal's queued emails, at most 20 a run, and deletes closed ones 30 days after they closed, with
@@ -46,7 +47,7 @@ export async function drainProjectMail(
   await db
     .delete(projectMail)
     .where(lte(projectMail.sentAt, sql`now() - ${RETENTION_DAYS}::integer * interval '1 day'`))
-  let lookup: Promise<(sub: string) => string | null> | undefined
+  let lookup: ReturnType<ProjectMailAddresses> | undefined
   for (let n = 0; n < MAX_CLAIMS_PER_DRAIN; n++) {
     const row = await db.transaction(async (tx) => {
       const now = new Date()
@@ -85,6 +86,18 @@ export async function drainProjectMail(
         .set({ sentAt: new Date(), mail: closedMail(row.mail, result) })
         .where(currentLease)
     }
+    /**
+     * Only for the recipient this attempt read: an account merge may have moved the email to another account since, and
+     * the next attempt reads that one.
+     */
+    const cancel = async (sub: string) => {
+      const [canceled] = await db
+        .update(projectMail)
+        .set({ sentAt: new Date(), mail: closedMail(row.mail, "Canceled") })
+        .where(and(currentLease, sql`${projectMail.mail} #>> '{to,sub}' = ${sub}`))
+        .returning({ id: projectMail.id })
+      if (!canceled) throw new Error("The email changed recipient")
+    }
     try {
       // An invitation goes only while it can still be accepted: not once it is accepted, revoked or expired.
       if (row.mail.kind === "invite") {
@@ -105,7 +118,7 @@ export async function drainProjectMail(
         }
       }
       const { to, ...message }: ProjectMail = row.mail.kind === "invite" ? openInviteMail(row.mail) : row.mail
-      let address: string | null
+      let address: string
       if ("email" in to) address = to.email
       else {
         // An owner's copy goes only to someone who still owns the project, as when it was queued.
@@ -115,17 +128,21 @@ export async function drainProjectMail(
             .from(projectOwners)
             .where(and(eq(projectOwners.projectId, to.ownerOf), eq(projectOwners.ownerSub, to.sub)))
           if (!owner) {
-            await close("Canceled")
+            await cancel(to.sub)
             continue
           }
         }
         lookup ??= deps.addresses()
         // A failed read fails this attempt and the next ones in the run: the directory is read again next run.
-        address = (await lookup)(to.sub)
-      }
-      if (!address) {
-        await close("Canceled")
-        continue
+        const known = (await lookup)(to.sub)
+        // PoliNetwork Auth deletes a merged account before it says so here: until then the email waits for its new account.
+        // One really deleted runs out of attempts.
+        if (known === undefined) throw new Error("The directory does not list the account")
+        if (!known) {
+          await cancel(to.sub)
+          continue
+        }
+        address = known
       }
       const controller = new AbortController()
       let timeout: ReturnType<typeof setTimeout> | undefined
