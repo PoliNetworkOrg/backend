@@ -30,6 +30,12 @@ export const PROJECT_PORTAL_REASONS = [
   "UNLISTED_CONTACT",
   /** No PoliNetwork account uses the address given to add an owner. */
   "ACCOUNT_NOT_FOUND",
+  /** Several PoliNetwork accounts use the address: it doesn't say which one is meant. */
+  "ACCOUNT_AMBIGUOUS",
+  /** The account was merged into another one: sign in again before continuing. */
+  "ACCOUNT_MERGED",
+  /** PoliNetwork Auth's directory of accounts cannot be read now: try again later. A tRPC `SERVICE_UNAVAILABLE`. */
+  "DIRECTORY_UNAVAILABLE",
 ] as const
 export const projectPortalReasonSchema = z.enum(PROJECT_PORTAL_REASONS)
 export type ProjectPortalReason = z.infer<typeof projectPortalReasonSchema>

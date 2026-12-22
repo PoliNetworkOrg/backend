@@ -61,7 +61,10 @@ const MINE_LIMIT = 200
 /** Decided requests the queue lists after the submitted ones. */
 const QUEUE_DECIDED_LIMIT = 300
 
-const STATUS_OF: Record<ProjectPortalReason, "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT"> = {
+const STATUS_OF: Record<
+  ProjectPortalReason,
+  "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "SERVICE_UNAVAILABLE"
+> = {
   ALREADY_OWNER: "CONFLICT",
   CLAIM_OPEN: "CONFLICT",
   OWNER_LIMIT: "CONFLICT",
@@ -72,6 +75,9 @@ const STATUS_OF: Record<ProjectPortalReason, "BAD_REQUEST" | "FORBIDDEN" | "NOT_
   REQUEST_NOT_FOUND: "NOT_FOUND",
   UNLISTED_CONTACT: "BAD_REQUEST",
   ACCOUNT_NOT_FOUND: "NOT_FOUND",
+  ACCOUNT_AMBIGUOUS: "CONFLICT",
+  ACCOUNT_MERGED: "CONFLICT",
+  DIRECTORY_UNAVAILABLE: "SERVICE_UNAVAILABLE",
 }
 const MESSAGES: Record<ProjectPortalReason, string> = {
   ALREADY_OWNER: "This account already manages the project",
@@ -84,6 +90,10 @@ const MESSAGES: Record<ProjectPortalReason, string> = {
   REQUEST_NOT_FOUND: "Request not found",
   UNLISTED_CONTACT: "Choose one of the projects' contacts",
   ACCOUNT_NOT_FOUND: "No account uses this address",
+  ACCOUNT_AMBIGUOUS:
+    "More than one account uses this address: ask the person to claim the project from the portal, then approve their request",
+  ACCOUNT_MERGED: "This account was merged. Sign in again before continuing.",
+  DIRECTORY_UNAVAILABLE: "The account directory is unavailable",
 }
 
 /** Fails a call with a stable reason (`error.data.reason`), which clients map to their own copy. */
@@ -262,8 +272,7 @@ export function createProjectPortalService(deps: {
       .select({ sub: mergedSubjects.sub })
       .from(mergedSubjects)
       .where(inArray(mergedSubjects.sub, subs))
-    if (alias)
-      throw new TRPCError({ code: "CONFLICT", message: "This account was merged. Sign in again before continuing." })
+    if (alias) fail("ACCOUNT_MERGED")
   }
 
   /** Locks a project for a write that changes its owners or decides one of its requests. */

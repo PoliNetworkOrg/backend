@@ -34,7 +34,8 @@ the directory, a project, the queue or the audit log, which keeps the method alo
 
 Errors carry a stable reason in `error.data.reason` (`PROJECT_PORTAL_REASONS`): `ALREADY_OWNER`, `CLAIM_OPEN`,
 `OWNER_LIMIT`, `REQUEST_DECIDED`, `STALE_REVISION`, `NOT_OWNER`, `PROJECT_NOT_FOUND`, `REQUEST_NOT_FOUND`,
-`UNLISTED_CONTACT`, `ACCOUNT_NOT_FOUND`.
+`UNLISTED_CONTACT`, `ACCOUNT_NOT_FOUND`, `ACCOUNT_AMBIGUOUS` (several accounts use the address), `ACCOUNT_MERGED` (sign
+in again), `DIRECTORY_UNAVAILABLE` (the only `SERVICE_UNAVAILABLE`).
 
 ## Tests
 
