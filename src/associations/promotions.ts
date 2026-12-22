@@ -1,0 +1,574 @@
+import { randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
+import { TRPCError } from "@trpc/server"
+import {
+  type CatalogueCourse,
+  PROMOTION_CAPTION_MAX,
+  PROMOTION_GROUP_GAP_DAYS,
+  PROMOTION_GROUP_KINDS,
+  PROMOTION_MIN_NOTICE_DAYS,
+  type Promotion,
+  type PromotionCommand,
+  type PromotionConflict,
+  type PromotionContent,
+  type PromotionExam,
+  type PromotionGroup,
+  type PromotionGroupChoice,
+  type PromotionPublished,
+  type PromotionQueueFilter,
+  type PromotionStatus,
+  type PromotionTarget,
+  type PromotionTransition,
+} from "./contract"
+import { type CalendarEvent, consents, POLINETWORK, represents } from "./events"
+import type { Mail, Record, Viewer } from "./service"
+
+// Promotion requests: an association asks PoliNetwork to post a message in its channels and groups (RRI reg. 4 art. 7;
+// see "Promotions" in docs/associations/README.md). Publication is manual: a reviewer posts, then says where.
+
+const DAY_MS = 86_400_000
+export const GROUP_GAP_MS = PROMOTION_GROUP_GAP_DAYS * DAY_MS
+/** The actor of what no one did by hand. */
+const SYSTEM = "system"
+
+/** A promotion as stored: with accounts, and every transition, internal ones included. */
+export type StoredPromotion = {
+  id: string
+  associationId: string
+  eventId: string | null
+  authorSub: string
+  authorName: string
+  /** Who last sent it to PoliNetwork: with the author, the one told about PoliNetwork's decisions. */
+  submittedBySub: string | null
+  submittedByName: string | null
+  status: PromotionStatus
+  revision: number
+  content: PromotionContent
+  resolution: { groups: PromotionGroupChoice[] } | null
+  scheduledAt: string | null
+  published: PromotionPublished | null
+  createdAt: string
+  updatedAt: string
+  /** Empty where only the promotion was read (lists). */
+  transitions: (PromotionTransition & { actorSub: string })[]
+}
+/** What the author and the submitter read by email: never the message itself, which stays in the portal. */
+export type PromotionNotice = {
+  /** The new status, or null for a comment. */
+  status: PromotionStatus | null
+  recipientName: string
+  associationName: string
+  title: string
+  /** The reason or the comment. */
+  note: string
+  url: string
+}
+/** Another promotion's confirmed Telegram group, as the 15-day rule reads it. */
+export type GroupRow = { promotionId: string; telegramId: number; title: string; associationName: string; at: string }
+
+/** Another promotion of `telegramIds` that a promotion at `at`, or later, may clash with. */
+export type ReadGroups = (telegramIds: number[], at: string) => Promise<GroupRow[]>
+export type PromotionStore = {
+  /** Without their history. */
+  list(filter: PromotionQueueFilter & { associationId?: string }): Promise<StoredPromotion[]>
+  get(id: string): Promise<StoredPromotion | null>
+  /** The groups held by every promotion but `except`. */
+  groups(telegramIds: number[], at: string, except: string): Promise<GroupRow[]>
+  /**
+   * Saves a new promotion under a shared lock on its association, given to `operation`; with `replay`, the ID is already
+   * taken, and the promotion returned is only compared with the saved one.
+   */
+  create(
+    input: { id: string; associationId: string },
+    actor: string,
+    operation: (owner: Record | null, replay: boolean) => StoredPromotion
+  ): Promise<{ id: string; replayed: boolean }>
+  /**
+   * Changes a promotion under a shared lock on its association, then its own. `readGroups` first locks each group until
+   * the transaction ends, so that two promotions cannot both find it free; the groups the promotion holds afterwards
+   * (`heldGroups`) are saved with it, and the emails returned are queued.
+   */
+  change<T>(
+    id: string,
+    actor: string,
+    operation: (p: StoredPromotion, owner: Record, readGroups: ReadGroups) => Promise<{ mail: Mail[]; result: T }>
+  ): Promise<T>
+  /** What "Da fare" may show of these associations, without their history. */
+  forHome(associationIds: string[], now: Date): Promise<StoredPromotion[]>
+  counts(now: Date): Promise<{ promotions: number; promotionsToSchedule: number; promotionsOverdue: number }>
+}
+
+export type PromotionDependencies = {
+  store: PromotionStore
+  registry: { get(id: string): Promise<Record | null>; list(): Promise<Record[]> }
+  event(id: string): Promise<Pick<CalendarEvent, "associationId" | "status" | "content" | "published"> | null>
+  catalogue(): Promise<CatalogueCourse[]>
+  exams: {
+    /** Which of these codes are exams of the current academic year. */
+    known(codes: string[]): Promise<Set<string>>
+    search(query: string, courseCode?: number): Promise<PromotionExam[]>
+  }
+  groups: {
+    /** Which of these are Telegram groups the bot knows. */
+    known(telegramIds: number[]): Promise<Set<number>>
+    search(query: string): Promise<PromotionGroup[]>
+  }
+  isUpload: (url: string) => boolean
+  dashboardUrl: string
+}
+
+function fail(code: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST", message: string): never {
+  throw new TRPCError({ code, message })
+}
+
+const groupKinds = new Set<string>(PROMOTION_GROUP_KINDS)
+const isGroupTarget = (target: PromotionTarget | undefined) => !!target && groupKinds.has(target.kind)
+/** Still open: what a representative can withdraw, and the system when the association ends. */
+export const BEFORE_PUBLICATION: PromotionStatus[] = [
+  "draft",
+  "submitted",
+  "changes_requested",
+  "approved",
+  "scheduled",
+]
+const EDITABLE: PromotionStatus[] = ["draft", "changes_requested"]
+const HOLDS_GROUPS: PromotionStatus[] = ["approved", "scheduled", "published"]
+
+/** When a promotion is (or was) in its groups: published, else scheduled, else desired. */
+export const effectiveAt = (p: Pick<StoredPromotion, "published" | "scheduledAt" | "content">) =>
+  p.published?.at ?? p.scheduledAt ?? p.content.desiredAt
+
+/** The Telegram groups among the confirmed destinations: never channels or "other", which the 15-day rule exempts. */
+const telegramGroups = (targets: readonly PromotionTarget[], choices: readonly PromotionGroupChoice[]) =>
+  [
+    ...new Set(
+      choices.flatMap(({ targetIndex, telegramId }) =>
+        telegramId !== null && isGroupTarget(targets[targetIndex]) ? [telegramId] : []
+      )
+    ),
+  ].sort((a, b) => a - b)
+
+/** The groups a promotion keeps from the others, ascending: confirmed ones, once approved and until it is withdrawn. */
+export const heldGroups = (p: StoredPromotion) =>
+  HOLDS_GROUPS.includes(p.status) ? telegramGroups(p.content.targets, p.resolution?.groups ?? []) : []
+
+/** The first time at or after `at` that is at least 15 days from every one of `others`. */
+export function nextFreeAt(others: readonly number[], at: number) {
+  let candidate = at
+  for (;;) {
+    const clash = others.find((other) => Math.abs(other - candidate) < GROUP_GAP_MS)
+    if (clash === undefined) return candidate
+    candidate = clash + GROUP_GAP_MS
+  }
+}
+
+/**
+ * The 15-day rule (RRI c. 8): the promotions of `rows` less than 15 days from `at`, whichever association sent them,
+ * each with the first time its group is free. `rows` never holds the promotion's own.
+ */
+export function groupConflicts(rows: readonly GroupRow[], at: string): PromotionConflict[] {
+  const time = Date.parse(at)
+  return rows
+    .filter((row) => Math.abs(Date.parse(row.at) - time) < GROUP_GAP_MS)
+    .map((row) => ({
+      ...row,
+      nextFreeAt: new Date(
+        nextFreeAt(
+          rows.filter((other) => other.telegramId === row.telegramId).map((other) => Date.parse(other.at)),
+          time
+        )
+      ).toISOString(),
+    }))
+    .sort((a, b) => a.telegramId - b.telegramId || Date.parse(a.at) - Date.parse(b.at))
+}
+
+type StoredTransition = StoredPromotion["transitions"][number]
+/** Adds a status change, or with `to: null` a comment, to the history. */
+function record(p: StoredPromotion, to: PromotionStatus | null, entry: Partial<StoredTransition> & { at: string }) {
+  p.transitions.push({
+    id: randomUUID(),
+    kind: to ? "transition" : "comment",
+    from: to ? p.status : null,
+    to,
+    actorSub: SYSTEM,
+    actorName: POLINETWORK,
+    body: "",
+    internal: false,
+    data: null,
+    ...entry,
+  })
+  if (to) p.status = to
+  p.revision++
+  p.updatedAt = entry.at
+}
+
+/**
+ * The association was archived or deleted: the system withdraws a promotion still open, which frees its groups.
+ * Restoring the association does not reopen it.
+ */
+export function withdrawForAssociation(p: StoredPromotion, reason: string, at: string) {
+  record(p, "withdrawn", { body: reason, at })
+}
+
+/** What a content is checked against, read before the locks: whether it may be saved is decided under them. */
+type References = { catalogue: CatalogueCourse[]; exams: Set<string>; eventPoster: string | null }
+
+const courseCodes = (c: PromotionContent) =>
+  c.targets.flatMap((target) => ("courseCode" in target && target.courseCode !== null ? [target.courseCode] : []))
+const examCodes = (c: PromotionContent) =>
+  c.targets.flatMap((target) => (target.kind === "examGroup" ? [target.examCode] : []))
+const posterOf = (e: Pick<CalendarEvent, "content" | "published"> | null) =>
+  e ? (e.published?.content ?? e.content).poster : null
+
+export function createPromotionService(deps: PromotionDependencies) {
+  const { store, registry } = deps
+
+  const requireReviewer = (v: Viewer) => {
+    if (!v.promotionReviewer) fail("FORBIDDEN", "Promotion review permission is required")
+  }
+  /** Representatives, `associations:review` operators (read only) and reviewers see an association's promotions. */
+  const sees = (r: Record, v: Viewer) => !!represents(r, v.sub) || v.operator || !!v.promotionReviewer
+
+  function present(p: StoredPromotion, r: Record, v: Viewer): Promotion {
+    const member = represents(r, v.sub)
+    const responsible = member?.role === "responsible"
+    const reviewer = !!v.promotionReviewer
+    const canEdit = !!member && r.status === "active" && EDITABLE.includes(p.status)
+    return {
+      id: p.id,
+      associationId: p.associationId,
+      associationName: r.profile.name,
+      eventId: p.eventId,
+      status: p.status,
+      revision: p.revision,
+      content: p.content,
+      authorName: p.authorName,
+      resolution: p.resolution,
+      scheduledAt: p.scheduledAt,
+      published: p.published,
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+      // Internal notes never leave the backend for anyone but a reviewer.
+      transitions: p.transitions.filter((t) => reviewer || !t.internal).map(({ actorSub: _, ...t }) => t),
+      associationCourses: r.published?.courses ?? [],
+      reviewer,
+      canEdit,
+      canSubmit: canEdit && responsible,
+      canWithdraw:
+        !!member &&
+        BEFORE_PUBLICATION.includes(p.status) &&
+        (responsible || (p.status === "draft" && p.authorSub === v.sub)),
+      canComment: !!member || reviewer,
+    }
+  }
+
+  async function references(c: PromotionContent, eventId: string | null): Promise<References> {
+    const exams = examCodes(c)
+    const [catalogue, known, event] = await Promise.all([
+      courseCodes(c).length ? deps.catalogue() : [],
+      exams.length ? deps.exams.known(exams) : new Set<string>(),
+      eventId ? deps.event(eventId) : null,
+    ])
+    return { catalogue, exams: known, eventPoster: posterOf(event) }
+  }
+  function check(c: PromotionContent, storedPoster: string | null, { catalogue, exams, eventPoster }: References) {
+    if (c.poster && c.poster !== storedPoster && c.poster !== eventPoster && !deps.isUpload(c.poster))
+      fail("BAD_REQUEST", "Upload the poster through the portal")
+    if (c.poster && c.text.length > PROMOTION_CAPTION_MAX)
+      fail("BAD_REQUEST", "A message with a poster is at most 1024 characters")
+    if (c.targets.some((target, index) => c.targets.slice(0, index).some((other) => isDeepStrictEqual(target, other))))
+      fail("BAD_REQUEST", "List each target once")
+    for (const code of courseCodes(c)) {
+      const course = catalogue.find((candidate) => candidate.code === code)
+      if (!course) fail("BAD_REQUEST", `Unknown course ${code}`)
+      if (!course.active) fail("BAD_REQUEST", `Course ${code} is no longer offered`)
+    }
+    for (const code of examCodes(c)) if (!exams.has(code)) fail("BAD_REQUEST", `Unknown exam ${code}`)
+    if (c.deadlineAt && Date.parse(c.deadlineAt) < Date.parse(c.desiredAt))
+      fail("BAD_REQUEST", "The deadline cannot be before the desired date")
+  }
+
+  /** The association's own event, or one it confirmed as co-organizer; published and not cancelled. */
+  async function requireSourceEvent(eventId: string, associationId: string) {
+    const e = await deps.event(eventId)
+    if (!e) fail("NOT_FOUND", "Event not found")
+    const coOrganizes =
+      !!e.published?.content.coOrganizerIds.includes(associationId) &&
+      consents(e.published.collaborationDecisions[associationId])
+    if (e.associationId !== associationId && !coOrganizes)
+      fail("FORBIDDEN", "Promote an event of the association or one it confirmed as co-organizer")
+    if (!e.published) fail("BAD_REQUEST", "Only a published event can be promoted")
+    if (e.status === "cancelled") fail("BAD_REQUEST", "A cancelled event cannot be promoted")
+  }
+
+  /** The representatives of an active association ask for promotions, and so upload posters for them. */
+  const canRequest = (r: Record | null, v: Viewer) =>
+    !!r && !r.deletedAt && r.registered && r.status === "active" && !!represents(r, v.sub)
+
+  /**
+   * To the author and the submitter, except whoever did it, while they represent the association. The outbox checks that
+   * again when it sends, and reads their address then.
+   */
+  function notify(p: StoredPromotion, r: Record, v: Viewer, status: PromotionStatus | null, note: string): Mail[] {
+    const recipients = new Map([[p.authorSub, p.authorName]])
+    if (p.submittedBySub) recipients.set(p.submittedBySub, p.submittedByName ?? p.submittedBySub)
+    return [...recipients].flatMap(([sub, recipientName]) =>
+      sub !== v.sub && represents(r, sub)
+        ? [
+            {
+              id: randomUUID(),
+              to: "",
+              subject: `${p.content.title} — ${r.profile.name}`,
+              text: "",
+              recipient: { associationId: r.id, sub },
+              promotion: {
+                status,
+                recipientName,
+                associationName: r.profile.name,
+                title: p.content.title,
+                note,
+                url: `${deps.dashboardUrl}/dashboard/associations/promotions/${p.id}`,
+              },
+            },
+          ]
+        : []
+    )
+  }
+
+  return {
+    async list(v: Viewer, associationId: string) {
+      const r = await registry.get(associationId)
+      if (!r || r.deletedAt || !sees(r, v)) fail("NOT_FOUND", "Association not found")
+      return (await store.list({ associationId }))
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+        .map((p) => present(p, r, v))
+    },
+    async get(v: Viewer, id: string) {
+      const p = await store.get(id)
+      const r = p && (await registry.get(p.associationId))
+      if (!p || !r || r.deletedAt || !sees(r, v)) fail("NOT_FOUND", "Promotion not found")
+      return present(p, r, v)
+    },
+    /** Every association's promotions, for reviewers: submitted first, then by desired date. */
+    async queue(v: Viewer, filter: PromotionQueueFilter) {
+      requireReviewer(v)
+      const [promotions, records] = await Promise.all([store.list(filter), registry.list()])
+      const associations = new Map(records.map((r) => [r.id, r]))
+      return promotions
+        .sort(
+          (a, b) =>
+            Number(b.status === "submitted") - Number(a.status === "submitted") ||
+            Date.parse(a.content.desiredAt) - Date.parse(b.content.desiredAt)
+        )
+        .flatMap((p) => {
+          const r = associations.get(p.associationId)
+          return r && !r.deletedAt ? [present(p, r, v)] : []
+        })
+    },
+    /** Whether the viewer may ask for promotions, and so upload a poster, for this association. */
+    async canRequest(v: Viewer, associationId: string) {
+      return canRequest(await registry.get(associationId), v)
+    },
+    async create(
+      v: Viewer,
+      input: { id: string; associationId: string; content: PromotionContent; eventId?: string | undefined }
+    ) {
+      const eventId = input.eventId ?? null
+      const refs = await references(input.content, eventId)
+      // Reported only once the account is known to be a representative: it says whether an event exists.
+      const eventRefusal = eventId
+        ? await requireSourceEvent(eventId, input.associationId).catch((error: unknown) => ({ error }))
+        : undefined
+      return store.create(input, v.sub, (owner, replay) => {
+        if (!owner || owner.deletedAt) fail("NOT_FOUND", "Association not found")
+        if (!canRequest(owner, v))
+          fail("FORBIDDEN", "Only the representatives of an active association can request a promotion")
+        // A retry confirms the save even after, say, its event was cancelled.
+        if (!replay) {
+          if (eventRefusal) throw eventRefusal.error
+          check(input.content, null, refs)
+        }
+        const now = new Date().toISOString()
+        const p: StoredPromotion = {
+          id: input.id,
+          associationId: input.associationId,
+          eventId,
+          authorSub: v.sub,
+          authorName: v.name,
+          submittedBySub: null,
+          submittedByName: null,
+          status: "draft",
+          revision: 0,
+          content: input.content,
+          resolution: null,
+          scheduledAt: null,
+          published: null,
+          createdAt: now,
+          updatedAt: now,
+          transitions: [],
+        }
+        record(p, "draft", { from: null, actorSub: v.sub, actorName: v.name, at: now })
+        p.revision = 0
+        return p
+      })
+    },
+    /** Runs one command; returns what the audit log keeps of it, never its text, read under the promotion's lock. */
+    async command(v: Viewer, c: PromotionCommand) {
+      const current = await store.get(c.id)
+      if (!current) fail("NOT_FOUND", "Promotion not found")
+      const checked = c.action === "save" ? c.content : c.action === "submit" ? current.content : null
+      const [refs, knownGroups] = await Promise.all([
+        checked && references(checked, current.eventId),
+        c.action === "approve"
+          ? deps.groups.known(c.groups.flatMap(({ telegramId }) => (telegramId === null ? [] : [telegramId])))
+          : new Set<number>(),
+      ])
+      return store.change(c.id, v.sub, async (p, r, readGroups) => {
+        if (r.deletedAt || !sees(r, v)) fail("NOT_FOUND", "Promotion not found")
+        if (p.revision !== c.revision) fail("CONFLICT", "The promotion changed, reload it")
+        const from = p.status
+        const mail = await apply(v, c, p, r, { refs, knownGroups, readGroups })
+        return {
+          mail,
+          result: {
+            id: p.id,
+            associationId: r.id,
+            from,
+            to: p.status,
+            targets: p.content.targets.map((target) => target.kind),
+            groups: heldGroups(p),
+          },
+        }
+      })
+    },
+    /** What `approve` and `schedule` would refuse, changing nothing. */
+    async checkGroups(v: Viewer, input: { promotionId: string; groups: PromotionGroupChoice[]; at: string }) {
+      requireReviewer(v)
+      const p = await store.get(input.promotionId)
+      if (!p) fail("NOT_FOUND", "Promotion not found")
+      const ids = telegramGroups(p.content.targets, input.groups)
+      return { conflicts: groupConflicts(await store.groups(ids, input.at, p.id), input.at) }
+    },
+    async searchGroups(v: Viewer, query: string) {
+      requireReviewer(v)
+      return deps.groups.search(query)
+    },
+    searchExams: (query: string, courseCode?: number) => deps.exams.search(query, courseCode),
+    /** For "Da fare" and its counters (see `createHomeService`). */
+    forHome: store.forHome,
+    counts: store.counts,
+  }
+
+  /** Applies a command to `p`, already read under its lock, and returns the emails it causes. */
+  async function apply(
+    v: Viewer,
+    c: PromotionCommand,
+    p: StoredPromotion,
+    r: Record,
+    { refs, knownGroups, readGroups }: { refs: References | null; knownGroups: Set<number>; readGroups: ReadGroups }
+  ): Promise<Mail[]> {
+    const member = represents(r, v.sub)
+    const responsible = member?.role === "responsible"
+    const at = new Date().toISOString()
+    const by = { actorSub: v.sub, actorName: v.name, at }
+    const move = (to: PromotionStatus, body = "", data: PromotionTransition["data"] = null) => {
+      record(p, to, { ...by, body, data })
+      return notify(p, r, v, to, body)
+    }
+    const requireMember = () => {
+      if (!member) fail("FORBIDDEN", "Only the association's representatives can do this")
+    }
+    const requireActive = () => {
+      if (r.status !== "active")
+        fail("FORBIDDEN", "The association is not active: its representatives can only withdraw and comment")
+    }
+    const requireStatus = (statuses: PromotionStatus[], message: string) => {
+      if (!statuses.includes(p.status)) fail("CONFLICT", message)
+    }
+    const requireFree = async (groups: PromotionGroupChoice[], when: string) => {
+      const ids = telegramGroups(p.content.targets, groups)
+      if (ids.length && groupConflicts(await readGroups(ids, when), when).length)
+        fail("CONFLICT", "A group already has a promotion within 15 days")
+    }
+    switch (c.action) {
+      case "save":
+        requireMember()
+        requireActive()
+        requireStatus(EDITABLE, "This promotion can no longer be changed")
+        if (refs) check(c.content, p.content.poster, refs)
+        p.content = c.content
+        p.revision++
+        p.updatedAt = at
+        return []
+      case "submit":
+        requireMember()
+        requireActive()
+        if (!responsible) fail("FORBIDDEN", "Only a responsible can send a promotion to PoliNetwork")
+        requireStatus(EDITABLE, "This promotion can no longer be sent")
+        if (refs) check(p.content, p.content.poster, refs)
+        if (Date.parse(p.content.desiredAt) < Date.now() + PROMOTION_MIN_NOTICE_DAYS * DAY_MS)
+          fail("BAD_REQUEST", "Choose a desired date at least 3 days ahead")
+        p.submittedBySub = v.sub
+        p.submittedByName = v.name
+        return move("submitted")
+      case "withdraw":
+        requireMember()
+        requireStatus(BEFORE_PUBLICATION, "This promotion can no longer be withdrawn")
+        if (!responsible && !(p.status === "draft" && p.authorSub === v.sub))
+          fail("FORBIDDEN", "Only a responsible can withdraw this promotion")
+        return move("withdrawn")
+      case "comment":
+        if (c.internal && !v.promotionReviewer) fail("FORBIDDEN", "Only reviewers can write internal notes")
+        if (!member && !v.promotionReviewer)
+          fail("FORBIDDEN", "Only the association's representatives and the reviewers can comment")
+        record(p, null, { ...by, body: c.body, internal: c.internal })
+        return c.internal ? [] : notify(p, r, v, null, c.body)
+      case "requestChanges":
+        requireReviewer(v)
+        requireStatus(["submitted"], "The promotion is not waiting for a decision")
+        return move("changes_requested", c.reason)
+      case "approve": {
+        requireReviewer(v)
+        requireStatus(["submitted"], "The promotion is not waiting for a decision")
+        for (const choice of c.groups) {
+          const target = p.content.targets[choice.targetIndex]
+          if (!target) fail("BAD_REQUEST", "Confirm the groups of the promotion's own targets")
+          if (isGroupTarget(target) && (choice.telegramId === null || !knownGroups.has(choice.telegramId)))
+            fail("BAD_REQUEST", "Choose a Telegram group the bot knows for each group target")
+        }
+        if (p.content.targets.some((_, index) => !c.groups.some((choice) => choice.targetIndex === index)))
+          fail("BAD_REQUEST", "Confirm at least one group or channel for each target")
+        await requireFree(c.groups, effectiveAt(p))
+        p.resolution = { groups: c.groups }
+        return move("approved")
+      }
+      case "reject":
+        requireReviewer(v)
+        requireStatus(["submitted", "approved", "scheduled"], "This promotion can no longer be rejected")
+        return move("rejected", c.reason)
+      case "schedule":
+        requireReviewer(v)
+        requireStatus(["approved", "scheduled"], "Approve the promotion before scheduling it")
+        if (Date.parse(c.at) < Date.now() - 60_000) fail("BAD_REQUEST", "Choose a time in the future")
+        if (p.content.deadlineAt && Date.parse(c.at) > Date.parse(p.content.deadlineAt))
+          fail("BAD_REQUEST", "Schedule the promotion before its deadline")
+        await requireFree(p.resolution?.groups ?? [], c.at)
+        p.scheduledAt = c.at
+        return move("scheduled", "", { at: c.at })
+      case "markPublished": {
+        requireReviewer(v)
+        requireStatus(["approved", "scheduled"], "Approve the promotion before marking it published")
+        if (Date.parse(c.at) > Date.now() + 60_000) fail("BAD_REQUEST", "The publication time cannot be in the future")
+        const urls = new Map(c.links.map((link) => [link.resolutionIndex, link.url]))
+        const groups = p.resolution?.groups ?? []
+        if (c.links.length !== groups.length || !groups.every((_, index) => urls.has(index)))
+          fail("BAD_REQUEST", "Give one link for each confirmed group")
+        p.published = {
+          at: c.at,
+          links: groups.map(({ telegramId, title }, index) => ({ telegramId, title, url: urls.get(index) ?? null })),
+        }
+        return move("published", "", { at: c.at })
+      }
+    }
+  }
+}

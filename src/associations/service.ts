@@ -32,6 +32,7 @@ import type {
 import { MAX_OTHER_CONTACTS, MAX_PUBLIC_CONTACTS } from "./contract"
 import { type CourseCatalogue, campusesOf, checkProfileCourses, namesCourses, sortCatalogue } from "./courses"
 import type { EventInvite, EventNotice } from "./events"
+import type { PromotionNotice } from "./promotions"
 
 /**
  * Who is calling. `operator` approves (`admin:access` + `associations:review`). A representative needs no permission:
@@ -44,6 +45,8 @@ export type Viewer = {
   name: string
   operator: boolean
   override?: boolean
+  /** Decides on promotion requests (`associations:promotions:review`): apart from `operator`, neither includes the other. */
+  promotionReviewer?: boolean
   email?: string
   identity?: RequesterIdentity
 }
@@ -112,6 +115,8 @@ export type Mail = {
   reviewDecision?: ReviewDecision
   /** A calendar event notification, sent with the standard email layout instead of `text`. */
   event?: EventNotice
+  /** A promotion's notification, likewise; its `to` is read from the account in `recipient` when it is sent. */
+  promotion?: PromotionNotice
   /** Sent only while `sub` still represents the association, as the outbox checks before sending. */
   recipient?: { associationId: string; sub: string }
   accessConfirmation?: { associationId: string; requestId: string; sub: string }
@@ -139,7 +144,8 @@ export type Store = {
   ): Promise<{ id: string; replayed: boolean }>
   /**
    * Changes two records under their row locks. With `moveEvents`, the source's calendar events move to the destination in
-   * the same transaction (`moveEventAssociation`): its own, and those it co-organizes. It is told which ones moved.
+   * the same transaction (`moveEventAssociation`): its own, and those it co-organizes. It is told which ones moved. The
+   * source's promotions move too, as they are.
    */
   transfer<T>(
     from: string,
@@ -149,7 +155,8 @@ export type Store = {
     moveEvents?: (moved: MovedEvent[]) => void
   ): Promise<T>
   /**
-   * Changes one record under its row lock. With `requester`, first takes that account's lock and counts its access and
+   * Changes one record under its row lock. A change that archives or deletes the association also withdraws its open
+   * promotions, in the same transaction. With `requester`, first takes that account's lock and counts its access and
    * representative requests of the last day (`recentRequests`), so concurrent requests can't pass the limit together.
    */
   change<T>(

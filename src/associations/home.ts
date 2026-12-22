@@ -1,6 +1,7 @@
 import { allContacts, isStaleContact, workingProposal } from "./contacts"
 import type { Home, HomeItem, HomeItemKind } from "./contract"
 import type { createEventService, PresentedEvent } from "./events"
+import type { createPromotionService, StoredPromotion } from "./promotions"
 import { canBePublished, canConfirmAccess, type Record, type Viewer } from "./service"
 
 // "Da fare": what needs an account's attention across the associations it deals with, and how long the approvers'
@@ -21,6 +22,10 @@ export const HOME_URGENCY = {
   "event.changes": "action",
   "event.draft": "todo",
   "event.upcoming": "info",
+  "promotion.changes": "action",
+  "promotion.draft": "todo",
+  "promotion.scheduled": "info",
+  "promotion.published": "info",
 } satisfies { [K in HomeItemKind]: HomeItem["urgency"] }
 const ORDER = { action: 0, todo: 1, info: 2 }
 
@@ -61,6 +66,36 @@ export function eventItems(
       items.push({ kind: "event.upcoming", targetId: e.id, at: published.content.startsAt })
   }
   return items
+}
+
+/**
+ * An association's promotion items for one of its representatives: a request PoliNetwork sent back, a draft (its
+ * author's, or any for a responsible), one scheduled within 7 days, one published in the last 7.
+ */
+export function promotionItems(
+  promotions: readonly Pick<StoredPromotion, "id" | "status" | "authorSub" | "content" | "scheduledAt" | "published">[],
+  viewer: { sub: string; responsible: boolean },
+  now = Date.now()
+): Found[] {
+  return promotions.flatMap((p): Found[] => {
+    const item = (kind: HomeItemKind, at: string | null): Found[] => [{ kind, targetId: p.id, at }]
+    switch (p.status) {
+      case "changes_requested":
+        return item("promotion.changes", p.content.desiredAt)
+      case "draft":
+        return viewer.responsible || p.authorSub === viewer.sub ? item("promotion.draft", p.content.desiredAt) : []
+      case "scheduled": {
+        const at = Date.parse(p.scheduledAt ?? "")
+        return at >= now && at <= now + 7 * DAY_MS ? item("promotion.scheduled", p.scheduledAt) : []
+      }
+      case "published": {
+        const at = Date.parse(p.published?.at ?? "")
+        return at <= now && at >= now - 7 * DAY_MS ? item("promotion.published", p.published?.at ?? null) : []
+      }
+      default:
+        return []
+    }
+  })
 }
 
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
@@ -129,26 +164,40 @@ function requestCounters(records: Record[]) {
 
 export function createHomeService(
   registry: { list(): Promise<Record[]> },
-  events: Pick<ReturnType<typeof createEventService>, "forHome" | "countSubmitted">
+  events: Pick<ReturnType<typeof createEventService>, "forHome" | "countSubmitted">,
+  promotions: Pick<ReturnType<typeof createPromotionService>, "forHome" | "counts">
 ) {
   return {
     async home(v: Viewer): Promise<Home> {
       const now = Date.now()
-      // One read of the register, then one of the events of every association concerned. Archived and deleted
-      // associations produce nothing.
+      // One read of the register, then one of the events and one of the promotions of every association concerned.
+      // Archived and deleted associations produce nothing.
       const register = await registry.list()
       const records = register.filter((r) => !r.deletedAt && r.status !== "archived")
-      const [calendar, submittedEvents] = await Promise.all([
+      const memberOf = (r: Record) => r.members.find((m) => m.sub === v.sub && m.active)
+      const own = records.filter((r) => r.registered && memberOf(r)).map((r) => r.id)
+      const [calendar, submittedEvents, requested, promotionCounters] = await Promise.all([
         events.forHome(v, register),
         v.operator ? events.countSubmitted() : 0,
+        own.length ? promotions.forHome(own, new Date(now)) : [],
+        v.promotionReviewer ? promotions.counts(new Date(now)) : null,
       ])
+      const promotionsOf = Map.groupBy(requested, (p) => p.associationId)
       const items: HomeItem[] = []
       for (const r of records) {
-        const member = r.members.find((m) => m.sub === v.sub && m.active)
+        const member = memberOf(r)
         const found = [...applicantItems(r, v, !!member), ...(member ? representativeItems(r, v, member.role) : [])]
         // The Direttivo has its own events to prepare for an association, without being reminded of its calendar.
         for (const item of eventItems(calendar.get(r.id) ?? [], r.id, now))
           if (member || item.kind !== "event.upcoming") found.push(item)
+        if (member)
+          found.push(
+            ...promotionItems(
+              promotionsOf.get(r.id) ?? [],
+              { sub: v.sub, responsible: member.role === "responsible" },
+              now
+            )
+          )
         for (const { kind, targetId, at } of found) {
           const urgency = HOME_URGENCY[kind]
           if (r.status === "suspended" && urgency !== "action") continue
@@ -157,7 +206,10 @@ export function createHomeService(
       }
       return {
         items: sortHomeItems(items),
-        counters: v.operator ? { ...requestCounters(records), events: submittedEvents } : null,
+        // Each counter only with the permission that reviews its queue: promotions apart from the rest.
+        counters: v.operator
+          ? { ...requestCounters(records), events: submittedEvents, ...promotionCounters }
+          : promotionCounters,
       }
     },
   }

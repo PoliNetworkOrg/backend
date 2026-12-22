@@ -7,6 +7,7 @@ vi.mock("@/emails/mailer", () => ({ sendAssociationEmail: vi.fn() }))
 vi.mock("@/env", () => ({
   env: { ESIGN_DASHBOARD_URL: "https://admin.example.org", ENCRYPTION_KEY: "00".repeat(32) },
 }))
+vi.mock("@/groups/search", () => ({ searchGroups: vi.fn() }))
 vi.mock("@/logger", () => ({ logger: { warn: vi.fn() } }))
 
 // Each test starts with the identities cache empty, as after a restart.

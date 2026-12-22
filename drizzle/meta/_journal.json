@@ -568,6 +568,13 @@
       "when": 1797398089634,
       "tag": "0080_project_invites",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1797959482798,
+      "tag": "0081_association_promotions",
+      "breakpoints": true
     }
   ]
 }

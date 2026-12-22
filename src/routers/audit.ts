@@ -12,6 +12,7 @@ const EVENTS = SCHEMA.COMMON.auditEvents
 export const AUDIT_AREAS = [
   "associationEvents",
   "associationPortal",
+  "associationPromotions",
   "azure",
   "esign",
   "groups",

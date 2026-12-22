@@ -31,6 +31,11 @@ export const profile: Profile = {
   campuses: [],
   contacts: [],
 }
+/** For the parts of the home that are not about promotions. */
+export const noPromotions = {
+  forHome: async () => [],
+  counts: async () => ({ promotions: 0, promotionsToSchedule: 0, promotionsOverdue: 0 }),
+}
 export function harness(
   options: {
     afterMerge?: (v: Viewer, destinationId: string, moved: MovedEvent[]) => Promise<void>
@@ -291,6 +296,6 @@ export function eventHarness() {
     await command(owner, id, { action: "submit" })
     return id
   }
-  const home = createHomeService(h.store, events)
+  const home = createHomeService(h.store, events, noPromotions)
   return { h, rows, mails, events, home, association, command, submitted }
 }

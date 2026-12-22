@@ -1,6 +1,28 @@
 import { sql } from "drizzle-orm"
-import { boolean, check, customType, index, integer, text, timestamp, uuid, varchar } from "drizzle-orm/pg-core"
-import type { EventContent, EventManager, EventStatus, EventTransition } from "@/associations/contract"
+import {
+  bigint,
+  boolean,
+  check,
+  customType,
+  index,
+  integer,
+  primaryKey,
+  text,
+  timestamp,
+  uuid,
+  varchar,
+} from "drizzle-orm/pg-core"
+import type {
+  EventContent,
+  EventManager,
+  EventStatus,
+  EventTransition,
+  PromotionContent,
+  PromotionGroupChoice,
+  PromotionPublished,
+  PromotionStatus,
+  PromotionTransition,
+} from "@/associations/contract"
 import type { EventCollaborationDecisions, PublishedEvent } from "@/associations/events"
 import type { QueuedMail } from "@/associations/mail-secret"
 import type { Record } from "@/associations/service"
@@ -170,6 +192,94 @@ export const associationEventTransition = createTable.web(
       sql`${t.toStatus} IN ('draft', 'submitted', 'changes_requested', 'approved', 'rejected', 'cancelled')`
     ),
     index("web_association_event_transition_event_idx").on(t.eventId, t.at),
+  ]
+)
+// Requests to post a message in PoliNetwork's channels and groups (RRI reg. 4 art. 7), one row each.
+export const associationPromotion = createTable.web(
+  "association_promotion",
+  {
+    // Picked by the client, so that a retried creation finds the promotion it already made.
+    id: uuid().primaryKey(),
+    associationId: uuid("association_id")
+      .notNull()
+      .references(() => associationRegistry.id),
+    // The calendar event it promotes, when it was created from one.
+    eventId: uuid("event_id").references(() => associationEvent.id),
+    authorSub: text("author_sub").notNull(),
+    authorName: text("author_name").notNull(),
+    submittedBySub: text("submitted_by_sub"),
+    submittedByName: text("submitted_by_name"),
+    status: varchar({ length: 24 }).$type<PromotionStatus>().notNull(),
+    revision: integer().notNull().default(0),
+    content: jsonObject<PromotionContent>().notNull(),
+    // Copied from the content, so that the reviewers' queue can be filtered and sorted in SQL.
+    desiredAt: timestamp("desired_at", { withTimezone: true }).notNull(),
+    deadlineAt: timestamp("deadline_at", { withTimezone: true }),
+    // The groups and channels the reviewer confirmed at approval.
+    resolution: jsonObject<{ groups: PromotionGroupChoice[] }>("resolution"),
+    scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
+    published: jsonObject<PromotionPublished>("published"),
+    // What the promotion costs in credits: nothing writes it yet (backend#245).
+    cost: jsonObject<unknown>("cost"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check(
+      "web_association_promotion_status",
+      sql`${t.status} IN ('draft', 'submitted', 'changes_requested', 'approved', 'scheduled', 'published', 'rejected', 'withdrawn')`
+    ),
+    index("web_association_promotion_association_idx").on(t.associationId, t.updatedAt.desc()),
+    index("web_association_promotion_queue_idx").on(t.status, t.desiredAt),
+  ]
+)
+// A promotion's history: status changes and comments, never changed once written (a trigger enforces it, except for
+// the account an actor was merged into).
+export const associationPromotionTransition = createTable.web(
+  "association_promotion_transition",
+  {
+    id: uuid().primaryKey(),
+    promotionId: uuid("promotion_id")
+      .notNull()
+      .references(() => associationPromotion.id),
+    kind: varchar({ length: 16 }).$type<PromotionTransition["kind"]>().notNull(),
+    fromStatus: varchar("from_status", { length: 24 }).$type<PromotionStatus>(),
+    toStatus: varchar("to_status", { length: 24 }).$type<PromotionStatus>(),
+    // `system` for what no one did by hand (an archived or deleted association).
+    actorSub: text("actor_sub").notNull(),
+    actorName: text("actor_name").notNull(),
+    body: text().notNull().default(""),
+    internal: boolean().notNull().default(false),
+    data: jsonObject<NonNullable<PromotionTransition["data"]>>("data"),
+    at: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check("web_association_promotion_transition_kind", sql`${t.kind} IN ('transition', 'comment')`),
+    check(
+      "web_association_promotion_transition_from",
+      sql`${t.fromStatus} IN ('draft', 'submitted', 'changes_requested', 'approved', 'scheduled', 'published', 'rejected', 'withdrawn')`
+    ),
+    check(
+      "web_association_promotion_transition_to",
+      sql`${t.toStatus} IN ('draft', 'submitted', 'changes_requested', 'approved', 'scheduled', 'published', 'rejected', 'withdrawn')`
+    ),
+    index("web_association_promotion_transition_promotion_idx").on(t.promotionId, t.at),
+  ]
+)
+// The Telegram groups an approved, scheduled or published promotion takes, for the 15-day rule: never channels.
+export const associationPromotionGroup = createTable.web(
+  "association_promotion_group",
+  {
+    promotionId: uuid("promotion_id")
+      .notNull()
+      .references(() => associationPromotion.id),
+    telegramId: bigint("telegram_id", { mode: "number" }).notNull(),
+    // When the promotion is there: published, else scheduled, else desired.
+    at: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.promotionId, t.telegramId] }),
+    index("web_association_promotion_group_telegram_idx").on(t.telegramId, t.at),
   ]
 )
 // Portal-wide settings the Direttivo writes, one row per key (`supportContacts`).

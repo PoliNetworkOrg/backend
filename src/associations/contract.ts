@@ -524,6 +524,211 @@ export type EventContent = z.infer<typeof eventContentSchema>
 export type EventTransition = z.infer<typeof eventTransitionSchema>
 export type EventCommand = z.infer<typeof eventCommandSchema>
 
+// Promotion requests (RRI reg. 4 art. 7): an association asks PoliNetwork to post a message in its channels and groups; a
+// reviewer (`associations:promotions:review`) confirms the Telegram groups, schedules it and marks it published once
+// posted by hand.
+export const promotionStatuses = [
+  "draft",
+  "submitted",
+  "changes_requested",
+  "approved",
+  "scheduled",
+  "published",
+  "rejected",
+  "withdrawn",
+] as const
+export const promotionStatus = z.enum(promotionStatuses)
+/** Telegram's limits: a message, or the caption of a photo (a promotion with a poster). */
+export const PROMOTION_TEXT_MAX = 4096
+export const PROMOTION_CAPTION_MAX = 1024
+export const PROMOTION_TITLE_MAX = 120
+/** At submission, the desired date is at least this far ahead. */
+export const PROMOTION_MIN_NOTICE_DAYS = 3
+/** RRI c. 8: two promotions in the same Telegram group at least this far apart, whichever association sent them. */
+export const PROMOTION_GROUP_GAP_DAYS = 15
+export const MAX_PROMOTION_TARGETS = 10
+export const promotionLevels = ["bachelor", "master", "single-cycle", "bachelor-master"] as const
+/** The channel types of c. 5, in the order the form offers them. */
+export const promotionTargetKinds = [
+  "poliassociazioni",
+  "courseBroadcast",
+  "courseAll",
+  "levelGeneral",
+  "examGroup",
+  "other",
+] as const
+/** The target kinds that name Telegram groups: the 15-day rule covers only these, never channels or "other". */
+export const PROMOTION_GROUP_KINDS = ["courseAll", "levelGeneral", "examGroup"] as const
+export const promotionTargetSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("poliassociazioni") }),
+  z.object({ kind: z.literal("courseBroadcast"), courseCode: z.number().int() }),
+  z.object({ kind: z.literal("courseAll"), courseCode: z.number().int() }),
+  z.object({ kind: z.literal("levelGeneral"), level: z.enum(promotionLevels) }),
+  /** An exam's code in `polimi_exams` (six digits), optionally narrowed to one course's tracks. */
+  z.object({
+    kind: z.literal("examGroup"),
+    examCode: z.string().regex(/^[0-9]{6}$/),
+    courseCode: z.number().int().nullable(),
+  }),
+  z.object({ kind: z.literal("other"), description: storedText(z.string().trim().min(1).max(300)) }),
+])
+const promotionInstant = z.iso
+  .datetime({ offset: true })
+  .refine((s) => !/\.\d{4,}/.test(s), "Give the time to the millisecond at most")
+export const promotionContentSchema = z
+  .object({
+    title: storedText(z.string().trim().min(1).max(PROMOTION_TITLE_MAX)),
+    /** The message as posted. */
+    text: storedText(z.string().trim().min(1).max(PROMOTION_TEXT_MAX)),
+    link: httpUrl.nullable(),
+    /** Only a poster uploaded through the portal, or the poster of the event the promotion comes from. */
+    poster: httpUrl.nullable(),
+    targets: z.array(promotionTargetSchema).min(1).max(MAX_PROMOTION_TARGETS),
+    desiredAt: promotionInstant,
+    deadlineAt: promotionInstant.nullable(),
+    noteForReviewers: storedText(z.string().trim().max(1000)).default(""),
+  })
+  .refine((c) => c.poster === null || c.text.length <= PROMOTION_CAPTION_MAX, {
+    message: "A message with a poster is at most 1024 characters",
+    path: ["text"],
+  })
+/** A confirmed destination: for a group target, a Telegram group the bot knows; for a channel or "other", a name. */
+export const promotionGroupChoiceSchema = z.object({
+  targetIndex: z.number().int().nonnegative(),
+  telegramId: z.number().int().nullable(),
+  title: storedText(z.string().trim().min(1).max(200)),
+})
+export const promotionTransitionSchema = z.object({
+  id: z.string(),
+  /** A status change, or a comment that leaves the status as it is. */
+  kind: z.enum(["transition", "comment"]),
+  from: promotionStatus.nullable(),
+  to: promotionStatus.nullable(),
+  at: z.string(),
+  actorName: z.string(),
+  /** The reason, the comment, or empty. */
+  body: z.string(),
+  /** Only reviewers see internal notes: the backend never sends them to anyone else. */
+  internal: z.boolean(),
+  /** What the command set: the scheduled time (`at`). */
+  data: z.object({ at: z.string().optional() }).nullable().default(null),
+})
+export const promotionPublishedSchema = z.object({
+  at: z.string(),
+  /** One per confirmed group: the message's link (`t.me/...`), or null when the group has none. */
+  links: z.array(z.object({ telegramId: z.number().int().nullable(), title: z.string(), url: httpUrl.nullable() })),
+})
+export const promotionSchema = z.object({
+  id: z.uuid(),
+  associationId: z.uuid(),
+  associationName: z.string(),
+  /** The calendar event it promotes, when it was created from one. */
+  eventId: z.uuid().nullable().default(null),
+  status: promotionStatus,
+  revision: z.number().int(),
+  content: promotionContentSchema,
+  authorName: z.string(),
+  /** The groups the reviewer confirmed at approval, rewritten by later commands; null before. */
+  resolution: z
+    .object({ groups: z.array(promotionGroupChoiceSchema) })
+    .nullable()
+    .default(null),
+  scheduledAt: z.string().nullable().default(null),
+  published: promotionPublishedSchema.nullable().default(null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  /** Internal notes only for reviewers. The lists leave the history out. */
+  transitions: z.array(promotionTransitionSchema).default([]),
+  /** The association's published courses, for the course discount of phase 6. */
+  associationCourses: z.array(z.number()).default([]),
+  /** The viewer reviews promotions (`admin:access` and `associations:promotions:review`). */
+  reviewer: z.boolean().default(false),
+  /** The viewer's own commands as a representative, as the backend allows them now. */
+  canEdit: z.boolean().default(false),
+  canSubmit: z.boolean().default(false),
+  canWithdraw: z.boolean().default(false),
+  canComment: z.boolean().default(false),
+})
+export const promotionListSchema = z.array(promotionSchema)
+export const promotionListInputSchema = z.object({ associationId: commandUuid })
+/** The reviewers' queue: every association, optionally one status and a range of desired dates. */
+export const promotionQueueSchema = z.object({
+  status: promotionStatus.optional(),
+  from: promotionInstant.optional(),
+  to: promotionInstant.optional(),
+})
+/** The client picks the ID when the form opens, so a retried creation finds the promotion it already made. */
+export const promotionCreateSchema = z.object({
+  id: commandUuid,
+  associationId: commandUuid,
+  content: promotionContentSchema,
+  eventId: commandUuid.optional(),
+})
+const promotionBase = { id: commandUuid, revision: z.number().int().nonnegative() }
+export const promotionCommandSchema = z.discriminatedUnion("action", [
+  z.object({ ...promotionBase, action: z.literal("save"), content: promotionContentSchema }),
+  z.object({ ...promotionBase, action: z.literal("submit") }),
+  z.object({ ...promotionBase, action: z.literal("withdraw") }),
+  z.object({ ...promotionBase, action: z.literal("comment"), body: reason, internal: z.boolean().default(false) }),
+  z.object({ ...promotionBase, action: z.literal("requestChanges"), reason }),
+  z.object({
+    ...promotionBase,
+    action: z.literal("approve"),
+    groups: z.array(promotionGroupChoiceSchema).min(1).max(100),
+  }),
+  z.object({ ...promotionBase, action: z.literal("reject"), reason }),
+  z.object({ ...promotionBase, action: z.literal("schedule"), at: promotionInstant }),
+  z.object({
+    ...promotionBase,
+    action: z.literal("markPublished"),
+    at: promotionInstant,
+    links: z.array(z.object({ resolutionIndex: z.number().int().nonnegative(), url: httpUrl.nullable() })).max(100),
+  }),
+])
+/** Before approving or scheduling: the conflicts the 15-day rule would refuse, changing nothing. */
+export const promotionCheckGroupsSchema = z.object({
+  promotionId: commandUuid,
+  groups: z.array(promotionGroupChoiceSchema).max(100),
+  at: promotionInstant,
+})
+export const promotionConflictSchema = z.object({
+  telegramId: z.number().int(),
+  title: z.string(),
+  promotionId: z.uuid(),
+  associationName: z.string(),
+  /** When the other promotion is (or was) posted there. */
+  at: z.string(),
+  /** The first time at or after the requested one with no promotion in that group within 15 days. */
+  nextFreeAt: z.string(),
+})
+export const promotionCheckResultSchema = z.object({ conflicts: z.array(promotionConflictSchema) })
+export const promotionGroupSearchSchema = z.object({ query: storedText(z.string().trim().min(2).max(100)) })
+export const promotionGroupSchema = z.object({
+  telegramId: z.number().int(),
+  title: z.string(),
+  tag: z.string().nullable().default(null),
+  labels: z.array(z.string()).default([]),
+})
+export const promotionGroupListSchema = z.array(promotionGroupSchema)
+export const promotionExamSearchSchema = z.object({
+  query: storedText(z.string().trim().min(2).max(100)),
+  courseCode: z.number().int().optional(),
+})
+export const promotionExamSchema = z.object({ examCode: z.string(), nameIt: z.string(), nameEn: z.string() })
+export const promotionExamListSchema = z.array(promotionExamSchema)
+export type PromotionStatus = z.infer<typeof promotionStatus>
+export type PromotionTarget = z.infer<typeof promotionTargetSchema>
+export type PromotionContent = z.infer<typeof promotionContentSchema>
+export type PromotionGroupChoice = z.infer<typeof promotionGroupChoiceSchema>
+export type PromotionTransition = z.infer<typeof promotionTransitionSchema>
+export type PromotionPublished = z.infer<typeof promotionPublishedSchema>
+export type Promotion = z.infer<typeof promotionSchema>
+export type PromotionQueueFilter = z.infer<typeof promotionQueueSchema>
+export type PromotionCommand = z.infer<typeof promotionCommandSchema>
+export type PromotionConflict = z.infer<typeof promotionConflictSchema>
+export type PromotionGroup = z.infer<typeof promotionGroupSchema>
+export type PromotionExam = z.infer<typeof promotionExamSchema>
+
 /**
  * What an account may have to do ("Da fare"). A client shows a kind it does not know generically, so kinds can be added
  * here first.
@@ -540,16 +745,20 @@ export const homeItemKinds = [
   "event.changes",
   "event.draft",
   "event.upcoming",
+  "promotion.changes",
+  "promotion.draft",
+  "promotion.scheduled",
+  "promotion.published",
 ] as const
 export const homeItemSchema = z.object({
   kind: z.enum(homeItemKinds),
   associationId: z.uuid(),
   associationName: z.string(),
-  /** The request, event or contact the item is about, when there is one. */
+  /** The request, event, promotion or contact the item is about, when there is one. */
   targetId: z.string().nullable(),
   /** "action": someone waits on this account. "todo": unfinished work. "info": no action needed. */
   urgency: z.enum(["action", "todo", "info"]),
-  /** When it matters: an event's start, or when a request was opened. */
+  /** When it matters: an event's start, a promotion's publication, or when a request was opened. */
   at: z.string().nullable(),
 })
 const homeCount = z.number().int().nonnegative()
@@ -565,6 +774,12 @@ export const homeSchema = z.object({
       /** Access and representative requests waiting for the Direttivo, not for a responsible or an invited person. */
       access: homeCount.optional(),
       events: homeCount.optional(),
+      /** Promotion requests waiting for a decision (`associations:promotions:review`, as the next two). */
+      promotions: homeCount.optional(),
+      /** Approved, not yet scheduled. */
+      promotionsToSchedule: homeCount.optional(),
+      /** Scheduled, and past their time without being marked published. */
+      promotionsOverdue: homeCount.optional(),
     })
     .nullable(),
 })

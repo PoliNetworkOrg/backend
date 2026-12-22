@@ -1,0 +1,319 @@
+import { isDeepStrictEqual } from "node:util"
+import { TRPCError } from "@trpc/server"
+import { and, asc, count, desc, eq, gt, gte, inArray, lt, lte, ne, or, type SQL, sql } from "drizzle-orm"
+import type { DB } from "@/db"
+import {
+  associationMail,
+  associationPromotion,
+  associationPromotionGroup,
+  associationPromotionTransition,
+  associationRegistry,
+} from "@/db/schema/web/association-portal"
+import { requireLiveAssociationActor } from "./live-actor"
+import {
+  BEFORE_PUBLICATION,
+  effectiveAt,
+  GROUP_GAP_MS,
+  type GroupRow,
+  heldGroups,
+  type PromotionStore,
+  type StoredPromotion,
+  withdrawForAssociation,
+} from "./promotions"
+
+type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
+type Reader = Tx | typeof DB
+type Row = typeof associationPromotion.$inferSelect
+type TransitionRow = typeof associationPromotionTransition.$inferSelect
+
+const DAY_MS = 86_400_000
+
+const toPromotion = (row: Row, transitions: TransitionRow[] = []): StoredPromotion => ({
+  id: row.id,
+  associationId: row.associationId,
+  eventId: row.eventId,
+  authorSub: row.authorSub,
+  authorName: row.authorName,
+  submittedBySub: row.submittedBySub,
+  submittedByName: row.submittedByName,
+  status: row.status,
+  revision: row.revision,
+  content: row.content,
+  resolution: row.resolution,
+  scheduledAt: row.scheduledAt?.toISOString() ?? null,
+  published: row.published,
+  createdAt: row.createdAt.toISOString(),
+  updatedAt: row.updatedAt.toISOString(),
+  transitions: transitions.map((t) => ({
+    id: t.id,
+    kind: t.kind,
+    from: t.fromStatus,
+    to: t.toStatus,
+    at: t.at.toISOString(),
+    actorSub: t.actorSub,
+    actorName: t.actorName,
+    body: t.body,
+    internal: t.internal,
+    data: t.data,
+  })),
+})
+const toRow = ({ transitions: _, ...p }: StoredPromotion) => ({
+  ...p,
+  desiredAt: new Date(p.content.desiredAt),
+  deadlineAt: p.content.deadlineAt ? new Date(p.content.deadlineAt) : null,
+  scheduledAt: p.scheduledAt ? new Date(p.scheduledAt) : null,
+  createdAt: new Date(p.createdAt),
+  updatedAt: new Date(p.updatedAt),
+})
+
+async function history(reader: Reader, id: string) {
+  return reader
+    .select()
+    .from(associationPromotionTransition)
+    .where(eq(associationPromotionTransition.promotionId, id))
+    .orderBy(asc(associationPromotionTransition.at))
+}
+/** Only the transitions the operation added: the stored ones never change. */
+async function insertTransitions(tx: Tx, p: StoredPromotion, stored: number) {
+  const added = p.transitions.slice(stored)
+  if (added.length)
+    await tx.insert(associationPromotionTransition).values(
+      added.map((t) => ({
+        id: t.id,
+        promotionId: p.id,
+        kind: t.kind,
+        fromStatus: t.from,
+        toStatus: t.to,
+        actorSub: t.actorSub,
+        actorName: t.actorName,
+        body: t.body,
+        internal: t.internal,
+        data: t.data,
+        at: new Date(t.at),
+      }))
+    )
+}
+/** Shared: promotions of one association wait for a change to its membership, and the reverse, but not for each other. */
+async function lockOwner(tx: Tx, associationId: string) {
+  const [row] = await tx
+    .select({ state: associationRegistry.state })
+    .from(associationRegistry)
+    .where(eq(associationRegistry.id, associationId))
+    .for("share")
+  return row?.state ?? null
+}
+/** One at a time per Telegram group, until the transaction ends. Always in ascending order, so that two never deadlock. */
+async function lockGroups(tx: Tx, telegramIds: number[]) {
+  for (const id of [...telegramIds].sort((a, b) => a - b))
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`web_association_promotion_group:${id}`}, 0))`)
+}
+/** The promotions other than `except` in these groups, from 15 days before `at` on: all that can clash, then or later. */
+async function readGroups(reader: Reader, telegramIds: number[], at: string, except: string): Promise<GroupRow[]> {
+  if (!telegramIds.length) return []
+  const rows = await reader
+    .select({
+      promotionId: associationPromotionGroup.promotionId,
+      telegramId: associationPromotionGroup.telegramId,
+      at: associationPromotionGroup.at,
+      resolution: associationPromotion.resolution,
+      associationName: sql<string>`${associationRegistry.state}->'profile'->>'name'`,
+    })
+    .from(associationPromotionGroup)
+    .innerJoin(associationPromotion, eq(associationPromotion.id, associationPromotionGroup.promotionId))
+    .innerJoin(associationRegistry, eq(associationRegistry.id, associationPromotion.associationId))
+    .where(
+      and(
+        inArray(associationPromotionGroup.telegramId, telegramIds),
+        ne(associationPromotionGroup.promotionId, except),
+        gt(associationPromotionGroup.at, new Date(Date.parse(at) - GROUP_GAP_MS))
+      )
+    )
+  return rows.map(({ resolution, ...row }) => ({
+    ...row,
+    at: row.at.toISOString(),
+    title: resolution?.groups.find((group) => group.telegramId === row.telegramId)?.title ?? String(row.telegramId),
+  }))
+}
+/** The groups the promotion holds now, and when it is there. */
+async function saveGroups(tx: Tx, p: StoredPromotion) {
+  await tx.delete(associationPromotionGroup).where(eq(associationPromotionGroup.promotionId, p.id))
+  const held = heldGroups(p)
+  if (!held.length) return
+  await lockGroups(tx, held)
+  const at = new Date(effectiveAt(p))
+  await tx.insert(associationPromotionGroup).values(held.map((telegramId) => ({ promotionId: p.id, telegramId, at })))
+}
+
+/**
+ * The association was archived or deleted, in the same transaction and under its row lock: every promotion still open is
+ * withdrawn (see `withdrawForAssociation`). No email: no one represents the association any more.
+ */
+export async function withdrawPromotions(tx: Tx, associationId: string, reason: string) {
+  const rows = await tx
+    .select()
+    .from(associationPromotion)
+    .where(
+      and(
+        eq(associationPromotion.associationId, associationId),
+        inArray(associationPromotion.status, BEFORE_PUBLICATION)
+      )
+    )
+    .orderBy(associationPromotion.id)
+    .for("update")
+  const at = new Date().toISOString()
+  for (const row of rows) {
+    const p = toPromotion(row)
+    withdrawForAssociation(p, reason, at)
+    await tx.update(associationPromotion).set(toRow(p)).where(eq(associationPromotion.id, p.id))
+    await insertTransitions(tx, p, 0)
+    await saveGroups(tx, p)
+  }
+}
+
+/** The association was merged into another, in the same transaction and under both row locks: its promotions follow. */
+export async function movePromotions(tx: Tx, from: string, into: string) {
+  await tx
+    .update(associationPromotion)
+    // A page opened before the merge must reload before changing the promotion.
+    .set({ associationId: into, revision: sql`${associationPromotion.revision} + 1` })
+    .where(eq(associationPromotion.associationId, from))
+}
+
+export function createPromotionStore(db: typeof DB): PromotionStore {
+  const select = async (...where: (SQL | undefined)[]) =>
+    (
+      await db
+        .select()
+        .from(associationPromotion)
+        .where(and(...where))
+        .orderBy(desc(associationPromotion.updatedAt), asc(associationPromotion.id))
+    ).map((row) => toPromotion(row))
+  return {
+    list: ({ associationId, status, from, to }) =>
+      select(
+        associationId ? eq(associationPromotion.associationId, associationId) : undefined,
+        status ? eq(associationPromotion.status, status) : undefined,
+        from ? gte(associationPromotion.desiredAt, new Date(from)) : undefined,
+        to ? lte(associationPromotion.desiredAt, new Date(to)) : undefined
+      ),
+    get: (id) =>
+      // One snapshot, so that the promotion's status and revision match the history returned with it.
+      db.transaction(
+        async (tx) => {
+          const [row] = await tx.select().from(associationPromotion).where(eq(associationPromotion.id, id))
+          return row ? toPromotion(row, await history(tx, id)) : null
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" }
+      ),
+    groups: (telegramIds, at, except) => readGroups(db, telegramIds, at, except),
+    create({ id, associationId }, actor, operation) {
+      return db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
+        const owner = await lockOwner(tx, associationId)
+        const stored = async () =>
+          (
+            await tx
+              .select({
+                associationId: associationPromotion.associationId,
+                authorSub: associationPromotion.authorSub,
+                eventId: associationPromotion.eventId,
+                content: associationPromotion.content,
+              })
+              .from(associationPromotion)
+              .where(eq(associationPromotion.id, id))
+          )[0]
+        const replay = (existing: Awaited<ReturnType<typeof stored>>, p: StoredPromotion) => {
+          if (
+            existing?.associationId !== associationId ||
+            existing.authorSub !== actor ||
+            existing.eventId !== p.eventId
+          )
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "This promotion ID is already in use. Reload and try again.",
+            })
+          // A retry that carries other content would lose it silently: the promotion was saved, but not like this.
+          if (!isDeepStrictEqual(existing.content, p.content))
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "The promotion was already saved. Reload it before changing it.",
+            })
+          return { id, replayed: true }
+        }
+        const existing = await stored()
+        const p = operation(owner, !!existing)
+        if (existing) return replay(existing, p)
+        const [inserted] = await tx
+          .insert(associationPromotion)
+          .values(toRow(p))
+          .onConflictDoNothing({ target: associationPromotion.id })
+          .returning({ id: associationPromotion.id })
+        if (!inserted) return replay(await stored(), p)
+        await insertTransitions(tx, p, 0)
+        return { id, replayed: false }
+      })
+    },
+    change(id, actor, operation) {
+      return db.transaction(async (tx) => {
+        const missing = () => new TRPCError({ code: "NOT_FOUND", message: "Promotion not found" })
+        await requireLiveAssociationActor(tx, actor)
+        const [found] = await tx
+          .select({ associationId: associationPromotion.associationId })
+          .from(associationPromotion)
+          .where(eq(associationPromotion.id, id))
+        if (!found) throw missing()
+        // The association first, as its archiving, deletion and merge lock it before its promotions.
+        const owner = await lockOwner(tx, found.associationId)
+        const [row] = await tx.select().from(associationPromotion).where(eq(associationPromotion.id, id)).for("update")
+        if (!owner || !row) throw missing()
+        // Merged between the two locks.
+        if (row.associationId !== owner.id)
+          throw new TRPCError({ code: "CONFLICT", message: "The promotion changed, reload it" })
+        const stored = await history(tx, id)
+        const p = toPromotion(row, stored)
+        const { mail, result } = await operation(p, owner, async (telegramIds, at) => {
+          await lockGroups(tx, telegramIds)
+          return readGroups(tx, telegramIds, at, id)
+        })
+        await tx.update(associationPromotion).set(toRow(p)).where(eq(associationPromotion.id, id))
+        await insertTransitions(tx, p, stored.length)
+        if (p.status !== row.status || p.scheduledAt !== (row.scheduledAt?.toISOString() ?? null))
+          await saveGroups(tx, p)
+        if (mail.length) await tx.insert(associationMail).values(mail.map((m) => ({ id: m.id, mail: m })))
+        return result
+      })
+    },
+    async forHome(associationIds, now) {
+      if (!associationIds.length) return []
+      const week = 7 * DAY_MS
+      return select(
+        inArray(associationPromotion.associationId, associationIds),
+        or(
+          inArray(associationPromotion.status, ["changes_requested", "draft"]),
+          and(
+            eq(associationPromotion.status, "scheduled"),
+            gte(associationPromotion.scheduledAt, now),
+            lte(associationPromotion.scheduledAt, new Date(now.getTime() + week))
+          ),
+          and(
+            eq(associationPromotion.status, "published"),
+            sql`(${associationPromotion.published}->>'at')::timestamptz >= ${new Date(now.getTime() - week)}::timestamptz`
+          )
+        )
+      )
+    },
+    async counts(now) {
+      const [counts] = await db
+        .select({
+          promotions: sql<number>`count(*) FILTER (WHERE ${associationPromotion.status} = 'submitted')::int`,
+          promotionsToSchedule: sql<number>`count(*) FILTER (WHERE ${associationPromotion.status} = 'approved')::int`,
+          promotionsOverdue: count(
+            sql`CASE WHEN ${and(eq(associationPromotion.status, "scheduled"), lt(associationPromotion.scheduledAt, now))} THEN 1 END`
+          ),
+        })
+        .from(associationPromotion)
+        .where(inArray(associationPromotion.status, ["submitted", "approved", "scheduled"]))
+      return counts
+    },
+  }
+}

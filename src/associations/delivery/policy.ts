@@ -39,8 +39,13 @@ export const scrub = (mail: QueuedMail, text: string): QueuedMail => ({
   sealedAction: undefined,
   action: undefined,
   invitation: undefined,
-  // A calendar event's notice carries the note, the title and the recipient's name; its subject, the title too.
-  ...(mail.event && { subject: "", event: undefined, recipient: undefined }),
+  // An event's or a promotion's notice carries the note, the title and the recipient's name; its subject, the title too.
+  ...((mail.event || mail.promotion) && {
+    subject: "",
+    event: undefined,
+    promotion: undefined,
+    recipient: undefined,
+  }),
   eventInvite: undefined,
   // Kept, ids only: a confirmation delivered in the last day spares the responsible (or the account they merge into)
   // another about the same applicant.

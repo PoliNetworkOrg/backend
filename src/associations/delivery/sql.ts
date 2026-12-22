@@ -27,8 +27,10 @@ const daysAgo = (days: number) => sql`now() - ${seconds(days * 86_400)}`
  * What a closed mail keeps, as `scrub` in `./policy.ts` computes it, from the row as it is now: a merge may have moved
  * its recipient since the claim.
  */
-export const scrubbed = (text: string) => sql`CASE WHEN jsonb_typeof(${t.mail}->'event') = 'object'
-  THEN (${t.mail} - 'sealedAction' - 'action' - 'invitation' - 'eventInvite' - 'event' - 'recipient')
+export const scrubbed = (
+  text: string
+) => sql`CASE WHEN 'object' IN (jsonb_typeof(${t.mail}->'event'), jsonb_typeof(${t.mail}->'promotion'))
+  THEN (${t.mail} - 'sealedAction' - 'action' - 'invitation' - 'eventInvite' - 'event' - 'promotion' - 'recipient')
     || jsonb_build_object('text', ${text}::text, 'subject', '')
   ELSE (${t.mail} - 'sealedAction' - 'action' - 'invitation' - 'eventInvite') || jsonb_build_object('text', ${text}::text)
   END`

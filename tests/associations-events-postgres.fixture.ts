@@ -12,6 +12,7 @@ import { createAssociationService, type Viewer } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
 import { associationMail } from "@/db/schema/web/association-portal"
+import { noPromotions } from "./associations-fixture"
 import { drainWithEffect } from "./fixtures/effect-outbox"
 
 // One run of the outbox's sender, the delivery-state worker.
@@ -456,7 +457,7 @@ try {
      FROM web_association_registry r, (SELECT gen_random_uuid() AS id FROM generate_series(1, 300)) n WHERE r.id = $1`,
     [epsilon]
   )
-  const home = createHomeService(registry, events)
+  const home = createHomeService(registry, events, noPromotions)
   await home.home(epsilonOwner)
   const startedAt = performance.now()
   const { items } = await home.home(epsilonOwner)
