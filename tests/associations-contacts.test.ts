@@ -343,6 +343,22 @@ describe("Open to collaborations", () => {
     await save(h, id, [])
     expect((await h.service.get(owner, id)).collaboration).toMatchObject({ open: true, contactId: null })
   })
+
+  it("keeps a contact of an unpublished profile until the proposal removing it is approved", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const listed = contact("public")
+    await save(h, id, [listed])
+    await approve(h, id)
+    await h.command(staff, id, { action: "unpublish", reason: "Check" })
+    await h.command(owner, id, { action: "collaboration", open: true, contactId: listed.id })
+    for (const decision of ["reject", "approve"] as const) {
+      await save(h, id, [])
+      expect((await h.service.get(owner, id)).collaboration.contactId).toBe(listed.id)
+      await approve(h, id, decision)
+      expect((await h.service.get(owner, id)).collaboration.contactId).toBe(decision === "reject" ? listed.id : null)
+    }
+  })
 })
 
 describe("Contacts in the history and the audit log", () => {
