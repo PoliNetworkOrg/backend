@@ -575,6 +575,13 @@
       "when": 1797959482798,
       "tag": "0081_association_promotions",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797961629319,
+      "tag": "0082_association_credits",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm"
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -9,10 +10,14 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core"
 import type {
+  CreditBucket,
+  CreditEntryKind,
+  CreditRules,
   EventContent,
   EventManager,
   EventStatus,
@@ -23,6 +28,7 @@ import type {
   PromotionStatus,
   PromotionTransition,
 } from "@/associations/contract"
+import type { FinalCost } from "@/associations/credits"
 import type { EventCollaborationDecisions, PublishedEvent } from "@/associations/events"
 import type { QueuedMail } from "@/associations/mail-secret"
 import type { Record } from "@/associations/service"
@@ -219,8 +225,8 @@ export const associationPromotion = createTable.web(
     resolution: jsonObject<{ groups: PromotionGroupChoice[] }>("resolution"),
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
     published: jsonObject<PromotionPublished>("published"),
-    // What the promotion costs in credits: nothing writes it yet (backend#245).
-    cost: jsonObject<unknown>("cost"),
+    // What approval charged in credits; null when credits were off, and before the approval.
+    cost: jsonObject<FinalCost>("cost"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   },
@@ -289,3 +295,82 @@ export const associationSettings = createTable.web("association_settings", {
   updatedBy: text("updated_by").notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
 })
+
+// Promotion credits (see "Credits" in docs/associations/README.md). Amounts are integers in hundredths of a credit.
+// Triggers keep the rules, the entries and the sanctions append-only, except for the account an actor was merged into.
+
+// The rules, one row per save: the last one applies.
+export const associationCreditRules = createTable.web("association_credit_rules", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  rules: jsonObject<CreditRules>().notNull(),
+  actorSub: text("actor_sub").notNull(),
+  at: timestamp({ withTimezone: true }).notNull().defaultNow(),
+})
+// The semesters opened, each named by its first day in Rome (`2027-02-01`): a row means its credits were assigned.
+export const associationCreditPeriod = createTable.web("association_credit_period", {
+  period: varchar({ length: 10 }).primaryKey(),
+  openedAt: timestamp("opened_at", { withTimezone: true }).notNull(),
+  openedBy: text("opened_by").notNull(),
+  openedByName: text("opened_by_name").notNull(),
+})
+// Every movement of an association's credits: a bucket's balance is the sum of its amounts.
+export const associationCreditEntry = createTable.web(
+  "association_credit_entry",
+  {
+    id: uuid().primaryKey(),
+    // The order the movements were written in: those of one command share their time.
+    seq: bigint({ mode: "number" }).notNull().generatedAlwaysAsIdentity(),
+    associationId: uuid("association_id")
+      .notNull()
+      .references(() => associationRegistry.id),
+    period: varchar({ length: 10 }).notNull(),
+    kind: varchar({ length: 16 }).$type<CreditEntryKind>().notNull(),
+    bucket: varchar({ length: 16 }).$type<CreditBucket>().notNull(),
+    // Signed: a debit is negative.
+    amount: integer().notNull(),
+    promotionId: uuid("promotion_id").references(() => associationPromotion.id),
+    reversesId: uuid("reverses_id").references((): AnyPgColumn => associationCreditEntry.id),
+    // An adjustment's or a sanction's reason, which the association's representatives read.
+    reason: text(),
+    actorSub: text("actor_sub").notNull(),
+    at: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check(
+      "web_association_credit_entry_kind",
+      sql`${t.kind} IN ('grant', 'bonus', 'expiry', 'debit', 'reversal', 'adjustment', 'sanction')`
+    ),
+    check("web_association_credit_entry_bucket", sql`${t.bucket} IN ('general', 'bonus')`),
+    check(
+      "web_association_credit_entry_amount",
+      sql`CASE WHEN ${t.kind} IN ('grant', 'bonus', 'reversal') THEN ${t.amount} > 0 WHEN ${t.kind} = 'adjustment' THEN ${t.amount} <> 0 ELSE ${t.amount} < 0 END`
+    ),
+    check(
+      "web_association_credit_entry_promotion",
+      sql`(${t.kind} IN ('debit', 'reversal')) = (${t.promotionId} IS NOT NULL)`
+    ),
+    check("web_association_credit_entry_reverses", sql`(${t.kind} = 'reversal') = (${t.reversesId} IS NOT NULL)`),
+    index("web_association_credit_entry_association_idx").on(t.associationId, t.seq),
+    uniqueIndex("web_association_credit_entry_semester_idx")
+      .on(t.associationId, t.period, t.kind, t.bucket)
+      .where(sql`${t.kind} IN ('grant', 'bonus', 'expiry')`),
+    uniqueIndex("web_association_credit_entry_debit_idx").on(t.promotionId, t.bucket).where(sql`${t.kind} = 'debit'`),
+    uniqueIndex("web_association_credit_entry_reversal_idx").on(t.reversesId).where(sql`${t.kind} = 'reversal'`),
+  ]
+)
+// A violation (RRI reg. 4 art. 7 c. 10): `periods` semesters from `from_period` on assign nothing to the association.
+export const associationCreditSanction = createTable.web(
+  "association_credit_sanction",
+  {
+    id: uuid().primaryKey(),
+    associationId: uuid("association_id")
+      .notNull()
+      .references(() => associationRegistry.id),
+    fromPeriod: varchar("from_period", { length: 10 }).notNull(),
+    periods: integer().notNull(),
+    reason: text().notNull(),
+    actorSub: text("actor_sub").notNull(),
+    at: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [index("web_association_credit_sanction_association_idx").on(t.associationId, t.at)]
+)

@@ -15,7 +15,7 @@ export type RecipientSources = {
   readonly store: Pick<Store, "byInvitation" | "get">
   /** An address, null when the invitation no longer stands, `{ paused: true }` while the association is suspended. */
   readonly resolveEventInvite?: (invitation: EventInvite) => Promise<string | null | { paused: true }>
-  /** An account's address in PoliNetwork Auth's directory, for a promotion's notice. */
+  /** An account's address in PoliNetwork Auth's directory, for a promotion's or a sanction's notice. */
   readonly address?: (sub: string) => Promise<string | undefined>
 }
 
@@ -72,7 +72,7 @@ function makeCheck(
       if (!live || r.status === "archived") return skip("invitation")
       if (r.status === "suspended") return pause
     }
-    // An event's or a promotion's notice goes only to someone who still represents the association, as when it was queued.
+    // An event's, a promotion's or a sanction's notice goes only to someone who still represents the association, as when it was queued.
     if (queued.recipient) {
       const { associationId, sub } = queued.recipient
       const r = yield* read("recipient", () => sources.store.get(associationId))
@@ -96,11 +96,11 @@ function makeCheck(
       try: () => openMail(queued),
       catch: (error) => new AssociationRecipientCheckError({ mailId: claim.id, check: "open", code: errorCode(error) }),
     })
-    const reader = mail.promotion && mail.recipient?.sub
+    const reader = (mail.promotion || mail.credits) && mail.recipient?.sub
     if (reader) {
       const to = yield* read("recipient", async () => {
         const address = await sources.address?.(reader)
-        if (!address) throw new Error("Promotion notice recipient email is unavailable")
+        if (!address) throw new Error("Notice recipient email is unavailable")
         return address
       })
       return { _tag: "Deliver", mail: { ...mail, to } } satisfies RecipientDecision

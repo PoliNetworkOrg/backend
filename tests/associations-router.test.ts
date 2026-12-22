@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import { beforeAll, describe, expect, it, vi } from "vitest"
+import { DEFAULT_CREDIT_RULES } from "@/associations/credits"
 import type { Context } from "@/trpc"
 import { content, eventHarness, harness, owner, partner, profile, staff } from "./associations-fixture"
-import { infoGroup, promotion, promotionHarness } from "./associations-promotions-fixture"
+import { infoGroup, manager, promotion, promotionHarness } from "./associations-promotions-fixture"
 
 const audited: Record<string, unknown>[] = []
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
@@ -463,6 +464,23 @@ describe("Promotion API", () => {
     expect(t.promotionRows.get(id)?.status).toBe("rejected")
   })
 
+  it("records the credits an approval charged and a rejection gave back", async () => {
+    const { t, router, associationId } = await setup()
+    await t.credits.saveRules(manager, { ...DEFAULT_CREDIT_RULES, enabled: true })
+    const { current } = await t.credits.overview(manager)
+    await t.credits.openPeriod(manager, { period: current, dryRun: false })
+    const id = await t.submitted(associationId, { targets: [{ kind: "levelGeneral", level: "bachelor" }] })
+    const reviewer = router.createCaller(as("reviewer", ["admin:access", "associations:promotions:review"]))
+    audited.length = 0
+    await reviewer.command({ id, revision: 1, action: "approve", groups: infoGroup })
+    await reviewer.command({ id, revision: 2, action: "reject", reason: "No" })
+    await vi.waitFor(() => expect(audited).toHaveLength(2))
+    expect(audited.map((e) => e.after)).toMatchObject([
+      { status: "approved", credits: { amount: 200, period: current, outcome: "charged" } },
+      { status: "rejected", credits: { amount: 200, period: current, outcome: "returned" } },
+    ])
+  })
+
   it("reviews only with its own permission and `admin:access`", async () => {
     const { t, router, associationId } = await setup()
     const id = await t.submitted(associationId)
@@ -503,5 +521,77 @@ describe("Promotion API", () => {
     await expect(upload(owner.sub)).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" })
     t.h.rows.get(associationId)!.status = "suspended"
     await expect(upload(owner.sub)).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
+})
+
+describe("Credit API", () => {
+  const ON = { ...DEFAULT_CREDIT_RULES, enabled: true }
+  const MANAGE = ["admin:access", "associations:credits:manage"]
+  const as = (sub: string, permissions: string[] = []) =>
+    context(permissions, { kind: "user", sub, client: "admin", telegramId: null })
+  async function setup() {
+    const { createAssociationCreditRouter } = await import("@/associations/credits-router")
+    const t = promotionHarness()
+    const router = createAssociationCreditRouter(t.credits, async (sub) => ({ name: sub }))
+    return { t, router, associationId: await t.association() }
+  }
+
+  it("records what changed in which account, never the reasons, and not what changed nothing", async () => {
+    const { router, associationId } = await setup()
+    const direttivo = router.createCaller(as("manager", MANAGE))
+    const { current } = await direttivo.overview()
+    audited.length = 0
+    expect(await direttivo.saveRules(ON)).toEqual(ON)
+    await direttivo.saveRules(ON)
+    await direttivo.openPeriod({ period: current, dryRun: true })
+    await direttivo.openPeriod({ period: current, dryRun: false })
+    await direttivo.adjust({ associationId, bucket: "general", amount: -50, reason: "Motivo riservato" })
+    expect(await direttivo.sanction({ associationId, reason: "Motivo riservato" })).toEqual({ associationId })
+    await vi.waitFor(() => expect(audited).toHaveLength(4))
+    expect(audited.map((e) => [e.action, e.targetType, e.targetId, e.input, e.before, e.after])).toEqual([
+      ["saveRules", "web.association.creditRules", null, {}, DEFAULT_CREDIT_RULES, ON],
+      [
+        "openPeriod",
+        "web.association.creditPeriod",
+        current,
+        { period: current },
+        null,
+        { alreadyOpen: false, granted: 1, bonus: 0, sanctioned: 0 },
+      ],
+      [
+        "adjust",
+        "web.association.credits",
+        associationId,
+        { associationId, bucket: "general", amount: -50 },
+        null,
+        { bucket: "general", amount: -50, period: current },
+      ],
+      [
+        "sanction",
+        "web.association.credits",
+        associationId,
+        { associationId },
+        null,
+        { period: current, general: 250, bonus: 0, fromPeriod: expect.any(String), periods: 2 },
+      ],
+    ])
+    expect(JSON.stringify(audited)).not.toContain("riservato")
+  })
+
+  it("is managed only with its own permission and `admin:access`; every account reads the rules", async () => {
+    const { t, router, associationId } = await setup()
+    for (const permissions of [
+      ["associations:credits:manage"],
+      ["admin:access", "associations:review", "associations:promotions:review"],
+    ]) {
+      const caller = router.createCaller(as("someone", permissions))
+      await expect(caller.overview()).rejects.toMatchObject({ code: "FORBIDDEN" })
+      await expect(caller.saveRules(ON)).rejects.toMatchObject({ code: "FORBIDDEN" })
+    }
+    const someone = router.createCaller(as("someone"))
+    expect(await someone.rules()).toEqual(DEFAULT_CREDIT_RULES)
+    await expect(someone.account({ associationId })).rejects.toMatchObject({ code: "NOT_FOUND" })
+    expect(await router.createCaller(as(owner.sub)).account({ associationId })).toMatchObject({ associationId })
+    expect(t.credit.entries).toEqual([])
   })
 })

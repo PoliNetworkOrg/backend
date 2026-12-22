@@ -67,6 +67,7 @@ try {
     catalogue: async () => [],
     exams,
     groups: { ...groups, known: async (ids) => new Set(ids) },
+    credits: { pricing: async () => null, bonusBalances: async () => new Map() },
     isUpload: () => false,
     dashboardUrl: "https://admin.example.org",
   })

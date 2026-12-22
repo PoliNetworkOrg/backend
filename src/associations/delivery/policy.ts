@@ -39,11 +39,13 @@ export const scrub = (mail: QueuedMail, text: string): QueuedMail => ({
   sealedAction: undefined,
   action: undefined,
   invitation: undefined,
-  // An event's or a promotion's notice carries the note, the title and the recipient's name; its subject, the title too.
-  ...((mail.event || mail.promotion) && {
+  // The notice of an event, a promotion or a sanction carries the note, the title and the recipient's name; its subject,
+  // the title too.
+  ...((mail.event || mail.promotion || mail.credits) && {
     subject: "",
     event: undefined,
     promotion: undefined,
+    credits: undefined,
     recipient: undefined,
   }),
   eventInvite: undefined,

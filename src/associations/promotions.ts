@@ -20,6 +20,21 @@ import {
   type PromotionTarget,
   type PromotionTransition,
 } from "./contract"
+import {
+  balanceOf,
+  bucketTotals,
+  type CreditBook,
+  debitEntries,
+  estimateCost,
+  expectedUsage,
+  type FinalCost,
+  type LoadPricing,
+  ledgerPeriod,
+  type Pricing,
+  promotionCost,
+  releaseEntries,
+  type StoredCreditEntry,
+} from "./credits"
 import { type CalendarEvent, consents, POLINETWORK, represents } from "./events"
 import type { Mail, Record, Viewer } from "./service"
 
@@ -47,6 +62,8 @@ export type StoredPromotion = {
   resolution: { groups: PromotionGroupChoice[] } | null
   scheduledAt: string | null
   published: PromotionPublished | null
+  /** What its approval charged; null with credits off, and before. */
+  cost: FinalCost | null
   createdAt: string
   updatedAt: string
   /** Empty where only the promotion was read (lists). */
@@ -68,6 +85,14 @@ export type GroupRow = { promotionId: string; telegramId: number; title: string;
 
 /** Another promotion of `telegramIds` that a promotion at `at`, or later, may clash with. */
 export type ReadGroups = (telegramIds: number[], at: string) => Promise<GroupRow[]>
+/** The credits of the promotion's association, in the transaction that changes it. */
+export type Ledger = {
+  /** Locks them until the transaction ends, then reads them. */
+  book(): Promise<CreditBook>
+  /** The association's other submitted promotions. */
+  submitted(): Promise<StoredPromotion[]>
+  post(entries: StoredCreditEntry[]): Promise<void>
+}
 export type PromotionStore = {
   /** Without their history. */
   list(filter: PromotionQueueFilter & { associationId?: string }): Promise<StoredPromotion[]>
@@ -91,7 +116,12 @@ export type PromotionStore = {
   change<T>(
     id: string,
     actor: string,
-    operation: (p: StoredPromotion, owner: Record, readGroups: ReadGroups) => Promise<{ mail: Mail[]; result: T }>
+    operation: (
+      p: StoredPromotion,
+      owner: Record,
+      readGroups: ReadGroups,
+      ledger: Ledger
+    ) => Promise<{ mail: Mail[]; result: T }>
   ): Promise<T>
   /** What "Da fare" may show of these associations, without their history. */
   forHome(associationIds: string[], now: Date): Promise<StoredPromotion[]>
@@ -107,11 +137,18 @@ export type PromotionDependencies = {
     /** Which of these codes are exams of the current academic year. */
     known(codes: string[]): Promise<Set<string>>
     search(query: string, courseCode?: number): Promise<PromotionExam[]>
+    /** The courses whose tracks list each of these exams in the current academic year. */
+    courses(codes: string[]): Promise<Map<string, number[]>>
   }
   groups: {
     /** Which of these are Telegram groups the bot knows. */
     known(telegramIds: number[]): Promise<Set<number>>
     search(query: string): Promise<PromotionGroup[]>
+  }
+  credits: {
+    /** Null with credits off: nothing is priced, checked or charged. */
+    pricing: LoadPricing
+    bonusBalances(associationIds: string[]): Promise<Map<string, number>>
   }
   isUpload: (url: string) => boolean
   dashboardUrl: string
@@ -205,11 +242,27 @@ function record(p: StoredPromotion, to: PromotionStatus | null, entry: Partial<S
 }
 
 /**
+ * What a promotion rejected or withdrawn after its approval gives back (see `releaseEntries`): writes it, and returns
+ * what the history says of it. Null when nothing was charged. Also with credits turned off since.
+ */
+async function releaseCredits(p: StoredPromotion, ledger: Pick<Ledger, "book" | "post">, actorSub: string) {
+  if (!p.cost?.amount) return null
+  const { outcome, entries } = releaseEntries(await ledger.book(), p.id, { actorSub, at: new Date() })
+  await ledger.post(entries)
+  return { credits: outcome }
+}
+
+/**
  * The association was archived or deleted: the system withdraws a promotion still open, which frees its groups.
  * Restoring the association does not reopen it.
  */
-export function withdrawForAssociation(p: StoredPromotion, reason: string, at: string) {
-  record(p, "withdrawn", { body: reason, at })
+export async function withdrawForAssociation(
+  p: StoredPromotion,
+  reason: string,
+  at: string,
+  ledger: Pick<Ledger, "book" | "post">
+) {
+  record(p, "withdrawn", { body: reason, at, data: await releaseCredits(p, ledger, SYSTEM) })
 }
 
 /** What a content is checked against, read before the locks: whether it may be saved is decided under them. */
@@ -231,7 +284,15 @@ export function createPromotionService(deps: PromotionDependencies) {
   /** Representatives, `associations:review` operators (read only) and reviewers see an association's promotions. */
   const sees = (r: Record, v: Viewer) => !!represents(r, v.sub) || v.operator || !!v.promotionReviewer
 
-  function present(p: StoredPromotion, r: Record, v: Viewer): Promotion {
+  /** What the promotions' costs are read with: null with credits off. */
+  async function loadCosts(promotions: StoredPromotion[]) {
+    const pricing = await deps.credits.pricing(promotions.map((p) => p.content))
+    if (!pricing) return null
+    const bonus = await deps.credits.bonusBalances([...new Set(promotions.map((p) => p.associationId))])
+    return { pricing, bonus }
+  }
+
+  function present(p: StoredPromotion, r: Record, v: Viewer, costs: Awaited<ReturnType<typeof loadCosts>>): Promotion {
     const member = represents(r, v.sub)
     const responsible = member?.role === "responsible"
     const reviewer = !!v.promotionReviewer
@@ -253,6 +314,7 @@ export function createPromotionService(deps: PromotionDependencies) {
       // Internal notes never leave the backend for anyone but a reviewer.
       transitions: p.transitions.filter((t) => reviewer || !t.internal).map(({ actorSub: _, ...t }) => t),
       associationCourses: r.published?.courses ?? [],
+      cost: costs && { ...estimateCost(p, r, costs.pricing, costs.bonus.get(r.id) ?? 0), final: p.cost },
       reviewer,
       canEdit,
       canSubmit: canEdit && responsible,
@@ -341,21 +403,24 @@ export function createPromotionService(deps: PromotionDependencies) {
     async list(v: Viewer, associationId: string) {
       const r = await registry.get(associationId)
       if (!r || r.deletedAt || !sees(r, v)) fail("NOT_FOUND", "Association not found")
-      return (await store.list({ associationId }))
+      const promotions = await store.list({ associationId })
+      const costs = await loadCosts(promotions)
+      return promotions
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-        .map((p) => present(p, r, v))
+        .map((p) => present(p, r, v, costs))
     },
     async get(v: Viewer, id: string) {
       const p = await store.get(id)
       const r = p && (await registry.get(p.associationId))
       if (!p || !r || r.deletedAt || !sees(r, v)) fail("NOT_FOUND", "Promotion not found")
-      return present(p, r, v)
+      return present(p, r, v, await loadCosts([p]))
     },
     /** Every association's promotions, for reviewers: submitted first, then by desired date. */
     async queue(v: Viewer, filter: PromotionQueueFilter) {
       requireReviewer(v)
       const [promotions, records] = await Promise.all([store.list(filter), registry.list()])
       const associations = new Map(records.map((r) => [r.id, r]))
+      const costs = await loadCosts(promotions)
       return promotions
         .sort(
           (a, b) =>
@@ -364,7 +429,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         )
         .flatMap((p) => {
           const r = associations.get(p.associationId)
-          return r && !r.deletedAt ? [present(p, r, v)] : []
+          return r && !r.deletedAt ? [present(p, r, v, costs)] : []
         })
     },
     /** Whether the viewer may ask for promotions, and so upload a poster, for this association. */
@@ -405,6 +470,7 @@ export function createPromotionService(deps: PromotionDependencies) {
           resolution: null,
           scheduledAt: null,
           published: null,
+          cost: null,
           createdAt: now,
           updatedAt: now,
           transitions: [],
@@ -419,17 +485,24 @@ export function createPromotionService(deps: PromotionDependencies) {
       const current = await store.get(c.id)
       if (!current) fail("NOT_FOUND", "Promotion not found")
       const checked = c.action === "save" ? c.content : c.action === "submit" ? current.content : null
-      const [refs, knownGroups] = await Promise.all([
+      const [refs, knownGroups, pricing] = await Promise.all([
         checked && references(checked, current.eventId),
         c.action === "approve"
           ? deps.groups.known(c.groups.flatMap(({ telegramId }) => (telegramId === null ? [] : [telegramId])))
           : new Set<number>(),
+        // Another request the association sends in between is priced without its exams' courses, so in full.
+        c.action === "submit" || c.action === "approve"
+          ? store
+              .list({ associationId: current.associationId, status: "submitted" })
+              .then((others) => deps.credits.pricing([current, ...others].map((p) => p.content)))
+          : null,
       ])
-      return store.change(c.id, v.sub, async (p, r, readGroups) => {
+      return store.change(c.id, v.sub, async (p, r, readGroups, ledger) => {
         if (r.deletedAt || !sees(r, v)) fail("NOT_FOUND", "Promotion not found")
         if (p.revision !== c.revision) fail("CONFLICT", "The promotion changed, reload it")
         const from = p.status
-        const mail = await apply(v, c, p, r, { refs, knownGroups, readGroups })
+        const mail = await apply(v, c, p, r, { refs, knownGroups, readGroups, pricing, ledger })
+        const credits = p.transitions.at(-1)?.data?.credits
         return {
           mail,
           result: {
@@ -439,6 +512,11 @@ export function createPromotionService(deps: PromotionDependencies) {
             to: p.status,
             targets: p.content.targets.map((target) => target.kind),
             groups: heldGroups(p),
+            // Charged by an approval, or what became of it on a rejection or withdrawal.
+            credits:
+              p.cost?.amount && p.status !== from && (p.status === "approved" || credits)
+                ? { amount: p.cost.amount, period: p.cost.period, outcome: credits ?? ("charged" as const) }
+                : null,
           },
         }
       })
@@ -467,7 +545,19 @@ export function createPromotionService(deps: PromotionDependencies) {
     c: PromotionCommand,
     p: StoredPromotion,
     r: Record,
-    { refs, knownGroups, readGroups }: { refs: References | null; knownGroups: Set<number>; readGroups: ReadGroups }
+    {
+      refs,
+      knownGroups,
+      readGroups,
+      pricing,
+      ledger,
+    }: {
+      refs: References | null
+      knownGroups: Set<number>
+      readGroups: ReadGroups
+      pricing: Pricing | null
+      ledger: Ledger
+    }
   ): Promise<Mail[]> {
     const member = represents(r, v.sub)
     const responsible = member?.role === "responsible"
@@ -492,6 +582,46 @@ export function createPromotionService(deps: PromotionDependencies) {
       if (ids.length && groupConflicts(await readGroups(ids, when), when).length)
         fail("CONFLICT", "A group already has a promotion within 15 days")
     }
+    /** The association's credits, with the rules as they are under the lock; null with credits off. */
+    const openBook = async () => {
+      const book = pricing && (await ledger.book())
+      return pricing && book?.rules.enabled ? { book, pricing: { ...pricing, rules: book.rules } } : null
+    }
+    const requireCredits = async () => {
+      const credits = await openBook()
+      if (!credits) return
+      const balance = balanceOf(credits.book)
+      const needs = bucketTotals(estimateCost(p, r, credits.pricing, balance.bonus).breakdown)
+      const expected = expectedUsage(await ledger.submitted(), r, credits.pricing, balance.bonus)
+      // A request the general credits don't pay for is never refused, however much the others are expected to use.
+      if (needs.general > 0 && needs.general > balance.general - expected)
+        fail("BAD_REQUEST", "Not enough credits for this request")
+    }
+    /** The final cost, from the confirmed groups and the reviewer's prices, taken from the association's credits. */
+    const charge = async (
+      approval: Extract<PromotionCommand, { action: "approve" }>,
+      { book, pricing: priced }: NonNullable<Awaited<ReturnType<typeof openBook>>>
+    ) => {
+      const { targets, title } = p.content
+      const otherPrices = new Map(approval.otherPrices.map(({ targetIndex, amount }) => [targetIndex, amount]))
+      if ([...otherPrices.keys()].some((index) => targets[index]?.kind !== "other"))
+        fail("BAD_REQUEST", 'Only "other" targets take a price')
+      if (targets.some((target, index) => target.kind === "other" && !otherPrices.has(index)))
+        fail("BAD_REQUEST", 'Give a price for every "other" target')
+      const balance = balanceOf(book)
+      const { estimate: amount, breakdown } = promotionCost(targets, {
+        ...priced,
+        courses: r.published?.courses ?? [],
+        bonusBalance: balance.bonus,
+        groupCount: (index) => approval.groups.filter((group) => group.targetIndex === index).length,
+        otherPrices,
+      })
+      // The bonus pays only for what it covers.
+      if (bucketTotals(breakdown).general > balance.general) fail("CONFLICT", "Not enough credits")
+      const now = new Date()
+      p.cost = { amount, period: ledgerPeriod(book, now), breakdown }
+      await ledger.post(debitEntries(r.id, { id: p.id, title }, p.cost, { actorSub: v.sub, at: now }))
+    }
     switch (c.action) {
       case "save":
         requireMember()
@@ -510,6 +640,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         if (refs) check(p.content, p.content.poster, refs)
         if (Date.parse(p.content.desiredAt) < Date.now() + PROMOTION_MIN_NOTICE_DAYS * DAY_MS)
           fail("BAD_REQUEST", "Choose a desired date at least 3 days ahead")
+        await requireCredits()
         p.submittedBySub = v.sub
         p.submittedByName = v.name
         return move("submitted")
@@ -518,7 +649,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         requireStatus(BEFORE_PUBLICATION, "This promotion can no longer be withdrawn")
         if (!responsible && !(p.status === "draft" && p.authorSub === v.sub))
           fail("FORBIDDEN", "Only a responsible can withdraw this promotion")
-        return move("withdrawn")
+        return move("withdrawn", "", await releaseCredits(p, ledger, v.sub))
       case "comment":
         if (c.internal && !v.promotionReviewer) fail("FORBIDDEN", "Only reviewers can write internal notes")
         if (!member && !v.promotionReviewer)
@@ -542,12 +673,15 @@ export function createPromotionService(deps: PromotionDependencies) {
           fail("BAD_REQUEST", "Confirm at least one group or channel for each target")
         await requireFree(c.groups, effectiveAt(p))
         p.resolution = { groups: c.groups }
+        // After the groups' locks: every transaction takes an association's credits last.
+        const credits = await openBook()
+        if (credits) await charge(c, credits)
         return move("approved")
       }
       case "reject":
         requireReviewer(v)
         requireStatus(["submitted", "approved", "scheduled"], "This promotion can no longer be rejected")
-        return move("rejected", c.reason)
+        return move("rejected", c.reason, await releaseCredits(p, ledger, v.sub))
       case "schedule":
         requireReviewer(v)
         requireStatus(["approved", "scheduled"], "Approve the promotion before scheduling it")
