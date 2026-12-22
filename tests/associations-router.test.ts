@@ -61,7 +61,16 @@ describe("Association API policies", () => {
     // The directory names registered associations, published or not, and no one's account.
     const name = h.rows.get(id)!.profile.name
     expect(await stranger.directory()).toEqual([
-      { id, name, logo: null, revision: h.rows.get(id)!.revision, canAskResponsible: true },
+      {
+        id,
+        name,
+        logo: null,
+        courses: [],
+        crossProgramme: false,
+        campuses: [],
+        revision: h.rows.get(id)!.revision,
+        canAskResponsible: true,
+      },
     ])
     expect(await stranger.lookup({ id })).toEqual({ id, name, revision: h.rows.get(id)!.revision })
     // Approving needs associations:review with admin:access; editing website content is not enough any more.

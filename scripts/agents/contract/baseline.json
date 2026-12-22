@@ -131,6 +131,18 @@
       },
       "type": "mutation"
     },
+    "associationPortal.courses": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "associationPortal.create": {
       "audit": {
         "capture": "full",
@@ -4543,6 +4555,19 @@
       "input": null,
       "output": {
         "[]": {
+          "campuses?": {
+            "[]": "string"
+          },
+          "courses?": {
+            "[]": {
+              "code": "number",
+              "level": "enum(bachelor|master|single-cycle)",
+              "name": "string",
+              "regulation": "string",
+              "school": "enum(3i|auic|design|icat)"
+            }
+          },
+          "crossProgramme?": "boolean",
           "descriptionEn": "string",
           "descriptionIt": "string",
           "extraLinks?": {
