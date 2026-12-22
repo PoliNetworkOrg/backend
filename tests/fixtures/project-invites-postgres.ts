@@ -48,6 +48,7 @@ try {
   // Accounts whose address changed since the cached identities were read, and how the fresh directory answers.
   const staleIdentities = new Set<string>()
   let directory: "ok" | "down" | "ambiguous" = "ok"
+  let addressesDown = false
   const service = createProjectPortalService({
     db: DB,
     dashboardUrl: "https://admin.example.org/",
@@ -55,6 +56,10 @@ try {
       name: `Nome ${sub}`,
       email: staleIdentities.has(sub) ? `old${ADDRESS}` : `${sub}${ADDRESS}`,
     }),
+    address: async (sub) => {
+      if (addressesDown) throw new Error("No directory")
+      return `${sub}${ADDRESS}`
+    },
     findAccount: async (email) => {
       if (directory === "down") throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "No directory" })
       if (directory === "ambiguous") throw new TRPCError({ code: "CONFLICT", message: "More than one account" })
@@ -333,6 +338,60 @@ try {
     9
   )
 
+  // --- An owner by another route: the invitations to their address close ------------------------------------------------
+  const [orari] = await DB.insert(SCHEMA.WEB.projects)
+    .values({ title: "Orari", slug: "orari", descriptionIt: "Orari", descriptionEn: "Timetables", createdBySub: "x" })
+    .returning()
+  assert.ok(orari)
+  const ownersOfOrari = async () => (await lead.owners.list({ projectId: orari.id })).map((owner) => owner.sub).sort()
+  const openOnOrari = async () => (await lead.invites.list({ projectId: orari.id })).map((open) => open.id)
+  await lead.owners.add({ projectId: orari.id, email: address("usr_gino") })
+  const gino = as("usr_gino")
+  const rita = as("usr_rita")
+  const sara = as("usr_sara")
+  // Added by the IT Lead while the invitation is open: removed, Rita can't come back through it.
+  const toRita = await invite(gino, orari.id, address("usr_rita").toUpperCase())
+  const toOther = await invite(gino, orari.id, "altra@example.org")
+  await lead.owners.add({ projectId: orari.id, email: address("usr_rita") })
+  assert.deepEqual(await openOnOrari(), [toOther.id])
+  await lead.owners.remove({ projectId: orari.id, sub: "usr_rita" })
+  assert.equal(await reason(rita.invites.accept({ token: toRita.token })), "INVITE_NOT_FOUND")
+  assert.ok(!(await rita.home()).items.some((item) => item.kind === "invite.pending"))
+  // The same with a claim approved.
+  const saraClaim = await sara.claim({ projectId: orari.id, message: "Mio.", verification })
+  const toSara = await invite(gino, orari.id, address("usr_sara"))
+  await lead.review.approve({ id: saraClaim.id, revision: saraClaim.revision })
+  assert.deepEqual(await openOnOrari(), [toOther.id])
+  await lead.owners.remove({ projectId: orari.id, sub: "usr_sara" })
+  assert.equal(await reason(sara.invites.accept({ token: toSara.token })), "INVITE_NOT_FOUND")
+  // An invitation left open to an owner's address (here, sent before their address was known) goes with the removal.
+  await lead.owners.add({ projectId: orari.id, email: address("usr_tea") })
+  const toTea = await invite(gino, orari.id, "tea@example.org")
+  await DB.update(I)
+    .set({ email: address("usr_tea") })
+    .where(eq(I.id, toTea.id))
+  await lead.owners.remove({ projectId: orari.id, sub: "usr_tea" })
+  assert.equal(await reason(as("usr_tea").invites.accept({ token: toTea.token })), "INVITE_NOT_FOUND")
+  // Without a directory the removal goes through all the same.
+  await lead.owners.add({ projectId: orari.id, email: address("usr_ugo") })
+  addressesDown = true
+  await lead.owners.remove({ projectId: orari.id, sub: "usr_ugo" })
+  addressesDown = false
+  assert.deepEqual(await ownersOfOrari(), ["usr_gino"])
+  assert.deepEqual(await openOnOrari(), [toOther.id])
+  // Whoever is invited takes the place held for them, also when the project is full: Gino, 7 more and 2 invitations.
+  for (let n = 0; n < 7; n++) await lead.owners.add({ projectId: orari.id, email: address(`usr_o${n}`) })
+  const vitoClaim = await as("usr_vito").claim({ projectId: orari.id, message: "Mio.", verification })
+  await invite(gino, orari.id, address("usr_vito"))
+  assert.equal(await reason(lead.owners.add({ projectId: orari.id, email: address("usr_wanda") })), "OWNER_LIMIT")
+  await lead.review.approve({ id: vitoClaim.id, revision: vitoClaim.revision })
+  assert.equal(await reason(lead.owners.add({ projectId: orari.id, email: address("usr_wanda") })), "OWNER_LIMIT")
+  await gino.invites.revoke({ id: toOther.id })
+  await invite(gino, orari.id, address("usr_wanda"))
+  await lead.owners.add({ projectId: orari.id, email: address("usr_wanda") })
+  assert.equal((await ownersOfOrari()).length, 10)
+  assert.deepEqual(await openOnOrari(), [])
+
   // --- At most 20 invitations an account sends a day ---------------------------------------------------------------
   const sentToday = await DB.select({ count: sql<number>`count(*)::int` }).from(I).where(eq(I.invitedBy, "usr_alice"))
   const filler = 20 - (sentToday[0]?.count ?? 0)
@@ -353,14 +412,18 @@ try {
 
   // --- The emails: sent while the invitation is open, canceled once it is not ----------------------------------------
   const sent: { to: string; subject: string; url: string; text: string }[] = []
-  await drainProjectMail(DB, {
-    send: async (mail) => {
-      // The decisions' emails (the claims approved above) are phase 5's.
-      if (mail.kind === "invite")
-        sent.push({ to: mail.to, subject: mail.subject, url: mail.action.url, text: mail.text })
-    },
-    addresses: async () => (sub) => address(sub),
-  })
+  // At most 20 a run: until none is due.
+  const deliver = () =>
+    drainProjectMail(DB, {
+      send: async (mail) => {
+        // The decisions' emails (the claims approved above) are phase 5's.
+        if (mail.kind === "invite")
+          sent.push({ to: mail.to, subject: mail.subject, url: mail.action.url, text: mail.text })
+      },
+      addresses: async () => (sub) => address(sub),
+    })
+  for (let run = 0; run < 4; run++) await deliver()
+
   // Only Nina's invitation is still open: every other one was accepted, revoked or expired before it was sent.
   assert.deepEqual(
     sent.map((mail) => [mail.to, mail.subject]),
@@ -389,7 +452,9 @@ try {
   const events = await DB.select()
     .from(SCHEMA.COMMON.auditEvents)
     .where(eq(SCHEMA.COMMON.auditEvents.targetType, "web.project.invite"))
-  assert.ok(events.length > 0 && events.every((event) => ["Bot", "Guida", "Mappe"].includes(event.targetLabel ?? "")))
+  assert.ok(
+    events.length > 0 && events.every((event) => ["Bot", "Guida", "Mappe", "Orari"].includes(event.targetLabel ?? ""))
+  )
   // A retried acceptance recorded nothing more.
   assert.equal(
     events.filter((event) => event.targetId === toDave.id && event.action.endsWith("invites.accept")).length,

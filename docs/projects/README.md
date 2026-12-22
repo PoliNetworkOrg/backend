@@ -113,8 +113,12 @@ an acceptance opened (`request_id`) and when it was revoked. Deleting the projec
 - `invites.list({ projectId })`: the project's open invitations, oldest first, with their full address and who sent
   them, for its owners and the IT Lead (the admin's project page and the IT Lead's Owner card).
 - `invites.revoke({ id })`: any owner of the project or the IT Lead revokes an open invitation (`INVITE_NOT_FOUND` once
-  it is accepted, revoked or expired). An invitation stays valid if its sender leaves
-  the project; when the IT Lead removes an owner, the open invitations that owner sent for the project are revoked.
+  it is accepted, revoked or expired). An invitation stays valid if its sender leaves the project. When the IT Lead
+  removes an owner, the project's open invitations that owner sent, and those sent to their address, are revoked;
+  without a readable directory, the address is the one last known, and the removal goes through anyway.
+- Whoever becomes an owner another way (`owners.add`, a claim approved) has the open invitations to their address on
+  that project revoked in the same transaction, before the owner limit is counted: they take the place that was held for
+  them.
 - `invitation({ token })` (signed in): what the landing page shows of an open invitation: the project (id, title, slug,
   logo), who invited (name), the address masked (`u•••@example.org`), when it expires, whether the viewer's account is
   the only one Auth's directory finds for the invited address (`addressMatches`, what `invites.accept` would find; from
