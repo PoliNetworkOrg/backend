@@ -12,6 +12,7 @@ vi.mock("@/emails/mailer", () => ({ sendAssociationEmail: vi.fn(), sendProjectEm
 vi.mock("@/env", () => ({
   env: { ESIGN_DASHBOARD_URL: "https://admin.example.org", ENCRYPTION_KEY: "00".repeat(32) },
 }))
+vi.mock("@/azure/blob", () => ({ deleteBlob: vi.fn(), uploadBlob: vi.fn() }))
 vi.mock("@/logger", () => ({ logger: { warn: vi.fn() } }))
 vi.mock("@/projects/service", () => ({
   createProjectPortalService: service,

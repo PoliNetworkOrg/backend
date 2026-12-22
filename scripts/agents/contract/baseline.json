@@ -5394,7 +5394,7 @@
     "web.projectPortal.review.approve": {
       "audit": {
         "capture": "full",
-        "fields": ["id", "revision"]
+        "fields": ["id", "revision", "slug"]
       },
       "input": null,
       "output": null,
@@ -5429,6 +5429,21 @@
         }
       },
       "type": "query"
+    },
+    "web.projectPortal.review.markDuplicate": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "projectId", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
     },
     "web.projectPortal.review.pendingCount": {
       "audit": null,
@@ -5473,6 +5488,51 @@
       },
       "type": "mutation"
     },
+    "web.projectPortal.saveChange": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.saveCreation": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.submit": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "web.projectPortal.supportContacts": {
       "audit": null,
       "input": null,
@@ -5484,6 +5544,22 @@
         }
       },
       "type": "query"
+    },
+    "web.projectPortal.uploadLogo": {
+      "audit": {
+        "capture": "full",
+        "fields": ["requestId", "revision"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
     },
     "web.projectPortal.withdraw": {
       "audit": {

@@ -1,5 +1,6 @@
 import { and, asc, eq, max, ne, sql } from "drizzle-orm"
 import z from "zod"
+import { uploadedImages } from "@/associations/uploads"
 import { audit } from "@/audit/option"
 import { deleteBlob, uploadBlob } from "@/azure/blob"
 import { DB, SCHEMA } from "@/db"
@@ -8,6 +9,7 @@ import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { logger } from "@/logger"
+import { logoDiscarder } from "@/projects/logos"
 import { closeProjectRequests } from "@/projects/service"
 import { createTRPCRouter, policy } from "@/trpc"
 import { listOrder, violatedUnique } from "@/utils/db"
@@ -111,6 +113,14 @@ async function slugForTitle(title: string) {
   // There are a few dozen projects.
   const rows = await DB.select({ slug: PROJECTS.slug }).from(PROJECTS)
   return freeSlug(projectSlugFromTitle(title), new Set(rows.map((row) => row.slug)))
+}
+
+/** Deletes the logos the Progetti portal's owners uploaded for the requests a deletion closed. */
+async function discardPortalLogos(urls: string[]) {
+  if (urls.length === 0) return
+  const { env } = await import("@/env")
+  const isUpload = uploadedImages(env.AZURE_BLOB_STORAGE_ACCOUNT, env.AZURE_BLOB_STORAGE_CONTAINER)
+  await logoDiscarder(DB, isUpload, deleteBlob)(urls)
 }
 
 /** Deletes a logo uploaded for a save that didn't happen; a failure is logged, not reported to the caller. */
@@ -316,14 +326,14 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { id } = input
       // The Progetti portal's requests still open on it close with it, in the same transaction.
-      const { deleted, closed } = await DB.transaction(async (tx) => {
+      const { deleted, closed, logos } = await DB.transaction(async (tx) => {
         // Before the project, as every portal write: the other way round, a merge waiting for this project's owners would
         // deadlock with a deletion waiting for the merge.
         await lockAccountMerge(tx, "shared")
         const [project] = await tx.select({ id: PROJECTS.id }).from(PROJECTS).where(eq(PROJECTS.id, id)).for("update")
-        if (!project) return { deleted: [], closed: [] }
-        const closed = await closeProjectRequests(tx, id, authorOf(ctx.actor).sub)
-        return { deleted: await tx.delete(PROJECTS).where(eq(PROJECTS.id, id)).returning(), closed }
+        if (!project) return { deleted: [], closed: [], logos: [] }
+        const { closed, logos } = await closeProjectRequests(tx, id, authorOf(ctx.actor).sub)
+        return { deleted: await tx.delete(PROJECTS).where(eq(PROJECTS.id, id)).returning(), closed, logos }
       })
       ctx.audit.set({ target: { type: "web.project", id, label: deleted[0]?.title }, before: deleted[0] })
       for (const request of closed)
@@ -331,6 +341,8 @@ export default createTRPCRouter({
           action: "web.projectPortal.close",
           target: { type: "web.project.request", id: request.id, label: deleted[0]?.title },
         })
+      // Logos uploaded for its open proposal; the project's own logo stays, as it always has.
+      await discardPortalLogos(logos.filter((logo) => logo !== deleted[0]?.logo))
 
       if (deleted.length === 0) return { error: "NOT_FOUND" }
       return { error: null }

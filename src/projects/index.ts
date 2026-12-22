@@ -1,6 +1,9 @@
 import { TRPCError } from "@trpc/server"
-import { associationAccount, associationIdentity } from "@/associations"
+import { associationAccount, associationIdentity, reserveLogoUpload } from "@/associations"
+import { uploadedImages } from "@/associations/uploads"
+import { deleteBlob, uploadBlob } from "@/azure/blob"
 import { DB } from "@/db"
+import { env } from "@/env"
 import { resolveSubject } from "@/idp/merged-subjects"
 import { createProjectPortalRouter } from "./router"
 import { createProjectPortalService, fail } from "./service"
@@ -14,7 +17,8 @@ export const projectSupportContacts = createProjectSupportContactStore(DB)
  * Names come from PoliNetwork Auth's directory, as for association representatives. Who decided, added or invited keeps
  * the subject it was written with, which the directory drops after a merge: it is named as the account it is now. A read
  * waits for the directory only until its first answer: then an account missing from the last one is unnamed until the
- * refresh it started ends, so that one unknown account never holds up the queue.
+ * refresh it started ends, so that one unknown account never holds up the queue. Logos go to the same storage container
+ * as Web › Projects', and share the associations' rolling upload window per account.
  */
 export const projectPortal = createProjectPortalService({
   db: DB,
@@ -31,5 +35,11 @@ export const projectPortal = createProjectPortalService({
       throw error
     }),
   contacts: projectSupportContacts,
+  isUpload: uploadedImages(env.AZURE_BLOB_STORAGE_ACCOUNT, env.AZURE_BLOB_STORAGE_CONTAINER),
+  storage: {
+    upload: (bytes, extension, mime) => uploadBlob(bytes, extension, mime),
+    remove: (url) => deleteBlob(url),
+  },
+  reserveUpload: reserveLogoUpload,
 })
 export const projectPortalRouter = createProjectPortalRouter(projectPortal, projectSupportContacts)

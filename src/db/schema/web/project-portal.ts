@@ -53,7 +53,10 @@ export const projectRequests = createTable.web(
     message: text().notNull().default(""),
     /** The proposed content, for creations and changes. */
     content: jsonObject<ProjectContent>("content"),
-    /** The published content a change was prepared against, stored when it is submitted. */
+    /**
+     * For a change: the published content it was prepared against (per field, for one saved again after a direct edit),
+     * and from `submit` the one it was sent against.
+     */
     base: jsonObject<ProjectContent>("base"),
     /** How the requester proves the project is theirs; only they and the IT Lead read it. */
     verification: jsonObject<ProjectVerification>("verification"),
@@ -61,6 +64,7 @@ export const projectRequests = createTable.web(
     decisionReason: text("decision_reason"),
     decidedBy: text("decided_by"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
+    /** Null until it is sent, and for a change that is a draft again: the IT Lead reads only requests that have it. */
     submittedAt: timestamp("submitted_at", { withTimezone: true }),
     /** For a creation the IT Lead marked as a duplicate: the existing project it turned into a claim on. */
     duplicateOf: integer("duplicate_of").references(() => projects.id, { onDelete: "set null" }),

@@ -74,6 +74,21 @@ function stubService() {
       throw new Error("not called")
     },
     withdraw: async () => ({ result: done, target: { type: "web.project.request", id: done.id } }),
+    saveCreation: async (_viewer: unknown, input: unknown) => {
+      calls.push(`saveCreation ${JSON.stringify(input)}`)
+      throw new Error("not called")
+    },
+    saveChange: async (_viewer: unknown, input: unknown) => {
+      calls.push(`saveChange ${JSON.stringify(input)}`)
+      throw new Error("not called")
+    },
+    uploadLogo: async (_viewer: unknown, input: { requestId: string; file: File }) => {
+      calls.push(`uploadLogo ${input.requestId} ${input.file.size}`)
+      return {
+        result: { url: "https://blob.example.org/c/logo.png", revision: 2 },
+        target: { type: "web.project.request", id: input.requestId },
+      }
+    },
     leave: async () => ({ result: { projectId: 7 }, target: { type: "web.project.owner", id: "7:usr_someone" } }),
     review: {
       list: async () => {
@@ -90,6 +105,13 @@ function stubService() {
       reject: async () => {
         calls.push("review.reject")
         return { result: done, target: { type: "web.project.request", id: done.id } }
+      },
+      markDuplicate: async () => {
+        calls.push("review.markDuplicate")
+        return {
+          result: { ...done, status: "closed", claim: null },
+          target: { type: "web.project.request", id: done.id },
+        }
       },
       pendingCount: async () => {
         calls.push("review.pendingCount")
@@ -126,6 +148,7 @@ const reviewCalls = (caller: ReturnType<ReturnType<typeof makeRouter>["createCal
   "review.get": () => caller.review.get({ id: requestId }),
   "review.approve": () => caller.review.approve({ id: requestId, revision: 0 }),
   "review.reject": () => caller.review.reject({ id: requestId, revision: 0, reason: "No" }),
+  "review.markDuplicate": () => caller.review.markDuplicate({ id: requestId, revision: 0, projectId: 7 }),
   "review.pendingCount": () => caller.review.pendingCount(),
   "review.setSupportContacts": () => caller.review.setSupportContacts(contacts),
   "owners.list": () => caller.owners.list({ projectId: 7 }),
@@ -229,6 +252,77 @@ describe("Progetti portal policies", () => {
       { emails: Array.from({ length: 6 }, (_, i) => `p${i}@example.org`), whatsapp: [] },
     ])
       await expect(lead.review.setSupportContacts(invalid)).rejects.toMatchObject({ code: "BAD_REQUEST" })
+  })
+
+  it("takes no category, order or slug from owners, and only a valid suggested slug for a new project", async () => {
+    const { service, calls } = stubService()
+    const caller = makeRouter(service, memoryContacts()).createCaller(context())
+    const content = {
+      title: "Orari",
+      descriptionIt: "Orari",
+      descriptionEn: "Timetables",
+      link: null,
+      logo: null,
+      resources: [],
+    }
+    const extra = { category: "general", order: 0 } as object
+    await expect(
+      caller.saveCreation({ id: requestId, content: { ...content, ...extra }, message: "" })
+    ).rejects.toThrow()
+    await expect(
+      caller.saveChange({ projectId: 7, content: { ...content, ...extra, slug: "altro" } as typeof content })
+    ).rejects.toThrow()
+    expect(calls).toEqual([
+      `saveCreation ${JSON.stringify({ id: requestId, content, message: "" })}`,
+      `saveChange ${JSON.stringify({ projectId: 7, content })}`,
+    ])
+    calls.length = 0
+    for (const slug of ["Orari", "orari-", "123", "a".repeat(101), ""])
+      await expect(
+        caller.saveCreation({ id: requestId, content: { ...content, slug }, message: "" }),
+        slug
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    await expect(caller.saveCreation({ id: requestId, content, message: "x".repeat(1001) })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    })
+    expect(calls).toEqual([])
+  })
+
+  it("records a logo upload by its request, never the file", async () => {
+    const { service, calls } = stubService()
+    const caller = makeRouter(service, memoryContacts()).createCaller(context())
+    const form = new FormData()
+    form.set("requestId", requestId.toUpperCase())
+    form.set("file", new File([new Uint8Array([1, 2, 3])], "logo.png", { type: "image/png" }))
+    audited.length = 0
+    expect(await caller.uploadLogo(form)).toEqual({ url: "https://blob.example.org/c/logo.png", revision: 2 })
+    expect(calls).toEqual([`uploadLogo ${requestId} 3`])
+    await vi.waitFor(() => expect(audited).toHaveLength(1))
+    expect(audited[0]).toMatchObject({
+      action: "uploadLogo",
+      targetId: requestId,
+      input: { requestId: requestId.toUpperCase() },
+    })
+    expect(JSON.stringify(audited[0])).not.toContain("logo.png")
+    const missing = new FormData()
+    missing.set("requestId", requestId)
+    await expect(caller.uploadLogo(missing)).rejects.toMatchObject({ code: "BAD_REQUEST" })
+  })
+
+  it("keeps the contract's slug rule in step with the website's", async () => {
+    const { projectSlugSchema } = await import("@/utils/slug")
+    for (const slug of [
+      "orari",
+      "orari-lezioni",
+      "2fa-bot",
+      "Orari",
+      "orari-",
+      "-orari",
+      "12",
+      "a".repeat(100),
+      "a".repeat(101),
+    ])
+      expect(contract.projectSlugSchema.safeParse(slug).success, slug).toBe(projectSlugSchema.safeParse(slug).success)
   })
 
   it("takes no text PostgreSQL cannot store in a content, its links and resources' labels included", () => {
