@@ -254,6 +254,9 @@ try {
   assert.equal(await reason(bob.withdraw({ id: bobClaim.id, revision: 3 })), "STALE_REVISION")
   assert.equal(await reason(alice.withdraw({ id: bobClaim.id, revision: 0 })), "REQUEST_NOT_FOUND")
   assert.equal((await bob.withdraw({ id: bobClaim.id, revision: 0 })).status, "withdrawn")
+  // Its contact details go at once, for its requester and the IT Lead alike.
+  assert.equal((await bob.request({ id: bobClaim.id })).verification, null)
+  assert.equal((await lead.review.get({ id: bobClaim.id })).verification, null)
   assert.equal(await reason(bob.withdraw({ id: bobClaim.id, revision: 1 })), "REQUEST_DECIDED")
   const again = await bob.claim({
     projectId: app.id,
@@ -343,6 +346,7 @@ try {
   const closed = await carol.request({ id: open.id })
   assert.deepEqual([closed.status, closed.projectId, closed.revision], ["closed", null, 1])
   assert.ok(closed.decisionReason)
+  assert.equal(closed.verification, null)
   // A decided request keeps its outcome, but losing its project is a change: its revision rises.
   const afterDeletion = await bob.request({ id: again.id })
   assert.deepEqual(

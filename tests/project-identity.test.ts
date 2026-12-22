@@ -14,21 +14,74 @@ vi.mock("@/env", () => ({
 }))
 vi.mock("@/azure/blob", () => ({ deleteBlob: vi.fn(), uploadBlob: vi.fn() }))
 vi.mock("@/logger", () => ({ logger: { warn: vi.fn() } }))
-vi.mock("@/projects/service", () => ({ createProjectPortalService: service }))
+vi.mock("@/projects/service", () => ({
+  createProjectPortalService: service,
+  fail: (reason: string) => {
+    throw new Error(reason)
+  },
+}))
 vi.mock("@/projects/router", () => ({ createProjectPortalRouter: vi.fn() }))
 
 beforeEach(() => {
   vi.resetModules()
   service.mockReset()
+  directory.mockReset()
+  aliases.mockReset().mockResolvedValue([])
 })
+async function deps() {
+  await import("@/projects")
+  return service.mock.calls[0][0] as Pick<
+    Parameters<typeof import("@/projects/service").createProjectPortalService>[0],
+    "identity" | "findAccount"
+  >
+}
 
 it("names an account merged into another as the one it is now, reading the merges once", async () => {
   directory.mockResolvedValue([{ sub: "ada-aps", name: "Ada", email: "ada@example.org" }])
   aliases.mockResolvedValue([{ sub: "ada-google", intoSub: "ada-aps" }])
-  await import("@/projects")
-  const { identity } = service.mock.calls[0][0] as { identity: import("@/projects/service").Identity }
+  const { identity } = await deps()
   // What a decision made before the merge still says (`decidedBy`), and a list with it many times.
   expect(await identity("ada-google")).toEqual({ name: "Ada", email: "ada@example.org" })
   await Promise.all(["ada-google", "ada-aps", "ada-google"].map(identity))
   expect(aliases).toHaveBeenCalledTimes(1)
+})
+
+it("waits for the directory only until its first answer, and never shows a subject", async () => {
+  const ada = { sub: "ada", name: "Ada", email: "ada@example.org" }
+  const first = Promise.withResolvers<unknown[]>()
+  directory.mockReturnValueOnce(first.promise).mockReturnValue(new Promise(() => {}))
+  const { identity } = await deps()
+  const now = vi.spyOn(Date, "now").mockReturnValue(100_000)
+  try {
+    // Nothing known yet: the first call waits.
+    const cold = identity("ada")
+    first.resolve([ada, { sub: "nameless", email: "nameless@example.org" }])
+    expect(await cold).toEqual({ name: "Ada", email: "ada@example.org" })
+    expect((await identity("nameless")).name).toBe("Account senza nome")
+    // Later an unknown account starts a refresh that never ends, and nobody waits for it.
+    now.mockReturnValue(200_000)
+    expect(await identity("newcomer")).toEqual({ name: "Account senza nome", email: undefined })
+    expect(directory).toHaveBeenCalledTimes(2)
+    expect((await identity("ada")).name).toBe("Ada")
+  } finally {
+    now.mockRestore()
+  }
+})
+
+it("shows no subject while the directory cannot be read", async () => {
+  directory.mockRejectedValue(new Error("down"))
+  const { identity } = await deps()
+  expect((await identity("ada")).name).toBe("Account senza nome")
+})
+
+it("gives an address several accounts use, and an unreadable directory, their own reasons", async () => {
+  const { findAccount } = await deps()
+  directory.mockResolvedValue([
+    { sub: "ada-1", name: "Ada", email: "ada@example.org" },
+    { sub: "ada-2", name: "Ada", email: "Ada@example.org" },
+  ])
+  await expect(findAccount("ada@example.org")).rejects.toThrow("ACCOUNT_AMBIGUOUS")
+  expect(await findAccount("eva@example.org")).toBeNull()
+  directory.mockRejectedValue(new Error("down"))
+  await expect(findAccount("ada@example.org")).rejects.toThrow("DIRECTORY_UNAVAILABLE")
 })

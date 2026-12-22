@@ -76,7 +76,10 @@ const MINE_LIMIT = 200
 /** Decided requests the queue lists after the submitted ones. */
 const QUEUE_DECIDED_LIMIT = 300
 
-const STATUS_OF: Record<ProjectPortalReason, "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT"> = {
+const STATUS_OF: Record<
+  ProjectPortalReason,
+  "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "SERVICE_UNAVAILABLE"
+> = {
   ALREADY_OWNER: "CONFLICT",
   CLAIM_OPEN: "CONFLICT",
   OWNER_LIMIT: "CONFLICT",
@@ -96,6 +99,9 @@ const STATUS_OF: Record<ProjectPortalReason, "BAD_REQUEST" | "FORBIDDEN" | "NOT_
   MESSAGE_REQUIRED: "BAD_REQUEST",
   NO_CHANGES: "BAD_REQUEST",
   OPEN_REQUEST_LIMIT: "CONFLICT",
+  ACCOUNT_AMBIGUOUS: "CONFLICT",
+  ACCOUNT_MERGED: "CONFLICT",
+  DIRECTORY_UNAVAILABLE: "SERVICE_UNAVAILABLE",
 }
 const MESSAGES: Record<ProjectPortalReason, string> = {
   ALREADY_OWNER: "This account already manages the project",
@@ -117,6 +123,10 @@ const MESSAGES: Record<ProjectPortalReason, string> = {
   MESSAGE_REQUIRED: "Write a message for the IT Lead",
   NO_CHANGES: "The proposal changes nothing",
   OPEN_REQUEST_LIMIT: `An account can have at most ${MAX_OPEN_CREATIONS} new projects open`,
+  ACCOUNT_AMBIGUOUS:
+    "More than one account uses this address: ask the person to claim the project from the portal, then approve their request",
+  ACCOUNT_MERGED: "This account was merged. Sign in again before continuing.",
+  DIRECTORY_UNAVAILABLE: "The account directory is unavailable",
 }
 
 /** Fails a call with a stable reason (`error.data.reason`), which clients map to their own copy. */
@@ -368,6 +378,8 @@ export async function closeProjectRequests(tx: Tx, projectId: number, actor: str
       // A draft was never sent against anything.
       base: sql`CASE WHEN ${projectRequests.status} = 'draft' THEN NULL ELSE ${projectRequests.base} END`,
       status: "closed",
+      // Nobody will contact the requester any more: their address or number goes at once.
+      verification: null,
       decisionReason: "Il progetto è stato eliminato.",
       decidedBy: actor,
       decidedAt: now,
@@ -497,8 +509,7 @@ export function createProjectPortalService(deps: {
       .select({ sub: mergedSubjects.sub })
       .from(mergedSubjects)
       .where(inArray(mergedSubjects.sub, subs))
-    if (alias)
-      throw new TRPCError({ code: "CONFLICT", message: "This account was merged. Sign in again before continuing." })
+    if (alias) fail("ACCOUNT_MERGED")
   }
 
   /** Locks a project for a write that changes its owners or decides one of its requests. */
@@ -809,7 +820,14 @@ export function createProjectPortalService(deps: {
             back
               ? // Its base stays: sent again, it still follows the direct edits made since.
                 { status: "draft", updatedAt: now, revision: row.revision + 1 }
-              : { ...closeWithoutLogo, base: null, status: "withdrawn", updatedAt: now, revision: row.revision + 1 }
+              : {
+                  ...closeWithoutLogo,
+                  base: null,
+                  status: "withdrawn",
+                  verification: null,
+                  updatedAt: now,
+                  revision: row.revision + 1,
+                }
           )
           .where(eq(projectRequests.id, row.id))
           .returning()
@@ -1344,7 +1362,8 @@ export function createProjectPortalService(deps: {
             viewer,
             "closed",
             `Il progetto esiste già: la richiesta è diventata una richiesta di gestione di «${project.title}».`,
-            { ...closeWithoutLogo, duplicateOf: project.id }
+            // The claim it becomes keeps the verification.
+            { ...closeWithoutLogo, duplicateOf: project.id, verification: null }
           )
           // Already an owner, or already waiting for the IT Lead on that project: nothing more to ask.
           const [waiting] = await tx

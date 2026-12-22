@@ -55,6 +55,12 @@ export const PROJECT_PORTAL_REASONS = [
   "NO_CHANGES",
   /** The account already has as many new projects open (drafts or waiting) as it may. */
   "OPEN_REQUEST_LIMIT",
+  /** Several PoliNetwork accounts use the address: it doesn't say which one is meant. */
+  "ACCOUNT_AMBIGUOUS",
+  /** The account was merged into another one: sign in again before continuing. */
+  "ACCOUNT_MERGED",
+  /** PoliNetwork Auth's directory of accounts cannot be read now: try again later. A tRPC `SERVICE_UNAVAILABLE`. */
+  "DIRECTORY_UNAVAILABLE",
 ] as const
 export const projectPortalReasonSchema = z.enum(PROJECT_PORTAL_REASONS)
 export type ProjectPortalReason = z.infer<typeof projectPortalReasonSchema>
@@ -244,6 +250,10 @@ export const myRequestSchema = z.object({
   /** The title a creation or a change proposes; null for a claim. */
   proposedTitle: z.string().nullable(),
   message: z.string(),
+  /**
+   * Null once the request no longer waits: cleared at once when it is withdrawn or closed, and 30 days after it is
+   * approved or rejected.
+   */
   verification: projectVerificationSchema.nullable(),
   /** The IT Lead's reason for a rejection, or why the request was closed. */
   decisionReason: z.string().nullable(),

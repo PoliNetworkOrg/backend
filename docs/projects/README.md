@@ -32,6 +32,18 @@ message written to one of the projects' Recapiti (`message`, accepted only while
 associations' ones. The verification is returned only to the requester (`request`, `mine`) and to `review.get`; never in
 the directory, a project, the queue or the audit log, which keeps the method alone.
 
+The verification is personal data, kept only while someone may need it: it is cleared at once when the request is
+withdrawn or closed (its project deleted, an account merge that answered it, or a duplicate: the claim it becomes keeps
+it), and 30 days after an approval or a
+rejection (`PROJECT_VERIFICATION_RETENTION_DAYS`, the nightly retention job in `src/retention.ts`). The request itself,
+with its message and outcome, stays.
+
+After an account merge the surviving account keeps one claim per project, and none on a project it manages: the others
+close.
+
+Names come from PoliNetwork Auth's directory, cached for a minute. A call waits for it only until its first answer; after
+that, an account it doesn't list is "Account senza nome" until the refresh ends, never its raw subject.
+
 ## New projects and change proposals
 
 What a request proposes is `ProjectContent`: title, descriptions, link, logo and resources, never the category or the
@@ -78,7 +90,9 @@ whose content then names none. A project's published logo is never deleted here.
 Errors carry a stable reason in `error.data.reason` (`PROJECT_PORTAL_REASONS`): `ALREADY_OWNER`, `CLAIM_OPEN`,
 `OWNER_LIMIT`, `REQUEST_DECIDED`, `STALE_REVISION`, `NOT_OWNER`, `PROJECT_NOT_FOUND`, `REQUEST_NOT_FOUND`,
 `UNLISTED_CONTACT`, `ACCOUNT_NOT_FOUND`, `DUPLICATE_SLUG`, `INVALID_LOGO_TYPE`, `LOGO_TOO_LARGE`, `LOGO_NOT_UPLOADED`,
-`REQUEST_SUBMITTED`, `VERIFICATION_REQUIRED`, `MESSAGE_REQUIRED`, `NO_CHANGES`, `OPEN_REQUEST_LIMIT`.
+`REQUEST_SUBMITTED`, `VERIFICATION_REQUIRED`, `MESSAGE_REQUIRED`, `NO_CHANGES`, `OPEN_REQUEST_LIMIT`,
+`ACCOUNT_AMBIGUOUS` (several accounts use the address), `ACCOUNT_MERGED` (sign in again), `DIRECTORY_UNAVAILABLE` (the
+only `SERVICE_UNAVAILABLE`).
 
 ## Tests
 
