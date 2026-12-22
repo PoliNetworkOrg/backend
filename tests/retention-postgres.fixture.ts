@@ -169,7 +169,7 @@ const reasons = async () =>
 
 try {
   await migrate(drizzle({ client }), { migrationsFolder: "./drizzle" })
-  const { cleanAuditEvents, cleanAuditLog, cleanMessages } = await import("@/retention")
+  const { cleanAuditEvents, cleanAuditLog, cleanMessages, cleanProjectVerifications } = await import("@/retention")
   const { runCancellable } = await import("@/runtime/sql")
   const { auditLog } = await import("@/db/schema/tg/audit-log")
   const { endedMeasures } = await import("@/utils/audit-log")
@@ -231,6 +231,40 @@ try {
     complete: true,
   })
   checked.push("audit events stop at maxBatches and the next run finishes them")
+
+  // Project requests: only the verification goes, 30 days after a decision; a waiting request keeps it however old.
+  const requests: [status: string, decidedDaysAgo: number | null, kept: boolean][] = [
+    ["approved", 31, false],
+    ["rejected", 31, false],
+    ["approved", 29, true],
+    ["rejected", 1, true],
+    ["submitted", null, true],
+    ["draft", null, true],
+    ["withdrawn", null, false],
+    ["closed", 1, false],
+  ]
+  for (const [n, [status, days]] of requests.entries())
+    await client.unsafe(
+      `insert into web_project_requests (id, kind, status, requester_sub, message, verification, decided_at, created_at, updated_at, revision)
+       values (gen_random_uuid(), 'claim', $1, $2, 'Sono io.', '{"method":"phone","phone":"+39 333 123 4567"}'::jsonb, $3, $4, $4, 3)`,
+      [
+        status,
+        `usr_${n}`,
+        days === null ? null : new Date(NOW.getTime() - days * DAY),
+        new Date(NOW.getTime() - 90 * DAY),
+      ]
+    )
+  const cleared = await cleanProjectVerifications({ client, signal: live(), now: NOW, batchSize: 3 })
+  assert.deepEqual(cleared, { deleted: 4, batches: 2, complete: true })
+  const remaining = (await client.unsafe(
+    "select status, message, verification is not null as kept, revision, updated_at from web_project_requests order by requester_sub"
+  )) as { status: string; message: string; kept: boolean; revision: number; updated_at: Date }[]
+  assert.deepEqual(
+    remaining.map((r) => [r.status, r.kept, r.revision, r.message]),
+    requests.map(([status, , kept]) => [status, kept, kept ? 3 : 4, "Sono io."])
+  )
+  assert.ok(remaining.every((r) => new Date(r.updated_at).getTime() === NOW.getTime() - 90 * DAY))
+  checked.push("project requests lose their verification 30 days after the decision, and nothing else")
 
   // Cancellation reaches PostgreSQL: the statement stops and its transaction rolls back.
   const before = ((await client.unsafe("select count(*)::int as n from common_audit_events")) as { n: number }[])[0].n

@@ -53,6 +53,9 @@ was merged since lands on the user it became.
     an active one for the same document, the longer-lasting one stays and the other is revoked by "PoliNetwork Auth").
   - **eSign:** pending signatures and open signing jobs. `into` gets `from`'s profile, with the CIE identity bound to
     it, when it has none, once: a later event for `from` doesn't bind an identity a manager reset since.
+  - **Progetti:** the projects `from` manages and the requests it sent (`src/projects/merge.ts`). A project both manage
+    is `into`'s once; where both have a claim waiting on the same project, `into`'s stays and `from`'s closes. A claim
+    waiting on a project the other account managed closes.
 - **Columns recording who did something** (`*_by`, `actor_sub`, `created_by_sub`, …) keep the old subject. `from` is
   kept in `common_merged_subjects` (a chain of merges points at the last user): names shown for it resolve to `into`,
   and rights that come from having done something (a draft's creator, a comment's author, an eSign request's
@@ -152,7 +155,8 @@ The scaling release's rollout switches (`DB_MIGRATE_ON_START`, `ASSOCIATION_DELI
 starts normally, and logs `[PROCESS] ignoring settings of earlier releases` with their names.
 
 The nightly retention job deletes expired Telegram messages, moderation records and audit events in batches of 5,000
-rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. It skips rows
+rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. In the same way it
+clears the contact details of project requests decided more than 30 days ago (`docs/projects/README.md`). It skips rows
 that another transaction holds, logs how many it deleted, and leaves the rest for the next night.
 
 ## People

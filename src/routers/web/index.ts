@@ -1,3 +1,4 @@
+import { projectPortalRouter } from "@/projects"
 import { createTRPCRouter } from "@/trpc"
 import { reports } from "../web/reports"
 import acknowledgements from "./acknowledgements"
@@ -15,6 +16,7 @@ export const webRouter = createTRPCRouter({
   faqs,
   freshman,
   projects,
+  projectPortal: projectPortalRouter,
   guides_matricole,
   reports,
 })

@@ -5271,6 +5271,235 @@
       },
       "type": "query"
     },
+    "web.projectPortal.claim": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.directory": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.leave": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.mine": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.owners.add": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.owners.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.owners.remove": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId", "sub"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.request": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.review.approve": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.review.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.review.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.review.pendingCount": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.review.reject": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.review.setSupportContacts": {
+      "audit": {
+        "capture": "full",
+        "fields": [],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.supportContacts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.withdraw": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "web.projects.addProject": {
       "audit": {
         "capture": "full"
