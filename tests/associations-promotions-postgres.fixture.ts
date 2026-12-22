@@ -153,6 +153,11 @@ try {
     /already saved/
   )
   await assert.rejects(promotions.create(owner, { id, associationId: alfa, content: body }), /already in use/)
+  await promotions.command(reviewer, { id, revision: 0, action: "comment", body: "Nota", internal: true })
+  assert.deepEqual(
+    [(await promotions.get(owner, id)).revision, (await promotions.get(reviewer, id)).transitions.length],
+    [0, 2]
+  )
   assert.equal((await promotions.get(owner, id)).transitions.length, 1)
   checked.push("create and replay")
 

@@ -166,8 +166,11 @@ describe("Who sees a promotion", () => {
       code: "FORBIDDEN",
     })
     t.mails.length = 0
+    const before = await t.promotions.get(owner, id)
     await t.command(reviewer, id, { action: "comment", body: "Nota riservata", internal: true })
     expect(t.mails).toEqual([])
+    // Not even that there is one.
+    expect(await t.promotions.get(owner, id)).toEqual(before)
     for (const v of [owner, collaborator, staff]) {
       expect(JSON.stringify(await t.promotions.get(v, id))).not.toContain("Nota riservata")
       expect(JSON.stringify(await t.promotions.list(v, associationId))).not.toContain("Nota riservata")
@@ -446,9 +449,10 @@ describe("Promotions in the home", () => {
     })
     t.promotionRows.get(scheduled)!.scheduledAt = inDays(-1)
     expect((await t.home.home(reviewer)).counters).toMatchObject({ promotionsOverdue: 1 })
-    // Out of the week, or suspended: only what someone waits on.
+    // Out of the week.
     expect(await kinds(collaborator)).toEqual(forAll.slice(0, 2))
     t.h.rows.get(associationId)!.status = "suspended"
-    expect(await kinds(owner)).toEqual([forAll[0]])
+    // Suspended: its representatives can do nothing about any of them.
+    expect(await kinds(owner)).toEqual([])
   })
 })

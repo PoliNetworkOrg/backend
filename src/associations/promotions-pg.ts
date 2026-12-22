@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server"
 import { and, asc, count, desc, eq, gt, gte, inArray, lt, lte, ne, or, type SQL, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import {
+  associationEvent,
   associationMail,
   associationPromotion,
   associationPromotionGroup,
@@ -179,6 +180,38 @@ export async function movePromotions(tx: Tx, from: string, into: string) {
     .where(eq(associationPromotion.associationId, from))
 }
 
+/**
+ * The chat of the Telegram group `from` migrated to a supergroup, whose ID is `to`: the promotions confirmed there follow
+ * it, or the 15-day rule would find the new group free. An approval of the old ID committed at the same moment is missed.
+ */
+export async function movePromotionGroup(tx: Tx, from: number, to: number) {
+  const rows = (
+    await tx
+      .select({ promotion: associationPromotion })
+      .from(associationPromotion)
+      .innerJoin(associationPromotionGroup, eq(associationPromotionGroup.promotionId, associationPromotion.id))
+      .where(eq(associationPromotionGroup.telegramId, from))
+      .orderBy(associationPromotion.id)
+      .for("update", { of: associationPromotion })
+  ).map(({ promotion }) => toPromotion(promotion))
+  if (!rows.length) return
+  const moved = <T extends { telegramId: number | null }>(group: T): T =>
+    group.telegramId === from ? { ...group, telegramId: to } : group
+  for (const p of rows) {
+    if (p.resolution) p.resolution = { ...p.resolution, groups: p.resolution.groups.map(moved) }
+    if (p.published) p.published = { ...p.published, links: p.published.links.map(moved) }
+  }
+  // All at once, in ascending order, before the first is saved.
+  await lockGroups(tx, [...new Set([from, ...rows.flatMap(heldGroups)])])
+  for (const p of rows) {
+    await tx
+      .update(associationPromotion)
+      .set({ resolution: p.resolution, published: p.published })
+      .where(eq(associationPromotion.id, p.id))
+    await saveGroups(tx, p)
+  }
+}
+
 export function createPromotionStore(db: typeof DB): PromotionStore {
   const select = async (...where: (SQL | undefined)[]) =>
     (
@@ -206,9 +239,16 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
         { isolationLevel: "repeatable read", accessMode: "read only" }
       ),
     groups: (telegramIds, at, except) => readGroups(db, telegramIds, at, except),
-    create({ id, associationId }, actor, operation) {
+    create({ id, associationId, eventId }, actor, operation) {
       return db.transaction(async (tx) => {
         await requireLiveAssociationActor(tx, actor)
+        // The event first, as the merge of associations locks events before associations.
+        if (eventId)
+          await tx
+            .select({ id: associationEvent.id })
+            .from(associationEvent)
+            .where(eq(associationEvent.id, eventId))
+            .for("key share")
         const owner = await lockOwner(tx, associationId)
         const stored = async () =>
           (

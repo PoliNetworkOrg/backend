@@ -74,14 +74,15 @@ export function eventItems(
  */
 export function promotionItems(
   promotions: readonly Pick<StoredPromotion, "id" | "status" | "authorSub" | "content" | "scheduledAt" | "published">[],
-  viewer: { sub: string; responsible: boolean },
+  viewer: { sub: string; responsible: boolean; active: boolean },
   now = Date.now()
 ): Found[] {
   return promotions.flatMap((p): Found[] => {
     const item = (kind: HomeItemKind, at: string | null): Found[] => [{ kind, targetId: p.id, at }]
     switch (p.status) {
       case "changes_requested":
-        return item("promotion.changes", p.content.desiredAt)
+        // A suspended association cannot change it.
+        return viewer.active ? item("promotion.changes", p.content.desiredAt) : []
       case "draft":
         return viewer.responsible || p.authorSub === viewer.sub ? item("promotion.draft", p.content.desiredAt) : []
       case "scheduled": {
@@ -194,7 +195,7 @@ export function createHomeService(
           found.push(
             ...promotionItems(
               promotionsOf.get(r.id) ?? [],
-              { sub: v.sub, responsible: member.role === "responsible" },
+              { sub: v.sub, responsible: member.role === "responsible", active: r.status === "active" },
               now
             )
           )

@@ -75,11 +75,11 @@ export type PromotionStore = {
   /** The groups held by every promotion but `except`. */
   groups(telegramIds: number[], at: string, except: string): Promise<GroupRow[]>
   /**
-   * Saves a new promotion under a shared lock on its association, given to `operation`; with `replay`, the ID is already
+   * Saves a new promotion under a shared lock on its event, if any, and on its association, given to `operation`; with `replay`, the ID is already
    * taken, and the promotion returned is only compared with the saved one.
    */
   create(
-    input: { id: string; associationId: string },
+    input: { id: string; associationId: string; eventId: string | null },
     actor: string,
     operation: (owner: Record | null, replay: boolean) => StoredPromotion
   ): Promise<{ id: string; replayed: boolean }>
@@ -198,6 +198,8 @@ function record(p: StoredPromotion, to: PromotionStatus | null, entry: Partial<S
     ...entry,
   })
   if (to) p.status = to
+  // Representatives must not notice an internal note, nor have to reload for a change they cannot see.
+  if (entry.internal) return
   p.revision++
   p.updatedAt = entry.at
 }
@@ -379,7 +381,7 @@ export function createPromotionService(deps: PromotionDependencies) {
       const eventRefusal = eventId
         ? await requireSourceEvent(eventId, input.associationId).catch((error: unknown) => ({ error }))
         : undefined
-      return store.create(input, v.sub, (owner, replay) => {
+      return store.create({ ...input, eventId }, v.sub, (owner, replay) => {
         if (!owner || owner.deletedAt) fail("NOT_FOUND", "Association not found")
         if (!canRequest(owner, v))
           fail("FORBIDDEN", "Only the representatives of an active association can request a promotion")

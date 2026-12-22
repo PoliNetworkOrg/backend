@@ -429,8 +429,8 @@ describe("Promotion API", () => {
     await caller.create(body)
     await caller.command({ id, revision: 0, action: "submit" })
     await reviewer.command({ id, revision: 1, action: "comment", body: "Nota riservata", internal: true })
-    await reviewer.command({ id, revision: 2, action: "approve", groups: infoGroup })
-    await reviewer.command({ id, revision: 3, action: "reject", reason: "Motivo riservato" })
+    await reviewer.command({ id, revision: 1, action: "approve", groups: infoGroup })
+    await reviewer.command({ id, revision: 2, action: "reject", reason: "Motivo riservato" })
     await vi.waitFor(() => expect(audited).toHaveLength(5))
     const target = ["web.association.promotion", id]
     expect(audited.map((e) => [e.action, e.targetType, e.targetId, e.input])).toEqual([
