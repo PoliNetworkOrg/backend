@@ -41,11 +41,11 @@ try {
   await migrate(db, { migrationsFolder: "./drizzle" })
   const dashboardUrl = "https://admin.example.org"
   const registry = createAssociationStore(db)
-  const portal = createAssociationService(registry, dashboardUrl)
   const creditStore = createCreditStore(db)
   const promotionStore = createPromotionStore(db)
   const exams = pgPromotionExams(db, () => 2998)
   const catalogue = pgCourseCatalogue(db)
+  const portal = createAssociationService(registry, dashboardUrl, undefined, undefined, undefined, undefined, catalogue)
   const pricing = createPricing({ rules: () => creditStore.rules(), catalogue, examCourses: (c) => exams.courses(c) })
   const promotions = createPromotionService({
     store: promotionStore,
@@ -232,6 +232,12 @@ try {
   assert.deepEqual((await promotions.get(owner, charged)).cost?.final?.period, previous)
   checked.push("concurrent approvals")
 
+  // Archived with credits left: it comes back after the next semester opens (see "restoring").
+  const zeta = await association("Zeta")
+  await credits.openPeriod(manager, { period: previous, dryRun: false })
+  assert.deepEqual(await entries(zeta), [[previous, "grant", 300]])
+  await change(zeta, { action: "status", status: "archived", hide: true, reason: "Closed" })
+
   // Rejected in its semester, the credits come back once; after the next one opened, they don't.
   await command(reviewer, charged, { action: "reject", reason: "No" })
   assert.equal(await balance(alfa), 300)
@@ -386,6 +392,27 @@ try {
   await change(epsilon, { action: "status", status: "active", hide: false, reason: "Back" })
   assert.equal((await credits.openPeriod(survivor, { period: current, dryRun: false })).granted, 0)
   checked.push("archiving")
+
+  // Restored, an association loses what was left of the semester before and gets its grant, in the same transaction.
+  await change(zeta, { action: "status", status: "active", hide: false, reason: "Back" })
+  const restored = [
+    [previous, "grant", 300],
+    [current, "expiry", -300],
+    [current, "grant", 300],
+  ]
+  assert.deepEqual(await entries(zeta), restored)
+  // Publishing a bonus course gives the bonus at once, and only once.
+  const small = (await catalogue()).find((c) => c.active)!
+  await creditStore.saveRules({ ...on, bonus: { amount: 100, courseCodes: [small.code] } }, "survivor")
+  const zetaProfile = (await registry.get(zeta))!.profile
+  for (const descriptionIt of ["IT", "Nuova"])
+    await change(zeta, {
+      action: "publish",
+      profile: { ...zetaProfile, descriptionIt, courses: [small.code] },
+      note: "",
+    })
+  assert.deepEqual(await entries(zeta), [...restored, [current, "bonus", 100]])
+  checked.push("restoring, and publishing a bonus course")
 
   // A merge of associations moves the promotions, not the credits: rejecting one then gives nothing back.
   const kept = await entries(beta)

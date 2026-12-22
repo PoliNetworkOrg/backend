@@ -92,7 +92,7 @@ export function promotionHarness() {
     structuredClone({
       associationId,
       rules: credit.rules,
-      opened: credit.periods.map((p) => p.period).toSorted(),
+      opened: credit.periods.toSorted((a, b) => a.period.localeCompare(b.period)),
       entries: credit.entries.filter((e) => e.associationId === associationId),
       sanctions: credit.sanctions.filter((s) => s.associationId === associationId),
     })
@@ -258,6 +258,7 @@ export function promotionHarness() {
     credits,
     credit,
     balance,
+    book,
     command,
     draft,
     submitted,
