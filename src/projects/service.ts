@@ -2042,7 +2042,8 @@ export function createProjectPortalService(deps: {
     /**
      * An open invitation, for its landing page: the project, who invited, the address masked, and whether the viewer
      * uses it (accepting then makes them an owner at once), as `invites.accept` judges it. Never the token or the full
-     * address.
+     * address. One revoked or expired is still told to an owner of the project, who has nothing left to accept (adding
+     * someone as an owner revokes their invitation); anyone else finds nothing.
      */
     async invitation(viewer: Viewer, token: string): Promise<ProjectInvitation> {
       const [row] = await db
@@ -2054,18 +2055,20 @@ export function createProjectPortalService(deps: {
           email: projectInvites.email,
           invitedBy: projectInvites.invitedBy,
           expiresAt: projectInvites.expiresAt,
+          open: sql<boolean>`${openInvite()}`,
         })
         .from(projectInvites)
         .innerJoin(projects, eq(projects.id, projectInvites.projectId))
-        .where(and(eq(projectInvites.tokenHash, tokenHash(token)), openInvite()))
+        .where(and(eq(projectInvites.tokenHash, tokenHash(token)), isNull(projectInvites.acceptedAt)))
       if (!row) fail("INVITE_NOT_FOUND")
-      const [addressMatches, inviter, mine] = await Promise.all([
+      const mine = await owns(db, row.projectId, viewer.sub)
+      if (!row.open && !mine) fail("INVITE_NOT_FOUND")
+      const [addressMatches, inviter] = await Promise.all([
         // Only a preview: without the directory, the address last known for the viewer. `accept` never settles for it.
         usesAddress(viewer.sub, row.email).catch(
           async () => (await identity(viewer.sub)).email?.trim().toLowerCase() === row.email.toLowerCase()
         ),
         identity(row.invitedBy),
-        owns(db, row.projectId, viewer.sub),
       ])
       return {
         projectId: row.projectId,
@@ -2251,8 +2254,8 @@ export function createProjectPortalService(deps: {
         if (!peek) fail("INVITE_NOT_FOUND")
         if (peek.acceptedBy === viewer.sub) return replayAcceptance(viewer, peek.id)
         // Told before the verification is asked for; the transaction checks both again under its locks.
-        if (!peek.open) fail("INVITE_NOT_FOUND")
         if (await owns(db, peek.projectId, viewer.sub)) fail("ALREADY_OWNER")
+        if (!peek.open) fail("INVITE_NOT_FOUND")
         const sameAddress = await usesAddress(viewer.sub, peek.email)
         const verification = input.verification ?? null
         if (!sameAddress && !verification) fail("VERIFICATION_REQUIRED")
@@ -2273,8 +2276,8 @@ export function createProjectPortalService(deps: {
             const [locked] = await tx.select().from(projectInvites).where(eq(projectInvites.id, peek.id)).for("update")
             if (locked?.acceptedBy === viewer.sub) return null
             const now = new Date()
-            if (!locked || locked.acceptedAt || locked.revokedAt || locked.expiresAt <= now) fail("INVITE_NOT_FOUND")
             if (await owns(tx, project.id, viewer.sub)) fail("ALREADY_OWNER")
+            if (!locked || locked.acceptedAt || locked.revokedAt || locked.expiresAt <= now) fail("INVITE_NOT_FOUND")
             const accepted = { acceptedBy: viewer.sub, acceptedAt: now, updatedAt: now }
             const target = inviteTarget(locked.id, project.title)
 

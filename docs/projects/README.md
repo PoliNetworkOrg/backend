@@ -123,7 +123,8 @@ an acceptance opened (`request_id`) and when it was revoked. Deleting the projec
   logo), who invited (name), the address masked (`u•••@example.org`), when it expires, whether the viewer's account is
   the only one Auth's directory finds for the invited address (`addressMatches`, what `invites.accept` would find; from
   the address last known while the directory cannot be read) and whether the viewer already owns the project (`mine`).
-  Never the token or the full address. `INVITE_NOT_FOUND` for an unknown, accepted, revoked or expired token.
+  Never the token or the full address. `INVITE_NOT_FOUND` for an unknown, accepted, revoked or expired token,
+  except that an owner of the project still reads one revoked or expired, with `mine`: they have nothing left to accept.
 - `invites.accept({ token, verification?, message? })` (signed in), once:
   - by the account that uses the invited address (the only one Auth's directory, read fresh, finds for it), the viewer
     becomes an owner at once (`source: "invite"`, `addedBy` the sender), vouched for by whoever invited, with no

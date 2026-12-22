@@ -354,7 +354,12 @@ try {
   const toOther = await invite(gino, orari.id, "altra@example.org")
   await lead.owners.add({ projectId: orari.id, email: address("usr_rita") })
   assert.deepEqual(await openOnOrari(), [toOther.id])
+  // Opening the email's link, she reads that the project is already hers; nobody else reads anything.
+  assert.equal((await rita.invitation({ token: toRita.token })).mine, true)
+  assert.equal(await reason(rita.invites.accept({ token: toRita.token })), "ALREADY_OWNER")
+  assert.equal(await reason(sara.invitation({ token: toRita.token })), "INVITE_NOT_FOUND")
   await lead.owners.remove({ projectId: orari.id, sub: "usr_rita" })
+  assert.equal(await reason(rita.invitation({ token: toRita.token })), "INVITE_NOT_FOUND")
   assert.equal(await reason(rita.invites.accept({ token: toRita.token })), "INVITE_NOT_FOUND")
   assert.ok(!(await rita.home()).items.some((item) => item.kind === "invite.pending"))
   // The same with a claim approved.
