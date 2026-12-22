@@ -60,6 +60,10 @@ try {
     }),
     address: async (sub) => {
       if (addressesDown) throw new Error("No directory")
+      return staleIdentities.has(sub) ? `old${ADDRESS}` : `${sub}${ADDRESS}`
+    },
+    freshAddress: async (sub) => {
+      if (addressesDown) throw new Error("No directory")
       return `${sub}${ADDRESS}`
     },
     findAccount: async (email) => {
@@ -396,6 +400,16 @@ try {
     .where(eq(I.id, toTea.id))
   await lead.owners.remove({ projectId: orari.id, sub: "usr_tea" })
   assert.equal(await reason(as("usr_tea").invites.accept({ token: toTea.token })), "INVITE_NOT_FOUND")
+  // Also when the account took that address after the cached identities were read.
+  await lead.owners.add({ projectId: orari.id, email: address("usr_nora") })
+  const toNora = await invite(gino, orari.id, "nora@example.org")
+  await DB.update(I)
+    .set({ email: address("usr_nora") })
+    .where(eq(I.id, toNora.id))
+  staleIdentities.add("usr_nora")
+  await lead.owners.remove({ projectId: orari.id, sub: "usr_nora" })
+  staleIdentities.delete("usr_nora")
+  assert.equal(await reason(as("usr_nora").invites.accept({ token: toNora.token })), "INVITE_NOT_FOUND")
   // Without a directory the removal goes through all the same.
   await lead.owners.add({ projectId: orari.id, email: address("usr_ugo") })
   addressesDown = true

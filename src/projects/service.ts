@@ -525,6 +525,11 @@ export function createProjectPortalService(deps: {
    * directory when it doesn't know the account. Without a readable directory, the address last known, if any.
    */
   address?: (sub: string) => Promise<string | undefined>
+  /**
+   * As `address`, but always from a new directory read: revoking the invitations to an account must find those sent to
+   * an address it has only just taken.
+   */
+  freshAddress?: (sub: string) => Promise<string | undefined>
   findAccount: FindAccount
   contacts: SupportContactStore
   /** Whether a URL names an image `storage` holds (see `uploadedImages`): only those are ever deleted. */
@@ -535,8 +540,9 @@ export function createProjectPortalService(deps: {
 }) {
   const { db, identity, findAccount, contacts } = deps
   /** An account's address as invitations are compared with; null when nothing is known, which stops nothing. */
-  const addressOf = async (sub: string) => {
-    const read = deps.address ?? (async (id: string) => (await identity(id)).email)
+  const addressOf = async (sub: string, { fresh = false } = {}) => {
+    const cached = deps.address ?? (async (id: string) => (await identity(id)).email)
+    const read = fresh ? (deps.freshAddress ?? cached) : cached
     return (await read(sub).catch(() => undefined))?.trim().toLowerCase() || null
   }
   /**
@@ -1694,7 +1700,7 @@ export function createProjectPortalService(deps: {
           .select({ sub: projectRequests.requesterSub })
           .from(projectRequests)
           .where(and(eq(projectRequests.id, input.id), eq(projectRequests.kind, "claim")))
-        const address = peek ? await addressOf(peek.sub) : null
+        const address = peek ? await addressOf(peek.sub, { fresh: true }) : null
         return db
           .transaction(async (tx) => {
             await awaitMerges(tx)
@@ -2005,7 +2011,7 @@ export function createProjectPortalService(deps: {
 
       async remove(input: { projectId: number; sub: string }) {
         // Before the transaction, and never in the way of the removal.
-        const address = await addressOf(input.sub)
+        const address = await addressOf(input.sub, { fresh: true })
         return db.transaction(async (tx) => {
           await awaitMerges(tx)
           const project = await lockProject(tx, input.projectId)
