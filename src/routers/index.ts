@@ -1,6 +1,7 @@
 import {
   associationDeliveryOperator,
   associationEvents,
+  associationHome,
   associationIdentity,
   associationPortal,
   reserveLogoUpload,
@@ -34,7 +35,8 @@ export const appRouter = createTRPCRouter({
     associationIdentity,
     reserveLogoUpload,
     supportContacts,
-    associationDeliveryOperator
+    associationDeliveryOperator,
+    associationHome
   ),
   audit: auditRouter,
   azure: azureRouter,

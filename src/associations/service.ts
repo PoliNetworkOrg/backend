@@ -441,9 +441,10 @@ function request(v: Viewer, kind: Request["kind"], explanation: string, profile:
     decidedBy: null,
   }
 }
+/** What a public profile needs before it is sent. */
+export const canBePublished = (p: Profile) => !!p.descriptionIt.trim() && !!p.descriptionEn.trim()
 function validatePublication(p: Profile) {
-  if (!p.descriptionIt.trim() || !p.descriptionEn.trim())
-    fail("BAD_REQUEST", "Complete both descriptions before submitting the public profile")
+  if (!canBePublished(p)) fail("BAD_REQUEST", "Complete both descriptions before submitting the public profile")
 }
 function summary(r: Record, v: Viewer) {
   return {

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
-import { and, asc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm"
+import { and, asc, count, eq, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import {
   associationEvent,
@@ -134,6 +134,54 @@ export function createEventStore(db: typeof DB): EventStore {
           : undefined,
         status ? eq(associationEvent.status, status) : undefined
       ),
+    pending: ({ associationIds, ownDrafts }) => {
+      // Built in SQL, as above: `?|` takes a text array and uses the same indexes as `@>`.
+      const ids = sql`ARRAY[${sql.join(
+        associationIds.map((id) => sql`${id}`),
+        sql`, `
+      )}]::text[]`
+      const theirs = associationIds.length
+        ? or(
+            inArray(associationEvent.associationId, associationIds),
+            sql`${associationEvent.content}->'coOrganizerIds' ?| ${ids}`,
+            sql`${associationEvent.published}->'content'->'coOrganizerIds' ?| ${ids}`
+          )
+        : undefined
+      const drafts = ownDrafts
+        ? and(
+            eq(associationEvent.managedBy, "polinetwork"),
+            isNotNull(associationEvent.associationId),
+            inArray(associationEvent.status, ["draft", "changes_requested"])
+          )
+        : undefined
+      if (!theirs && !drafts) return Promise.resolve([])
+      // An association credited by the Master Admin's bypass can answer for as long as the event is online.
+      const bypassed = sql`'$.* ? (@ == "polinetwork")'`
+      return select(
+        ne(associationEvent.status, "cancelled"),
+        or(theirs, drafts),
+        or(
+          inArray(associationEvent.status, ["draft", "changes_requested", "submitted"]),
+          sql`(${associationEvent.published}->'content'->>'startsAt')::timestamptz >= now()`,
+          sql`jsonb_path_exists(${associationEvent.collaborationDecisions}, ${bypassed})`,
+          sql`jsonb_path_exists(${associationEvent.published}->'collaborationDecisions', ${bypassed})`
+        )
+      )
+    },
+    async countSubmitted() {
+      const [row] = await db
+        .select({ count: count() })
+        .from(associationEvent)
+        .leftJoin(associationRegistry, eq(associationRegistry.id, associationEvent.associationId))
+        .where(
+          and(
+            eq(associationEvent.status, "submitted"),
+            isNull(associationEvent.deletedAt),
+            sql`${associationRegistry.state}->>'deletedAt' IS NULL`
+          )
+        )
+      return row.count
+    },
     // The published version, not over yet: one without an end counts as over a day after it starts. Its times are read
     // from the published content, since the columns follow a change under review. The public calendar shows no history,
     // so it is not read.

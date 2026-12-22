@@ -7,6 +7,7 @@ import { createTRPCRouter, policy } from "@/trpc"
 import * as C from "./contract"
 import { type DeliveryOperator, emptyDeliveryOperator } from "./delivery/operator"
 import { createAssociationDeliveryRouter } from "./delivery/router"
+import type { createHomeService } from "./home"
 import type { createAssociationService } from "./service"
 
 export const MAX_LOGO_BYTES = 1024 * 1024
@@ -136,7 +137,8 @@ export function createAssociationRouter(
   identity: Identity = async (sub) => ({ name: sub }),
   reserveUpload: (sub: string) => Promise<boolean> = async () => false,
   contacts: SupportContactStore = memorySupportContacts(),
-  delivery: DeliveryOperator = emptyDeliveryOperator
+  delivery: DeliveryOperator = emptyDeliveryOperator,
+  home: ReturnType<typeof createHomeService> = { home: async () => ({ items: [], counters: null }) }
 ) {
   const { signedIn, scoped, user } = viewerProcedures(identity)
   return createTRPCRouter({
@@ -173,6 +175,8 @@ export function createAssociationRouter(
       }),
     list: scoped.output(C.dashboardSchema).query(({ ctx }) => service.list(ctx.viewer)),
     directory: scoped.output(C.directorySchema).query(({ ctx }) => service.directory(ctx.viewer)),
+    /** What needs the account's attention across its associations and, for approvers, how long their queues are. */
+    home: scoped.output(C.homeSchema).query(({ ctx }) => home.home(ctx.viewer)),
     /** What a merge would move and drop, for the approver about to confirm it. */
     mergePreview: scoped
       .input(z.object({ id: C.refSchema.shape.id, destinationId: C.refSchema.shape.id }))

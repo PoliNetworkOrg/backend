@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server"
 import type { Command, EventCommand, EventContent, Profile } from "@/associations/contract"
 import type { CourseCatalogue } from "@/associations/courses"
 import { type CalendarEvent, createEventService, type EventStore, moveEventAndInvitation } from "@/associations/events"
+import { createHomeService } from "@/associations/home"
 import {
   type Account,
   createAssociationService,
@@ -192,6 +193,24 @@ export function eventHarness() {
             (!status || e.status === status)
         )
       ),
+    // Every event of theirs: which ones need attention is decided by the service, PostgreSQL only skips the others.
+    pending: async ({ associationIds, ownDrafts }) =>
+      structuredClone(
+        [...rows.values()].filter(
+          (e) =>
+            visible(e) &&
+            (associationIds.some((id) =>
+              [e.associationId, ...e.content.coOrganizerIds, ...(e.published?.content.coOrganizerIds ?? [])].includes(
+                id
+              )
+            ) ||
+              (ownDrafts && e.managedBy === "polinetwork" && ["draft", "changes_requested"].includes(e.status)))
+        )
+      ),
+    countSubmitted: async () =>
+      [...rows.values()].filter(
+        (e) => visible(e) && e.status === "submitted" && !(e.associationId && h.rows.get(e.associationId)?.deletedAt)
+      ).length,
     upcoming: async () =>
       structuredClone(
         [...rows.values()].filter((e) => visible(e) && Date.parse(e.published?.content.startsAt ?? "") > 0)
@@ -272,5 +291,6 @@ export function eventHarness() {
     await command(owner, id, { action: "submit" })
     return id
   }
-  return { h, rows, mails, events, association, command, submitted }
+  const home = createHomeService(h.store, events)
+  return { h, rows, mails, events, home, association, command, submitted }
 }
