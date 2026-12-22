@@ -49,6 +49,8 @@ try {
   const staleIdentities = new Set<string>()
   let directory: "ok" | "down" | "ambiguous" = "ok"
   let addressesDown = false
+  // Runs once while an acceptance reads the directory: after its first look at the invitation, before its transaction.
+  let beforeAccept: (() => Promise<void>) | null = null
   const service = createProjectPortalService({
     db: DB,
     dashboardUrl: "https://admin.example.org/",
@@ -61,6 +63,9 @@ try {
       return `${sub}${ADDRESS}`
     },
     findAccount: async (email) => {
+      const meanwhile = beforeAccept
+      beforeAccept = null
+      await meanwhile?.()
       if (directory === "down") throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "No directory" })
       if (directory === "ambiguous") throw new TRPCError({ code: "CONFLICT", message: "More than one account" })
       const match = /^(usr_[a-z0-9]+)@accounts\.example\.org$/.exec(email.toLowerCase())
@@ -232,6 +237,18 @@ try {
   assert.equal((await erin.get({ projectId: bot.id })).mine, false)
   assert.equal(await reason(frank.invites.accept({ token: toFrank.token })), "INVITE_NOT_FOUND")
   assert.deepEqual(await erin.invites.accept({ token: toFrank.token, verification }), asClaim)
+  // Sent twice at once, the slower call answers as the first, even if the contact it wrote to is no longer listed.
+  await contacts.replace({ emails: ["progetti@example.org"], whatsapp: [] }, "usr_lead")
+  const toUgo = await invite(lead, mappe.id, address("usr_ugo"))
+  const written = { method: "message" as const, channel: "email" as const, to: "progetti@example.org" }
+  let first: unknown
+  beforeAccept = async () => {
+    first = await as("usr_vera").invites.accept({ token: toUgo.token, verification: written })
+    await contacts.replace({ emails: [], whatsapp: [] }, "usr_lead")
+  }
+  const second = await as("usr_vera").invites.accept({ token: toUgo.token, verification: written })
+  assert.equal(second.outcome, "claim")
+  assert.deepEqual(second, first)
   // The IT Lead sees which address was invited, and by whom.
   const review = await lead.review.get({ id: asClaim.request.id })
   assert.deepEqual(

@@ -2271,13 +2271,14 @@ export function createProjectPortalService(deps: {
               .where(eq(projects.id, invite.projectId))
               .for("update")
             if (!project) fail("INVITE_NOT_FOUND")
-            // After the project, as a claim checks it: the Recapiti stay as they are until this commits.
-            if (!sameAddress) await checkContact(tx, verification)
             const [locked] = await tx.select().from(projectInvites).where(eq(projectInvites.id, peek.id)).for("update")
             if (locked?.acceptedBy === viewer.sub) return null
             const now = new Date()
             if (await owns(tx, project.id, viewer.sub)) fail("ALREADY_OWNER")
             if (!locked || locked.acceptedAt || locked.revokedAt || locked.expiresAt <= now) fail("INVITE_NOT_FOUND")
+            // Only once this is no replay, which keeps its answer whatever the Recapiti are now. They stay as they are until
+            // this commits.
+            if (!sameAddress) await checkContact(tx, verification)
             const accepted = { acceptedBy: viewer.sub, acceptedAt: now, updatedAt: now }
             const target = inviteTarget(locked.id, project.title)
 
