@@ -3481,6 +3481,18 @@
       },
       "type": "query"
     },
+    "tg.auditLog.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:audit:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "tg.auditLog.record": {
       "audit": {
         "capture": "none",
@@ -3985,6 +3997,123 @@
         }
       },
       "type": "query"
+    },
+    "tg.moderation.act": {
+      "audit": {
+        "capture": "full",
+        "fields": ["action", "id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.moderation.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.moderation.openCounts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.moderation.sync": {
+      "audit": {
+        "capture": "none",
+        "why": "The bot's own state; the actions behind it are in tg_audit_log"
+      },
+      "input": {
+        "cardUrl": "string",
+        "chat": {
+          "id": "number",
+          "title": "string"
+        },
+        "done": {
+          "[]": "enum(ban|ban_all|confirm|delete|ignore|interrupt|kick|release)"
+        },
+        "expiresAt": "date",
+        "id": "string",
+        "kind": "enum(campaign_review|granted_message|report)",
+        "message": {
+          "media": "string",
+          "sentAt": "date",
+          "text": "string",
+          "url": "string"
+        },
+        "openedAt": "date",
+        "reporter": {
+          "id": "number",
+          "name": "string",
+          "username": "string"
+        },
+        "resolution": {
+          "at": "date",
+          "by": {
+            "id": "number",
+            "name": "string"
+          },
+          "outcome": "enum(already_banned|ban_all|banned|confirmed|deleted|handled|ignored|kicked|released|superseded)",
+          "via": "enum(dashboard|telegram)"
+        },
+        "review": {
+          "attempts": "number",
+          "edit": {
+            "originalText": "string",
+            "secondsAfterPost": "number"
+          },
+          "firstAttemptAt": "date",
+          "hiddenLinks": {
+            "[]": "string"
+          },
+          "joinedAt": "date",
+          "messageDeleted": "boolean",
+          "mutedUntil": "date",
+          "reasons": {
+            "[]": "string"
+          },
+          "source": "enum(join_request|member_join|message)",
+          "suspicion": "enum(high|low|medium)",
+          "topics": {
+            "[]": "string"
+          }
+        },
+        "target": {
+          "id": "number",
+          "name": "string",
+          "username": "string"
+        },
+        "version": "number"
+      },
+      "output": {
+        "stored": "boolean"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:audit"]
+        }
+      },
+      "type": "mutation"
     },
     "tg.users.add": {
       "audit": {
