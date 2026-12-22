@@ -107,16 +107,16 @@ function refreshIdentities(directory: NonNullable<NonNullable<typeof idp>["direc
 /**
  * An account in PoliNetwork Auth's directory, null without a directory. If the account is missing, refresh the directory
  * once the retry window allows it, and wait for it unless `wait` is false (a list that must not depend on Auth's speed
- * answers from what it has).
+ * answers from what it has), or `"first"` and the directory was read before.
  */
-async function directoryAccount(sub: string, wait: boolean) {
+async function directoryAccount(sub: string, wait: boolean | "first") {
   const directory = idp?.directory
   if (!directory) return null
   const missing = !identities?.has(sub)
   const now = Date.now()
   if (now >= refreshAfter || (missing && now >= refreshOnMissAfter)) refreshIdentities(directory)
   // Without waiting, a cold cache answers with nothing: the refresh started above fills it for later calls.
-  if (wait && missing && refreshing) await refreshing
+  if ((wait === "first" ? !identities : wait) && missing && refreshing) await refreshing
   return identities?.get(sub)
 }
 
@@ -124,7 +124,7 @@ async function directoryAccount(sub: string, wait: boolean) {
  * The name the portal records for an account, read from PoliNetwork Auth's directory. An account without a name never
  * shows its address, which other representatives read.
  */
-export async function associationIdentity(sub: string, { wait = true }: { wait?: boolean } = {}) {
+export async function associationIdentity(sub: string, { wait = true }: { wait?: boolean | "first" } = {}) {
   const account = await directoryAccount(sub, wait)
   if (account === null) return { name: sub, email: undefined }
   return {

@@ -11,3 +11,8 @@ export const ENDED_MODERATION_RETENTION_DAYS = 1
  * matches the moderation records' retention; the privacy policy should state it.
  */
 export const AUDIT_EVENTS_RETENTION_MONTHS = 24
+/**
+ * How a requester proves a project is theirs (an address or a number, `web_project_requests.verification`) is cleared
+ * this many days after the IT Lead approves or rejects the request; a withdrawn or closed one loses it at once.
+ */
+export const PROJECT_VERIFICATION_RETENTION_DAYS = 30
