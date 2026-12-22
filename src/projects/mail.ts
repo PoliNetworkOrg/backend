@@ -175,9 +175,11 @@ export function decisionMail(input: {
       ? "Le modifiche sono ora pubblicate sul sito di PoliNetwork."
       : "La proposta è tornata una bozza: apri il progetto per leggere la motivazione, correggerla e inviarla di nuovo."
     const verb = approved ? "approvato" : "respinto"
+    // The reason and the draft are in the project's requests, not on its first page.
+    const action = approved || input.projectId === null ? open : { label: open.label, url: `${open.url}?tab=requests` }
     const sender = approved || input.projectId === null ? requester : { ...requester, ownerOf: input.projectId }
     mails.push(
-      mail(sender, [`L’IT Lead di PoliNetwork ha ${verb} le modifiche che hai proposto a «${title}».`, next], open)
+      mail(sender, [`L’IT Lead di PoliNetwork ha ${verb} le modifiche che hai proposto a «${title}».`, next], action)
     )
     for (const sub of new Set(input.owners ?? []))
       if (sub !== input.requesterSub && input.projectId !== null)
@@ -185,7 +187,7 @@ export function decisionMail(input: {
           mail(
             { sub, ownerOf: input.projectId },
             [`L’IT Lead di PoliNetwork ha ${verb} le modifiche proposte a «${title}», un progetto che gestisci.`, next],
-            open
+            action
           )
         )
   }

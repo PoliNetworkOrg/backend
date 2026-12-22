@@ -1,20 +1,29 @@
-import { lt, type SQL, sql } from "drizzle-orm"
+import { and, inArray, isNotNull, lt, or, type SQL, sql } from "drizzle-orm"
 import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core"
-import { AUDIT_EVENTS_RETENTION_MONTHS, MESSAGES_RETENTION_DAYS } from "./constants"
+import {
+  AUDIT_EVENTS_RETENTION_MONTHS,
+  MESSAGES_RETENTION_DAYS,
+  PROJECT_VERIFICATION_RETENTION_DAYS,
+} from "./constants"
 import { auditEvents } from "./db/schema/common/audit-events"
 import { auditLog } from "./db/schema/tg/audit-log"
 import { messages } from "./db/schema/tg/messages"
+import { projectRequests } from "./db/schema/web/project-portal"
 import { env } from "./env"
 import { logger } from "./logger"
 import { type CancellableClient, type Deadlines, runCancellable } from "./runtime/sql"
 import { endedMeasures } from "./utils/audit-log"
 
-/** Rows of `table` matching `where`, deleted `key` by key; `orderBy` chooses which go first when it is indexed. */
+/**
+ * Rows of `table` matching `where`, deleted `key` by key; `orderBy` chooses which go first when it is indexed. With
+ * `set`, the rows stay and lose only what it clears: `where` must no longer match them afterwards.
+ */
 export type RetentionTarget = {
   readonly table: PgTable
   readonly key: readonly AnyPgColumn[]
   readonly where: SQL | undefined
   readonly orderBy?: AnyPgColumn
+  readonly set?: SQL
 }
 
 export type BatchOptions = Deadlines & {
@@ -42,7 +51,10 @@ export function batchDelete(target: RetentionTarget, batchSize: number): SQL {
     sql` and `
   )
   const order = target.orderBy ? sql` order by ${target.orderBy}` : sql``
-  return sql`with ${batch} as (select ${keys} from ${target.table} where ${target.where ?? sql`true`}${order} limit ${batchSize} for update skip locked), "deleted" as (delete from ${target.table} using ${batch} where ${join} returning 1) select count(*)::int as "deleted" from "deleted"`
+  const change = target.set
+    ? sql`update ${target.table} set ${target.set} from ${batch}`
+    : sql`delete from ${target.table} using ${batch}`
+  return sql`with ${batch} as (select ${keys} from ${target.table} where ${target.where ?? sql`true`}${order} limit ${batchSize} for update skip locked), "deleted" as (${change} where ${join} returning 1) select count(*)::int as "deleted" from "deleted"`
 }
 
 /** Deletes the target's rows in bounded batches until one comes back short, `maxBatches` pass or the signal aborts. */
@@ -83,7 +95,7 @@ async function clean(name: string, noun: string, target: RetentionTarget, option
     })
     logger.info(
       { batches: run.batches, complete: run.complete },
-      `[CRON] END(${name}) deleted ${run.deleted} ${noun}${run.complete ? "" : ": more remain for the next run"}.`
+      `[CRON] END(${name}) ${target.set ? "cleared" : "deleted"} ${run.deleted} ${noun}${run.complete ? "" : ": more remain for the next run"}.`
     )
     return run
   } catch (err) {
@@ -129,4 +141,28 @@ export async function cleanAuditEvents(options: CleanOptions) {
     orderBy: auditEvents.createdAt,
   }
   return clean("cleanAuditEvents", "audit event(s)", target, options)
+}
+
+/**
+ * Clears the contact details of project requests nobody waits on any more: 30 days after the IT Lead approved or rejected
+ * one. The requests stay. A withdrawn or closed request lost them already; one that still has any loses them here.
+ */
+export async function cleanProjectVerifications(options: CleanOptions) {
+  logger.info(`[CRON] START(cleanProjectVerifications) retention days = ${PROJECT_VERIFICATION_RETENTION_DAYS}`)
+  const cutoff = new Date(options.now ?? new Date())
+  cutoff.setDate(cutoff.getDate() - PROJECT_VERIFICATION_RETENTION_DAYS)
+  const target = {
+    table: projectRequests,
+    key: [projectRequests.id],
+    where: and(
+      isNotNull(projectRequests.verification),
+      or(
+        inArray(projectRequests.status, ["withdrawn", "closed"]),
+        and(inArray(projectRequests.status, ["approved", "rejected"]), lt(projectRequests.decidedAt, cutoff))
+      )
+    ),
+    // `updated_at` stays: it says when someone last acted on the request.
+    set: sql`"verification" = null, "revision" = ${projectRequests.revision} + 1`,
+  }
+  return clean("cleanProjectVerifications", "project verification(s)", target, options)
 }

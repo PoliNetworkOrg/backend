@@ -120,12 +120,27 @@ export function createProjectPortalRouter(service: ProjectPortalService, contact
      * and size are the service's to judge, so that each failure has its reason.
      */
     uploadLogo: signedIn
-      .meta(audit.full({ fields: ["requestId"], target: logoTarget }))
+      .meta(audit.full({ fields: ["requestId", "revision"], target: logoTarget }))
       .input(
         z
           .instanceof(FormData)
-          .transform((fd) => ({ requestId: fd.get("requestId"), file: fd.get("file") }))
-          .pipe(z.object({ requestId: z.uuid().transform((id) => id.toLowerCase()), file: z.file() }))
+          .transform((fd) => ({
+            requestId: fd.get("requestId"),
+            file: fd.get("file"),
+            revision: fd.get("revision"),
+          }))
+          .pipe(
+            z.object({
+              requestId: z.uuid().transform((id) => id.toLowerCase()),
+              file: z.file(),
+              /** The draft's as the client read it; left out, whatever is saved is replaced. */
+              revision: z
+                .string()
+                .regex(/^\d{1,9}$/)
+                .nullable()
+                .transform((value) => (value === null ? undefined : Number(value))),
+            })
+          )
       )
       .output(C.uploadLogoResultSchema)
       .mutation(async ({ ctx, input }) => {

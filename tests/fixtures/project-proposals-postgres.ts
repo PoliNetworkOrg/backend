@@ -43,6 +43,7 @@ try {
     upload: async (bytes: Buffer, extension: string) => {
       const url = `${STORAGE}${String(++uploads).padStart(21, "0")}.${extension}`
       stored.set(url, bytes)
+      await duringUpload?.()
       return { url }
     },
     remove: async (url: string) => {
@@ -50,6 +51,8 @@ try {
     },
   }
   let uploadsAllowed = true
+  /** What happens between a logo's upload and its save. */
+  let duringUpload: (() => Promise<void>) | undefined
   const contacts = createProjectSupportContactStore(DB)
   const service = createProjectPortalService({
     db: DB,
@@ -102,9 +105,10 @@ try {
     "base64"
   )
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
-  const logo = (requestId: string, bytes: Buffer, type: string, caller = alice) => {
+  const logo = (requestId: string, bytes: Buffer, type: string, caller = alice, revision?: number) => {
     const form = new FormData()
     form.set("requestId", requestId)
+    if (revision !== undefined) form.set("revision", String(revision))
     form.set("file", new File([new Uint8Array(bytes)], "logo", { type }))
     return caller.uploadLogo(form)
   }
@@ -430,11 +434,23 @@ try {
   )
   const changeLogo = await logo(change.id, png, "image/png", bob)
   assert.equal(changeLogo.revision, 1)
+  // An upload from a page still showing the draft before Bob's logo is refused, and stores and deletes nothing.
+  const beforeStale = [...stored.keys()]
+  assert.equal(await reason(logo(change.id, png, "image/png", alice, 0)), "STALE_REVISION")
+  assert.deepEqual([...stored.keys()], beforeStale)
+  // Saved by another owner while the file was being stored: the same, under the lock.
+  duringUpload = async () => {
+    await DB.update(SCHEMA.WEB.projectRequests).set({ revision: 7 }).where(eq(SCHEMA.WEB.projectRequests.id, change.id))
+  }
+  assert.equal(await reason(logo(change.id, png, "image/png", alice, 1)), "STALE_REVISION")
+  duringUpload = undefined
+  assert.deepEqual([...stored.keys()], beforeStale)
+  await DB.update(SCHEMA.WEB.projectRequests).set({ revision: 1 }).where(eq(SCHEMA.WEB.projectRequests.id, change.id))
   // An empty proposal changes nothing.
   const reverted = await alice.saveChange({ projectId: general.id, content: proposal, revision: 1 })
   assert.ok(!stored.has(changeLogo.url))
   assert.equal(await reason(alice.submit({ id: change.id, revision: reverted.revision })), "NO_CHANGES")
-  const changedLogo = await logo(change.id, png, "image/png")
+  const changedLogo = await logo(change.id, png, "image/png", alice, reverted.revision)
   const proposed = await alice.saveChange({
     projectId: general.id,
     content: {
@@ -468,7 +484,9 @@ try {
     reason: "Manca la descrizione.",
   })
   assert.equal(bounced.status, "draft")
+  // A draft again: what its owners write next is theirs alone, even discarded, until they send it.
   const toFix = await alice.request({ id: change.id })
+  assert.equal(toFix.submittedAt, null)
   assert.deepEqual(
     [toFix.decisionReason, toFix.content?.logo, toFix.base],
     ["Manca la descrizione.", changedLogo.url, null]
@@ -555,7 +573,24 @@ try {
       resources: [],
     },
   })
-  const fixSent = await alice.submit({ id: fix.id, revision: fix.revision })
+  // Its descriptions are still empty: the website shows both, so the proposal has to write them.
+  assert.equal(await reason(alice.submit({ id: fix.id, revision: fix.revision })), "DESCRIPTION_REQUIRED")
+  const described = await alice.saveChange({
+    projectId: legacy.id,
+    content: {
+      title: "Vecchio",
+      descriptionIt: "Un vecchio progetto",
+      descriptionEn: "An old project",
+      link: "https://vecchio.example.org/",
+      logo: null,
+      resources: [],
+    },
+    // As the website shows it, link included: only its shape is checked.
+    startedFrom: fix.published ?? undefined,
+    revision: fix.revision,
+  })
+  assert.equal(fix.published?.link, "vecchio.example.org")
+  const fixSent = await alice.submit({ id: fix.id, revision: described.revision })
   const fixReviewed = await lead.review.get({ id: fix.id })
   assert.deepEqual(
     [fixReviewed.base?.link, fixReviewed.published?.link],
@@ -693,6 +728,84 @@ try {
   assert.equal((await lead.review.get({ id: old.id })).base?.title, "Mense, bar")
   await lead.review.approve({ id: old.id, revision: 1 })
   assert.equal((await live())[0], "Mensa vecchia")
+
+  // --- What the editor started from ----------------------------------------------------------------------------
+  const onlineNow = async () => {
+    const { title, descriptionIt, descriptionEn, link, logo, resources } = await alice.get({ projectId: canteen.id })
+    return { title, descriptionIt, descriptionEn, link, logo, resources: resources.map(({ id: _, ...r }) => r) }
+  }
+  type Content = Awaited<ReturnType<typeof onlineNow>>
+  const edit = (startedFrom: Content, changes: Partial<Content>, revision?: number) =>
+    alice.saveChange({ projectId: canteen.id, content: { ...startedFrom, ...changes }, startedFrom, revision })
+  // The editor opens, the description and the logo are edited directly, then the owner saves only a new title.
+  const opened = await onlineNow()
+  await direct({ descriptionIt: "Dove mangiare, di nuovo", logo: `${STORAGE}${"8".repeat(21)}.png` })
+  const opening = await edit(opened, { title: "Mense 2" })
+  assert.deepEqual(
+    [opening.content?.title, opening.content?.descriptionIt, opening.content?.logo, opening.published?.descriptionIt],
+    ["Mense 2", "Dove mangiare, di nuovo", `${STORAGE}${"8".repeat(21)}.png`, "Dove mangiare, di nuovo"]
+  )
+  // The same save again changes nothing, whatever was edited directly in between.
+  await direct({ link: "https://mensa.example.org/nuovo" })
+  assert.equal((await edit(opened, { title: "Mense 2" })).revision, opening.revision)
+  // An untouched field is never the client's word: a made-up logo is not saved, in the content or in the base.
+  const forged = `${STORAGE}${"7".repeat(21)}.png`
+  const madeUp = await edit({ ...opened, logo: forged }, { title: "Mense 3" }, opening.revision)
+  const [madeUpRow] = await DB.select()
+    .from(SCHEMA.WEB.projectRequests)
+    .where(eq(SCHEMA.WEB.projectRequests.id, opening.id))
+  assert.ok(!JSON.stringify([madeUpRow.content, madeUpRow.base]).includes(forged))
+  // The owner reads the direct edit and puts the description back to what it was: that is a proposal, not a leftover.
+  const reread = await alice.request({ id: opening.id })
+  assert.ok(reread.published && reread.content)
+  const { slug: _slug, ...rereadContent } = reread.content
+  const restored = await alice.saveChange({
+    projectId: canteen.id,
+    content: { ...rereadContent, descriptionIt: opened.descriptionIt } as Content,
+    startedFrom: reread.published,
+    revision: madeUp.revision,
+  })
+  assert.equal(restored.revision, madeUp.revision + 1)
+  assert.equal((await alice.request({ id: opening.id })).content?.descriptionIt, opened.descriptionIt)
+  const restoredSent = await alice.submit({ id: opening.id, revision: restored.revision })
+  const restoredReview = await lead.review.get({ id: opening.id })
+  assert.deepEqual(
+    [restoredReview.base?.descriptionIt, restoredReview.content?.descriptionIt, restoredReview.content?.link],
+    ["Dove mangiare, di nuovo", opened.descriptionIt, "https://mensa.example.org/nuovo"]
+  )
+  // Only a draft says what the website shows now.
+  assert.equal((await alice.request({ id: opening.id })).published ?? null, null)
+
+  // --- What the IT Lead never reads ----------------------------------------------------------------------------
+  // Withdrawn, a change is its owners' alone again, also once discarded.
+  const unsent = await alice.withdraw({ id: opening.id, revision: restoredSent.revision })
+  assert.equal((await alice.request({ id: opening.id })).submittedAt, null)
+  await alice.withdraw({ id: opening.id, revision: unsent.revision })
+  // A new project discarded before it was sent, contact details included.
+  const neverSent = randomUUID()
+  await carol.saveCreation({
+    id: neverSent,
+    content,
+    message: "Bozza",
+    verification: { method: "phone", phone: "+39 333 000 1111" },
+  })
+  await carol.withdraw({ id: neverSent, revision: 0 })
+  assert.equal((await carol.request({ id: neverSent })).verification, null)
+  for (const hidden of [opening.id, neverSent]) {
+    assert.ok(!(await lead.review.list()).some((r) => r.id === hidden))
+    assert.ok(!(await lead.review.list({ status: "withdrawn" })).some((r) => r.id === hidden))
+    assert.equal(await reason(lead.review.get({ id: hidden })), "REQUEST_NOT_FOUND")
+    assert.equal(await reason(lead.review.approve({ id: hidden, revision: 1 })), "REQUEST_NOT_FOUND")
+  }
+  // A new project needs both descriptions too.
+  const undescribed = randomUUID()
+  await carol.saveCreation({
+    id: undescribed,
+    content: { ...content, descriptionEn: " " },
+    message: "Bozza",
+    verification: { method: "phone", phone: "+39 333 000 1111" },
+  })
+  assert.equal(await reason(carol.submit({ id: undescribed, revision: 0 })), "DESCRIPTION_REQUIRED")
 
   for (let i = 0; i < 10; i++)
     await as("usr_busy").saveCreation({ id: randomUUID(), content: { ...content, title: `Bozza ${i}` }, message: "" })

@@ -65,6 +65,7 @@ export const projectRequests = createTable.web(
     decisionReason: text("decision_reason"),
     decidedBy: text("decided_by"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
+    /** Null until it is sent, and for a change that is a draft again: the IT Lead reads only requests that have it. */
     submittedAt: timestamp("submitted_at", { withTimezone: true }),
     /** For a creation the IT Lead marked as a duplicate: the existing project it turned into a claim on. */
     duplicateOf: integer("duplicate_of").references(() => projects.id, { onDelete: "set null" }),

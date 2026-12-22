@@ -158,7 +158,7 @@ const changeState = (row: {
 
 const STATUS_OF: Record<
   ProjectPortalReason,
-  "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "TOO_MANY_REQUESTS"
+  "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "TOO_MANY_REQUESTS" | "SERVICE_UNAVAILABLE"
 > = {
   ALREADY_OWNER: "CONFLICT",
   CLAIM_OPEN: "CONFLICT",
@@ -177,11 +177,15 @@ const STATUS_OF: Record<
   REQUEST_SUBMITTED: "CONFLICT",
   VERIFICATION_REQUIRED: "BAD_REQUEST",
   MESSAGE_REQUIRED: "BAD_REQUEST",
+  DESCRIPTION_REQUIRED: "BAD_REQUEST",
   NO_CHANGES: "BAD_REQUEST",
   OPEN_REQUEST_LIMIT: "CONFLICT",
   INVITE_NOT_FOUND: "NOT_FOUND",
   INVITE_OPEN: "CONFLICT",
   INVITE_LIMIT: "TOO_MANY_REQUESTS",
+  ACCOUNT_AMBIGUOUS: "CONFLICT",
+  ACCOUNT_MERGED: "CONFLICT",
+  DIRECTORY_UNAVAILABLE: "SERVICE_UNAVAILABLE",
 }
 const MESSAGES: Record<ProjectPortalReason, string> = {
   ALREADY_OWNER: "This account already manages the project",
@@ -201,11 +205,16 @@ const MESSAGES: Record<ProjectPortalReason, string> = {
   REQUEST_SUBMITTED: "The request is waiting for the IT Lead",
   VERIFICATION_REQUIRED: "Say how the IT Lead can verify that the project is yours",
   MESSAGE_REQUIRED: "Write a message for the IT Lead",
+  DESCRIPTION_REQUIRED: "Write both the Italian and the English description",
   NO_CHANGES: "The proposal changes nothing",
   OPEN_REQUEST_LIMIT: `An account can have at most ${MAX_OPEN_CREATIONS} new projects open`,
   INVITE_NOT_FOUND: "Invitation expired, revoked or already used",
   INVITE_OPEN: "This address already has an invitation to the project",
   INVITE_LIMIT: "Too many invitations: try again tomorrow",
+  ACCOUNT_AMBIGUOUS:
+    "More than one account uses this address: ask the person to claim the project from the portal, then approve their request",
+  ACCOUNT_MERGED: "This account was merged. Sign in again before continuing.",
+  DIRECTORY_UNAVAILABLE: "The account directory is unavailable",
 }
 
 /** Fails a call with a stable reason (`error.data.reason`), which clients map to their own copy. */
@@ -321,6 +330,11 @@ const requestDetail = (row: DetailRow): ProjectRequestDetail => ({
   base: row.status !== "draft" && row.base ? published(row.base) : null,
   duplicateOf: row.duplicateOf,
 })
+/** A change draft as its owners edit it: as `submit` would send it now, with what the website shows (`live`). */
+const draftDetail = (row: DetailRow, live: PublishedProjectContent): ProjectRequestDetail => ({
+  ...requestDetail({ ...row, content: row.content && rebased(row.content, row.base, live) }),
+  published: live,
+})
 /** A request's row as `myRequest` reads it, from the row a write returned. */
 const rowDetail = (row: Request, projectTitle: string | null): DetailRow => ({
   ...row,
@@ -389,6 +403,15 @@ const baseOf = (
   base: PublishedProjectContent | null,
   live: PublishedProjectContent
 ) => (base ? takeFields(base, live, (field) => sameField(content, live, field)) : live)
+/** Whether two change drafts propose the same: the same fields, each with the same value. */
+const sameProposal = (
+  a: { content: PublishedProjectContent; base: PublishedProjectContent },
+  b: { content: PublishedProjectContent; base: PublishedProjectContent }
+) =>
+  CONTENT_FIELDS.every((field) => {
+    const untouched = sameField(a.content, a.base, field)
+    return untouched === sameField(b.content, b.base, field) && (untouched || sameField(a.content, b.content, field))
+  })
 /** What the website shows of a project now, as a proposal would say it. */
 async function publishedContent(reader: Pick<Database, "select">, projectId: number) {
   const [project] = await reader
@@ -475,6 +498,8 @@ export async function closeProjectRequests(tx: Tx, projectId: number, actor: str
       // A draft was never sent against anything.
       base: sql`CASE WHEN ${projectRequests.status} = 'draft' THEN NULL ELSE ${projectRequests.base} END`,
       status: "closed",
+      // Nobody will contact the requester any more: their address or number goes at once.
+      verification: null,
       decisionReason: "Il progetto è stato eliminato.",
       decidedBy: actor,
       decidedAt: now,
@@ -632,8 +657,7 @@ export function createProjectPortalService(deps: {
       .select({ sub: mergedSubjects.sub })
       .from(mergedSubjects)
       .where(inArray(mergedSubjects.sub, subs))
-    if (alias)
-      throw new TRPCError({ code: "CONFLICT", message: "This account was merged. Sign in again before continuing." })
+    if (alias) fail("ACCOUNT_MERGED")
   }
 
   /** Locks a project for a write that changes its owners or decides one of its requests. */
@@ -712,6 +736,9 @@ export function createProjectPortalService(deps: {
     if (row.status === "submitted") fail("REQUEST_SUBMITTED")
     if (row.status !== "draft") fail("REQUEST_DECIDED")
   }
+  /** The IT Lead finds only what was sent to them: never a draft, nor one discarded before it was sent. */
+  const wasSent = (row: Request) => row.status !== "draft" && row.submittedAt !== null
+  const sentOnly = and(ne(projectRequests.status, "draft"), isNotNull(projectRequests.submittedAt)) as SQL
   /** Closes a request without approval, deleting its uploaded logo once the transaction is saved. */
   const closeWithoutLogo = { content: withoutLogo }
   const resultOf = (row: Request) => ({ id: row.id, status: row.status, revision: row.revision })
@@ -1114,7 +1141,7 @@ export function createProjectPortalService(deps: {
       if (row.kind !== "change" || row.status !== "draft" || !row.content || row.projectId === null)
         return requestDetail(row)
       const live = await publishedContent(db, row.projectId)
-      return requestDetail(live ? { ...row, content: rebased(row.content, row.base, live) } : row)
+      return live ? draftDetail(row, live) : requestDetail(row)
     },
 
     /** Asks the IT Lead to make the viewer an owner of a project. */
@@ -1175,8 +1202,15 @@ export function createProjectPortalService(deps: {
           .set(
             back
               ? // Its base stays: sent again, it still follows the direct edits made since.
-                { status: "draft", updatedAt: now, revision: row.revision + 1 }
-              : { ...closeWithoutLogo, base: null, status: "withdrawn", updatedAt: now, revision: row.revision + 1 }
+                { status: "draft", submittedAt: null, updatedAt: now, revision: row.revision + 1 }
+              : {
+                  ...closeWithoutLogo,
+                  base: null,
+                  status: "withdrawn",
+                  verification: null,
+                  updatedAt: now,
+                  revision: row.revision + 1,
+                }
           )
           .where(eq(projectRequests.id, row.id))
           .returning()
@@ -1277,12 +1311,20 @@ export function createProjectPortalService(deps: {
       return outcome
     },
 
-    /** Creates or updates the project's single open proposal, which all its owners share. */
+    /**
+     * Creates or updates the project's single open proposal, which all its owners share. `startedFrom`, the published
+     * content the editor started from, tells the fields its owner edited from the ones that follow the website: without
+     * it, a direct edit made meanwhile would read as theirs.
+     */
     async saveChange(
       viewer: Viewer,
-      input: { projectId: number; content: PublishedProjectContent; revision?: number }
+      input: {
+        projectId: number
+        content: PublishedProjectContent
+        startedFrom?: PublishedProjectContent
+        revision?: number
+      }
     ) {
-      const content = published(input.content)
       const outcome = await db.transaction(async (tx) => {
         await awaitMerges(tx, viewer.sub)
         // Exclusive: two owners' saves, a decision and a change of owners wait for each other.
@@ -1300,21 +1342,39 @@ export function createProjectPortalService(deps: {
             )
           )
           .for("update")
-        if (row?.content && sameJson(published(row.content), content))
-          return { request: requestDetail(rowDetail(row, project.title)), replay: true as const }
+        const sent = published(input.content)
+        const from = input.startedFrom && published(input.startedFrom)
+        // Untouched fields are saved as the website has them now, never as the client says it did: a logo among them
+        // could be anyone's.
+        const content = from ? rebased(sent, from, current) : sent
+        const detail = (saved: Request) => {
+          const read = rowDetail(saved, project.title)
+          return saved.status === "draft" ? draftDetail(read, current) : requestDetail(read)
+        }
+        const replay =
+          row?.content &&
+          (from
+            ? sameProposal({ content: row.content, base: row.base ?? current }, { content: sent, base: from })
+            : sameJson(published(row.content), sent))
+        if (row && replay) return { request: detail(row), replay: true as const }
         if (row) {
           draftOnly(row)
           if (row.revision !== input.revision) fail("STALE_REVISION")
           // The proposal was decided or withdrawn meanwhile: the client is showing one that no longer exists.
         } else if (input.revision !== undefined) fail("STALE_REVISION")
         checkLogo(content.logo, row?.content?.logo, current.logo)
+        const base = from
+          ? takeFields(from, current, (field) => sameField(sent, from, field))
+          : row
+            ? baseOf(content, row.base, current)
+            : current
         const now = new Date()
         const [saved] = row
           ? await tx
               .update(projectRequests)
               .set({
                 content,
-                base: baseOf(content, row.base, current),
+                base,
                 updatedAt: now,
                 revision: row.revision + 1,
               })
@@ -1329,13 +1389,13 @@ export function createProjectPortalService(deps: {
                 projectId: project.id,
                 requesterSub: viewer.sub,
                 content,
-                base: current,
+                base,
                 createdAt: now,
                 updatedAt: now,
               })
               .returning()
         return {
-          request: requestDetail(rowDetail(saved, project.title)),
+          request: detail(saved),
           replay: false as const,
           target: requestTarget(saved.id, project.title),
           before: row ? auditState(row) : undefined,
@@ -1348,7 +1408,7 @@ export function createProjectPortalService(deps: {
     },
 
     /**
-     * Sends a draft to the IT Lead. A new project needs a message and a verification; a change first follows the direct
+     * Sends a draft to the IT Lead, with both descriptions. A new project needs a message and a verification; a change first follows the direct
      * edits made since it was prepared (`rebased`), then stores the published content it is sent against (`base`), which
      * `review.approve` compares it with, and becomes the sender's.
      */
@@ -1371,6 +1431,8 @@ export function createProjectPortalService(deps: {
           if (CONTENT_FIELDS.every((field) => sameField(content, live, field))) fail("NO_CHANGES")
           base = live
         }
+        // The website shows both.
+        if (!content.descriptionIt.trim() || !content.descriptionEn.trim()) fail("DESCRIPTION_REQUIRED")
         const now = new Date()
         const [saved] = await tx
           .update(projectRequests)
@@ -1400,13 +1462,18 @@ export function createProjectPortalService(deps: {
 
     /**
      * Uploads a draft's logo, PNG or JPEG only (by its bytes) up to 1 MiB, re-encoded, and saves it in the draft at once.
-     * The logo it replaces is deleted, unless it is the project's own.
+     * The logo it replaces is deleted, unless it is the project's own: `revision` keeps it from replacing one saved
+     * since the client read the draft.
      */
-    async uploadLogo(viewer: Viewer, input: { requestId: string; file: File }) {
+    async uploadLogo(viewer: Viewer, input: { requestId: string; file: File; revision?: number }) {
       const { file } = input
+      const check = (row: Request) => {
+        draftOnly(row)
+        if (input.revision !== undefined && row.revision !== input.revision) fail("STALE_REVISION")
+      }
       if (file.size > MAX_PROJECT_LOGO_BYTES) fail("LOGO_TOO_LARGE")
       // Checked before anything is stored, and again under the lock once it is.
-      await db.transaction(async (tx) => draftOnly((await lockOwn(tx, viewer, input.requestId)).row))
+      await db.transaction(async (tx) => check((await lockOwn(tx, viewer, input.requestId)).row))
       const bytes = Buffer.from(await file.arrayBuffer())
       const kind = imageKind(bytes)
       if (!kind || file.type !== (kind === "png" ? "image/png" : "image/jpeg")) fail("INVALID_LOGO_TYPE")
@@ -1418,7 +1485,7 @@ export function createProjectPortalService(deps: {
         .transaction(async (tx) => {
           await awaitMerges(tx, viewer.sub)
           const { row, project } = await lockOwn(tx, viewer, input.requestId)
-          draftOnly(row)
+          check(row)
           const content = row.content ?? fail("REQUEST_NOT_FOUND")
           const [saved] = await tx
             .update(projectRequests)
@@ -1466,7 +1533,7 @@ export function createProjectPortalService(deps: {
     review: {
       /** The IT Lead's queue: submitted requests first, oldest first, then the decided ones, newest first. */
       async list(filter: { kind?: ProjectRequestKind; status?: ProjectRequestStatus } = {}) {
-        const conditions: SQL[] = [ne(projectRequests.status, "draft")]
+        const conditions: SQL[] = [sentOnly]
         if (filter.kind) conditions.push(eq(projectRequests.kind, filter.kind))
         if (filter.status) conditions.push(eq(projectRequests.status, filter.status))
         const query = (tx: Tx, status: SQL, ...order: SQL[]) =>
@@ -1521,7 +1588,7 @@ export function createProjectPortalService(deps: {
           .select(detailColumns)
           .from(projectRequests)
           .leftJoin(projects, eq(projects.id, projectRequests.projectId))
-          .where(and(eq(projectRequests.id, id), ne(projectRequests.status, "draft")))
+          .where(and(eq(projectRequests.id, id), sentOnly))
         if (!row) fail("REQUEST_NOT_FOUND")
         const requester = await identity(row.requesterSub)
         const [project] =
@@ -1591,7 +1658,7 @@ export function createProjectPortalService(deps: {
         return db
           .transaction(async (tx) => {
             await awaitMerges(tx)
-            const { row, project } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
+            const { row, project } = await lockRequest(tx, input.id, wasSent)
             if (row.status !== "submitted") fail("REQUEST_DECIDED")
             if (row.revision !== input.revision) fail("STALE_REVISION")
             const decided = (saved: Request, label: string, extra: Partial<ApproveAudit & { after: object }> = {}) => ({
@@ -1704,12 +1771,12 @@ export function createProjectPortalService(deps: {
       async reject(viewer: Viewer, input: { id: string; revision: number; reason: string }) {
         const outcome = await db.transaction(async (tx) => {
           await awaitMerges(tx)
-          const { row, project } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
+          const { row, project } = await lockRequest(tx, input.id, wasSent)
           if (row.status !== "submitted") fail("REQUEST_DECIDED")
           if (row.revision !== input.revision) fail("STALE_REVISION")
           const saved =
             row.kind === "change"
-              ? await decide(tx, row, viewer, "draft", input.reason)
+              ? await decide(tx, row, viewer, "draft", input.reason, { submittedAt: null })
               : await decide(tx, row, viewer, "rejected", input.reason, closeWithoutLogo)
           const title = project?.title ?? row.content?.title ?? ""
           await queueMail(
@@ -1743,7 +1810,7 @@ export function createProjectPortalService(deps: {
           await awaitMerges(tx)
           // A creation has no project of its own: lock the existing one first, then the request.
           const project = await lockProject(tx, input.projectId)
-          const { row } = await lockRequest(tx, input.id, (r) => r.status !== "draft")
+          const { row } = await lockRequest(tx, input.id, wasSent)
           if (row.kind !== "creation")
             throw new TRPCError({ code: "BAD_REQUEST", message: "Only a new project can be a duplicate" })
           if (row.status !== "submitted") fail("REQUEST_DECIDED")
@@ -1754,7 +1821,8 @@ export function createProjectPortalService(deps: {
             viewer,
             "closed",
             `Il progetto esiste già: la richiesta è diventata una richiesta di gestione di «${project.title}».`,
-            { ...closeWithoutLogo, duplicateOf: project.id }
+            // The claim it becomes keeps the verification.
+            { ...closeWithoutLogo, duplicateOf: project.id, verification: null }
           )
           // Already an owner, or already waiting for the IT Lead on that project: nothing more to ask.
           const [waiting] = await tx

@@ -36,6 +36,7 @@ vi.mock("@/retention", () => {
     cleanMessages: record("messages"),
     cleanAuditLog: record("auditLog"),
     cleanAuditEvents: record("auditEvents"),
+    cleanProjectVerifications: record("projectVerifications"),
   }
 })
 
@@ -189,7 +190,12 @@ describe("cron", () => {
     expect(associationDelivery).toHaveBeenCalledWith(expect.any(AbortSignal))
 
     await jobs[0].run()
-    expect(state.retention.map((call) => call.name)).toEqual(["messages", "auditLog", "auditEvents"])
+    expect(state.retention.map((call) => call.name)).toEqual([
+      "messages",
+      "auditLog",
+      "auditEvents",
+      "projectVerifications",
+    ])
     expect(state.retention.every((call) => call.client === state.client && call.signal instanceof AbortSignal)).toBe(
       true
     )
