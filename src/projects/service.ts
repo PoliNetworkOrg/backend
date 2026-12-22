@@ -7,15 +7,18 @@ import {
   desc,
   eq,
   exists,
+  gt,
   inArray,
   isNotNull,
   max,
   ne,
+  not,
   notInArray,
   or,
   type SQL,
   sql,
 } from "drizzle-orm"
+import { alias } from "drizzle-orm/pg-core"
 import { imageKind, normalizeLogo } from "@/associations/router"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
@@ -31,9 +34,14 @@ import {
   MAX_PROJECT_LOGO_BYTES,
   MAX_PROJECT_OWNERS,
   type MyProjectRequest,
+  type ProjectChangeState,
   type ProjectContent,
   type ProjectDetail,
   type ProjectDirectory,
+  type ProjectHome,
+  type ProjectHomeItem,
+  type ProjectHomeItemKind,
+  type ProjectHomeUrgency,
   type ProjectMine,
   type ProjectOwner,
   type ProjectOwnerSource,
@@ -91,6 +99,54 @@ const OPEN_STATUSES: ProjectRequestStatus[] = ["draft", "submitted"]
 const MINE_LIMIT = 200
 /** Decided requests the queue lists after the submitted ones. */
 const QUEUE_DECIDED_LIMIT = 300
+/** A rejected claim or new project stays on its requester's Home this long after the decision. */
+const HOME_REJECTED_DAYS = 30
+
+/** How soon each Home item needs the viewer: a new kind must say. */
+const HOME_URGENCY: Record<ProjectHomeItemKind, ProjectHomeUrgency> = {
+  "change.rejected": "action",
+  "creation.draft": "todo",
+  "change.draft": "todo",
+  "request.submitted": "info",
+  "request.rejected": "info",
+  "change.submitted": "info",
+}
+const URGENCY_RANK: Record<ProjectHomeUrgency, number> = { action: 0, todo: 1, info: 2 }
+const homeItem = (
+  kind: ProjectHomeItemKind,
+  at: Date,
+  fields: Partial<Pick<ProjectHomeItem, "projectId" | "requestId" | "requestKind" | "title">>
+): ProjectHomeItem => ({
+  kind,
+  projectId: fields.projectId ?? null,
+  requestId: fields.requestId ?? null,
+  requestKind: fields.requestKind ?? null,
+  title: fields.title ?? null,
+  at: at.toISOString(),
+  urgency: HOME_URGENCY[kind],
+})
+/** By urgency, then newest first. */
+const byUrgency = (a: ProjectHomeItem, b: ProjectHomeItem) =>
+  URGENCY_RANK[a.urgency] - URGENCY_RANK[b.urgency] ||
+  b.at.localeCompare(a.at) ||
+  (a.requestId ?? "").localeCompare(b.requestId ?? "")
+
+/**
+ * Where an open proposal stands. A rejected change is a draft again, with the IT Lead's reason, until it is sent
+ * again (`submit` clears the reason); a change taken back from the queue is a draft without one.
+ */
+const changeState = (row: {
+  status: ProjectRequestStatus
+  decisionReason: string | null
+  submittedAt: Date | null
+  decidedAt: Date | null
+  updatedAt: Date | null
+  createdAt: Date
+}): { state: ProjectChangeState; at: Date } => {
+  if (row.status === "submitted") return { state: "submitted", at: row.submittedAt ?? row.createdAt }
+  if (row.decisionReason !== null) return { state: "rejected", at: row.decidedAt ?? row.updatedAt ?? row.createdAt }
+  return { state: "draft", at: row.updatedAt ?? row.createdAt }
+}
 
 const STATUS_OF: Record<
   ProjectPortalReason,
@@ -743,6 +799,163 @@ export function createProjectPortalService(deps: {
       return {
         projects: owned.map(({ createdAt, ...project }) => ({ ...project, since: createdAt.toISOString() })),
         requests: requests.map(myRequest),
+      }
+    },
+
+    /**
+     * What the viewer's Home shows: their projects with their open proposal, the items to follow (their own claims and
+     * new projects, and the proposals of the projects they own, which all owners share), and for the IT Lead the
+     * requests waiting, by kind. Nobody else's claim or new project ever appears.
+     */
+    async home(viewer: Viewer): Promise<ProjectHome> {
+      // The account's later claims on a claim's project, however they ended, or one waiting. A claim's creation is kept to
+      // the second, so two within it are told apart by when they were sent. One closed by an account merge was never
+      // decided: it says nothing about the claim that stayed.
+      const later = alias(projectRequests, "later")
+      const claimedAgain = and(
+        eq(projectRequests.kind, "claim"),
+        exists(
+          db
+            .select({ id: later.id })
+            .from(later)
+            .where(
+              and(
+                eq(later.kind, "claim"),
+                ne(later.status, "closed"),
+                eq(later.requesterSub, projectRequests.requesterSub),
+                eq(later.projectId, projectRequests.projectId),
+                or(
+                  eq(later.status, "submitted"),
+                  sql`(${later.createdAt}, ${later.submittedAt}) > (${projectRequests.createdAt}, ${projectRequests.submittedAt})`
+                )
+              )
+            )
+        )
+      ) as SQL
+      const rejectedSince = new Date(Date.now() - HOME_REJECTED_DAYS * 86_400_000)
+      const [owned, requests, waiting] = await snapshot(
+        async (tx) =>
+          [
+            // At most one open change per project (`web_project_requests_open_change_idx`): one row per project.
+            await tx
+              .select({
+                id: projects.id,
+                title: projects.title,
+                slug: projects.slug,
+                logo: projects.logo,
+                since: projectOwners.createdAt,
+                change: {
+                  id: projectRequests.id,
+                  status: projectRequests.status,
+                  revision: projectRequests.revision,
+                  decisionReason: projectRequests.decisionReason,
+                  submittedAt: projectRequests.submittedAt,
+                  decidedAt: projectRequests.decidedAt,
+                  updatedAt: projectRequests.updatedAt,
+                  createdAt: projectRequests.createdAt,
+                },
+              })
+              .from(projectOwners)
+              .innerJoin(projects, eq(projects.id, projectOwners.projectId))
+              .leftJoin(
+                projectRequests,
+                and(
+                  eq(projectRequests.projectId, projects.id),
+                  eq(projectRequests.kind, "change"),
+                  inArray(projectRequests.status, OPEN_STATUSES)
+                )
+              )
+              .where(eq(projectOwners.ownerSub, viewer.sub))
+              .orderBy(asc(sql`lower(${projects.title})`), asc(projects.id))
+              .limit(MINE_LIMIT),
+            await tx
+              .select({
+                id: projectRequests.id,
+                kind: projectRequests.kind,
+                status: projectRequests.status,
+                projectId: projectRequests.projectId,
+                projectTitle: projects.title,
+                proposedTitle: sql<string | null>`${projectRequests.content}->>'title'`,
+                submittedAt: projectRequests.submittedAt,
+                decidedAt: projectRequests.decidedAt,
+                updatedAt: projectRequests.updatedAt,
+                createdAt: projectRequests.createdAt,
+              })
+              .from(projectRequests)
+              .leftJoin(projects, eq(projects.id, projectRequests.projectId))
+              .where(
+                and(
+                  eq(projectRequests.requesterSub, viewer.sub),
+                  inArray(projectRequests.kind, ["claim", "creation"]),
+                  or(
+                    inArray(projectRequests.status, OPEN_STATUSES),
+                    and(
+                      eq(projectRequests.status, "rejected"),
+                      gt(projectRequests.decidedAt, rejectedSince),
+                      // A deleted project leaves nothing to follow or claim again.
+                      or(ne(projectRequests.kind, "claim"), isNotNull(projectRequests.projectId)),
+                      not(claimedAgain)
+                    )
+                  )
+                )
+              )
+              .orderBy(desc(projectRequests.createdAt), desc(projectRequests.id))
+              .limit(MINE_LIMIT),
+            viewer.reviewer
+              ? await tx
+                  .select({ kind: projectRequests.kind, count: count() })
+                  .from(projectRequests)
+                  .where(eq(projectRequests.status, "submitted"))
+                  .groupBy(projectRequests.kind)
+              : null,
+          ] as const
+      )
+
+      const items: ProjectHomeItem[] = []
+      const homeProjects = owned.map(({ change, since, ...project }) => {
+        if (!change) return { ...project, since: since.toISOString(), change: null }
+        const { state, at } = changeState(change)
+        items.push(
+          homeItem(`change.${state}`, at, {
+            projectId: project.id,
+            requestId: change.id,
+            requestKind: "change",
+            title: project.title,
+          })
+        )
+        return {
+          ...project,
+          since: since.toISOString(),
+          change: { id: change.id, state, revision: change.revision, at: at.toISOString() },
+        }
+      })
+      const ownedIds = new Set(owned.map((project) => project.id))
+      for (const request of requests) {
+        const fields = {
+          projectId: request.projectId,
+          requestId: request.id,
+          requestKind: request.kind,
+          title: request.kind === "creation" ? (request.proposedTitle ?? request.projectTitle) : request.projectTitle,
+        }
+        if (request.status === "submitted")
+          items.push(homeItem("request.submitted", request.submittedAt ?? request.createdAt, fields))
+        else if (request.status === "draft" && request.kind === "creation")
+          items.push(homeItem("creation.draft", request.updatedAt ?? request.createdAt, fields))
+        else if (request.status === "rejected") {
+          // A rejected claim is old news once the account manages the project; one claimed again was not read.
+          const superseded = request.kind === "claim" && request.projectId !== null && ownedIds.has(request.projectId)
+          if (!superseded)
+            items.push(
+              homeItem("request.rejected", request.decidedAt ?? request.updatedAt ?? request.createdAt, fields)
+            )
+        }
+      }
+
+      const counted = (kind: ProjectRequestKind) => waiting?.find((row) => row.kind === kind)?.count ?? 0
+      return {
+        items: items.sort(byUrgency),
+        projects: homeProjects,
+        counters: waiting && { claims: counted("claim"), creations: counted("creation"), changes: counted("change") },
       }
     },
 

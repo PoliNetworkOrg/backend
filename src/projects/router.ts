@@ -44,6 +44,11 @@ export function createProjectPortalRouter(service: ProjectPortalService, contact
     directory: signedIn.output(C.directorySchema).query(({ ctx }) => service.directory(ctx.viewer)),
     /** The viewer's projects and requests. */
     mine: signedIn.output(C.mineSchema).query(({ ctx }) => service.mine(ctx.viewer)),
+    /**
+     * The viewer's Home: what to follow on their own requests and projects, their projects' proposals, and for the IT
+     * Lead alone the requests waiting (`counters`, null for everyone else).
+     */
+    home: signedIn.output(C.homeSchema).query(({ ctx }) => service.home(ctx.viewer)),
     get: signedIn
       .input(C.projectRefSchema)
       .output(C.projectDetailSchema)

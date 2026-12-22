@@ -365,6 +365,77 @@ export const reviewDetailSchema = requestDetailSchema.extend({
 export type ProjectReviewItem = z.infer<typeof reviewItemSchema>
 export type ProjectReviewDetail = z.infer<typeof reviewDetailSchema>
 
+/**
+ * What the Home lists for an account (`home`). New kinds may ship backend-first (PoliNetworkOrg/backend#251 adds
+ * `invite.pending`): clients keep a kind they don't know, with a generic sentence, instead of dropping it.
+ *
+ * - `request.submitted`: the viewer's claim or new project, waiting for the IT Lead.
+ * - `request.rejected`: the viewer's claim or new project, rejected in the last 30 days (`decisionReason` says why).
+ * - `creation.draft`: a new project the viewer started and hasn't sent.
+ * - `change.draft`: a proposal for one of the viewer's projects, not sent yet.
+ * - `change.submitted`: a proposal for one of the viewer's projects, waiting for the IT Lead.
+ * - `change.rejected`: a proposal for one of the viewer's projects the IT Lead sent back, a draft again with its reason.
+ */
+export const PROJECT_HOME_ITEM_KINDS = [
+  "request.submitted",
+  "request.rejected",
+  "creation.draft",
+  "change.draft",
+  "change.submitted",
+  "change.rejected",
+] as const
+/**
+ * How soon an item needs the viewer, in the order the Home lists them: `action` waits on them (a proposal sent back),
+ * `todo` is theirs to finish (a draft), `info` waits on someone else or only reports an outcome.
+ */
+export const PROJECT_HOME_URGENCIES = ["action", "todo", "info"] as const
+/** Where a project's proposal stands: `rejected` is a draft the IT Lead sent back, with its `decisionReason`. */
+export const PROJECT_CHANGE_STATES = ["draft", "submitted", "rejected"] as const
+export const projectHomeItemKindSchema = z.enum(PROJECT_HOME_ITEM_KINDS)
+export const projectHomeUrgencySchema = z.enum(PROJECT_HOME_URGENCIES)
+export const projectChangeStateSchema = z.enum(PROJECT_CHANGE_STATES)
+export type ProjectHomeItemKind = z.infer<typeof projectHomeItemKindSchema>
+export type ProjectHomeUrgency = z.infer<typeof projectHomeUrgencySchema>
+export type ProjectChangeState = z.infer<typeof projectChangeStateSchema>
+
+export const homeItemSchema = z.object({
+  kind: projectHomeItemKindSchema,
+  /** The project it concerns; null for a new project not approved yet (or a project since deleted). */
+  projectId: z.number().int().nullable(),
+  /** The request to open; null for an item that is not a request. */
+  requestId: z.uuid().nullable(),
+  /** The request's kind, when the item is one; tells a claim from a new project. */
+  requestKind: projectRequestKindSchema.nullable(),
+  /** The project's title, or for a new project the title it proposes. */
+  title: z.string().nullable(),
+  /** When it happened: last saved for a draft, sent for a request waiting, decided for a rejection. */
+  at: z.string(),
+  urgency: projectHomeUrgencySchema,
+})
+export type ProjectHomeItem = z.infer<typeof homeItemSchema>
+
+export const homeSchema = z.object({
+  /** By urgency (`action`, `todo`, `info`), then newest first. */
+  items: z.array(homeItemSchema),
+  /** The projects the viewer owns, all online, by title, with their open proposal. */
+  projects: z.array(
+    z.object({
+      id: z.number().int(),
+      title: z.string(),
+      slug: z.string(),
+      logo: z.string().nullable(),
+      since: z.string(),
+      /** The project's open proposal; null when the website shows it as it is, with nothing pending. */
+      change: z
+        .object({ id: z.uuid(), state: projectChangeStateSchema, revision: z.number().int(), at: z.string() })
+        .nullable(),
+    })
+  ),
+  /** For the IT Lead (`admin:access` with `projects:review`) only: requests waiting, by kind. Null for everyone else. */
+  counters: z.object({ claims: z.number().int(), creations: z.number().int(), changes: z.number().int() }).nullable(),
+})
+export type ProjectHome = z.infer<typeof homeSchema>
+
 // Inputs.
 const requestId = z.uuid().transform((id) => id.toLowerCase())
 const projectId = z.number().int().positive()

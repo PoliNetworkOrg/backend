@@ -5310,6 +5310,18 @@
       },
       "type": "query"
     },
+    "web.projectPortal.home": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "web.projectPortal.leave": {
       "audit": {
         "capture": "full",
