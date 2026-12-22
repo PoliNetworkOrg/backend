@@ -345,17 +345,22 @@ try {
     await lead.review.reject({ id: moving.id, revision: moving.revision, reason: "No." })
     const [mail] = await DB.select().from(T).where(sql`${T.sentAt} IS NULL`)
     const already = delivered.length
+    const merge = () =>
+      DB.update(T)
+        .set({ mail: sql`jsonb_set(${T.mail}, '{to,sub}', '"usr_merged"')` })
+        .where(eq(T.id, mail.id))
     await drainProjectMail(DB, {
       send,
       addresses: async () => {
-        await DB.update(T)
-          .set({ mail: sql`jsonb_set(${T.mail}, '{to,sub}', '"usr_merged"')` })
-          .where(eq(T.id, mail.id))
+        // An account without an address cancels its email, unless the merge moved it before that. One the directory
+        // doesn't list never does, even while the email still names it: the merge is only heard of later.
+        if (gone === null) await merge()
         return () => gone
       },
     })
     const [open] = await DB.select().from(T).where(eq(T.id, mail.id))
     assert.deepEqual([open.sentAt, open.attempts, delivered.length], [null, 1, already])
+    if (gone === undefined) await merge()
     await DB.update(T)
       .set({ nextAttempt: new Date(Date.now() - 1000) })
       .where(eq(T.id, mail.id))
