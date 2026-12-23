@@ -1,0 +1,37 @@
+#!/bin/sh
+# Checks the LaTeX worker image's sandbox from inside it, run as the worker's uid:
+#   docker run --rm -i --user 10200 --read-only --network none --tmpfs /work:uid=10200 --tmpfs /tmp:uid=10200 \
+#     --entrypoint sh <image> -s < docker/latex-worker-check.sh
+set -eu
+export HOME=/tmp TEXMFVAR=/tmp/texmf-var TEXMFCONFIG=/tmp/texmf-config openin_any=p openout_any=p
+
+if [ "$(id -u)" = 0 ]; then echo "FAIL: run this as the worker's uid, not root"; exit 1; fi
+for b in xetex xdvipdfmx prlimit sh; do
+  f=$(readlink -f "$(command -v "$b")")
+  if [ -r "$f" ]; then echo "FAIL: $f is readable"; exit 1; fi
+  echo "ok: $f is not readable"
+done
+
+# As the worker runs it (src/regulations/worker/xelatex.ts): through prlimit, in a workdir under /work.
+mkdir -p /work/a && cd /work/a
+printf '%s\n' '\documentclass{article}\begin{document}ok\end{document}' > main.tex
+/usr/bin/prlimit --as=1073741824 -- xelatex -no-shell-escape -interaction=nonstopmode -halt-on-error main.tex > /dev/null
+test -s main.pdf
+echo "ok: a document compiles"
+
+# A compile that keeps running: its working directory must not be reachable through /proc.
+printf '%s\n' '\documentclass{article}\begin{document}\count1=0 \loop\advance\count1 1 \ifnum\count1<100000000\repeat\end{document}' > busy.tex
+/usr/bin/prlimit --as=1073741824 -- xelatex -no-shell-escape -interaction=nonstopmode busy.tex > /dev/null 2>&1 &
+pid=$!
+sleep 1
+if [ ! -d "/proc/$pid" ]; then echo "FAIL: the busy compile ended too early to check"; exit 1; fi
+if ls "/proc/$pid/cwd/" > /dev/null 2>&1; then echo "FAIL: /proc/$pid/cwd of a running compile is readable"; exit 1; fi
+kill "$pid" 2> /dev/null || true
+echo "ok: a running compile's /proc/<pid>/cwd is closed"
+
+# Control: the same check on a readable binary must see the directory, or the check above proves nothing.
+sleep 5 &
+pid=$!
+ls "/proc/$pid/cwd/" > /dev/null
+kill "$pid"
+echo "ok: control process's /proc/<pid>/cwd is readable"

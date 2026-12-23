@@ -128,6 +128,21 @@ try {
   assert.equal(readFileSync(cachedSty, "utf8"), "\\newcommand\\esempio{Esempio}\n")
   checked.push("a source at an asset's path never changes the cached bundle")
 
+  // LaTeX that opens an asset's path for writing reaches the link in its workdir: the cached file must stay as it was.
+  const overwrite = doc("\\newwrite\\f\\immediate\\openout\\f=shared/esempio.sty\\immediate\\write\\f{\\relax}")
+  const written = await client.compile({
+    key: "d4",
+    hash: await sourceHash({ entry: "main.tex", files: overwrite, assets: assetsHash }),
+    entry: "main.tex",
+    assets: assetsHash,
+    files: overwrite,
+  })
+  assert.equal(written.status === "done" && written.ok, false)
+  assert.equal(readFileSync(cachedSty, "utf8"), "\\newcommand\\esempio{Esempio}\n")
+  const after = await compile(doc("dopo"))
+  assert.equal(after.status === "done" && after.ok, true)
+  checked.push("LaTeX can't write to the cached bundle through an asset's link")
+
   const unauthorized = await fetch(`http://127.0.0.1:${server.port}/compile`, { method: "POST", body: "{}" })
   assert.equal(unauthorized.status, 401)
   checked.push("refuses requests without the shared secret")
