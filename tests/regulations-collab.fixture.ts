@@ -188,6 +188,35 @@ try {
   await until("reused ticket refused", () => reused.failed())
   checked.push("a ticket works once")
 
+  // Someone's access changed: the backend closes their connections. Theirs stops reading and writing, others' don't.
+  const leaving = (
+    await issueTicket(db, {
+      draftId: "draft-0001",
+      user: { id: "uscente", name: "Uscente", email: null },
+      role: "editor",
+      readOnly: false,
+    })
+  ).ticket
+  // Its only ticket: a reconnection with it is refused, as the backend refuses a new one.
+  const x = await connect("editor", { reuse: leaving })
+  await until("leaving editor synced", () => x.synced())
+  filesMap(x.doc).get("parti/secondo.tex")?.insert(0, "% prima\n")
+  await until("A sees the leaving editor's edit", () => text(a.doc).startsWith("% prima\n"))
+  await control().disconnect("draft-0001", ["uscente"])
+  await until("state notice to the leaving editor", () => x.stateless.some((s) => JSON.parse(s).type === "state"))
+  assert.equal(
+    a.stateless.some((s) => JSON.parse(s).type === "state"),
+    false
+  )
+  filesMap(x.doc).get("parti/secondo.tex")?.insert(0, "% dopo\n")
+  filesMap(a.doc).get("parti/secondo.tex")?.insert(0, "% ancora\n")
+  await until("B still sees A's edits", () => text(b.doc).startsWith("% ancora\n"))
+  await wait(400)
+  assert.equal((await control().text("draft-0001"))["parti/secondo.tex"].includes("% dopo\n"), false)
+  assert.equal(text(x.doc).includes("% ancora\n"), false)
+  x.provider.destroy()
+  checked.push("closing one person's connections stops their reads and writes, and leaves the others connected")
+
   // The system inserts ids: someone types an article without one.
   const end = text(a.doc).length
   filesMap(a.doc).get("parti/secondo.tex")?.insert(end, "\n\\articolo{Nuovo articolo}\nTesto nuovo.\n")

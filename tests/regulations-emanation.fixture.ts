@@ -112,6 +112,7 @@ try {
     reopen: async () => {},
     broadcast: async () => {},
     refresh: async () => {},
+    disconnect: async () => {},
   }
   let clock = new Date("2026-11-10T10:00:00Z")
   const now = () => clock

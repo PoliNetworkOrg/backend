@@ -178,6 +178,7 @@ try {
     },
     broadcast: async () => {},
     refresh: async () => {},
+    disconnect: async () => {},
   }
   // The worker, faked: a source containing \errore doesn't compile; every compile is recorded with its assets.
   const compiled: { id: string; entry: string; assets: AssetBundle }[] = []

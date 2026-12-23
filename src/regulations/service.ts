@@ -4,6 +4,7 @@ import { nanoid } from "nanoid"
 import {
   assignments,
   blobs,
+  collabTickets,
   comments,
   deleghe,
   delibere,
@@ -102,6 +103,8 @@ export type RegulationsDeps = {
   }) => Promise<Uint8Array | null>
   hooks?: RegulationsHooks
   now?: () => Date
+  /** Where best-effort failures (the collab service down) are reported. */
+  log?: { warn: (details: object, message: string) => void }
 }
 
 const iso = (d: Date | null | undefined) => d?.toISOString() ?? null
@@ -933,6 +936,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
     const view = await draftView(viewer, draft, role)
     if (!view.can.delete) fail("FORBIDDEN", "Questa bozza non può essere eliminata.")
     await db.update(drafts).set({ deletedAt: now(), deletedBy: viewer.person }).where(eq(drafts.id, draft.id))
+    await endCollabAccess(draft.id)
   }
 
   /** A secret draft becomes an ordinary one, seen by `regulations:read`, with its procedure open. For good. */
@@ -1125,10 +1129,12 @@ export function createRegulationsService(deps: RegulationsDeps) {
     const user = await directory.find(input.userId)
     if (!user) fail("NOT_FOUND", "Account non trovato tra quelli di PoliNetwork.")
     const values = { user, role: input.role, assignedBy: viewer.person, assignedAt: now() }
+    const previous = await assignmentOf(draft.id, user.id)
     await db
       .insert(assignments)
       .values({ draftId: draft.id, userSub: user.id, ...values })
       .onConflictDoUpdate({ target: [assignments.draftId, assignments.userSub], set: values })
+    if (previous?.role !== input.role) await endCollabAccess(draft.id, [input.userId, user.id])
   }
 
   async function removeAssignment(viewer: Viewer, input: { draftId: string; userId: string }) {
@@ -1142,6 +1148,25 @@ export function createRegulationsService(deps: RegulationsDeps) {
       .where(
         and(eq(assignments.draftId, input.draftId), inArray(assignments.userSub, [...new Set([input.userId, sub])]))
       )
+    await endCollabAccess(draft.id, [input.userId, sub])
+  }
+
+  /**
+   * After someone's access to a draft changed (`users`; everyone's when the draft is deleted): their unused collab
+   * tickets are dropped and their open connections closed, so they reconnect with a ticket for the role they have now,
+   * or are refused. The collab service is told on a best-effort basis: the change in the database stands without it.
+   */
+  async function endCollabAccess(draftId: string, users?: string[]) {
+    const ids = users ? [...new Set(users)] : undefined
+    const unused = await db
+      .select({ hash: collabTickets.hash, user: collabTickets.user })
+      .from(collabTickets)
+      .where(and(eq(collabTickets.draftId, draftId), isNull(collabTickets.usedAt)))
+    const stale = unused.filter((ticket) => !ids || ids.includes(ticket.user.id)).map((ticket) => ticket.hash)
+    if (stale.length) await db.delete(collabTickets).where(inArray(collabTickets.hash, stale))
+    await deps.collab
+      ?.disconnect(draftId, ids)
+      .catch((err) => deps.log?.warn({ err, draftId }, "[REGULATIONS] Could not close collab connections"))
   }
 
   async function collabTicket(viewer: Viewer, draftId: string): Promise<C.CollabTicket> {

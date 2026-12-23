@@ -13,6 +13,8 @@ export type CollabControl = {
   broadcast(draftId: string, message: Record<string, unknown>): Promise<void>
   /** Re-reads the draft (state, assets) and recompiles. */
   refresh(draftId: string): Promise<void>
+  /** Closes the connections of these users (everyone's without `users`): they reconnect with new tickets. */
+  disconnect(draftId: string, users?: string[]): Promise<void>
 }
 
 export class CollabUnavailable extends Error {}
@@ -46,6 +48,9 @@ export function createCollabControl(options: { url: string; secret: string; time
     },
     refresh: async (draftId) => {
       await call(draftId, "refresh")
+    },
+    disconnect: async (draftId, users) => {
+      await call(draftId, "disconnect", users ? { users } : {})
     },
   }
 }
