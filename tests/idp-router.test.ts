@@ -187,6 +187,9 @@ describe("app router", () => {
       expect(policyOf(path)?.policy, path).toEqual({ user: { scope: "backend:admin", permission: "soci:read" } })
     for (const path of ["admit", "register", "update", "setNumber"].map((name) => `soci.members.${name}`))
       expect(policyOf(path)?.policy, path).toEqual({ user: { scope: "backend:admin", permission: "soci:write" } })
+    // About the caller's own account alone, so any signed-in dashboard account may call them.
+    for (const path of ["me.access", "me.favorites.list", "me.favorites.set"])
+      expect(policyOf(path)?.policy, path).toEqual({ user: { scope: "backend:admin" } })
     expect(policyOf("tg.groups.leaveChat")?.policy).toEqual({
       user: { scope: "backend:admin", permission: "tg:groups:manage" },
     })

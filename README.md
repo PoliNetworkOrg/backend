@@ -59,6 +59,7 @@ was merged since lands on the user it became.
     is `into`'s once; where both have a claim waiting on the same project, `into`'s stays and `from`'s closes. A claim
     waiting on a project the other account managed closes. Emails not sent yet go to `into`, and an invitation `from`
     accepted counts as accepted by `into`.
+  - **Dashboard favorites:** what `from` starred is added to `into`'s favorites, once each (`src/favorites/merge.ts`).
 - **Columns recording who did something** (`*_by`, `actor_sub`, `created_by_sub`, …) keep the old subject. `from` is
   kept in `common_merged_subjects` (a chain of merges points at the last user): names shown for it resolve to `into`,
   and rights that come from having done something (a draft's creator, a comment's author, an eSign request's
@@ -144,6 +145,14 @@ replaces needs, and counts only what the caller would see in it. Days and months
 
 `tests/dashboard-totals.test.ts` compares the policies with the lists', and `tests/dashboard-counts-postgres.test.ts` and
 the areas' own PostgreSQL suites compare the numbers.
+
+## Dashboard favorites
+
+`me.favorites.list` and `me.favorites.set` (any signed-in dashboard account, about itself) keep the dashboard sections an
+account starred for its sidebar, so they follow it to every device. A section is stored under Admin's own name for it,
+`service/section` (`telegram/users`): the backend checks only the format, and Admin leaves out the sections the account
+can't open or that no longer exist. They grant nothing and nobody else sees them, so the audit log doesn't record them.
+Kept in `common_dashboard_favorites`, at most 100 per account, listed in the order they were added.
 
 ## Telegram data encryption
 
