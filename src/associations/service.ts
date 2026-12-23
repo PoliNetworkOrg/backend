@@ -9,6 +9,7 @@ import {
   describeContactChanges,
   dropRemovedCollaborationContact,
   dropReplacedContacts,
+  eraseContacts,
   inWorkingOrder,
   isPublicContact,
   isStaleContact,
@@ -902,10 +903,11 @@ export function createAssociationService(
             if (prior) return prior
             if (source.revision !== c.revision) fail("CONFLICT", "The association changed. Reload before continuing.")
             checkMerge(source, destination)
-            // The destination keeps its own contacts, as its profile: the source's stay with its deleted record.
+            // The destination keeps its own contacts, as its profile: the source's are erased.
             const droppedContacts = knownContacts(source).length
             const { moved, excluded } = moveRepresentatives(source, destination)
             retire(source, `Associazione unita a ${destination.profile.name}`, c.reason, destination.id)
+            eraseContacts(source)
             remember(source, { key, fingerprint: digest, id: destination.id })
             source.revision++
             destination.revision++
@@ -915,7 +917,7 @@ export function createAssociationService(
               destination,
               v,
               "Association merged into this one",
-              `${source.profile.name}. ${c.reason}${excluded ? ` (${excluded} referenti non riammessi: avevano lasciato l’associazione o erano stati revocati)` : ""}${droppedContacts ? ` (contatti non trasferiti: ${droppedContacts})` : ""}`
+              `${source.profile.name}. ${c.reason}${excluded ? ` (${excluded} referenti non riammessi: avevano lasciato l’associazione o erano stati revocati)` : ""}${droppedContacts ? ` (contatti eliminati: ${droppedContacts})` : ""}`
             )
             return {
               id: destination.id,

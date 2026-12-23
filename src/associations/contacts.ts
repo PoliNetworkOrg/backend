@@ -53,6 +53,16 @@ export const allContacts = (r: AssociationRecord): Contact[] =>
 export const knownContacts = (r: AssociationRecord): Contact[] =>
   uniqueContacts([...allContacts(r), ...r.profile.contacts, ...(r.published?.contacts ?? [])])
 
+/**
+ * Erases every contact of an association merged into another, closed proposals' too: it never comes back, so nobody
+ * needs those names and numbers any more.
+ */
+export function eraseContacts(r: AssociationRecord) {
+  r.contacts = []
+  for (const p of [r.profile, r.published, ...r.requests.map((q) => q.profile)]) if (p) p.contacts = []
+  r.collaboration = { ...r.collaboration, open: false, contactId: null }
+}
+
 /** Contacts without the account each is linked to, which only the association's representatives and approvers know. */
 export const withoutLinks = <T extends Contact>(contacts: T[]): T[] => contacts.map((c) => ({ ...c, linkedSub: null }))
 

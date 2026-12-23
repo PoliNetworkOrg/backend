@@ -430,7 +430,7 @@ export const mergePreviewSchema = z.object({
   representatives: z.number().int(),
   /** Those who had left the destination or were revoked there: they are not brought back. */
   excludedRepresentatives: z.number().int(),
-  /** The destination keeps its own contacts, as its profile: these stay with the deleted association. */
+  /** The destination keeps its own contacts, as its profile: these are erased, for good. */
   droppedContacts: z.number().int(),
 })
 export type Profile = z.infer<typeof profileSchema>
