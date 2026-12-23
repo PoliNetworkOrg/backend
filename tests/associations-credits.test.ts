@@ -313,6 +313,16 @@ describe("Opening a semester", () => {
     expect(settle(bonus)).toEqual([])
   })
 
+  it("records a sanction sent again once, and refuses its id with another reason", async () => {
+    const t = await open()
+    const sanction = { id: crypto.randomUUID(), associationId: t.associationId, reason: "Violazione" }
+    await t.credits.sanction(manager, sanction)
+    const written = structuredClone(t.credit.entries)
+    expect(await t.credits.sanction(manager, sanction)).toBeNull()
+    await expect(t.credits.sanction(manager, { ...sanction, reason: "Altro" })).rejects.toThrow(/another reason/)
+    expect(t.credit.entries).toEqual(written)
+  })
+
   it("stays open, its credits assigned once, when the rules move its start", async () => {
     const t = await open()
     at("2027-09-02")
@@ -387,6 +397,25 @@ describe("Promotions and credits", () => {
       // The bonus is taken, and the general credits too.
       await expect(t.submitted(t.associationId, content(ownChannel))).rejects.toThrow(/Not enough credits/)
     }
+  })
+
+  it("prices a request still to send with the bonus the submitted ones leave, as when it is sent", async () => {
+    const t = await open({ ...ON, bonus: { amount: 100, courseCodes: [531] } })
+    const own = [broadcast(358)]
+    const buckets = async (id: string) => (await t.promotions.get(owner, id)).cost?.breakdown.map((b) => b.bucket)
+    const draft = await t.draft(t.associationId, content(own))
+    expect(await buckets(draft)).toEqual(["bonus"])
+    const sent = [await t.submitted(t.associationId, content(own)), await t.submitted(t.associationId, content(own))]
+    expect(await buckets(draft)).toEqual(["general"])
+    // The same in the lists, where the submitted ones keep the bonus they were sent with.
+    for (const listed of [await t.promotions.list(owner, t.associationId), await t.promotions.queue(reviewer, {})])
+      expect(Object.fromEntries(listed.map((p) => [p.id, p.cost?.breakdown[0]?.bucket]))).toEqual({
+        [draft]: "general",
+        [sent[0]!]: "bonus",
+        [sent[1]!]: "bonus",
+      })
+    await t.command(owner, sent[0]!, { action: "withdraw" })
+    expect(await buckets(draft)).toEqual(["bonus"])
   })
 
   it("shows the estimate, charges the confirmed groups and keeps the final cost", async () => {

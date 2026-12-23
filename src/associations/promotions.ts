@@ -286,11 +286,27 @@ export function createPromotionService(deps: PromotionDependencies) {
   /** Representatives, `associations:review` operators (read only) and reviewers see an association's promotions. */
   const sees = (r: Record, v: Viewer) => !!represents(r, v.sub) || v.operator || !!v.promotionReviewer
 
-  /** What the promotions' costs are read with: null with credits off. */
+  /**
+   * What the promotions' costs are read with: null with credits off. `bonus`: what an association's bonus can still pay
+   * of this one. One still to send gets only what the submitted ones leave, as when it is submitted.
+   */
   async function loadCosts(promotions: StoredPromotion[]) {
     const pricing = await deps.credits.pricing(promotions.map((p) => p.content))
     if (!pricing) return null
-    const bonus = await deps.credits.bonusBalances([...new Set(promotions.map((p) => p.associationId))])
+    const balances = await deps.credits.bonusBalances([...new Set(promotions.map((p) => p.associationId))])
+    const toSend = new Set(promotions.flatMap((p) => (EDITABLE.includes(p.status) ? [p.associationId] : [])))
+    const [only] = toSend
+    const submitted = toSend.size
+      ? await store.list({ status: "submitted", associationId: toSend.size === 1 ? only : undefined })
+      : []
+    // Null when credits are turned off meanwhile.
+    const submittedPricing = submitted.length ? await deps.credits.pricing(submitted.map((p) => p.content)) : null
+    const bonus = (p: StoredPromotion, r: Record) => {
+      const balance = balances.get(r.id) ?? 0
+      if (!submittedPricing || !EDITABLE.includes(p.status)) return balance
+      const others = submitted.filter((other) => other.associationId === r.id)
+      return balance - expectedUsage(others, r, submittedPricing, balance).bonus
+    }
     return { pricing, bonus }
   }
 
@@ -316,7 +332,7 @@ export function createPromotionService(deps: PromotionDependencies) {
       // Internal notes never leave the backend for anyone but a reviewer.
       transitions: p.transitions.filter((t) => reviewer || !t.internal).map(({ actorSub: _, ...t }) => t),
       associationCourses: r.published?.courses ?? [],
-      cost: costs && { ...estimateCost(p, r, costs.pricing, costs.bonus.get(r.id) ?? 0), final: p.cost },
+      cost: costs && { ...estimateCost(p, r, costs.pricing, costs.bonus(p, r)), final: p.cost },
       reviewer,
       canEdit,
       canSubmit: canEdit && responsible,

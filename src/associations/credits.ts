@@ -637,7 +637,11 @@ export function createCreditService(deps: CreditDependencies) {
       requireManager(v)
       return store.change(associationId, v.sub, (r, book) => {
         requireAccount(r)
-        if (book.sanctions.some((s) => s.id === id)) return { entries: [], result: null }
+        const written = book.sanctions.find((s) => s.id === id)
+        if (written) {
+          if (written.reason !== reason) fail("CONFLICT", "This sanction was already recorded with another reason")
+          return { entries: [], result: null }
+        }
         const by = { actorSub: v.sub, at: new Date() }
         const balance = balanceOf(book)
         const period = ledgerPeriod(book, by.at)
