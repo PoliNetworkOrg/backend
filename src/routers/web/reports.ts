@@ -148,6 +148,7 @@ export const reports = createTRPCRouter({
       })
     }),
 
+  /** Reports already resolved, such as those a new WhatsApp link closed, keep their date and record nothing. */
   resolve: policy(dashboard("web:reports:manage"))
     .meta(audit.full())
     .input(z.object({ ids: z.array(z.number().int()).min(1) }))
@@ -165,7 +166,7 @@ export const reports = createTRPCRouter({
           .where(
             inArray(
               REPORTS.id,
-              before.map((row) => row.id)
+              before.filter((row) => row.status !== "resolved").map((row) => row.id)
             )
           )
           .returning()
@@ -173,8 +174,10 @@ export const reports = createTRPCRouter({
       })
 
       ctx.audit.set({ target: reportsTarget(input.ids), before, after })
-      if (after.length > 0) announce("web.reports")
-      return after
+      if (after.length === 0) ctx.audit.skip()
+      else announce("web.reports")
+      const changed = new Map(after.map((row) => [row.id, row]))
+      return before.map((row) => changed.get(row.id) ?? row)
     }),
 
   dismiss: policy(dashboard("web:reports:manage"))

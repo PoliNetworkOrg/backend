@@ -630,6 +630,10 @@ linked to groups by `tg_group_label_relations` and `wa_group_label_relations`. C
 `didattica.<school>.<level>.<course>`, and cohort labels add the academic year: `didattica.<school>.<level>.<course>.26-27`.
 Other labels are flat: a campus (`leonardo`), a language (`ita`, `eng`) or a reserved label below.
 
+Giving a WhatsApp group another invite link (`wa.groups.modify`) also resolves the open reports of its broken link, in the
+same transaction, each recorded in the audit log as `web.reports.resolve`. A link with the same invite code is not a new
+one, and a report about the new link itself stays open.
+
 ### Search
 
 The website's `groups.search.search` (both platforms, with labels, at most 20 results) and the bot's
