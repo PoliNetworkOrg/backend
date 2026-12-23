@@ -72,7 +72,7 @@ An association lists its contacts by function (`presidency`, `events`, `collabor
 
 | `kind` | Who sees it | `urgency` | `targetId` | `at` |
 | --- | --- | --- | --- | --- |
-| `profile.changes` | representatives, when the Direttivo asked for changes to the profile proposal | `action` | request | its creation |
+| `profile.changes` | representatives, when the Direttivo asked for changes to the profile proposal; before the registration is approved, the applicant who prepared it | `action` | request | its creation |
 | `profile.draft` | its author, an unsent proposal | `todo` | request | its creation |
 | `profile.toSubmit` | responsibles, a draft complete enough to send (theirs or a collaborator's); a responsible reads this about their own draft instead of `profile.draft` | `todo` | request | its creation |
 | `profile.unpublished` | responsibles of a registered association with no published profile and no proposal open | `todo` | none | none |
@@ -82,10 +82,10 @@ An association lists its contacts by function (`presidency`, `events`, `collabor
 | `event.toAnswer` | responsibles of an association asked to appear on an event, until they answer | `action` | event | its start |
 | `event.changes` | whoever can edit the association's event the Direttivo asked to change | `action` | event | its start |
 | `event.draft` | whoever can edit the association's unsent event | `todo` | event | its start |
-| `event.upcoming` | representatives, an event the website shows in the next 7 days, own or co-organized | `info` | event | its start on the website |
+| `event.upcoming` | representatives, an event the website shows in the next 7 days, own (unless the association declined to organize it) or co-organized | `info` | event | its start on the website |
 
 - **Order:** `action`, `todo`, `info`; then `at`, undated last; then the association's name. What is still equal keeps a fixed order.
-- **Associations:** a suspended one keeps only its `action` items; an archived or deleted one has none.
+- **Associations:** a suspended one keeps only the `action` items its commands still allow, so not `contact.stale`, `profile.changes` nor `request.changes` on an access request; an archived or deleted one has none.
 - **Events** follow the `can*` flags and the listing of `associationEvents.list`, so every representative sees a draft they can edit, not only its author. Approvers see the Direttivo's own events for an association once taken back from it (`event.draft`), and no `event.upcoming` unless they represent the association.
 - **`counters`** is `null` for anyone but approvers (`admin:access` + `associations:review`). Each counts what its queue lists: `profiles` (submitted, once the association is registered), `registrations`, `access` (access requests, except those a responsible can still confirm, and accepted representative invitations) and `events` (submitted).
 

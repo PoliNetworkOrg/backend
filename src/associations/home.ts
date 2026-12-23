@@ -1,5 +1,5 @@
 import { allContacts, isStaleContact, workingProposal } from "./contacts"
-import type { Home, HomeItem, HomeItemKind } from "./contract"
+import type { Home, HomeItem, HomeItemKind, Request } from "./contract"
 import type { createEventService, PresentedEvent } from "./events"
 import { canBePublished, canConfirmAccess, type Record, type Viewer } from "./service"
 
@@ -8,7 +8,7 @@ import { canBePublished, canConfirmAccess, type Record, type Viewer } from "./se
 
 const DAY_MS = 86_400_000
 
-/** Who waits on whom. A suspended association keeps only the `action` ones. */
+/** Who waits on whom. */
 export const HOME_URGENCY = {
   "profile.changes": "action",
   "profile.draft": "todo",
@@ -22,6 +22,8 @@ export const HOME_URGENCY = {
   "event.draft": "todo",
   "event.upcoming": "info",
 } satisfies { [K in HomeItemKind]: HomeItem["urgency"] }
+/** What the commands refuse while the association is suspended: nothing to do about them until it is active again. */
+const NEEDS_ACTIVE: ReadonlySet<HomeItemKind> = new Set(["profile.changes", "contact.stale"])
 const ORDER = { action: 0, todo: 1, info: 2 }
 
 type Found = { kind: HomeItemKind; targetId: string | null; at: string | null }
@@ -51,10 +53,12 @@ export function eventItems(
     else if (own && e.canEdit && e.status === "draft") items.push({ kind: "event.draft", targetId: e.id, at })
     // The approved version stays online while a change awaits review.
     const published = e.status === "cancelled" ? null : e.published
+    // Declined, a Direttivo's event may stay online, but under PoliNetwork's name.
+    const organizes = own && e.organizerConsent?.decision !== "declined"
     const startsAt = Date.parse(published?.content.startsAt ?? "")
     if (
       published &&
-      (own || published.coOrganizers.some((a) => a.id === associationId)) &&
+      (organizes || published.coOrganizers.some((a) => a.id === associationId)) &&
       startsAt >= now &&
       startsAt <= now + 7 * DAY_MS
     )
@@ -100,15 +104,23 @@ function representativeItems(r: Record, v: Viewer, role: Record["members"][numbe
   return items
 }
 
-/** An applicant's own requests: those to integrate, and the profile prepared beside a registration. */
+/**
+ * An applicant's own requests: those to integrate, and the profile prepared beside a registration, to send or to
+ * change. An access request to a suspended association cannot be answered.
+ */
 function applicantItems(r: Record, v: Viewer, member: boolean): Found[] {
   const items: Found[] = []
+  const answerable = (q: Request) => q.kind === "registration" || (q.kind === "access" && r.status !== "suspended")
   for (const q of r.requests)
-    if (q.by === v.sub && (q.kind === "registration" || q.kind === "access") && q.status === "changes")
+    if (q.by === v.sub && q.status === "changes" && answerable(q))
       items.push({ kind: "request.changes", targetId: q.id, at: q.createdAt })
   const working = workingProposal(r)
-  if (!member && !r.registered && working?.status === "draft" && working.by === v.sub)
-    items.push({ kind: "profile.draft", targetId: working.id, at: working.createdAt })
+  if (!member && !r.registered && working?.by === v.sub && working.status !== "submitted")
+    items.push({
+      kind: working.status === "changes" ? "profile.changes" : "profile.draft",
+      targetId: working.id,
+      at: working.createdAt,
+    })
   return items
 }
 
@@ -151,7 +163,7 @@ export function createHomeService(
           if (member || item.kind !== "event.upcoming") found.push(item)
         for (const { kind, targetId, at } of found) {
           const urgency = HOME_URGENCY[kind]
-          if (r.status === "suspended" && urgency !== "action") continue
+          if (r.status === "suspended" && (urgency !== "action" || NEEDS_ACTIVE.has(kind))) continue
           items.push({ kind, associationId: r.id, associationName: r.profile.name, targetId, urgency, at })
         }
       }
