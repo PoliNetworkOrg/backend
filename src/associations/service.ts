@@ -26,6 +26,7 @@ import type {
   Contact,
   createSchema,
   Event,
+  Handover,
   Member,
   Profile,
   ProfileInput,
@@ -34,7 +35,18 @@ import type {
 } from "./contract"
 import { MAX_OTHER_CONTACTS, MAX_PUBLIC_CONTACTS } from "./contract"
 import { type CourseCatalogue, campusesOf, checkProfileCourses, namesCourses, sortCatalogue } from "./courses"
+import type { CreditNotice } from "./credits"
 import type { EventInvite, EventNotice } from "./events"
+import {
+  completeRefusal,
+  confirmRefusal,
+  handoverChecklist,
+  NO_OPEN_WORK,
+  type OpenWork,
+  settleHandover,
+  startHandover,
+} from "./handover"
+import type { PromotionNotice } from "./promotions"
 
 /**
  * Who is calling. `operator` approves (`admin:access` + `associations:review`). A representative needs no permission:
@@ -47,6 +59,10 @@ export type Viewer = {
   name: string
   operator: boolean
   override?: boolean
+  /** Decides on promotion requests (`associations:promotions:review`): apart from `operator`, neither includes the other. */
+  promotionReviewer?: boolean
+  /** Runs the promotion credits (`associations:credits:manage`), likewise on its own. */
+  creditsManager?: boolean
   email?: string
   identity?: RequesterIdentity
 }
@@ -69,6 +85,8 @@ export type Record = {
   /** The contacts other associations or PoliNetwork only may see; the public ones are in the profile. */
   contacts: Contact[]
   collaboration: Collaboration
+  /** The one in progress. */
+  handover: Handover | null
   notes: string
   commands: (string | CommandReceipt)[]
   creationFingerprint?: string
@@ -107,6 +125,7 @@ type ReviewDecision = Extract<Command, { action: "review" }>["decision"]
 /** An email in the outbox; `text` is one paragraph per line, `action` the button (its URL scrubbed once sent). */
 export type Mail = {
   id: string
+  /** Empty when the address is read from the account in `recipient` as it is sent. */
   to: string
   subject: string
   text: string
@@ -115,6 +134,10 @@ export type Mail = {
   reviewDecision?: ReviewDecision
   /** A calendar event notification, sent with the standard email layout instead of `text`. */
   event?: EventNotice
+  /** A promotion's notification, likewise, always with an empty `to`. */
+  promotion?: PromotionNotice
+  /** A sanction on the association's credits, likewise. */
+  credits?: CreditNotice
   /** Sent only while `sub` still represents the association, as the outbox checks before sending. */
   recipient?: { associationId: string; sub: string }
   accessConfirmation?: { associationId: string; requestId: string; sub: string }
@@ -144,7 +167,8 @@ export type Store = {
   ): Promise<{ id: string; replayed: boolean }>
   /**
    * Changes two records under their row locks. With `moveEvents`, the source's calendar events move to the destination in
-   * the same transaction (`moveEventAssociation`): its own, and those it co-organizes. It is told which ones moved.
+   * the same transaction (`moveEventAssociation`): its own, and those it co-organizes. It is told which ones moved. The
+   * source's promotions move too, as they are.
    */
   transfer<T>(
     from: string,
@@ -154,7 +178,8 @@ export type Store = {
     moveEvents?: (moved: MovedEvent[]) => void
   ): Promise<T>
   /**
-   * Changes one record under its row lock. With `requester`, first takes that account's lock and counts its access and
+   * Changes one record under its row lock. A change that archives or deletes the association also withdraws its open
+   * promotions, in the same transaction. With `requester`, first takes that account's lock and counts its access and
    * representative requests of the last day (`recentRequests`), so concurrent requests can't pass the limit together.
    */
   change<T>(
@@ -309,7 +334,7 @@ export const hasOpenRepresentationRequest = (r: Record, sub: string) =>
   r.requests.some((q) => isRepresentationRequest(q) && q.targetSub === sub && awaitingDecision(q))
 
 /** Accepted requests count without a token; unaccepted invitations count only while their link still works. */
-const liveMembershipRequest = (r: Record, q: Request, now: string) =>
+export const liveMembershipRequest = (r: Record, q: Request, now: string) =>
   q.kind === "membership" &&
   awaitingDecision(q) &&
   (q.accepted || r.invitations.some((invite) => invite.requestId === q.id && invite.expiresAt > now))
@@ -353,6 +378,9 @@ const endRepresentation = (r: Record, sub: string, except?: string) =>
     (q) => q.id !== except && (q.targetSub === sub || (q.kind === "membership" && q.by === sub && !q.staffProposal))
   )
 
+/** The handover in progress, if the viewer started it. */
+const ownHandover = (r: Record, v: Viewer) =>
+  r.handover?.outgoingSub === v.sub && activeMember(r, v) ? r.handover : null
 const accessible = (r: Record, v: Viewer) => (r.deletedAt ? v.operator : accessibleRecord(r, v))
 const accessibleRecord = (r: Record, v: Viewer) =>
   v.operator ||
@@ -475,7 +503,24 @@ function summary(r: Record, v: Viewer) {
     unrepresented: !r.members.some((m) => m.active && m.role === "responsible"),
     deletedAt: r.deletedAt ?? null,
     mergedInto: r.mergedInto ?? null,
+    handoverOngoing: v.operator && !!r.handover,
   }
+}
+/**
+ * Ends the viewer's own representation, with their pending requests. An association always has a responsible: the last
+ * one names another before leaving. Only the Direttivo can leave it without one, by revoking.
+ */
+function leave(r: Record, v: Viewer, reason: string) {
+  const member = activeMember(r, v)
+  if (!member) fail("NOT_FOUND", "Active representative not found")
+  if (
+    member.role === "responsible" &&
+    !r.members.some((m) => m.active && m.role === "responsible" && m.sub !== member.sub)
+  )
+    fail("CONFLICT", "Name another responsible before leaving")
+  end(member)
+  endRepresentation(r, member.sub)
+  event(r, v, "Representative left", reason)
 }
 /**
  * Moves a merged association's representatives to the destination: the stronger role for someone already in both.
@@ -551,7 +596,9 @@ function unretire(r: Record) {
   delete r.deletedReason
 }
 const roleName = (role: Member["role"]) => (role === "responsible" ? "responsabile" : "collaboratore")
-export function present(r: Record, v: Viewer) {
+/** `work`: the association's events and promotions, for the checklist of a handover the viewer started. */
+export function present(r: Record, v: Viewer, work: OpenWork = NO_OPEN_WORK) {
+  const handover = ownHandover(r, v)
   if (!accessible(r, v)) fail("NOT_FOUND", "Association not found")
   const member = !!activeMember(r, v)
   const insider = v.operator || member
@@ -593,6 +640,8 @@ export function present(r: Record, v: Viewer) {
     members: insider ? r.members : [],
     contacts: insider ? allContacts(r).map((c) => ({ ...c, stale: isStaleContact(r, c) })) : [],
     collaboration: insider ? r.collaboration : { ...r.collaboration, contactId: null },
+    handover: insider ? r.handover : null,
+    handoverChecklist: handover ? handoverChecklist(r, handover, requests, work) : null,
     requests: requests.map((stored) => {
       const q = awaitingResponsible(r, stored) ? { ...stored, awaitingResponsible: true } : stored
       const canConfirm = canConfirmAccess(r, q, v.sub)
@@ -646,7 +695,9 @@ export function createAssociationService(
    */
   contact: (sub: string, options?: { wait?: boolean }) => Promise<{ email?: string; name?: string }> = async () => ({}),
   /** Politecnico's courses, which profiles name by code (`polimi_courses`). */
-  catalogue: CourseCatalogue = async () => []
+  catalogue: CourseCatalogue = async () => [],
+  /** An association's own events and its promotion requests, as the viewer reads them (see `handoverChecklist`). */
+  openWork: (v: Viewer, associationId: string) => Promise<OpenWork> = async () => NO_OPEN_WORK
 ) {
   /** The catalogue, read only for a profile that names courses or campuses. */
   const catalogueFor = async (p: Profile | null) => (p && namesCourses(p) ? catalogue() : [])
@@ -781,7 +832,7 @@ export function createAssociationService(
       const r = await store.get(id)
       if (!r) return fail("NOT_FOUND", "Association not found")
       const [named] = await withCurrentNames([r])
-      return present(named, v)
+      return present(named, v, ownHandover(r, v) ? await openWork(v, r.id) : undefined)
     },
     async create(v: Viewer, input: z.infer<typeof createSchema>, onReplay?: () => void) {
       checkLogo(input.profile)
@@ -805,6 +856,7 @@ export function createAssociationService(
         invitations: [],
         contacts: [],
         collaboration: { open: false, contactId: null, updatedAt: null },
+        handover: null,
         notes: "",
         commands: [],
       }
@@ -866,6 +918,7 @@ export function createAssociationService(
             source.revision++
             destination.revision++
             event(source, v, "Association merged into another", `${destination.profile.name}. ${c.reason}`)
+            settleHandover(source, v.name)
             event(
               destination,
               v,
@@ -962,7 +1015,9 @@ export function createAssociationService(
         )
       }
       const requesting = ["access", "invite", "membership"].includes(c.action) && !v.operator
-      const record = c.action === "access" && c.verification?.method === "responsible" ? await store.get(c.id) : null
+      // Read before the change, as the mail needs their addresses: the responsibles asked to confirm an access request.
+      const notifying = c.action === "access" && c.verification?.method === "responsible"
+      const record = notifying ? await store.get(c.id) : null
       const recipients = record ? await confirmationRecipients(record) : []
       // Read before the change, used after its receipt: a retry its receipt answers never reads it, and a saved
       // command's retry answers even if the read fails. An approval reads it only for a proposed profile naming courses
@@ -1305,21 +1360,15 @@ export function createAssociationService(
             operator(v)
             r.notes = c.note
             event(r, v, "Internal note updated")
-          } else if (c.action === "leave" || c.action === "revoke") {
-            if (c.action === "revoke") operator(v)
-            const member = r.members.find((m) => m.sub === (c.action === "leave" ? v.sub : c.sub) && m.active)
+          } else if (c.action === "leave") {
+            leave(r, v, c.reason)
+          } else if (c.action === "revoke") {
+            operator(v)
+            const member = memberOf(r, c.sub)
             if (!member) fail("NOT_FOUND", "Active representative not found")
-            // An association always has a responsible: the last one names another before leaving. Only the Direttivo
-            // can leave it without one, by revoking.
-            if (
-              c.action === "leave" &&
-              member.role === "responsible" &&
-              !r.members.some((m) => m.active && m.role === "responsible" && m.sub !== member.sub)
-            )
-              fail("CONFLICT", "Name another responsible before leaving")
             end(member)
             endRepresentation(r, member.sub)
-            event(r, v, c.action === "leave" ? "Representative left" : "Representative revoked", c.reason)
+            event(r, v, "Representative revoked", c.reason)
           } else if (c.action === "contacts") {
             // As `save`, and only while the association is active, whoever asks.
             if (!r.registered || r.status !== "active" || !writable(r, v))
@@ -1472,8 +1521,59 @@ export function createAssociationService(
             unretire(r)
             event(r, v, "Association restored", c.reason)
             states = { before: { deleted: true }, after: { deleted: false, status: r.status } }
+          } else if (c.action === "handoverStart") {
+            if (!r.registered || activeMember(r, v)?.role !== "responsible")
+              fail("FORBIDDEN", "Only an active responsible can start a handover")
+            if (r.status !== "active") fail("CONFLICT", "Reactivate the association before starting a handover")
+            if (r.handover) fail("CONFLICT", "A handover is already in progress")
+            r.handover = startHandover(v.sub)
+            event(r, v, "handover.started")
+          } else if (
+            c.action === "handoverConfirm" ||
+            c.action === "handoverComplete" ||
+            c.action === "handoverCancel"
+          ) {
+            if (!r.handover) fail("CONFLICT", "No handover is in progress")
+            const own = ownHandover(r, v)
+            if (!own) {
+              if (c.action !== "handoverCancel" || !v.operator)
+                fail("FORBIDDEN", "Only the outgoing responsible can continue the handover")
+              if (!c.reason) fail("BAD_REQUEST", "Give a reason for closing the handover")
+              r.handover = null
+              event(r, v, "handover.cancelled", JSON.stringify({ byOperator: true, reason: c.reason }))
+            } else if (c.action === "handoverCancel") {
+              // Their own handover, even for one who is also an approver.
+              r.handover = null
+              event(r, v, "handover.cancelled", JSON.stringify({ byOperator: false }))
+            } else if (c.action === "handoverConfirm") {
+              const refusal = confirmRefusal(r, own, c.step, c.contactIds)
+              if (refusal) fail("CONFLICT", refusal)
+              own[c.step === "contacts" ? "contactsConfirmedAt" : "openItemsReviewedAt"] = new Date().toISOString()
+              event(r, v, "handover.confirmed", JSON.stringify({ step: c.step }))
+            } else {
+              const refusal = completeRefusal(r, own)
+              if (refusal) fail("CONFLICT", refusal)
+              r.handover = null
+              event(r, v, "handover.completed", JSON.stringify({ leave: c.leave }))
+              if (c.leave) leave(r, v, "Passaggio di consegne completato")
+              for (const { sub } of r.members)
+                if (sub !== v.sub && isActiveResponsible(r, sub))
+                  mail.push({
+                    id: randomUUID(),
+                    // Read from the account when it is sent.
+                    to: "",
+                    subject: `${r.profile.name}: passaggio di consegne completato`,
+                    text: `${v.name} ha completato il passaggio di consegne.`,
+                    action: {
+                      label: "Apri l’associazione",
+                      url: `${dashboardUrl}/dashboard/associations/${r.id}`,
+                    },
+                    recipient: { associationId: r.id, sub },
+                  })
+            }
           }
           closeApplicantProfile(r, v, "Registrazione chiusa senza approvazione")
+          settleHandover(r, v.name)
           // Any command may publish or discard the public contacts of the open proposal.
           dropRemovedCollaborationContact(r)
           remember(r, { key, fingerprint: digest, id: r.id })

@@ -1,5 +1,105 @@
 {
   "procedures": {
+    "associationCredits.account": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationCredits.adjust": {
+      "audit": {
+        "capture": "full",
+        "fields": ["amount", "associationId", "bucket"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationCredits.openPeriod": {
+      "audit": {
+        "capture": "full",
+        "fields": ["period"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationCredits.overview": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationCredits.rules": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationCredits.sanction": {
+      "audit": {
+        "capture": "full",
+        "fields": ["associationId"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationCredits.saveRules": {
+      "audit": {
+        "capture": "full",
+        "fields": [],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "associationEvents.approvedByMonth": {
       "audit": null,
       "input": null,
@@ -130,7 +230,19 @@
     "associationPortal.command": {
       "audit": {
         "capture": "full",
-        "fields": ["action", "decision", "destinationId", "hide", "remove", "requestId", "role", "status", "sub"],
+        "fields": [
+          "action",
+          "decision",
+          "destinationId",
+          "hide",
+          "leave",
+          "remove",
+          "requestId",
+          "role",
+          "status",
+          "step",
+          "sub"
+        ],
         "target": true
       },
       "input": null,
@@ -324,6 +436,125 @@
       "type": "query"
     },
     "associationPortal.uploadLogo": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPromotions.checkGroups": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.command": {
+      "audit": {
+        "capture": "full",
+        "fields": ["action", "id", "internal"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPromotions.create": {
+      "audit": {
+        "capture": "full",
+        "fields": ["associationId", "eventId", "id"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPromotions.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.queue": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.searchExams": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.searchGroups": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.uploadPoster": {
       "audit": {
         "capture": "minimal",
         "target": true

@@ -260,6 +260,21 @@ await withMigrationDatabase("association_delivery", async (db) => {
       event: { outcome: "approved", recipientName: "Luca", associationName: "A" } as never,
       recipient: { associationId: "a", sub: "s" },
     }),
+    mail(randomUUID(), {
+      promotion: { status: null, recipientName: "Luca", associationName: "A", title: "T", note: "N", url: "U" },
+      recipient: { associationId: "a", sub: "s" },
+    }),
+    mail(randomUUID(), {
+      credits: {
+        recipientName: "Luca",
+        associationName: "A",
+        reason: "R",
+        semesters: 2,
+        fromPeriod: "2027-02-01",
+        url: "U",
+      },
+      recipient: { associationId: "a", sub: "s" },
+    }),
     mail(randomUUID(), { accessConfirmation: { associationId: "a", requestId: "q", sub: "s" } }),
     mail(randomUUID(), { action: { label: "Apri", url: "https://example.org" } }),
     mail(randomUUID(), { eventInvite: { eventId: "e", associationId: "a", submissionId: "s", recipientSub: "r" } }),

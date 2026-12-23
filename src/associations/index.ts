@@ -2,16 +2,23 @@ import { TRPCError } from "@trpc/server"
 import { DB } from "@/db"
 import { sendAssociationEmail } from "@/emails/mailer"
 import { env } from "@/env"
+import { currentAcademicYear } from "@/groups/ranking"
+import { searchGroups } from "@/groups/search"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
 import { withSpan } from "@/telemetry"
 import type { RequesterIdentity } from "./contract"
 import { cachedCatalogue, pgCourseCatalogue } from "./courses"
+import { createCreditService, createPricing } from "./credits"
+import { createCreditStore } from "./credits-pg"
 import { AssociationDelivery } from "./delivery"
 import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
-import { createEventService } from "./events"
+import { createEventService, ownUpcoming } from "./events"
 import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
+import { pgPromotionExams } from "./promotion-sources"
+import { createPromotionService } from "./promotions"
+import { createPromotionStore } from "./promotions-pg"
 import { createAssociationService, type Mail } from "./service"
 import { createAssociationStore } from "./store-pg"
 import { createSupportContactStore } from "./support-contacts"
@@ -36,16 +43,68 @@ export const associationPortal = createAssociationService(
       )
     }),
   associationContact,
-  courseCatalogue
+  courseCatalogue,
+  async (viewer, associationId) => {
+    const [events, promotions] = await Promise.all([
+      associationEvents.list(viewer, associationId),
+      promotionStore.list({ associationId }),
+    ])
+    const item = ({ id, status, content }: { id: string; status: string; content: { title: string } }) => ({
+      id,
+      title: content.title,
+      status,
+    })
+    return {
+      events: ownUpcoming(events, associationId).map(item),
+      promotions: promotions.map(item),
+    }
+  }
 )
+const eventStore = createEventStore(DB)
 export const associationEvents = createEventService(
-  createEventStore(DB),
+  eventStore,
   associationStore,
   dashboardUrl,
   isUpload,
   associationIdentity
 )
-export const associationHome = createHomeService(associationStore, associationEvents)
+const promotionStore = createPromotionStore(DB)
+const promotionExams = pgPromotionExams(DB, () => currentAcademicYear(new Date(), env.GROUPS_ACADEMIC_YEAR_SWITCH))
+const creditStore = createCreditStore(DB)
+const creditPricing = createPricing({
+  rules: () => creditStore.rules(),
+  catalogue: courseCatalogue,
+  examCourses: (codes) => promotionExams.courses(codes),
+})
+export const associationPromotions = createPromotionService({
+  store: promotionStore,
+  registry: associationStore,
+  event: eventStore.event,
+  catalogue: courseCatalogue,
+  exams: promotionExams,
+  groups: {
+    // Hidden groups too, as every dashboard account finds them (`seesHiddenGroups`).
+    search: async (query) =>
+      (await searchGroups({ query, limit: 20, includeHidden: true, platforms: ["tg"] })).map((g) => ({
+        telegramId: g.id,
+        title: g.title,
+        tag: g.tag,
+        labels: g.labels,
+      })),
+  },
+  credits: { pricing: creditPricing, bonusBalances: (ids) => creditStore.bonusBalances(ids) },
+  isUpload,
+  dashboardUrl,
+})
+export const associationCredits = createCreditService({
+  store: creditStore,
+  registry: associationStore,
+  catalogue: courseCatalogue,
+  submitted: (associationId) => promotionStore.list({ associationId, status: "submitted" }),
+  pricing: creditPricing,
+  dashboardUrl,
+})
+export const associationHome = createHomeService(associationStore, associationEvents, associationPromotions)
 
 /**
  * The provider call of the outbox, in a span (`association_mail.send`) that names the transport and never the mail:
@@ -63,7 +122,11 @@ const sendTraced = (mail: Mail, signal: AbortSignal) =>
  */
 export const AssociationDeliveryLive = AssociationDelivery.layer({
   db: DB,
-  sources: { store: associationStore, resolveEventInvite: (invitation) => associationEvents.resolveInvite(invitation) },
+  sources: {
+    store: associationStore,
+    resolveEventInvite: (invitation) => associationEvents.resolveInvite(invitation),
+    address: async (sub) => (await associationContact(sub)).email,
+  },
   sender: sendTraced,
 })
 /** The reviewers' view of unknown delivery outcomes, and their resolution (`associationPortal.delivery`). */

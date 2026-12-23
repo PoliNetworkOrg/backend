@@ -118,6 +118,38 @@ try {
   assert.deepEqual(pick(renamed.after), [{ telegramId: -1002, labelIds: undefined }])
   checked.push("a group that only changed its title keeps its labels and the usual event")
 
+  // The promotions confirmed in a group follow it: `both` was also confirmed in the new one already.
+  const association = crypto.randomUUID()
+  const [alone, both] = [crypto.randomUUID(), crypto.randomUUID()]
+  await connection`INSERT INTO web_association_registry (id, state, creation_key) VALUES (${association}, '{}', 'k')`
+  const promotion = async (id: string, telegramIds: number[]) => {
+    const groups = telegramIds.map((telegramId) => ({ targetIndex: 0, telegramId, title: "Reti" }))
+    const content = { targets: [{ kind: "courseAll", courseCode: 531 }], desiredAt: "2030-01-01T10:00:00.000Z" }
+    await connection`INSERT INTO web_association_promotion
+      (id, association_id, author_sub, author_name, status, content, resolution, desired_at, created_at, updated_at)
+      SELECT ${id}, ${association}, 'a', 'A', 'approved', ${JSON.stringify(content)}::text::jsonb,
+        ${JSON.stringify({ groups })}::text::jsonb, '2030-01-01T10:00Z', now(), now()`
+    for (const telegramId of telegramIds)
+      await connection`INSERT INTO web_association_promotion_group VALUES (${id}, ${telegramId}, '2030-01-01T10:00Z')`
+  }
+  await group(-7, "https://t.me/reti", [])
+  await promotion(alone, [-7, -8])
+  await promotion(both, [-7, -1007])
+  await bot.create([{ title: "Reti", telegramId: -1007, link: "https://t.me/reti" }])
+  const held = async (id: string) => ({
+    groups: (
+      await connection`SELECT telegram_id::int AS id FROM web_association_promotion_group
+        WHERE promotion_id = ${id} AND at = '2030-01-01T10:00Z' ORDER BY 1`
+    ).map((row: { id: number }) => row.id),
+    confirmed: (
+      await connection`SELECT (g->>'telegramId')::int AS id
+        FROM web_association_promotion, jsonb_array_elements(resolution->'groups') g WHERE id = ${id}`
+    ).map((row: { id: number }) => row.id),
+  })
+  assert.deepEqual(await held(alone), { groups: [-1007, -8], confirmed: [-1007, -8] })
+  assert.deepEqual(await held(both), { groups: [-1007], confirmed: [-1007, -1007] })
+  checked.push("the promotions confirmed in a group that migrates follow it")
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await closeBackend?.()

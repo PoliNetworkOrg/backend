@@ -491,7 +491,7 @@ describe("Home", () => {
 
   it("counts the queues, as each lists them, for approvers alone", async () => {
     const h = eventHarness()
-    const empty = { profiles: 0, registrations: 0, access: 0, events: 0 }
+    const empty = { profiles: 0, registrations: 0, access: 0, events: 0, handovers: 0 }
     expect((await h.home.home(staff)).counters).toEqual(empty)
     const id = await h.association()
     await saveProfile(h, owner, id)
@@ -516,7 +516,7 @@ describe("Home", () => {
     await saveProfile(h, stranger, registering)
     await h.h.command(stranger, registering, { action: "submit", requestId: requestId(h, registering) })
     const { counters } = await h.home.home(staff)
-    expect(counters).toEqual({ profiles: 1, registrations: 1, access: 1, events: 1 })
+    expect(counters).toEqual({ profiles: 1, registrations: 1, access: 1, events: 1, handovers: 0 })
     expect(counters?.events).toBe((await h.events.queue(staff, "submitted")).length)
     expect((await h.home.home(owner)).counters).toBeNull()
     // The responsible who could confirm leaves: the Direttivo decides.
@@ -581,6 +581,7 @@ describe("Home", () => {
       registrations: 0,
       access: 0,
       events: 1,
+      handovers: 0,
     })
   })
 })

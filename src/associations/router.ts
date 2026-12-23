@@ -69,6 +69,16 @@ export async function normalizeImage(bytes: Buffer, mime: string, limits: ImageL
 }
 export const normalizeLogo = (bytes: Buffer, mime: string) => normalizeImage(bytes, mime, LOGO)
 
+/**
+ * Decides and schedules promotion requests, together with `admin:access`; `associations:review` does not imply it.
+ * Created by hand in PoliNetwork Auth, like the others.
+ */
+export const PROMOTION_REVIEW_PERMISSION = "associations:promotions:review"
+/**
+ * Manages the promotion credits (rules, semesters, adjustments, sanctions), together with `admin:access`. Created by
+ * hand in PoliNetwork Auth, like the others.
+ */
+export const CREDITS_PERMISSION = "associations:credits:manage"
 /** Approves registrations, access requests and representatives, together with `admin:access`. */
 export const REVIEW_PERMISSION = "associations:review"
 /**
@@ -122,6 +132,8 @@ export function viewerProcedures(identity: Identity) {
           name: ctx.actor.sub,
           operator: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION),
           override: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION) && ctx.can(OVERRIDE_PERMISSION),
+          promotionReviewer: ctx.can("admin:access") && ctx.can(PROMOTION_REVIEW_PERMISSION),
+          creditsManager: ctx.can("admin:access") && ctx.can(CREDITS_PERMISSION),
         },
       },
     })
@@ -201,7 +213,19 @@ export function createAssociationRouter(
       // Profiles, contacts and free text stay in the association's own history; the audit keeps the decision.
       .meta(
         audit.full({
-          fields: ["action", "requestId", "decision", "status", "hide", "role", "remove", "sub", "destinationId"],
+          fields: [
+            "action",
+            "requestId",
+            "decision",
+            "status",
+            "hide",
+            "role",
+            "remove",
+            "sub",
+            "destinationId",
+            "step",
+            "leave",
+          ],
           target,
         })
       )

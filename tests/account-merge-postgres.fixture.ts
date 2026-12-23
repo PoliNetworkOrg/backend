@@ -180,6 +180,13 @@ try {
       },
     ],
     collaboration: { open: false, contactId: null, updatedAt: null },
+    handover: {
+      id: "00000000-0000-4000-8000-0000000000d1",
+      outgoingSub: B.id,
+      startedAt: "2026-07-20T10:00:00.000Z",
+      contactsConfirmedAt: null,
+      openItemsReviewedAt: null,
+    },
     notes: "",
     commands: [`${B.id}:command-1`],
   }
@@ -352,6 +359,7 @@ try {
     club?.state.contacts.map((c) => c.linkedSub),
     [A.id]
   )
+  assert.equal(club?.state.handover?.outgoingSub, A.id)
   const oldViewer = { sub: B.id, name: B.name, operator: false }
   const associationService = createAssociationService(createAssociationStore(DB), "https://admin.example.org")
   await assert.rejects(

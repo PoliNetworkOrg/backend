@@ -1,6 +1,34 @@
 import { sql } from "drizzle-orm"
-import { boolean, check, customType, index, integer, text, timestamp, uuid, varchar } from "drizzle-orm/pg-core"
-import type { EventContent, EventManager, EventStatus, EventTransition } from "@/associations/contract"
+import {
+  type AnyPgColumn,
+  bigint,
+  boolean,
+  check,
+  customType,
+  index,
+  integer,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  varchar,
+} from "drizzle-orm/pg-core"
+import type {
+  CreditBucket,
+  CreditEntryKind,
+  CreditRules,
+  EventContent,
+  EventManager,
+  EventStatus,
+  EventTransition,
+  PromotionContent,
+  PromotionGroupChoice,
+  PromotionPublished,
+  PromotionStatus,
+  PromotionTransition,
+} from "@/associations/contract"
+import type { FinalCost } from "@/associations/credits"
 import type { EventCollaborationDecisions, PublishedEvent } from "@/associations/events"
 import type { QueuedMail } from "@/associations/mail-secret"
 import type { Record } from "@/associations/service"
@@ -172,6 +200,94 @@ export const associationEventTransition = createTable.web(
     index("web_association_event_transition_event_idx").on(t.eventId, t.at),
   ]
 )
+// Requests to post a message in PoliNetwork's channels and groups (RRI reg. 4 art. 7), one row each.
+export const associationPromotion = createTable.web(
+  "association_promotion",
+  {
+    // Picked by the client, so that a retried creation finds the promotion it already made.
+    id: uuid().primaryKey(),
+    associationId: uuid("association_id")
+      .notNull()
+      .references(() => associationRegistry.id),
+    // The calendar event it promotes, when it was created from one.
+    eventId: uuid("event_id").references(() => associationEvent.id),
+    authorSub: text("author_sub").notNull(),
+    authorName: text("author_name").notNull(),
+    submittedBySub: text("submitted_by_sub"),
+    submittedByName: text("submitted_by_name"),
+    status: varchar({ length: 24 }).$type<PromotionStatus>().notNull(),
+    revision: integer().notNull().default(0),
+    content: jsonObject<PromotionContent>().notNull(),
+    // Copied from the content, so that the reviewers' queue can be filtered and sorted in SQL.
+    desiredAt: timestamp("desired_at", { withTimezone: true }).notNull(),
+    deadlineAt: timestamp("deadline_at", { withTimezone: true }),
+    // The groups and channels the reviewer confirmed at approval.
+    resolution: jsonObject<{ groups: PromotionGroupChoice[] }>("resolution"),
+    scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
+    published: jsonObject<PromotionPublished>("published"),
+    // What approval charged in credits; null when credits were off, and before the approval.
+    cost: jsonObject<FinalCost>("cost"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check(
+      "web_association_promotion_status",
+      sql`${t.status} IN ('draft', 'submitted', 'changes_requested', 'approved', 'scheduled', 'published', 'rejected', 'withdrawn')`
+    ),
+    index("web_association_promotion_association_idx").on(t.associationId, t.updatedAt.desc()),
+    index("web_association_promotion_queue_idx").on(t.status, t.desiredAt),
+  ]
+)
+// A promotion's history: status changes and comments, never changed once written (a trigger enforces it, except for
+// the account an actor was merged into).
+export const associationPromotionTransition = createTable.web(
+  "association_promotion_transition",
+  {
+    id: uuid().primaryKey(),
+    promotionId: uuid("promotion_id")
+      .notNull()
+      .references(() => associationPromotion.id),
+    kind: varchar({ length: 16 }).$type<PromotionTransition["kind"]>().notNull(),
+    fromStatus: varchar("from_status", { length: 24 }).$type<PromotionStatus>(),
+    toStatus: varchar("to_status", { length: 24 }).$type<PromotionStatus>(),
+    // `system` for what no one did by hand (an archived or deleted association).
+    actorSub: text("actor_sub").notNull(),
+    actorName: text("actor_name").notNull(),
+    body: text().notNull().default(""),
+    internal: boolean().notNull().default(false),
+    data: jsonObject<NonNullable<PromotionTransition["data"]>>("data"),
+    at: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check("web_association_promotion_transition_kind", sql`${t.kind} IN ('transition', 'comment')`),
+    check(
+      "web_association_promotion_transition_from",
+      sql`${t.fromStatus} IN ('draft', 'submitted', 'changes_requested', 'approved', 'scheduled', 'published', 'rejected', 'withdrawn')`
+    ),
+    check(
+      "web_association_promotion_transition_to",
+      sql`${t.toStatus} IN ('draft', 'submitted', 'changes_requested', 'approved', 'scheduled', 'published', 'rejected', 'withdrawn')`
+    ),
+    index("web_association_promotion_transition_promotion_idx").on(t.promotionId, t.at),
+  ]
+)
+// The Telegram groups an approved, scheduled or published promotion takes, for the 15-day rule: never channels.
+export const associationPromotionGroup = createTable.web(
+  "association_promotion_group",
+  {
+    promotionId: uuid("promotion_id")
+      .notNull()
+      .references(() => associationPromotion.id),
+    telegramId: bigint("telegram_id", { mode: "number" }).notNull(),
+    // When the promotion is there: published, else scheduled, else desired.
+    at: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.promotionId, t.telegramId] }),
+    index("web_association_promotion_group_telegram_idx").on(t.telegramId, t.at),
+  ]
+)
 // Portal-wide settings the Direttivo writes, one row per key (`supportContacts`).
 export const associationSettings = createTable.web("association_settings", {
   key: varchar({ length: 64 }).primaryKey(),
@@ -179,3 +295,82 @@ export const associationSettings = createTable.web("association_settings", {
   updatedBy: text("updated_by").notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
 })
+
+// Promotion credits (see "Credits" in docs/associations/README.md). Amounts are integers in hundredths of a credit.
+// Triggers keep the rules, the entries and the sanctions append-only, except for the account an actor was merged into.
+
+// The rules, one row per save: the last one applies.
+export const associationCreditRules = createTable.web("association_credit_rules", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  rules: jsonObject<CreditRules>().notNull(),
+  actorSub: text("actor_sub").notNull(),
+  at: timestamp({ withTimezone: true }).notNull().defaultNow(),
+})
+// The semesters opened, each named by its first day in Rome (`2027-02-01`): a row means its credits were assigned.
+export const associationCreditPeriod = createTable.web("association_credit_period", {
+  period: varchar({ length: 10 }).primaryKey(),
+  openedAt: timestamp("opened_at", { withTimezone: true }).notNull(),
+  openedBy: text("opened_by").notNull(),
+  openedByName: text("opened_by_name").notNull(),
+})
+// Every movement of an association's credits: a bucket's balance is the sum of its amounts.
+export const associationCreditEntry = createTable.web(
+  "association_credit_entry",
+  {
+    id: uuid().primaryKey(),
+    // The order the movements were written in: those of one command share their time.
+    seq: bigint({ mode: "number" }).notNull().generatedAlwaysAsIdentity(),
+    associationId: uuid("association_id")
+      .notNull()
+      .references(() => associationRegistry.id),
+    period: varchar({ length: 10 }).notNull(),
+    kind: varchar({ length: 16 }).$type<CreditEntryKind>().notNull(),
+    bucket: varchar({ length: 16 }).$type<CreditBucket>().notNull(),
+    // Signed: a debit is negative.
+    amount: integer().notNull(),
+    promotionId: uuid("promotion_id").references(() => associationPromotion.id),
+    reversesId: uuid("reverses_id").references((): AnyPgColumn => associationCreditEntry.id),
+    // An adjustment's or a sanction's reason, which the association's representatives read.
+    reason: text(),
+    actorSub: text("actor_sub").notNull(),
+    at: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check(
+      "web_association_credit_entry_kind",
+      sql`${t.kind} IN ('grant', 'bonus', 'expiry', 'debit', 'reversal', 'adjustment', 'sanction')`
+    ),
+    check("web_association_credit_entry_bucket", sql`${t.bucket} IN ('general', 'bonus')`),
+    check(
+      "web_association_credit_entry_amount",
+      sql`CASE WHEN ${t.kind} IN ('grant', 'bonus', 'reversal') THEN ${t.amount} > 0 WHEN ${t.kind} = 'adjustment' THEN ${t.amount} <> 0 ELSE ${t.amount} < 0 END`
+    ),
+    check(
+      "web_association_credit_entry_promotion",
+      sql`(${t.kind} IN ('debit', 'reversal')) = (${t.promotionId} IS NOT NULL)`
+    ),
+    check("web_association_credit_entry_reverses", sql`(${t.kind} = 'reversal') = (${t.reversesId} IS NOT NULL)`),
+    index("web_association_credit_entry_association_idx").on(t.associationId, t.seq),
+    uniqueIndex("web_association_credit_entry_semester_idx")
+      .on(t.associationId, t.period, t.kind, t.bucket)
+      .where(sql`${t.kind} IN ('grant', 'bonus', 'expiry')`),
+    uniqueIndex("web_association_credit_entry_debit_idx").on(t.promotionId, t.bucket).where(sql`${t.kind} = 'debit'`),
+    uniqueIndex("web_association_credit_entry_reversal_idx").on(t.reversesId).where(sql`${t.kind} = 'reversal'`),
+  ]
+)
+// A violation (RRI reg. 4 art. 7 c. 10): `periods` semesters from `from_period` on assign nothing to the association.
+export const associationCreditSanction = createTable.web(
+  "association_credit_sanction",
+  {
+    id: uuid().primaryKey(),
+    associationId: uuid("association_id")
+      .notNull()
+      .references(() => associationRegistry.id),
+    fromPeriod: varchar("from_period", { length: 10 }).notNull(),
+    periods: integer().notNull(),
+    reason: text().notNull(),
+    actorSub: text("actor_sub").notNull(),
+    at: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [index("web_association_credit_sanction_association_idx").on(t.associationId, t.at)]
+)

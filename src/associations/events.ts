@@ -197,7 +197,7 @@ export const represents = (r: Record, sub: string) =>
   r.status !== "archived" ? r.members.find((m) => m.sub === sub && m.active) : undefined
 const responsibleFor = (r: Record, sub: string) => r.status === "active" && represents(r, sub)?.role === "responsible"
 /** A confirmation, or a co-organizer added before they were asked. */
-const consents = (decision: EventCollaborationDecision | undefined) =>
+export const consents = (decision: EventCollaborationDecision | undefined) =>
   decision === "confirmed" || decision === "legacy" || decision === "polinetwork"
 const byPoliNetwork = (e: Pick<CalendarEvent, "managedBy">) => e.managedBy === "polinetwork"
 /**
@@ -248,6 +248,22 @@ const DAY_MS = 86_400_000
 /** When an event is over: at its end, or a day after it starts without one (as the website's calendar counts it). */
 const endOf = (c: EventContent) =>
   c.endsAt ? Date.parse(c.endsAt) : c.startsAt ? Date.parse(c.startsAt) + DAY_MS : Number.NEGATIVE_INFINITY
+
+/**
+ * The events an association still has to work on, by status in `handover.ts`: its own, not those it only co-organizes
+ * nor PoliNetwork's, and not over. A draft without any date is not over.
+ */
+export const ownUpcoming = <T extends Pick<CalendarEvent, "associationId" | "managedBy" | "content">>(
+  events: T[],
+  associationId: string,
+  now = Date.now()
+) =>
+  events.filter(
+    (e) =>
+      e.associationId === associationId &&
+      !byPoliNetwork(e) &&
+      ((!e.content.startsAt && !e.content.endsAt) || endOf(e.content) >= now)
+  )
 
 /**
  * Drafts may be incomplete; what goes to PoliNetwork must be complete and in the future (`upcoming`). A change to an
