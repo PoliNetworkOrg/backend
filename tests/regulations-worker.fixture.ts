@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -142,6 +142,31 @@ try {
   const after = await compile(doc("dopo"))
   assert.equal(after.status === "done" && after.ok, true)
   checked.push("LaTeX can't write to the cached bundle through an asset's link")
+
+  // Compiles that miss the same bundle upload it at the same time: every upload succeeds.
+  const shared: AssetBundle = {
+    version: 1,
+    files: Object.fromEntries(
+      Array.from({ length: 20 }, (_, n) => [`shared/f${n}.sty`, Buffer.from(`${n}`).toString("base64")])
+    ),
+  }
+  const sharedHash = await bundleHash(shared)
+  const statuses = await Promise.all(
+    Array.from({ length: 16 }, () =>
+      fetch(`http://127.0.0.1:${server.port}/assets/${sharedHash}`, {
+        method: "PUT",
+        headers: { authorization: "Bearer s3cret" },
+        body: JSON.stringify(shared),
+      }).then((response) => response.status)
+    )
+  )
+  assert.deepEqual(statuses, Array(16).fill(200))
+  assert.deepEqual(
+    readdirSync(join(dir, "work/assets")).filter((name) => name.startsWith(sharedHash)),
+    [sharedHash]
+  )
+  assert.equal(readdirSync(join(dir, "work/assets", sharedHash, "shared")).length, 20)
+  checked.push("uploads of the same bundle at the same time all succeed")
 
   const unauthorized = await fetch(`http://127.0.0.1:${server.port}/compile`, { method: "POST", body: "{}" })
   assert.equal(unauthorized.status, 401)

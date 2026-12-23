@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { existsSync } from "node:fs"
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -74,7 +74,8 @@ async function storeAssets(hash: string, bundle: AssetBundle): Promise<Response>
   if (!/^[a-f0-9]{64}$/.test(hash)) return json({ error: "bad hash" }, 400)
   if ((await bundleHash(bundle)) !== hash) return json({ error: "hash mismatch" }, 400)
   if (existsSync(assetsDir(hash))) return json({ ok: true })
-  const staging = `${assetsDir(hash)}.${process.pid}.${Date.now()}`
+  // Its own for each upload: a second one could not write over the first one's read-only files.
+  const staging = `${assetsDir(hash)}.${randomUUID()}`
   for (const [path, base64] of Object.entries(bundle.files)) {
     if (!safeRelativePath(path)) return json({ error: `bad path ${path}` }, 400)
     const target = join(staging, path)

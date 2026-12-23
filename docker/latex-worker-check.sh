@@ -24,14 +24,23 @@ printf '%s\n' '\documentclass{article}\begin{document}\count1=0 \loop\advance\co
 /usr/bin/prlimit --as=1073741824 -- xelatex -no-shell-escape -interaction=nonstopmode busy.tex > /dev/null 2>&1 &
 pid=$!
 sleep 1
-if [ ! -d "/proc/$pid" ]; then echo "FAIL: the busy compile ended too early to check"; exit 1; fi
 if ls "/proc/$pid/cwd/" > /dev/null 2>&1; then echo "FAIL: /proc/$pid/cwd of a running compile is readable"; exit 1; fi
+# An ended process has no directory to list either: it must still be running (not a zombie) after the attempt.
+if ! grep -q '^State:[[:space:]]*[RSD]' "/proc/$pid/status" 2> /dev/null; then
+  echo "FAIL: the busy compile ended too early to check"; exit 1
+fi
 kill "$pid" 2> /dev/null || true
 echo "ok: a running compile's /proc/<pid>/cwd is closed"
 
 # Control: the same check on a readable binary must see the directory, or the check above proves nothing.
-sleep 5 &
+# Until the child runs `sleep` it is still a copy of this shell, which is unreadable: give it a moment.
+sleep 10 &
 pid=$!
-ls "/proc/$pid/cwd/" > /dev/null
+tries=0
+until ls "/proc/$pid/cwd/" > /dev/null 2>&1; do
+  tries=$((tries + 1))
+  if [ "$tries" -ge 50 ]; then echo "FAIL: control process's /proc/$pid/cwd is not readable"; exit 1; fi
+  sleep 0.1
+done
 kill "$pid"
 echo "ok: control process's /proc/<pid>/cwd is readable"
