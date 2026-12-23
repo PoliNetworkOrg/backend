@@ -152,7 +152,8 @@ the areas' own PostgreSQL suites compare the numbers.
 account starred for its sidebar, so they follow it to every device. A section is stored under Admin's own name for it,
 `service/section` (`telegram/users`): the backend checks only the format, and Admin leaves out the sections the account
 can't open or that no longer exist. They grant nothing and nobody else sees them, so the audit log doesn't record them.
-Kept in `common_dashboard_favorites`, at most 100 per account, listed in the order they were added.
+Kept in `common_dashboard_favorites`, listed in the order they were added. An account with 100 can't add more; two
+merged accounts keep both lists.
 
 ## Telegram data encryption
 
