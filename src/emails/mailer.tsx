@@ -11,6 +11,7 @@ import type { ProblemReport } from "./problem-report-routes"
 import { renderEmail } from "./render"
 import type { SecretSantaEmailRequest } from "./secret-santa-routes"
 import AssociationEventEmail, { associationEventSubject } from "./templates/association-event"
+import AssociationPromotionEmail, { associationPromotionSubject } from "./templates/association-promotion"
 import AssociationUpdateEmail from "./templates/association-update"
 import BirthdayEmail, { birthdaySubject } from "./templates/birthday"
 import FeeConfirmedEmail, { feeConfirmedSubject } from "./templates/fee-confirmed"
@@ -265,9 +266,17 @@ export async function sendRegulationDelegaEmail(
 export async function sendAssociationEmail(mail: AssociationMail, signal: AbortSignal) {
   return sendEmail(
     mail.to,
-    makeSubject(mail.event ? associationEventSubject(mail.event) : mail.subject),
+    makeSubject(
+      mail.event
+        ? associationEventSubject(mail.event)
+        : mail.promotion
+          ? associationPromotionSubject(mail.promotion)
+          : mail.subject
+    ),
     mail.event ? (
       <AssociationEventEmail {...mail.event} />
+    ) : mail.promotion ? (
+      <AssociationPromotionEmail {...mail.promotion} />
     ) : (
       <AssociationUpdateEmail
         subject={mail.subject}

@@ -3,7 +3,7 @@ import { ACTOR_HEADER } from "@polinetwork/auth-kit"
 import { Hono } from "hono"
 import { logger as loggerMiddlware } from "hono/logger"
 import "./azure/blob"
-import { MAX_POSTER_BYTES } from "./associations/events-router"
+import { MAX_POSTER_BYTES } from "./associations/posters"
 import { MAX_LOGO_BYTES } from "./associations/router"
 import { TRPC_PATH, WS_PATH } from "./constants"
 import { sendProblemReportEmail, sendSecretSantaEmail } from "./emails/mailer"
@@ -67,7 +67,8 @@ export function createApp(options: { readonly readiness: Readiness }) {
       ? MAX_LOGO_BYTES
       : procedures.includes("web.projectPortal.uploadLogo")
         ? MAX_PROJECT_LOGO_BYTES
-        : procedures.includes("associationEvents.uploadPoster")
+        : procedures.includes("associationEvents.uploadPoster") ||
+            procedures.includes("associationPromotions.uploadPoster")
           ? MAX_POSTER_BYTES
           : null
     if (uploadLimit !== null) {

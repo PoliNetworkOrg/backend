@@ -1,0 +1,67 @@
+import { and, asc, eq, exists, ilike, inArray, lte, max, or } from "drizzle-orm"
+import type { DB } from "@/db"
+import { exams, trackExams } from "@/db/schema/polimi"
+import { groups } from "@/db/schema/tg/groups"
+import type { PromotionDependencies } from "./promotions"
+
+const LIMIT = 20
+const escapeLike = (value: string) => value.replace(/[\\%_]/g, (char) => `\\${char}`)
+
+/**
+ * Politecnico's exams, by code or by Italian or English name: those of `year()`, the current academic year, or of the
+ * last one loaded before it, as each year's exams arrive with a migration some time after the year has begun.
+ */
+export function pgPromotionExams(db: typeof DB, year: () => number): PromotionDependencies["exams"] {
+  const loadedYear = () =>
+    db
+      .select({ year: max(exams.academicYear) })
+      .from(exams)
+      .where(lte(exams.academicYear, year()))
+  return {
+    async known(codes) {
+      if (!codes.length) return new Set()
+      const rows = await db
+        .select({ code: exams.examCode })
+        .from(exams)
+        .where(and(eq(exams.academicYear, loadedYear()), inArray(exams.examCode, codes)))
+      return new Set(rows.map(({ code }) => code))
+    },
+    async search(query, courseCode) {
+      const text = escapeLike(query)
+      return db
+        .select({ examCode: exams.examCode, nameIt: exams.nameIt, nameEn: exams.nameEn })
+        .from(exams)
+        .where(
+          and(
+            eq(exams.academicYear, loadedYear()),
+            or(ilike(exams.examCode, `${text}%`), ilike(exams.nameIt, `%${text}%`), ilike(exams.nameEn, `%${text}%`)),
+            courseCode === undefined
+              ? undefined
+              : exists(
+                  db
+                    .select({ code: trackExams.examCode })
+                    .from(trackExams)
+                    .where(
+                      and(
+                        eq(trackExams.academicYear, exams.academicYear),
+                        eq(trackExams.examCode, exams.examCode),
+                        eq(trackExams.courseCode, courseCode)
+                      )
+                    )
+                )
+          )
+        )
+        .orderBy(asc(exams.nameIt), asc(exams.examCode))
+        .limit(LIMIT)
+    },
+  }
+}
+
+/** Which of these are Telegram groups the bot is in. */
+export async function knownGroups(reader: Pick<typeof DB, "select">, telegramIds: number[]): Promise<Set<number>> {
+  const rows = await reader
+    .select({ telegramId: groups.telegramId })
+    .from(groups)
+    .where(inArray(groups.telegramId, telegramIds))
+  return new Set(rows.map(({ telegramId }) => telegramId))
+}

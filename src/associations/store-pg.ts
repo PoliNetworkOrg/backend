@@ -4,21 +4,17 @@ import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
-import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { httpUrl, linkSchema, type Profile, profileSchema } from "./contract"
 import { moveEventAndInvitation } from "./events"
+import { requireLiveAssociationActor } from "./live-actor"
 import { sealInvitation } from "./mail-secret"
+import { movePromotions, withdrawPromotions } from "./promotions-pg"
 import type { ChangeEffects, MovedEvent, Record, Store } from "./service"
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 
-/** A retired account's permissions belong to its old session. Keep the subject live until the write commits. */
-export async function requireLiveAssociationActor(tx: Tx, sub: string) {
-  await lockAccountMerge(tx, "shared")
-  const [alias] = await tx.select({ sub: mergedSubjects.sub }).from(mergedSubjects).where(eq(mergedSubjects.sub, sub))
-  if (alias)
-    throw new TRPCError({ code: "CONFLICT", message: "Your account was merged. Sign in again before continuing." })
-}
+/** Archived or deleted, an association can no longer be represented: its open promotions are withdrawn. */
+const ended = (r: Record) => r.status === "archived" || !!r.deletedAt
 /** PostgreSQL counts Unicode characters while the portal contract limits UTF-16 code units. */
 const legacyText = (value: string, limit: number) =>
   value
@@ -291,6 +287,7 @@ export function createAssociationStore(db: typeof DB): Store {
             })
             .where(eq(associationEvent.id, e.id))
         }
+        if (moveEvents) await movePromotions(tx, from, to)
         moveEvents?.(moved)
         return result
       })
@@ -334,11 +331,14 @@ export function createAssociationStore(db: typeof DB): Store {
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Association not found" })
         const state = readRecord(row.state)
         const previouslyPublished = state.published
+        const wasEnded = ended(state)
         const effects: ChangeEffects = { mail: [], recentRequests, recentInvitation }
         const result = operation(state, effects)
         const { mail } = effects
         await syncCatalog(tx, state, previouslyPublished)
         await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, id))
+        if (!wasEnded && ended(state))
+          await withdrawPromotions(tx, id, state.deletedAt ? "Associazione eliminata" : "Associazione archiviata")
         if (mail.length) {
           try {
             await tx.insert(associationMail).values(mail.map((m) => ({ id: m.id, mail: sealInvitation(m) })))

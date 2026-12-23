@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest"
 import { FEE_PREVIEW } from "@/emails/components/fee-payment"
 import { renderEmail } from "@/emails/render"
 import AssociationEvent, { associationEventSubject } from "@/emails/templates/association-event"
+import AssociationPromotion, { associationPromotionSubject } from "@/emails/templates/association-promotion"
 import AssociationUpdate from "@/emails/templates/association-update"
 import FeeOpening from "@/emails/templates/fee-opening"
 import PeopleInvite from "@/emails/templates/people-invite"
@@ -119,6 +120,29 @@ describe("production email rendering", () => {
     expect(inlineImages.map(({ cid }) => cid)).toEqual([
       "polinetwork-header-association-request-update@polinetwork.org",
     ])
+  })
+
+  it("tells a representative what PoliNetwork decided on a promotion, with its reason and a link", async () => {
+    const url = "https://admin.example.org/dashboard/associations/promotions/456"
+    const notice = {
+      status: "changes_requested",
+      recipientName: "Ada",
+      associationName: "Alfa",
+      title: "Serata <giochi>",
+      note: "Aggiungi il link\nper iscriversi",
+      url,
+    } as const
+    expect(associationPromotionSubject(notice)).toBe("Integrazioni richieste sulla promozione: Serata <giochi>")
+    expect(associationPromotionSubject({ ...notice, status: null })).toBe(
+      "Nuovo commento sulla promozione: Serata <giochi>"
+    )
+    const { html, text } = await renderEmail(createElement(AssociationPromotion, notice))
+    const link = parse(html)
+      .querySelectorAll("a")
+      .find((a) => a.text === "Apri la promozione")
+    expect(link?.getAttribute("href")).toBe(url)
+    expect(html).toContain("Serata &lt;giochi&gt;")
+    expect(text).toContain("per iscriversi")
   })
 
   it("asks the organizer of a Direttivo's event to confirm it, and names PoliNetwork as the inviter", async () => {

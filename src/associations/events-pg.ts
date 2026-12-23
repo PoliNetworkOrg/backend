@@ -10,8 +10,8 @@ import {
 } from "@/db/schema/web/association-portal"
 import { addMonths, monthOf, monthStart } from "@/utils/calendar"
 import type { CalendarEvent, EventStore } from "./events"
+import { requireLiveAssociationActor } from "./live-actor"
 import type { Mail } from "./service"
-import { requireLiveAssociationActor } from "./store-pg"
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 type Row = typeof associationEvent.$inferSelect

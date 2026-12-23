@@ -20,6 +20,7 @@ const templates = [
   "request-update",
   "signed-document",
   "association-event",
+  "association-promotion",
   "association-update",
   "project-update",
 ]

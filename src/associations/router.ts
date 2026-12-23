@@ -69,6 +69,11 @@ export async function normalizeImage(bytes: Buffer, mime: string, limits: ImageL
 }
 export const normalizeLogo = (bytes: Buffer, mime: string) => normalizeImage(bytes, mime, LOGO)
 
+/**
+ * Decides and schedules promotion requests, together with `admin:access`; `associations:review` does not imply it.
+ * Created by hand in PoliNetwork Auth, like the others.
+ */
+export const PROMOTION_REVIEW_PERMISSION = "associations:promotions:review"
 /** Approves registrations, access requests and representatives, together with `admin:access`. */
 export const REVIEW_PERMISSION = "associations:review"
 /**
@@ -122,6 +127,7 @@ export function viewerProcedures(identity: Identity) {
           name: ctx.actor.sub,
           operator: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION),
           override: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION) && ctx.can(OVERRIDE_PERMISSION),
+          promotionReviewer: ctx.can("admin:access") && ctx.can(PROMOTION_REVIEW_PERMISSION),
         },
       },
     })

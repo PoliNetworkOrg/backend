@@ -4,11 +4,13 @@ import {
   associationHome,
   associationIdentity,
   associationPortal,
+  associationPromotions,
   reserveLogoUpload,
   reservePosterUpload,
   supportContacts,
 } from "@/associations"
 import { createAssociationEventRouter } from "@/associations/events-router"
+import { createAssociationPromotionRouter } from "@/associations/promotions-router"
 import { createAssociationRouter } from "@/associations/router"
 import { createTRPCRouter } from "@/trpc"
 import { auditRouter } from "./audit"
@@ -37,6 +39,11 @@ export const appRouter = createTRPCRouter({
     supportContacts,
     associationDeliveryOperator,
     associationHome
+  ),
+  associationPromotions: createAssociationPromotionRouter(
+    associationPromotions,
+    associationIdentity,
+    reservePosterUpload
   ),
   audit: auditRouter,
   azure: azureRouter,
