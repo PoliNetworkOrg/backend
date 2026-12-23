@@ -326,6 +326,65 @@ try {
   checked.push("a role change or a removal ends that person's collab connections and unused tickets")
 
   {
+    // Tickets asked for while access changes: 4 loops keep asking while the person is downgraded, removed, or the draft
+    // deleted. Afterwards no ticket may carry more than the access left.
+    let issued = 0
+    let downgrades = 0
+    let removals = 0
+    let commenterTickets = 0
+    const race = async (draftId: string, change: () => Promise<unknown>) => {
+      let stop = false
+      const tickets: string[] = []
+      const loop = async () => {
+        while (!stop)
+          await service.collabTicket(outsider, draftId).then(
+            (t) => tickets.push(t.ticket),
+            () => {}
+          )
+      }
+      const loops = [loop(), loop(), loop(), loop()]
+      await Bun.sleep(5)
+      issued += tickets.length
+      await change()
+      stop = true
+      await Promise.all(loops)
+      const usable = []
+      for (const ticket of tickets) {
+        const used = await consumeTicket(db, ticket, draftId)
+        if (used) usable.push(used)
+      }
+      return usable
+    }
+    for (let round = 0; round < 20; round++) {
+      await service.setAssignment(dir, { draftId: a.id, userId: "outsider", role: "editor" })
+      const afterDowngrade = await race(a.id, () =>
+        service.setAssignment(dir, { draftId: a.id, userId: "outsider", role: "commenter" })
+      )
+      if (afterDowngrade.some((t) => t.role === "editor" || !t.readOnly)) downgrades++
+      commenterTickets += afterDowngrade.filter((t) => t.role === "commenter").length
+      await service.setAssignment(dir, { draftId: a.id, userId: "outsider", role: "editor" })
+      const afterRemoval = await race(a.id, () => service.removeAssignment(dir, { draftId: a.id, userId: "outsider" }))
+      if (afterRemoval.length) removals++
+    }
+    let deletions = 0
+    for (let round = 0; round < 10; round++) {
+      const doomed = await service.createDraft(dir, {
+        documentKey: "sample",
+        title: `Da eliminare ${round}`,
+        from: { kind: "version", id: versionId },
+        kind: "modifica",
+      })
+      await service.setAssignment(dir, { draftId: doomed.id, userId: "outsider", role: "editor" })
+      if ((await race(doomed.id, () => service.deleteDraft(dir, doomed.id))).length) deletions++
+    }
+    assert.deepEqual({ downgrades, removals, deletions }, { downgrades: 0, removals: 0, deletions: 0 })
+    // The loops really raced: they got tickets before each change, and a downgraded person still gets theirs.
+    assert.ok(issued >= 50, `only ${issued} tickets before the changes`)
+    assert.ok(commenterTickets > 0)
+  }
+  checked.push("tickets asked for while access changes never carry more than the access left")
+
+  {
     // Titles and states only: no list selects the text of a document, whose size every row would add.
     statements.length = 0
     await service.me(seg)

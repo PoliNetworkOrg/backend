@@ -1170,11 +1170,29 @@ export function createRegulationsService(deps: RegulationsDeps) {
   }
 
   async function collabTicket(viewer: Viewer, draftId: string): Promise<C.CollabTicket> {
-    const { draft, role } = await access(viewer, draftId)
-    if (!deps.collabUrl) fail("PRECONDITION_FAILED", "Il servizio di collaborazione non è configurato.")
-    const readOnly = role !== "editor" || !isEditable(draft) || (await emanationOf(draft.id)) !== null
-    const { ticket, expiresAt } = await issueTicket(db, { draftId: draft.id, user: viewer.person, role, readOnly })
-    return { url: deps.collabUrl, documentName: draft.id, ticket, role, readOnly, expiresAt: expiresAt.toISOString() }
+    for (let attempt = 1; ; attempt++) {
+      const { draft, role } = await access(viewer, draftId)
+      if (!deps.collabUrl) fail("PRECONDITION_FAILED", "Il servizio di collaborazione non è configurato.")
+      const readOnly = role !== "editor" || !isEditable(draft) || (await emanationOf(draft.id)) !== null
+      const { ticket, expiresAt } = await issueTicket(db, { draftId: draft.id, user: viewer.person, role, readOnly })
+      // Access can change between the check above and the insert, and `endCollabAccess` deletes only the tickets that
+      // exist when it runs: read the role again now. A ticket inserted before that delete is gone; one inserted after
+      // it is checked here against the new role, and withdrawn if access is gone or lower.
+      const now = await loadDraft(draft.id)
+        .then((current) => roleOf(viewer, current))
+        .catch(() => null)
+      if (now && ROLE_RANK[now] >= ROLE_RANK[role])
+        return {
+          url: deps.collabUrl,
+          documentName: draft.id,
+          ticket,
+          role,
+          readOnly,
+          expiresAt: expiresAt.toISOString(),
+        }
+      await db.delete(collabTickets).where(eq(collabTickets.hash, sha256(ticket)))
+      if (attempt === 3) fail("CONFLICT", "L'accesso alla bozza è appena cambiato: riprova.")
+    }
   }
 
   async function compileStatus(viewer: Viewer, draftId: string) {
