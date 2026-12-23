@@ -310,17 +310,24 @@ try {
     request: null,
   })
 
-  // --- The IT Lead removes the sender: their open invitations go, the others stay ------------------------------------
+  // --- The IT Lead removes an owner: the project's open invitations go, whoever sent them ----------------------------
   await lead.owners.add({ projectId: guida.id, email: address("usr_alice") })
   const fromAlice = await invite(alice, guida.id, "zoe@example.org")
   const fromLead = await invite(lead, guida.id, "yan@example.org")
+  const elsewhere = await invite(lead, mappe.id, "yan@example.org")
   await lead.owners.remove({ projectId: guida.id, sub: "usr_alice" })
-  assert.equal(await reason(as("usr_zoe").invitation({ token: fromAlice.token })), "INVITE_NOT_FOUND")
+  for (const { token } of [fromAlice, fromLead]) {
+    assert.equal(await reason(as("usr_zoe").invitation({ token })), "INVITE_NOT_FOUND")
+    assert.equal(await reason(as("usr_zoe").invites.accept({ token, verification })), "INVITE_NOT_FOUND")
+  }
+  assert.deepEqual(await lead.invites.list({ projectId: guida.id }), [])
+  // Another project's stay, and whoever is still wanted is invited again the same day.
   assert.deepEqual(
-    (await lead.invites.list({ projectId: guida.id })).map((open) => open.id),
-    [fromLead.id]
+    (await lead.invites.list({ projectId: mappe.id })).map((open) => open.id),
+    [elsewhere.id]
   )
-  await lead.invites.revoke({ id: fromLead.id })
+  await lead.invites.revoke({ id: elsewhere.id })
+  await lead.invites.revoke({ id: (await invite(lead, guida.id, "yan@example.org")).id })
 
   // --- Whose address it is comes from the directory read fresh, not from the cached identities --------------------------
   const toOlga = await invite(lead, guida.id, address("usr_olga"))
@@ -393,40 +400,28 @@ try {
   staleIdentities.add("usr_sara")
   await lead.review.approve({ id: saraClaim.id, revision: saraClaim.revision })
   staleIdentities.delete("usr_sara")
-  assert.deepEqual(await openOnOrari(), [toOther.id])
+  assert.deepEqual(await openOnOrari(), [])
   await lead.owners.remove({ projectId: orari.id, sub: "usr_sara" })
   assert.equal(await reason(sara.invites.accept({ token: toSara.token })), "INVITE_NOT_FOUND")
-  // An invitation left open to an owner's address (here, sent before their address was known) goes with the removal.
-  await lead.owners.add({ projectId: orari.id, email: address("usr_tea") })
-  const toTea = await invite(gino, orari.id, "tea@example.org")
-  await DB.update(I)
-    .set({ email: address("usr_tea") })
-    .where(eq(I.id, toTea.id))
-  await lead.owners.remove({ projectId: orari.id, sub: "usr_tea" })
-  assert.equal(await reason(as("usr_tea").invites.accept({ token: toTea.token })), "INVITE_NOT_FOUND")
-  // Also when the account took that address after the cached identities were read.
-  await lead.owners.add({ projectId: orari.id, email: address("usr_nora") })
-  const toNora = await invite(gino, orari.id, "nora@example.org")
-  await DB.update(I)
-    .set({ email: address("usr_nora") })
-    .where(eq(I.id, toNora.id))
-  const toOld = await invite(gino, orari.id, "old@example.org")
-  await DB.update(I)
-    .set({ email: address("old") })
-    .where(eq(I.id, toOld.id))
-  staleIdentities.add("usr_nora")
-  await lead.owners.remove({ projectId: orari.id, sub: "usr_nora" })
-  staleIdentities.delete("usr_nora")
-  assert.equal(await reason(as("usr_nora").invites.accept({ token: toNora.token })), "INVITE_NOT_FOUND")
-  // And the one to the address they had before, which they may still read.
-  assert.equal(await reason(as("usr_nora").invites.accept({ token: toOld.token })), "INVITE_NOT_FOUND")
-  // Without a directory the removal goes through all the same.
-  await lead.owners.add({ projectId: orari.id, email: address("usr_ugo") })
+  // Nobody comes in through an invitation another owner sent before the removal; through one sent after it, at once.
+  await lead.owners.add({ projectId: orari.id, email: address("usr_ada") })
+  const pia = as("usr_pia")
+  const before = await invite(gino, orari.id, address("usr_pia"))
+  await lead.owners.remove({ projectId: orari.id, sub: "usr_ada" })
+  assert.equal(await reason(pia.invites.accept({ token: before.token, verification })), "INVITE_NOT_FOUND")
+  assert.deepEqual(await ownersOfOrari(), ["usr_gino"])
+  assert.ok(!(await pia.home()).items.some((item) => item.kind === "invite.pending"))
+  const again = await invite(gino, orari.id, address("usr_pia"))
+  assert.equal((await pia.invites.accept({ token: again.token })).outcome, "owner")
+  // Without a directory the removal goes through all the same, and closes what is open.
+  const pending = await invite(gino, orari.id, "altra@example.org")
   addressesDown = true
-  await lead.owners.remove({ projectId: orari.id, sub: "usr_ugo" })
+  await lead.owners.remove({ projectId: orari.id, sub: "usr_pia" })
   addressesDown = false
   assert.deepEqual(await ownersOfOrari(), ["usr_gino"])
-  assert.deepEqual(await openOnOrari(), [toOther.id])
+  assert.deepEqual(await openOnOrari(), [])
+  assert.equal(await reason(pia.invites.accept({ token: pending.token, verification })), "INVITE_NOT_FOUND")
+  const last = await invite(gino, orari.id, "altra@example.org")
   // Whoever is invited takes the place held for them, also when the project is full: Gino, 7 more and 2 invitations.
   for (let n = 0; n < 7; n++) await lead.owners.add({ projectId: orari.id, email: address(`usr_o${n}`) })
   const vitoClaim = await as("usr_vito").claim({ projectId: orari.id, message: "Mio.", verification })
@@ -434,7 +429,7 @@ try {
   assert.equal(await reason(lead.owners.add({ projectId: orari.id, email: address("usr_wanda") })), "OWNER_LIMIT")
   await lead.review.approve({ id: vitoClaim.id, revision: vitoClaim.revision })
   assert.equal(await reason(lead.owners.add({ projectId: orari.id, email: address("usr_wanda") })), "OWNER_LIMIT")
-  await gino.invites.revoke({ id: toOther.id })
+  await gino.invites.revoke({ id: last.id })
   await invite(gino, orari.id, address("usr_wanda"))
   await lead.owners.add({ projectId: orari.id, email: address("usr_wanda") })
   assert.equal((await ownersOfOrari()).length, 10)
@@ -454,6 +449,14 @@ try {
       revokedAt: new Date(),
     }))
   )
+  assert.equal(await reason(alice.invites.create({ projectId: bot.id, email: "nina@example.org" })), "INVITE_LIMIT")
+  // Also once an owner's removal closes one of them: it was sent all the same.
+  await DB.update(I)
+    .set({ revokedAt: null })
+    .where(and(eq(I.projectId, guida.id), eq(I.email, "filler0@example.org")))
+  await lead.owners.add({ projectId: guida.id, email: address("usr_wanda") })
+  await lead.owners.remove({ projectId: guida.id, sub: "usr_wanda" })
+  assert.deepEqual(await lead.invites.list({ projectId: guida.id }), [])
   assert.equal(await reason(alice.invites.create({ projectId: bot.id, email: "nina@example.org" })), "INVITE_LIMIT")
   // Another owner of the same project still may.
   await invite(erin, bot.id, "nina@example.org")
