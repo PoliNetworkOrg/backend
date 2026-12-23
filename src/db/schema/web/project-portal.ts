@@ -152,7 +152,7 @@ export const projectInvites = createTable.web(
     acceptedAt: timestamp("accepted_at", { withTimezone: true }),
     /** The accounts the IT Lead removed from the owners while the invitation was open: only a claim brings them back. */
     removedOwners: text("removed_owners").array().notNull().default([]),
-    /** The claim an acceptance by another account opened, for the IT Lead to decide. */
+    /** The claim an acceptance by another account, or a removed owner, opened, for the IT Lead to decide. */
     requestId: uuid("request_id").references(() => projectRequests.id, { onDelete: "set null" }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     ...timeColumns,

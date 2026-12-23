@@ -186,6 +186,7 @@ try {
     invitedBy: "Nome usr_alice",
     expiresAt: toDave.expiresAt,
     addressMatches: true,
+    removedOwner: false,
     mine: false,
   })
   assert.ok(!JSON.stringify(landing).includes(toDave.token))
@@ -434,7 +435,8 @@ try {
   // --- An invitation still open after a removal takes the removed owner back only with the IT Lead's yes ---------------
   const zeno = as("usr_zeno")
   assert.deepEqual((await openOnOrari()).sort(), [toOther.id, toZeno.id].sort())
-  assert.equal((await zeno.invitation({ token: toZeno.token })).addressMatches, false)
+  const zenoLanding = await zeno.invitation({ token: toZeno.token })
+  assert.deepEqual([zenoLanding.addressMatches, zenoLanding.removedOwner], [false, true])
   assert.equal(await reason(zeno.invites.accept({ token: toZeno.token })), "VERIFICATION_REQUIRED")
   const zenoClaim = (await zeno.invites.accept({ token: toZeno.token, verification })).request
   assert.ok(zenoClaim)

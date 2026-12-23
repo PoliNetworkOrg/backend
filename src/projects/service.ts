@@ -2081,9 +2081,10 @@ export function createProjectPortalService(deps: {
 
     /**
      * An open invitation, for its landing page: the project, who invited, the address masked, and whether the viewer
-     * uses it (accepting then makes them an owner at once, never an owner removed since), as `invites.accept` judges it. Never the token or the full
-     * address. One no longer open (accepted, revoked or expired) is still told to an owner of the project, who has nothing
-     * left to accept (adding someone as an owner revokes their invitation); anyone else finds nothing.
+     * uses it (accepting then makes them an owner at once, unless they were removed from the owners since), as
+     * `invites.accept` judges it. Never the token or the full address. One no longer open (accepted, revoked or expired)
+     * is still told to an owner of the project, who has nothing left to accept (adding someone as an owner revokes their
+     * invitation); anyone else finds nothing.
      */
     async invitation(viewer: Viewer, token: string): Promise<ProjectInvitation> {
       const [row] = await db
@@ -2111,6 +2112,7 @@ export function createProjectPortalService(deps: {
         ),
         identity(row.invitedBy),
       ])
+      const removedOwner = row.removedOwners.includes(viewer.sub)
       return {
         projectId: row.projectId,
         title: row.title,
@@ -2119,7 +2121,8 @@ export function createProjectPortalService(deps: {
         email: maskEmail(row.email),
         invitedBy: inviter.name,
         expiresAt: row.expiresAt.toISOString(),
-        addressMatches: addressMatches && !row.removedOwners.includes(viewer.sub),
+        addressMatches: addressMatches && !removedOwner,
+        removedOwner,
         mine,
       }
     },
@@ -2273,9 +2276,9 @@ export function createProjectPortalService(deps: {
        * Accepts an invitation, once. The account that uses the invited address (as PoliNetwork Auth's directory knows it)
        * becomes an owner at once, vouched for by whoever invited it, and a claim it had waiting on the project is
        * approved with it. Any other account, and an owner removed since the invitation was sent, opens a claim for the IT
-       * Lead instead, with a verification as every claim needs. While the directory cannot be read nobody accepts (`SERVICE_UNAVAILABLE`) and the invitation stays open: a
-       * guess could make the invited account wait for the IT Lead, and use up its invitation. The same account accepting
-       * again gets the same answer (`replay`).
+       * Lead instead, with a verification as every claim needs. While the directory cannot be read nobody accepts
+       * (`SERVICE_UNAVAILABLE`) and the invitation stays open: a guess could make the invited account wait for the IT
+       * Lead, and use up its invitation. The same account accepting again gets the same answer (`replay`).
        */
       async accept(
         viewer: Viewer,
