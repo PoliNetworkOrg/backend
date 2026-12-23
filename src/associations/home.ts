@@ -2,7 +2,14 @@ import { allContacts, isStaleContact, workingProposal } from "./contacts"
 import type { Home, HomeItem, HomeItemKind, Request } from "./contract"
 import type { createEventService, HomeEvent } from "./events"
 import type { createPromotionService, StoredPromotion } from "./promotions"
-import { canBePublished, canConfirmAccess, type Record, type Viewer } from "./service"
+import {
+  canBePublished,
+  canConfirmAccess,
+  canReply,
+  isRepresentationRequest,
+  type Record,
+  type Viewer,
+} from "./service"
 
 // "Da fare": what needs an account's attention across the associations it deals with, and how long the approvers'
 // queues are (see "Home" in docs/associations/README.md). Computed from the current state on every call, never stored.
@@ -153,14 +160,15 @@ function representativeItems(r: Record, v: Viewer, role: Record["members"][numbe
 }
 
 /**
- * An applicant's own requests: those to integrate, and the profile prepared beside a registration, to send or to
- * change. An access request to a suspended association cannot be answered.
+ * The requests to integrate, for whoever can answer, and an applicant's profile prepared beside a registration, to send
+ * or to change. A request to represent a suspended association cannot be answered.
  */
 function applicantItems(r: Record, v: Viewer, member: boolean): Found[] {
   const items: Found[] = []
-  const answerable = (q: Request) => q.kind === "registration" || (q.kind === "access" && r.status !== "suspended")
+  const answerable = (q: Request) =>
+    q.kind !== "content" && !(r.status === "suspended" && isRepresentationRequest(q)) && canReply(r, q, v)
   for (const q of r.requests)
-    if (q.by === v.sub && q.status === "changes" && answerable(q))
+    if (q.status === "changes" && answerable(q))
       items.push({ kind: "request.changes", targetId: q.id, at: q.createdAt })
   const working = workingProposal(r)
   if (!member && !r.registered && working?.by === v.sub && working.status !== "submitted")
