@@ -223,11 +223,15 @@ export function promotionHarness() {
       }
     },
   }
+  const coursesAnswer = { down: false }
   const promotions = createPromotionService({
     store,
     registry: t.h.store,
     event: async (id) => structuredClone(t.rows.get(id) ?? null),
-    catalogue,
+    catalogue: async () => {
+      if (coursesAnswer.down) throw new Error("The course catalogue does not answer")
+      return catalogue()
+    },
     exams: {
       known: async (codes) => new Set(codes.filter((code) => code === "088983")),
       search: async () => [
@@ -272,6 +276,7 @@ export function promotionHarness() {
     ...t,
     home,
     promotions,
+    catalogue: coursesAnswer,
     promotionRows: rows,
     mails,
     credits,

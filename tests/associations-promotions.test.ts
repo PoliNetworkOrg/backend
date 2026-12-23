@@ -302,6 +302,17 @@ describe("A promotion's content", () => {
     // Someone who does not represent the association learns nothing about the event.
     await expect(create(outsider, own, eventId)).rejects.toThrow("Only the representatives")
   })
+
+  it("confirms a retry while the course catalogue does not answer", async () => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    const content = promotion()
+    const input = { id: randomUUID(), associationId, content }
+    await t.promotions.create(owner, input)
+    t.catalogue.down = true
+    await expect(t.promotions.create(owner, input)).resolves.toMatchObject({ replayed: true })
+    await expect(t.promotions.create(owner, { ...input, id: randomUUID() })).rejects.toThrow("does not answer")
+  })
 })
 
 describe("The 15-day rule", () => {
