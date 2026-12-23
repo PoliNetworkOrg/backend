@@ -579,6 +579,8 @@ export const creditRulesSchema = z.object({
   /** The grants a sanction skips (c. 10). */
   sanctionSemesters: z.number().int().min(0).max(10),
 })
+/** `from`: the rules the change was made on, refused when they are no longer the ones in force. */
+export const creditSaveRulesSchema = z.object({ rules: creditRulesSchema, from: creditRulesSchema })
 /** A semester, named by its first day: `2027-02-01`. */
 export const creditPeriod = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 export const creditBreakdownSchema = z.object({
@@ -626,8 +628,11 @@ export const creditAccountSchema = z.object({
   /** The last semester the Direttivo opened, null before the first. */
   period: creditPeriod.nullable(),
   balance: z.object({ general: z.number().int(), bonus: z.number().int() }),
-  /** What the association's submitted requests are expected to use: their priced estimates. */
-  expected: z.number().int(),
+  /**
+   * What the association's submitted requests are expected to take from each bucket, by their estimates: they share one
+   * bonus, and what they leave of each is what another request can count on.
+   */
+  expected: z.object({ general: z.number().int(), bonus: z.number().int() }),
   /** The association's published courses, which the course discount and the bonus read. */
   courses: z.array(z.number().int()).default([]),
   /** A sanction still skipping grants, if any. */
@@ -637,7 +642,10 @@ export const creditAccountSchema = z.object({
 })
 export const creditAccountInputSchema = z.object({ associationId: commandUuid })
 export const creditOverviewSchema = z.object({
-  /** The semester today falls in under the rules (Europe/Rome), and whether its grant has run. */
+  /**
+   * The semester running today (Europe/Rome), and whether its grant has run: the last one opened keeps its first day
+   * when the rules move their starts, until another begins.
+   */
   current: creditPeriod,
   open: z.boolean(),
   /** Every semester opened, newest first. */
@@ -668,7 +676,9 @@ export const creditOpenPeriodResultSchema = z.object({
 /** The longest reason of an adjustment or a sanction. */
 export const CREDIT_REASON_MAX = 1000
 const creditReason = storedText(z.string().trim().min(1).max(CREDIT_REASON_MAX))
+/** `id`, chosen by the client, names the adjustment or the sanction: sent again, it is recorded once. */
 export const creditAdjustSchema = z.object({
+  id: commandUuid,
   associationId: commandUuid,
   bucket: creditBucket,
   amount: z
@@ -679,7 +689,7 @@ export const creditAdjustSchema = z.object({
     .refine((amount) => amount !== 0, "Give an amount"),
   reason: creditReason,
 })
-export const creditSanctionInputSchema = z.object({ associationId: commandUuid, reason: creditReason })
+export const creditSanctionInputSchema = z.object({ id: commandUuid, associationId: commandUuid, reason: creditReason })
 
 // Promotion requests (RRI reg. 4 art. 7): an association asks PoliNetwork to post a message in its channels and groups; a
 // reviewer (`associations:promotions:review`) confirms the Telegram groups, schedules it and marks it published once

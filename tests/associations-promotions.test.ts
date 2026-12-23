@@ -132,6 +132,30 @@ describe("Promotion state machine", () => {
     await t.command(owner, id, { action: "withdraw" })
     expect(statusOf(t, id)).toBe("withdrawn")
   })
+
+  it("is not approved nor scheduled while the association is suspended", async () => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    const approve = { action: "approve" as const, groups: infoGroup }
+    const waiting = await t.submitted(associationId)
+    const approved = await t.approved(associationId, { desiredAt: inDays(30) })
+    const suspend = (status: "suspended" | "active") => {
+      t.h.rows.get(associationId)!.status = status
+    }
+    suspend("suspended")
+    await expect(t.command(reviewer, waiting, approve)).rejects.toThrow("Reactivate the association")
+    const schedule = { action: "schedule" as const, at: inDays(30) }
+    await expect(t.command(reviewer, approved, schedule)).rejects.toThrow("Reactivate the association")
+    // What was already posted is still recorded, and the others can be closed.
+    const links = [{ resolutionIndex: 0, url: null }]
+    await t.command(reviewer, approved, { action: "markPublished", at: inDays(0), links })
+    await t.command(reviewer, waiting, { action: "requestChanges", reason: "Più corto" })
+    suspend("active")
+    await t.command(owner, waiting, { action: "submit" })
+    suspend("suspended")
+    await t.command(reviewer, waiting, { action: "reject", reason: "No" })
+    expect([statusOf(t, approved), statusOf(t, waiting)]).toEqual(["published", "rejected"])
+  })
 })
 
 describe("Who sees a promotion", () => {
@@ -265,6 +289,16 @@ describe("A promotion's content", () => {
     await create(owner, own, eventId, { poster })
     put({ ...published(undefined), status: "cancelled" })
     await expect(create(owner, own, eventId)).rejects.toThrow("cancelled event")
+    // The Direttivo's event for an association that declined it stays online, but is not the association's own.
+    const direttivo = (decision: string) => ({
+      ...published(undefined),
+      managedBy: "polinetwork",
+      published: { content: { coOrganizerIds: [], poster }, collaborationDecisions: { [own]: decision } },
+    })
+    put(direttivo("confirmed"))
+    await create(owner, own, eventId)
+    put(direttivo("declined"))
+    await expect(create(owner, own, eventId)).rejects.toMatchObject({ code: "FORBIDDEN" })
     // Someone who does not represent the association learns nothing about the event.
     await expect(create(outsider, own, eventId)).rejects.toThrow("Only the representatives")
   })
@@ -377,6 +411,9 @@ describe("Approving, scheduling and publishing", () => {
       "cannot be in the future"
     )
     await expect(t.command(reviewer, id, { action: "markPublished", at, links: [] })).rejects.toThrow("one link")
+    await expect(t.command(reviewer, id, { action: "markPublished", at: inDays(-1), links: [] })).rejects.toThrow(
+      "before the approval"
+    )
     const url = "https://t.me/c/1/2"
     await t.command(reviewer, id, { action: "markPublished", at, links: [{ resolutionIndex: 0, url }] })
     expect((await t.promotions.get(owner, id)).published).toEqual({

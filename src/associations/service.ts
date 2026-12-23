@@ -14,6 +14,7 @@ import {
   knownContacts,
   uniqueContacts,
   withoutLinks,
+  withoutRestricted,
   workingProfile,
   workingProposal,
 } from "./contacts"
@@ -266,16 +267,20 @@ function registrationFingerprint(input: { profile: Profile }) {
 }
 /**
  * The profile a `save` or `publish` leaves, with the course fields and contacts its client left out (see
- * `profileInputSchema`) as they are now: in the request being edited, else in the published profile, else in the registered one.
+ * `profileInputSchema`) as they are now: in the request being edited, else in the published profile, else in the
+ * registered one. A new proposal and a publication leave out the contacts made non-public meanwhile, which a client may
+ * still send as the profile lists them.
  */
 function completeProfile(input: ProfileInput, r: Record, requestId: string | null = null): Profile {
-  const current = r.requests.find((q) => q.id === requestId)?.profile ?? r.published ?? r.profile
+  const edited = r.requests.find((q) => q.id === requestId)?.profile
+  const current = edited ?? r.published ?? r.profile
+  const contacts = input.contacts ?? current.contacts
   return {
     ...input,
     courses: input.courses ?? current.courses,
     crossProgramme: input.crossProgramme ?? current.crossProgramme,
     campuses: input.campuses ?? current.campuses,
-    contacts: input.contacts ?? current.contacts,
+    contacts: edited ? contacts : withoutRestricted(r, contacts),
   }
 }
 /** A read whose failure waits for the caller that needs the value: a retry answered by its receipt never does. */
@@ -1202,6 +1207,7 @@ export function createAssociationService(
                 r.profile = q.profile
                 r.published = q.profile
                 delete r.importedPublicationText
+                dropReplacedContacts(r)
               } else {
                 if (q.kind !== "registration" && (!q.accepted || !q.targetSub))
                   fail("BAD_REQUEST", "The invited person must accept before approval")
@@ -1361,9 +1367,10 @@ export function createAssociationService(
             const { open, contactId } = r.collaboration
             unchanged = open === c.open && contactId === c.contactId
             if (!unchanged) {
-              states = { before: { open }, after: { open: c.open } }
+              states = { before: { open, contactId }, after: { open: c.open, contactId: c.contactId } }
               r.collaboration = { open: c.open, contactId: c.contactId, updatedAt: new Date().toISOString() }
-              event(r, v, c.open ? "Open to collaborations" : "Closed to collaborations")
+              const opened = c.open ? "Open to collaborations" : "Closed to collaborations"
+              event(r, v, open === c.open ? "Collaboration contact changed" : opened)
             }
           } else if (c.action === "publish") {
             operator(v)
@@ -1379,6 +1386,7 @@ export function createAssociationService(
             r.profile = profile
             r.published = profile
             delete r.importedPublicationText
+            dropReplacedContacts(r)
             event(r, v, "Profile published by PoliNetwork", c.note)
           } else if (c.action === "role") {
             operator(v)
@@ -1467,7 +1475,6 @@ export function createAssociationService(
           }
           closeApplicantProfile(r, v, "Registrazione chiusa senza approvazione")
           // Any command may publish or discard the public contacts of the open proposal.
-          dropReplacedContacts(r)
           dropRemovedCollaborationContact(r)
           remember(r, { key, fingerprint: digest, id: r.id })
           if (unchanged) return { id: r.id, replayed: false, unchanged }

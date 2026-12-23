@@ -33,10 +33,10 @@ export function createAssociationCreditRouter(
     overview: scoped.output(C.creditOverviewSchema).query(({ ctx }) => credits.overview(ctx.viewer)),
     saveRules: user
       .meta(audit.full({ fields: [], target: rules }))
-      .input(C.creditRulesSchema)
+      .input(C.creditSaveRulesSchema)
       .output(C.creditRulesSchema)
       .mutation(async ({ ctx, input }) => {
-        const saved = await credits.saveRules(ctx.viewer, input)
+        const saved = await credits.saveRules(ctx.viewer, input.rules, input.from)
         if (saved.changed) ctx.audit.set({ before: saved.before, after: saved.rules })
         else ctx.audit.skip()
         return saved.rules
@@ -59,18 +59,26 @@ export function createAssociationCreditRouter(
       .input(C.creditAdjustSchema)
       .output(C.creditAccountInputSchema)
       .mutation(async ({ ctx, input }) => {
-        const { associationId, ...after } = await credits.adjust(ctx.viewer, input)
-        ctx.audit.set({ after })
-        return { associationId }
+        const done = await credits.adjust(ctx.viewer, input)
+        // Already recorded: the first answer was lost.
+        if (done) {
+          const { associationId: _, ...after } = done
+          ctx.audit.set({ after })
+        } else ctx.audit.skip()
+        return { associationId: input.associationId }
       }),
     sanction: user
       .meta(audit.full({ fields: ["associationId"], target: account }))
       .input(C.creditSanctionInputSchema)
       .output(C.creditAccountInputSchema)
       .mutation(async ({ ctx, input }) => {
-        const { associationId, ...after } = await credits.sanction(ctx.viewer, input)
-        ctx.audit.set({ after })
-        return { associationId }
+        const done = await credits.sanction(ctx.viewer, input)
+        // Already recorded: the first answer was lost.
+        if (done) {
+          const { associationId: _, ...after } = done
+          ctx.audit.set({ after })
+        } else ctx.audit.skip()
+        return { associationId: input.associationId }
       }),
   })
 }

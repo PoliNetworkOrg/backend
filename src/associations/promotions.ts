@@ -131,10 +131,12 @@ export type PromotionStore = {
 export type PromotionDependencies = {
   store: PromotionStore
   registry: { get(id: string): Promise<Record | null>; list(): Promise<Record[]> }
-  event(id: string): Promise<Pick<CalendarEvent, "associationId" | "status" | "content" | "published"> | null>
+  event(
+    id: string
+  ): Promise<Pick<CalendarEvent, "associationId" | "managedBy" | "status" | "content" | "published"> | null>
   catalogue(): Promise<CatalogueCourse[]>
   exams: {
-    /** Which of these codes are exams of the current academic year. */
+    /** Which of these codes are exams of the current academic year, or of the last one loaded. */
     known(codes: string[]): Promise<Set<string>>
     search(query: string, courseCode?: number): Promise<PromotionExam[]>
     /** The courses whose tracks list each of these exams in the current academic year. */
@@ -352,14 +354,20 @@ export function createPromotionService(deps: PromotionDependencies) {
       fail("BAD_REQUEST", "The deadline cannot be before the desired date")
   }
 
-  /** The association's own event, or one it confirmed as co-organizer; published and not cancelled. */
+  /**
+   * The association's own event, or one it confirmed as co-organizer; published and not cancelled. PoliNetwork's event
+   * for an association that declined to organize it, but still online, is not its own.
+   */
   async function requireSourceEvent(eventId: string, associationId: string) {
     const e = await deps.event(eventId)
     if (!e) fail("NOT_FOUND", "Event not found")
+    const own =
+      e.associationId === associationId &&
+      !(e.managedBy === "polinetwork" && e.published?.collaborationDecisions[associationId] === "declined")
     const coOrganizes =
       !!e.published?.content.coOrganizerIds.includes(associationId) &&
       consents(e.published.collaborationDecisions[associationId])
-    if (e.associationId !== associationId && !coOrganizes)
+    if (!own && !coOrganizes)
       fail("FORBIDDEN", "Promote an event of the association or one it confirmed as co-organizer")
     if (!e.published) fail("BAD_REQUEST", "Only a published event can be promoted")
     if (e.status === "cancelled") fail("BAD_REQUEST", "A cancelled event cannot be promoted")
@@ -574,6 +582,10 @@ export function createPromotionService(deps: PromotionDependencies) {
       if (r.status !== "active")
         fail("FORBIDDEN", "The association is not active: its representatives can only withdraw and comment")
     }
+    // A reviewer still rejects, asks for changes and records what was already posted.
+    const requireReactivated = () => {
+      if (r.status !== "active") fail("CONFLICT", "Reactivate the association before approving")
+    }
     const requireStatus = (statuses: PromotionStatus[], message: string) => {
       if (!statuses.includes(p.status)) fail("CONFLICT", message)
     }
@@ -591,10 +603,11 @@ export function createPromotionService(deps: PromotionDependencies) {
       const credits = await openBook()
       if (!credits) return
       const balance = balanceOf(credits.book)
-      const needs = bucketTotals(estimateCost(p, r, credits.pricing, balance.bonus).breakdown)
       const expected = expectedUsage(await ledger.submitted(), r, credits.pricing, balance.bonus)
+      // The bonus the other requests leave, as they were sent first.
+      const needs = bucketTotals(estimateCost(p, r, credits.pricing, balance.bonus - expected.bonus).breakdown)
       // A request the general credits don't pay for is never refused, however much the others are expected to use.
-      if (needs.general > 0 && needs.general > balance.general - expected)
+      if (needs.general > 0 && needs.general > balance.general - expected.general)
         fail("BAD_REQUEST", "Not enough credits for this request")
     }
     /** The final cost, from the confirmed groups and the reviewer's prices, taken from the association's credits. */
@@ -662,6 +675,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         return move("changes_requested", c.reason)
       case "approve": {
         requireReviewer(v)
+        requireReactivated()
         requireStatus(["submitted"], "The promotion is not waiting for a decision")
         for (const choice of c.groups) {
           const target = p.content.targets[choice.targetIndex]
@@ -687,6 +701,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         return move("rejected", c.reason, await releaseCredits(p, ledger, v.sub))
       case "schedule":
         requireReviewer(v)
+        requireReactivated()
         requireStatus(["approved", "scheduled"], "Approve the promotion before scheduling it")
         if (Date.parse(c.at) < Date.now() - 60_000) fail("BAD_REQUEST", "Choose a time in the future")
         if (p.content.deadlineAt && Date.parse(c.at) > Date.parse(p.content.deadlineAt))
@@ -698,6 +713,10 @@ export function createPromotionService(deps: PromotionDependencies) {
         requireReviewer(v)
         requireStatus(["approved", "scheduled"], "Approve the promotion before marking it published")
         if (Date.parse(c.at) > Date.now() + 60_000) fail("BAD_REQUEST", "The publication time cannot be in the future")
+        // The time is chosen to the minute, and the 15-day rule reads it: an earlier one is a mistake.
+        const approvedAt = p.transitions.findLast((t) => t.to === "approved")?.at
+        if (approvedAt && Date.parse(c.at) < Date.parse(approvedAt) - 60_000)
+          fail("BAD_REQUEST", "The publication can't be before the approval")
         const urls = new Map(c.links.map((link) => [link.resolutionIndex, link.url]))
         const groups = p.resolution?.groups ?? []
         if (c.links.length !== groups.length || !groups.every((_, index) => urls.has(index)))

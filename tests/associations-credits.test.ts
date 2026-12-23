@@ -5,9 +5,11 @@ import {
   type CostInput,
   currentPeriod,
   DEFAULT_CREDIT_RULES,
+  followingPeriod,
   nextPeriod,
   periodsFrom,
   promotionCost,
+  runningPeriod,
   settlementEntries,
 } from "@/associations/credits"
 import type { Viewer } from "@/associations/service"
@@ -113,6 +115,26 @@ describe("Semesters", () => {
       "2026-10-01",
       "2027-10-01",
     ])
+  })
+  it.each([
+    ["1 September", [2, 1], [9, 1], "2028-02-01"],
+    ["moved later", [2, 1], [9, 15], "2028-02-01"],
+    ["moved earlier", [2, 1], [8, 25], "2028-02-01"],
+    ["both moved", [1, 20], [9, 15], "2028-01-20"],
+  ])("opened on 1 September runs until the next one, with its start %s", (_name, second, first, next) => {
+    const start = ([month, day]: number[]) => ({ month, day })
+    const rules = { semesterStarts: [start(second), start(first)] }
+    const last = "2027-09-01"
+    for (const day of ["2027-09-02", "2027-09-20", "2027-12-31"])
+      expect(runningPeriod(rules, last, new Date(`${day}T12:00:00Z`))).toBe(last)
+    expect(followingPeriod(rules, last)).toBe(next)
+    expect(runningPeriod(rules, last, new Date(`${next}T12:00:00Z`))).toBe(next)
+  })
+  it("another start ends the one open, when it's months later or the rules' semesters are short", () => {
+    const starts = (...days: number[][]) => ({ semesterStarts: days.map(([month, day]) => ({ month, day })) })
+    expect(followingPeriod(starts([1, 1]), "2027-09-01")).toBe("2028-01-01")
+    expect(followingPeriod(starts([2, 1], [9, 1], [10, 1]), "2027-09-01")).toBe("2027-10-01")
+    expect(runningPeriod(starts([2, 1]), null, new Date("2027-09-02T12:00:00Z"))).toBe("2027-02-01")
   })
   it("start on days every year has, each once", () => {
     const rules = (semesterStarts: { month: number; day: number }[]) =>
@@ -241,15 +263,15 @@ describe("Opening a semester", () => {
         skipped.push(await semester("2027-08-25"))
         expect(await until()).toBe("2028-02-01")
       } else {
-        // Moved later once the first one is open: that date then opens the second.
+        // Moved later once the first one is open: it's still the same semester, however it is named now.
         skipped.push(await semester("2027-09-01"))
         await t.credits.saveRules(manager, { ...ON, semesterStarts: [second, { month: 9, day }] })
-        expect(await until()).toBe("2027-09-15")
-        skipped.push(await semester("2027-09-15"))
+        expect(await until()).toBe("2028-02-01")
+        await expect(semester("2027-09-15")).rejects.toThrow(/already open/)
       }
-      if (day === 25) skipped.push(await semester("2028-02-01"))
+      skipped.push(await semester("2028-02-01"))
       expect(skipped).toEqual([1, 1])
-      expect(await semester(day === 25 ? "2028-08-25" : "2028-02-01")).toBe(0)
+      expect(await semester(day === 25 ? "2028-08-25" : "2028-09-15")).toBe(0)
       expect(t.balance(associationId, "general")).toBe(300)
       expect(await until()).toBeNull()
       vi.setSystemTime(new Date("2027-03-10T12:00:00Z"))
@@ -291,6 +313,34 @@ describe("Opening a semester", () => {
     expect(settle(bonus)).toEqual([])
   })
 
+  it("stays open, its credits assigned once, when the rules move its start", async () => {
+    const t = await open()
+    at("2027-09-02")
+    await t.credits.openPeriod(manager, { period: "2027-09-01", dryRun: false })
+    for (const day of [25, 15]) {
+      await t.credits.saveRules(manager, {
+        ...ON,
+        semesterStarts: [
+          { month: 2, day: 1 },
+          { month: day === 25 ? 8 : 9, day },
+        ],
+      })
+      at("2027-10-01")
+      expect(await t.credits.overview(manager)).toMatchObject({ current: "2027-09-01", open: true })
+      // Run again under its own name, for an association registered meanwhile; never under the new one.
+      expect(await t.credits.openPeriod(manager, { period: "2027-09-01", dryRun: false })).toMatchObject({
+        alreadyOpen: true,
+        granted: 0,
+      })
+      await expect(
+        t.credits.openPeriod(manager, { period: day === 25 ? "2027-08-25" : "2027-09-15", dryRun: false })
+      ).rejects.toThrow(/already open/)
+    }
+    expect(t.balance(t.associationId, "general")).toBe(300)
+    at("2028-02-01")
+    expect(await t.credits.overview(manager)).toMatchObject({ current: "2028-02-01", open: false })
+  })
+
   it("previews without changing anything", async () => {
     const t = promotionHarness()
     await t.association()
@@ -321,6 +371,24 @@ describe("Opening a semester", () => {
 })
 
 describe("Promotions and credits", () => {
+  it("counts what other requests need of each bucket, whichever is sent first", async () => {
+    const ownChannel = [broadcast(358)]
+    const elsewhere: PromotionTarget[] = [{ kind: "courseAll", courseCode: 362 }]
+    for (const [first, second] of [
+      [ownChannel, elsewhere],
+      [elsewhere, ownChannel],
+    ]) {
+      const t = await open({ ...ON, bonus: { amount: 100, courseCodes: [531] } })
+      await t.submitted(t.associationId, content(first))
+      await t.submitted(t.associationId, content(second))
+      // 3 general credits for the other course, half of the bonus for its own channel.
+      expect((await t.credits.account(owner, t.associationId)).expected).toEqual({ general: 300, bonus: 50 })
+      await t.submitted(t.associationId, content(ownChannel))
+      // The bonus is taken, and the general credits too.
+      await expect(t.submitted(t.associationId, content(ownChannel))).rejects.toThrow(/Not enough credits/)
+    }
+  })
+
   it("shows the estimate, charges the confirmed groups and keeps the final cost", async () => {
     const t = await open()
     const targets = [level, broadcast(358)]
@@ -337,7 +405,7 @@ describe("Promotions and credits", () => {
     expect(await t.credits.account(owner, t.associationId)).toMatchObject({
       period: PERIOD,
       balance: { general: 300, bonus: 0 },
-      expected: 250,
+      expected: { general: 250, bonus: 0 },
       courses: [531],
     })
     const result = await t.command(reviewer, id, { action: "approve", groups: groupsFor(targets) })
@@ -345,7 +413,7 @@ describe("Promotions and credits", () => {
     expect(t.balance(t.associationId, "general")).toBe(50)
     expect(t.credit.entries.at(-1)).toMatchObject({ kind: "debit", promotionId: id, amount: -250, period: PERIOD })
     expect((await t.promotions.get(owner, id)).cost?.final).toMatchObject({ amount: 250, period: PERIOD })
-    expect(await t.credits.account(owner, t.associationId)).toMatchObject({ expected: 0 })
+    expect(await t.credits.account(owner, t.associationId)).toMatchObject({ expected: { general: 0, bonus: 0 } })
   })
 
   it("refuses a group chosen twice for a target, which would be charged twice", async () => {
@@ -459,7 +527,11 @@ describe("Promotions and credits", () => {
     expect((await t.command(reviewer, id, { action: "reject", reason: "No" })).credits).toBeNull()
     expect(t.promotionRows.get(id)!.transitions.at(-1)!.data).toBeNull()
     expect(t.credit.entries).toEqual([])
-    expect(await t.credits.account(owner, associationId)).toMatchObject({ period: null, expected: 0, entries: [] })
+    expect(await t.credits.account(owner, associationId)).toMatchObject({
+      period: null,
+      expected: { general: 0, bonus: 0 },
+      entries: [],
+    })
   })
 })
 
@@ -583,5 +655,10 @@ describe("Managing credits", () => {
     )
     expect(await t.credits.saveRules(manager, ON)).toEqual({ rules: ON, before: DEFAULT_CREDIT_RULES, changed: true })
     expect(await t.credits.saveRules(manager, ON)).toMatchObject({ changed: false })
+    // Made on rules someone else has changed since.
+    const off = { ...ON, enabled: false }
+    await expect(t.credits.saveRules(manager, off, DEFAULT_CREDIT_RULES)).rejects.toMatchObject({ code: "CONFLICT" })
+    expect(await t.credits.rules()).toEqual(ON)
+    expect(await t.credits.saveRules(manager, off, ON)).toMatchObject({ changed: true })
   })
 })

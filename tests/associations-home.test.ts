@@ -169,12 +169,24 @@ describe("Home items about associations", () => {
       { kind: "request.changes", targetId: registration.id, urgency: "action" },
       { kind: "profile.draft", urgency: "todo" },
     ])
+    // The Direttivo may ask to change the profile before deciding on the registration.
+    const draft = h.h.rows.get(id)!.requests[1]
+    await h.h.command(stranger, id, { action: "submit", requestId: registration.id })
+    await h.h.command(stranger, id, { action: "submit", requestId: draft.id })
+    expect(await kinds(h, stranger)).toEqual([])
+    await review(h, id, "changes")
+    expect(await itemsOf(h, stranger)).toMatchObject([
+      { kind: "profile.changes", targetId: draft.id, urgency: "action" },
+    ])
     const alfa = await h.association()
     await h.h.command(partner, alfa, { action: "access", explanation: "I am the new president" })
     expect(await kinds(h, partner)).toEqual([])
     await review(h, alfa, "changes")
     expect(await itemsOf(h, partner)).toMatchObject([{ kind: "request.changes", associationId: alfa }])
     expect(await kinds(h, owner)).toEqual([])
+    // Suspended, the association takes no answer.
+    await setStatus(h, alfa, "suspended")
+    expect(await kinds(h, partner)).toEqual([])
   })
 
   it("contact.stale: one per contact, for the responsibles, until it is linked again", async () => {
@@ -292,6 +304,11 @@ describe("Home items about events", () => {
     expect((await eventsOf(h, owner, id)).filter(([kind]) => kind === "event.toAnswer")).toEqual([
       ["event.toAnswer", event],
     ])
+    // Declined, it stays online under PoliNetwork's name: no longer theirs to be reminded of.
+    h.rows.get(event)!.published!.content.startsAt = inDays(3)
+    expect(await eventsOf(h, collaborator, id)).toEqual([["event.upcoming", event]])
+    await h.command(owner, event, { action: "respondCollaboration", associationId: id, accept: false })
+    expect([await eventsOf(h, owner, id), await eventsOf(h, collaborator, id)]).toEqual([[], []])
   })
 
   it("event.upcoming: the representatives, for what the website shows in the next 7 days", async () => {
@@ -368,7 +385,7 @@ describe("Home items about events", () => {
 })
 
 describe("Home", () => {
-  it("keeps only what someone waits on for a suspended association, and nothing of an archived or deleted one", async () => {
+  it("keeps only what can still be acted on for a suspended association, and nothing of an archived or deleted one", async () => {
     const h = eventHarness()
     const id = await h.association()
     await h.events.create(owner, { id: randomUUID(), associationId: id, content: content() })
@@ -378,7 +395,15 @@ describe("Home", () => {
     h.h.rows.get(id)!.published = null
     expect(await kinds(h, owner)).toEqual(["contact.stale", "event.draft", "profile.unpublished"])
     await setStatus(h, id, "suspended")
-    expect(await kinds(h, owner)).toEqual(["contact.stale"])
+    // Its contacts and its profile cannot be changed until it is active again.
+    expect(await kinds(h, owner)).toEqual([])
+    await setStatus(h, id, "active")
+    await saveProfile(h, owner, id)
+    await h.h.command(owner, id, { action: "submit", requestId: requestId(h, id) })
+    await review(h, id, "changes")
+    expect(await kinds(h, owner)).toEqual(["profile.changes", "contact.stale", "event.draft"])
+    await setStatus(h, id, "suspended")
+    expect(await kinds(h, owner)).toEqual([])
     await setStatus(h, id, "archived")
     expect(await kinds(h, owner)).toEqual([])
     await setStatus(h, id, "active")

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
 import type { CatalogueCourse, CreditRules, PromotionCommand, PromotionContent } from "@/associations/contract"
 import {
@@ -102,8 +103,10 @@ export function promotionHarness() {
       .reduce((sum, e) => sum + e.amount, 0)
   const creditStore: CreditStore = {
     rules: async () => structuredClone(credit.rules),
-    async saveRules(rules) {
+    async saveRules(rules, _actor, from) {
       const before = credit.rules
+      if (from && !isDeepStrictEqual(before, rules) && !isDeepStrictEqual(before, from))
+        throw new TRPCError({ code: "CONFLICT", message: "The credit rules changed in the meantime" })
       credit.rules = structuredClone(rules)
       return { before, changed: JSON.stringify(before) !== JSON.stringify(rules) }
     },
