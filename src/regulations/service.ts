@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server"
-import { and, asc, count, desc, eq, exists, gt, inArray, isNull, ne, or, sql } from "drizzle-orm"
+import { and, asc, count, desc, eq, exists, getTableColumns, gt, inArray, isNull, ne, or, sql } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import {
   assignments,
@@ -53,6 +53,25 @@ export type Viewer = {
 
 type DraftRow = typeof drafts.$inferSelect
 type DocumentRow = typeof documents.$inferSelect
+
+// Lists show titles and states: a document's sources weigh hundreds of kilobytes, so they are never read for one.
+const { baseFiles: _baseFiles, frozenFiles: _frozenFiles, ...draftHeadColumns } = getTableColumns(drafts)
+/** A draft without its text. */
+type DraftHead = Omit<DraftRow, "baseFiles" | "frozenFiles">
+
+const { files: _files, ...versionColumns } = getTableColumns(versions)
+const versionHeadColumns = {
+  ...versionColumns,
+  /**
+   * Whether its entry file is among its sources, looked at only for a version without a PDF, whose answer depends on it
+   * (`versionSummary`). Drizzle's `jsonb()` with Bun SQL stores the sources as a jsonb string, which is parsed first.
+   */
+  hasEntry: sql<boolean>`case when ${versions.pdfBlob} is null and ${versions.assetsBlob} is not null and ${versions.entry} is not null
+    then jsonb_exists(case jsonb_typeof(${versions.files}) when 'string' then (${versions.files} #>> '{}')::jsonb else ${versions.files} end, ${versions.entry})
+    else true end`,
+}
+/** A version without its text. */
+type VersionHead = Omit<typeof versions.$inferSelect, "files"> & { hasEntry: boolean }
 
 /** Refusals carry an Italian message the dashboard shows as-is. */
 export function fail(code: TRPCError["code"], message: string): never {
@@ -135,7 +154,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
     return row ?? null
   }
 
-  async function roleOf(viewer: Viewer, draft: DraftRow): Promise<C.DraftRole | null> {
+  async function roleOf(viewer: Viewer, draft: DraftHead): Promise<C.DraftRole | null> {
     // A secret draft: its creator and the members they added, whatever their permissions.
     if (draft.secret)
       return isCreator(viewer, draft) ? "editor" : ((await assignmentOf(draft.id, viewer.sub))?.role ?? null)
@@ -268,7 +287,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
   // Views
   // ------------------------------------------------------------------------------------------------------------------
 
-  async function versionSummary(row: typeof versions.$inferSelect): Promise<C.VersionSummary> {
+  async function versionSummary(row: VersionHead): Promise<C.VersionSummary> {
     let delibera: C.Delibera | null = null
     if (row.draftId) {
       const [d] = await db
@@ -286,9 +305,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
       delibera,
       publishedAt: row.publishedAt.toISOString(),
       releaseUrl: row.releaseUrl,
-      pdfAvailable:
-        row.pdfBlob !== null ||
-        (!!deps.compileVersion && row.assetsBlob !== null && (row.entry === null || row.entry in row.files)),
+      pdfAvailable: row.pdfBlob !== null || (!!deps.compileVersion && row.assetsBlob !== null && row.hasEntry),
       draftId: row.draftId,
     }
   }
@@ -312,7 +329,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
     }
   }
 
-  async function baseOf(draft: DraftRow): Promise<C.DraftBase> {
+  async function baseOf(draft: DraftHead): Promise<C.DraftBase> {
     if (draft.baseVersionId) {
       const [v] = await db.select({ label: versions.label }).from(versions).where(eq(versions.id, draft.baseVersionId))
       return { kind: "version", id: draft.baseVersionId, label: v?.label ?? draft.baseVersionId }
@@ -325,7 +342,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
     return { kind: "draft", id: draft.baseDraftId as string, title: d?.secret ? "Bozza segreta" : (d?.title ?? "") }
   }
 
-  async function summary(draft: DraftRow, role: C.DraftRole): Promise<C.DraftSummary> {
+  async function summary(draft: DraftHead, role: C.DraftRole): Promise<C.DraftSummary> {
     return {
       id: draft.id,
       documentKey: draft.documentKey,
@@ -505,6 +522,17 @@ export function createRegulationsService(deps: RegulationsDeps) {
     return row ?? null
   }
 
+  /** As {@link latestVersion}, without its text. */
+  async function latestVersionHead(documentKey: string): Promise<VersionHead | null> {
+    const [row] = await db
+      .select(versionHeadColumns)
+      .from(versions)
+      .where(eq(versions.documentKey, documentKey))
+      .orderBy(desc(versions.publishedAt))
+      .limit(1)
+    return row ?? null
+  }
+
   async function me(viewer: Viewer): Promise<C.Me> {
     const [{ assigned }] = await db
       .select({ assigned: count() })
@@ -521,7 +549,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
       : all.filter((d) => held.some((h) => h.documentKey === null || h.documentKey === d.key))
     const rectifiable = []
     for (const document of scope) {
-      const latest = await latestVersion(document.key)
+      const latest = await latestVersionHead(document.key)
       rectifiable.push({
         documentKey: document.key,
         title: document.title,
@@ -573,7 +601,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
   }
 
   async function documentView(row: DocumentRow): Promise<C.DocumentInfo> {
-    const latest = await latestVersion(row.key)
+    const latest = await latestVersionHead(row.key)
     return {
       key: row.key,
       title: row.title,
@@ -705,7 +733,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
    * Points a version at other assets. An imported version's PDF is only ever compiled here from its sources and
    * assets, so it's dropped and compiled again on the next download; an emanated version keeps its release's PDF.
    */
-  async function switchAssets(version: typeof versions.$inferSelect, assetsHash: string) {
+  async function switchAssets(version: Pick<VersionHead, "id" | "tag">, assetsHash: string) {
     await db
       .update(versions)
       .set(version.tag === null ? { assetsBlob: assetsHash, pdfBlob: null } : { assetsBlob: assetsHash })
@@ -735,7 +763,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
     for (const doc of manifest.documents) {
       const [row] = await db.select().from(documents).where(eq(documents.key, doc.key))
       if (!row || row.storage !== "repo") continue
-      const latest = await latestVersion(doc.key)
+      const latest = await latestVersionHead(doc.key)
       if (!latest) continue
       const { assets } = await deps.legal.readDocument(doc, doc.template ? manifest.templates[doc.template] : null)
       const assetsHash = await storeAssets(assets)
@@ -843,16 +871,16 @@ export function createRegulationsService(deps: RegulationsDeps) {
     const filters = [isNull(drafts.deletedAt)]
     if (input.documentKey) filters.push(eq(drafts.documentKey, input.documentKey))
     if (!input.includeClosed) filters.push(inArray(drafts.state, [...OPEN_STATES]))
-    let rows: DraftRow[]
+    let rows: DraftHead[]
     if (viewer.can(P.read) || viewer.can(P.write))
       rows = await db
-        .select()
+        .select(draftHeadColumns)
         .from(drafts)
         .where(and(...filters))
     else
       rows = (
         await db
-          .select({ draft: drafts })
+          .select({ draft: draftHeadColumns })
           .from(drafts)
           .innerJoin(assignments, and(eq(assignments.draftId, drafts.id), eq(assignments.userSub, viewer.sub)))
           .where(and(...filters))
@@ -1711,7 +1739,8 @@ export function createRegulationsService(deps: RegulationsDeps) {
       fail("BAD_REQUEST", "Si carica una nuova versione solo dei documenti caricati come PDF.")
     const pdf = await readPdf(input.file)
     const id = await db.transaction((tx) => insertUpload(tx, document.key, pdf))
-    return versionSummary(await versionRow(id))
+    const [version] = await db.select(versionHeadColumns).from(versions).where(eq(versions.id, id))
+    return versionSummary(version)
   }
 
   /**
@@ -1804,7 +1833,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
     listVersions: async (viewer: Viewer, documentKey: string) => {
       requirePermission(viewer, P.read, "Serve il permesso regulations:read.")
       const rows = await db
-        .select()
+        .select(versionHeadColumns)
         .from(versions)
         .where(eq(versions.documentKey, documentKey))
         .orderBy(desc(versions.publishedAt))
