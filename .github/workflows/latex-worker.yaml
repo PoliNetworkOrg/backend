@@ -32,6 +32,8 @@ concurrency:
 
 env:
   BASE_IMAGE: ghcr.io/polinetworkorg/legal-texlive:latest
+  # With the digest read once per run, so the checked and the pushed image have the same base.
+  BASE_REPOSITORY: ghcr.io/polinetworkorg/legal-texlive
   IMAGE: ghcr.io/polinetworkorg/latex-worker:latest
 
 jobs:
@@ -96,7 +98,7 @@ jobs:
         with:
           context: .
           file: docker/latex-worker.Dockerfile
-          build-args: TEXLIVE_IMAGE=${{ env.BASE_IMAGE }}
+          build-args: TEXLIVE_IMAGE=${{ env.BASE_REPOSITORY }}@${{ steps.base.outputs.digest }}
           platforms: linux/amd64
           load: true
           tags: latex-worker:check
@@ -114,7 +116,7 @@ jobs:
         with:
           context: .
           file: docker/latex-worker.Dockerfile
-          build-args: TEXLIVE_IMAGE=${{ env.BASE_IMAGE }}
+          build-args: TEXLIVE_IMAGE=${{ env.BASE_REPOSITORY }}@${{ steps.base.outputs.digest }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ env.IMAGE }}

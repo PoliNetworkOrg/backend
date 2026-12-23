@@ -151,7 +151,7 @@ it.skipIf(!hasXelatex)(
         .split("\n")
         .findLast((line) => line.startsWith('{"checked"')) ?? "{}"
     )
-    expect(result.checked).toHaveLength(10)
+    expect(result.checked).toHaveLength(11)
   },
   95_000
 )

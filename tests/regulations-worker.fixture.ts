@@ -143,6 +143,24 @@ try {
   assert.equal(after.status === "done" && after.ok, true)
   checked.push("LaTeX can't write to the cached bundle through an asset's link")
 
+  // A missing font must not start TeX's font generators: other compiles could read this workdir through their processes.
+  // Each one that ran and failed is listed in missfont.log.
+  const fontless = await client.compile({
+    key: "d5",
+    hash: "0".repeat(64),
+    entry: "main.tex",
+    assets: assetsHash,
+    files: doc("\\suppressfontnotfounderror=1 \\font\\x=nosuchfont10 "),
+  })
+  assert.equal(fontless.status === "done" && fontless.ok, true)
+  const workdirs = readdirSync(join(dir, "work/w"), { recursive: true }).map(String)
+  assert.ok(workdirs.some((path) => path.endsWith("main.pdf")))
+  assert.deepEqual(
+    workdirs.filter((path) => path.endsWith("missfont.log")),
+    []
+  )
+  checked.push("a missing font starts none of TeX's font generators")
+
   // Compiles that miss the same bundle upload it at the same time: every upload succeeds.
   const shared: AssetBundle = {
     version: 1,

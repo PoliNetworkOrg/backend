@@ -3,7 +3,9 @@
 #   docker run --rm -i --user 10200 --read-only --network none --tmpfs /work:uid=10200 --tmpfs /tmp:uid=10200 \
 #     --entrypoint sh <image> -s < docker/latex-worker-check.sh
 set -eu
+# The environment of src/regulations/worker/xelatex.ts.
 export HOME=/tmp TEXMFVAR=/tmp/texmf-var TEXMFCONFIG=/tmp/texmf-config openin_any=p openout_any=p
+export MKTEXTFM=0 MKTEXPK=0 MKTEXMF=0 MKTEXTEX=0 MKTEXFMT=0
 
 if [ "$(id -u)" = 0 ]; then echo "FAIL: run this as the worker's uid, not root"; exit 1; fi
 for b in xetex xdvipdfmx prlimit sh; do
@@ -18,6 +20,14 @@ printf '%s\n' '\documentclass{article}\begin{document}ok\end{document}' > main.t
 /usr/bin/prlimit --as=1073741824 -- xelatex -no-shell-escape -interaction=nonstopmode -halt-on-error main.tex > /dev/null
 test -s main.pdf
 echo "ok: a document compiles"
+
+# A missing font must not start TeX's generators, whose helpers are readable and run in the workdir.
+mkdir -p /work/b && cd /work/b
+printf '%s\n' '\documentclass{article}\begin{document}\suppressfontnotfounderror=1 \font\x=nosuchfont10 ok\end{document}' > main.tex
+/usr/bin/prlimit --as=1073741824 -- xelatex -no-shell-escape -interaction=nonstopmode -halt-on-error main.tex > /dev/null 2> err.txt
+if grep -q 'Running mktex' err.txt || [ -e missfont.log ]; then echo "FAIL: a missing font starts TeX's generators"; exit 1; fi
+echo "ok: a missing font starts no generator"
+cd /work/a
 
 # A compile that keeps running: its working directory must not be reachable through /proc.
 printf '%s\n' '\documentclass{article}\begin{document}\count1=0 \loop\advance\count1 1 \ifnum\count1<100000000\repeat\end{document}' > busy.tex
