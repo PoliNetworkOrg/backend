@@ -4,6 +4,7 @@ import { type AuditTargetOf, audit } from "@/audit/option"
 import { dashboard } from "@/idp/policies"
 import { type Volunteer, volunteerSchema } from "@/people/contract"
 import { createTRPCRouter, policy } from "@/trpc"
+import { CountSchema } from "@/utils/count-schema"
 import * as C from "./contract"
 import { MAX_RECEIPT_BYTES } from "./fees"
 import type { SociService } from "./service"
@@ -77,6 +78,8 @@ export function createSociRouter(soci: SociService, people?: SociPeopleLink) {
   return createTRPCRouter({
     members: createTRPCRouter({
       list: read.output(C.sociListSchema).query(() => soci.list()),
+      /** How many soci of `list` have not left. */
+      activeCount: read.output(CountSchema).query(() => soci.activeCount()),
       get: read
         .input(C.numberInputSchema)
         .output(socioDetailSchema)
@@ -119,6 +122,11 @@ export function createSociRouter(soci: SociService, people?: SociPeopleLink) {
         .input(C.feesListInputSchema)
         .output(C.feesListSchema)
         .query(({ input }) => soci.listFees(input)),
+      /** The `totals` of `list`, without its fees. */
+      totals: read
+        .input(C.feeTotalsInputSchema)
+        .output(C.feeTotalsSchema)
+        .query(({ input }) => soci.feeTotals(input)),
       file: read
         .input(C.fileInputSchema)
         .output(C.fileSchema)

@@ -5,6 +5,7 @@ import { telegramNames } from "@/audit/names"
 import { DB, SCHEMA } from "@/db"
 import { logger } from "@/logger"
 import { type CipherContext, FieldCipher } from "@/utils/cipher"
+import { announce } from "@/websocket/live"
 import {
   ITEM_ACTIONS,
   ITEM_KINDS,
@@ -13,6 +14,7 @@ import {
   type ItemSnapshot,
   type ItemView,
   itemSnapshotFields,
+  VIEWER_PERMISSIONS,
 } from "./contract"
 
 const ITEMS = SCHEMA.TG.moderationItems
@@ -46,9 +48,6 @@ const ACTION_PERMISSIONS: Record<ItemKind, Partial<Record<ItemAction, string[]>>
   campaign_review: { confirm: ["tg:moderate:global"], release: ["tg:moderate:global"] },
   granted_message: { delete: ["tg:grants:manage"], interrupt: ["tg:grants:manage"] },
 }
-
-/** Who sees the items: whoever may take one of their actions. */
-export const VIEWER_PERMISSIONS = ["tg:moderate", "tg:moderate:global", "tg:messages:delete", "tg:grants:manage"]
 
 type Can = (permission: string) => boolean
 
@@ -104,7 +103,7 @@ export async function storeItem(item: ItemSnapshot): Promise<boolean> {
     closedByTgId: item.resolution?.by?.id ?? null,
     closedVia: item.resolution?.via ?? null,
   }
-  return DB.transaction(async (tx) => {
+  const stored = await DB.transaction(async (tx) => {
     // One item of a person at a time: two that arrive together would not see each other.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`tg_moderation:${item.target.id}`}, 0))`)
     const [stored] = await tx
@@ -119,6 +118,8 @@ export async function storeItem(item: ItemSnapshot): Promise<boolean> {
     if (stored) await closeSettled(tx, item)
     return stored !== undefined
   })
+  if (stored) announce("tg.moderation")
+  return stored
 }
 
 type Transaction = Parameters<Parameters<typeof DB.transaction>[0]>[0]
@@ -169,6 +170,7 @@ export async function expireItem(id: string, now: Date): Promise<void> {
   await DB.update(ITEMS)
     .set({ expiresAt: now })
     .where(and(eq(ITEMS.id, id), openCondition(now)))
+  announce("tg.moderation")
 }
 
 function readContent(row: ItemRow): ItemContent | null {

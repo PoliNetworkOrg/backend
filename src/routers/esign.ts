@@ -12,6 +12,8 @@ import type { Caller } from "@/esign/service"
 import { formerSubjects } from "@/idp/merged-subjects"
 import { dashboard } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
+import { MonthCountsSchema } from "@/utils/calendar"
+import { CountSchema } from "@/utils/count-schema"
 
 /** Using e-signing at all; managing requests is checked on top where needed. */
 const SIGN = "esign:sign"
@@ -76,6 +78,8 @@ const placement = z.object({
 function publicPdf(pdf: PdfInfo) {
   return { pages: pdf.pages, signatures: pdf.signatures, fieldNames: pdf.fieldNames }
 }
+
+const statuses = z.array(z.enum(["in_progress", "completed", "cancelled", "declined"])).min(1)
 
 const accessKey = z.string().regex(/^[A-Za-z0-9:._-]{1,100}$/)
 const driveRule = z.object({ roles: z.array(accessKey).max(50), permissions: z.array(accessKey).max(50) })
@@ -271,13 +275,28 @@ export const esignRouter = createTRPCRouter({
         z.object({
           scope: z.enum(["inbox", "mine", "all"]),
           /** Only requests in these statuses ("mine" and "all"), e.g. the completed ones for the signed files. */
-          status: z
-            .array(z.enum(["in_progress", "completed", "cancelled", "declined"]))
-            .min(1)
-            .optional(),
+          status: statuses.optional(),
         })
       )
       .query(({ ctx, input }) => run(() => esign.listRequests(callerOf(ctx), input.scope, input.status))),
+    /**
+     * How many requests `list` would return without its limit of 200: `total`, and those sent in each of the last
+     * `months` months, oldest first.
+     */
+    history: user
+      .input(
+        z.object({
+          scope: z.enum(["mine", "all"]),
+          status: statuses.optional(),
+          months: z.int().min(1).max(60).default(12),
+        })
+      )
+      .output(z.object({ total: z.int().nonnegative(), months: MonthCountsSchema }))
+      .query(({ ctx, input }) =>
+        run(() => esign.countRequests(callerOf(ctx), input.scope, input.months, input.status))
+      ),
+    /** How many requests wait for the caller's signature: how many `list` returns for the inbox. */
+    inboxCount: user.output(CountSchema).query(({ ctx }) => run(() => esign.countInbox(callerOf(ctx)))),
     get: user
       .input(z.object({ id: z.uuid() }))
       .query(({ ctx, input }) => run(() => esign.getRequest(callerOf(ctx), input.id))),

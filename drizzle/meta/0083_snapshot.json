@@ -1,6 +1,6 @@
 {
-  "id": "07081cea-fda3-4113-aefb-e865dce67741",
-  "prevId": "c5aeb689-f466-47a3-b115-300066370ea2",
+  "id": "3e283ee4-7169-4687-9ffe-01d0021f6f6a",
+  "prevId": "7e1b2cc0-66c8-46e9-a401-892ed0482332",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -6304,6 +6304,54 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.tg_removed_groups": {
+      "name": "tg_removed_groups",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "tg_removed_groups_id_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "2147483647",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "telegram_id": {
+          "name": "telegram_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "added_at": {
+          "name": "added_at",
+          "type": "timestamp (0) with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "removed_at": {
+          "name": "removed_at",
+          "type": "timestamp (0) with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.tg_group_label_relations": {
       "name": "tg_group_label_relations",
       "schema": "",
@@ -6372,6 +6420,31 @@
           ]
         }
       },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.tg_message_days": {
+      "name": "tg_message_days",
+      "schema": "",
+      "columns": {
+        "day": {
+          "name": "day",
+          "type": "date",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "messages": {
+          "name": "messages",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
@@ -7610,434 +7683,6 @@
           "value": "(\"web_acknowledgements\".\"section\" = 'website') = (\"web_acknowledgements\".\"group_id\" IS NOT NULL)"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.web_association_credit_entry": {
-      "name": "web_association_credit_entry",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "seq": {
-          "name": "seq",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "identity": {
-            "type": "always",
-            "name": "web_association_credit_entry_seq_seq",
-            "schema": "public",
-            "increment": "1",
-            "startWith": "1",
-            "minValue": "1",
-            "maxValue": "9223372036854775807",
-            "cache": "1",
-            "cycle": false
-          }
-        },
-        "association_id": {
-          "name": "association_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "period": {
-          "name": "period",
-          "type": "varchar(10)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "bucket": {
-          "name": "bucket",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "amount": {
-          "name": "amount",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "promotion_id": {
-          "name": "promotion_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "reverses_id": {
-          "name": "reverses_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "reason": {
-          "name": "reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "actor_sub": {
-          "name": "actor_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "at": {
-          "name": "at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "web_association_credit_entry_association_idx": {
-          "name": "web_association_credit_entry_association_idx",
-          "columns": [
-            {
-              "expression": "association_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "seq",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "web_association_credit_entry_semester_idx": {
-          "name": "web_association_credit_entry_semester_idx",
-          "columns": [
-            {
-              "expression": "association_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "period",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "kind",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "bucket",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"web_association_credit_entry\".\"kind\" IN ('grant', 'bonus', 'expiry')",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "web_association_credit_entry_debit_idx": {
-          "name": "web_association_credit_entry_debit_idx",
-          "columns": [
-            {
-              "expression": "promotion_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "bucket",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"web_association_credit_entry\".\"kind\" = 'debit'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "web_association_credit_entry_reversal_idx": {
-          "name": "web_association_credit_entry_reversal_idx",
-          "columns": [
-            {
-              "expression": "reverses_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"web_association_credit_entry\".\"kind\" = 'reversal'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "web_association_credit_entry_association_id_web_association_registry_id_fk": {
-          "name": "web_association_credit_entry_association_id_web_association_registry_id_fk",
-          "tableFrom": "web_association_credit_entry",
-          "tableTo": "web_association_registry",
-          "columnsFrom": [
-            "association_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "web_association_credit_entry_promotion_id_web_association_promotion_id_fk": {
-          "name": "web_association_credit_entry_promotion_id_web_association_promotion_id_fk",
-          "tableFrom": "web_association_credit_entry",
-          "tableTo": "web_association_promotion",
-          "columnsFrom": [
-            "promotion_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "web_association_credit_entry_reverses_id_web_association_credit_entry_id_fk": {
-          "name": "web_association_credit_entry_reverses_id_web_association_credit_entry_id_fk",
-          "tableFrom": "web_association_credit_entry",
-          "tableTo": "web_association_credit_entry",
-          "columnsFrom": [
-            "reverses_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "web_association_credit_entry_kind": {
-          "name": "web_association_credit_entry_kind",
-          "value": "\"web_association_credit_entry\".\"kind\" IN ('grant', 'bonus', 'expiry', 'debit', 'reversal', 'adjustment', 'sanction')"
-        },
-        "web_association_credit_entry_bucket": {
-          "name": "web_association_credit_entry_bucket",
-          "value": "\"web_association_credit_entry\".\"bucket\" IN ('general', 'bonus')"
-        },
-        "web_association_credit_entry_amount": {
-          "name": "web_association_credit_entry_amount",
-          "value": "CASE WHEN \"web_association_credit_entry\".\"kind\" IN ('grant', 'bonus', 'reversal') THEN \"web_association_credit_entry\".\"amount\" > 0 WHEN \"web_association_credit_entry\".\"kind\" = 'adjustment' THEN \"web_association_credit_entry\".\"amount\" <> 0 ELSE \"web_association_credit_entry\".\"amount\" < 0 END"
-        },
-        "web_association_credit_entry_promotion": {
-          "name": "web_association_credit_entry_promotion",
-          "value": "(\"web_association_credit_entry\".\"kind\" IN ('debit', 'reversal')) = (\"web_association_credit_entry\".\"promotion_id\" IS NOT NULL)"
-        },
-        "web_association_credit_entry_reverses": {
-          "name": "web_association_credit_entry_reverses",
-          "value": "(\"web_association_credit_entry\".\"kind\" = 'reversal') = (\"web_association_credit_entry\".\"reverses_id\" IS NOT NULL)"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.web_association_credit_period": {
-      "name": "web_association_credit_period",
-      "schema": "",
-      "columns": {
-        "period": {
-          "name": "period",
-          "type": "varchar(10)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "opened_at": {
-          "name": "opened_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "opened_by": {
-          "name": "opened_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "opened_by_name": {
-          "name": "opened_by_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.web_association_credit_rules": {
-      "name": "web_association_credit_rules",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "identity": {
-            "type": "always",
-            "name": "web_association_credit_rules_id_seq",
-            "schema": "public",
-            "increment": "1",
-            "startWith": "1",
-            "minValue": "1",
-            "maxValue": "2147483647",
-            "cache": "1",
-            "cycle": false
-          }
-        },
-        "rules": {
-          "name": "rules",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "actor_sub": {
-          "name": "actor_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "at": {
-          "name": "at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.web_association_credit_sanction": {
-      "name": "web_association_credit_sanction",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "association_id": {
-          "name": "association_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "from_period": {
-          "name": "from_period",
-          "type": "varchar(10)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "periods": {
-          "name": "periods",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "reason": {
-          "name": "reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "actor_sub": {
-          "name": "actor_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "at": {
-          "name": "at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "web_association_credit_sanction_association_idx": {
-          "name": "web_association_credit_sanction_association_idx",
-          "columns": [
-            {
-              "expression": "association_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "web_association_credit_sanction_association_id_web_association_registry_id_fk": {
-          "name": "web_association_credit_sanction_association_id_web_association_registry_id_fk",
-          "tableFrom": "web_association_credit_sanction",
-          "tableTo": "web_association_registry",
-          "columnsFrom": [
-            "association_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.web_association_event": {

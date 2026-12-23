@@ -45,7 +45,7 @@ after it.
 
 | Consumer | Calls |
 | --- | --- |
-| Admin (dashboard) | Most `user` procedures, with the dashboard scope and IdP permissions. |
+| Admin (dashboard) | Most `user` procedures, with the dashboard scope and IdP permissions, and the socket for live updates. |
 | Web (website) | Public reads (`groups.search`, `web.*` lists) with `backend:public:read`, and report creation. |
 | Telegram bot | `tg.*` reads and ingestion, moderation records and cards, group sync, and the socket for commands. |
 | Auth | `POST /internal/events` for access changes and account merges; the backend polls its snapshot. |
