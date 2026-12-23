@@ -107,11 +107,15 @@ export function promotionHarness() {
       }
     },
   }
+  const catalogue = { down: false }
   const promotions = createPromotionService({
     store,
     registry: t.h.store,
     event: async (id) => structuredClone(t.rows.get(id) ?? null),
-    catalogue: async () => [course(531, true), course(400, false)],
+    catalogue: async () => {
+      if (catalogue.down) throw new Error("The course catalogue does not answer")
+      return [course(531, true), course(400, false)]
+    },
     exams: {
       known: async (codes) => new Set(codes.filter((code) => code === "088983")),
       search: async () => [{ examCode: "088983", nameIt: "Fondamenti di informatica", nameEn: "Computer science" }],
@@ -142,5 +146,5 @@ export function promotionHarness() {
     return id
   }
   const home = createHomeService(t.h.store, t.events, promotions)
-  return { ...t, home, promotions, promotionRows: rows, mails, command, draft, submitted, approved }
+  return { ...t, home, promotions, catalogue, promotionRows: rows, mails, command, draft, submitted, approved }
 }

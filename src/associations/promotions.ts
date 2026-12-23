@@ -386,7 +386,8 @@ export function createPromotionService(deps: PromotionDependencies) {
       input: { id: string; associationId: string; content: PromotionContent; eventId?: string | undefined }
     ) {
       const eventId = input.eventId ?? null
-      const refs = await references(input.content, eventId)
+      // Only a new promotion needs them: a retry confirms the save even while a catalogue does not answer.
+      const refs = await references(input.content, eventId).catch((error: unknown) => ({ error }))
       // Reported only once the account is known to be a representative: it says whether an event exists.
       const eventRefusal = eventId
         ? await requireSourceEvent(eventId, input.associationId).catch((error: unknown) => ({ error }))
@@ -398,6 +399,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         // A retry confirms the save even after, say, its event was cancelled.
         if (!replay) {
           if (eventRefusal) throw eventRefusal.error
+          if ("error" in refs) throw refs.error
           check(input.content, null, refs)
         }
         const now = new Date().toISOString()
