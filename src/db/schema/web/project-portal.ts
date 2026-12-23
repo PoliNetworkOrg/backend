@@ -132,8 +132,8 @@ export const projectMail = createTable.web(
  * An owner's invitation to manage a project (`invites.create`). The token exists only in the email: the row keeps its
  * SHA-256 (`token_hash`). An invitation is open until it is accepted, revoked or expires; open ones count towards the
  * project's owner limit, and an address has at most one open per project (an expired one is deleted when the address is
- * invited again). Accepted by the account that uses the address, it makes that account an owner; by any other, or by an
- * owner removed since it was sent (`removed_owners`), it opens a claim for the IT Lead (`request_id`).
+ * invited again); removing an owner deletes the project's open ones. Accepted by the account that uses the address, it
+ * makes that account an owner; by any other, it opens a claim for the IT Lead (`request_id`).
  */
 export const projectInvites = createTable.web(
   "project_invites",
@@ -150,9 +150,7 @@ export const projectInvites = createTable.web(
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     acceptedBy: text("accepted_by"),
     acceptedAt: timestamp("accepted_at", { withTimezone: true }),
-    /** The accounts the IT Lead removed from the owners while the invitation was open: only a claim brings them back. */
-    removedOwners: text("removed_owners").array().notNull().default([]),
-    /** The claim an acceptance by another account, or a removed owner, opened, for the IT Lead to decide. */
+    /** The claim an acceptance by another account opened, for the IT Lead to decide. */
     requestId: uuid("request_id").references(() => projectRequests.id, { onDelete: "set null" }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     ...timeColumns,

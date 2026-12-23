@@ -378,18 +378,10 @@ export const reviewDetailSchema = requestDetailSchema.extend({
   /** For a change: what the website shows now, which direct edits may have changed since `base`. */
   published: storedPublishedSchema.nullable(),
   /**
-   * For a claim opened by accepting an invitation, with an account that doesn't use the invited address or that was
-   * removed from the owners since: the address and who invited it. Null for every other request.
+   * For a claim opened by accepting an invitation with an account that doesn't use the invited address: the address and
+   * who invited it. Null for every other request.
    */
-  invite: z
-    .object({
-      email: z.string(),
-      invitedBy: accountSchema,
-      createdAt: z.string(),
-      /** The requester was removed from the project's owners after the invitation was sent. */
-      removedOwner: z.boolean(),
-    })
-    .nullable(),
+  invite: z.object({ email: z.string(), invitedBy: accountSchema, createdAt: z.string() }).nullable(),
 })
 export type ProjectReviewItem = z.infer<typeof reviewItemSchema>
 export type ProjectReviewDetail = z.infer<typeof reviewDetailSchema>
@@ -405,8 +397,7 @@ export type ProjectReviewDetail = z.infer<typeof reviewDetailSchema>
  * - `change.submitted`: a proposal for one of the viewer's projects, waiting for the IT Lead.
  * - `change.rejected`: a proposal for one of the viewer's projects the IT Lead sent back, a draft again with its reason.
  * - `invite.pending`: an open invitation to manage a project, sent to the viewer's address. The link to accept it is only
- *   in the email (`requestId` is null); accepted with this account, it makes the viewer an owner at once, or opens a
- *   claim if they were removed from the owners since it was sent.
+ *   in the email (`requestId` is null); accepted with this account, it makes the viewer an owner at once.
  */
 export const PROJECT_HOME_ITEM_KINDS = [
   "request.submitted",
@@ -572,9 +563,8 @@ export const inviteRefSchema = z.object({ id: requestId })
 export const invitationRefSchema = z.object({ token: inviteToken })
 /**
  * Accepts an invitation. With the account that uses the invited address the viewer becomes an owner at once and the
- * rest is ignored; with any other account, or one removed from the owners since the invitation was sent, it opens a
- * claim for the IT Lead, which needs `verification` (as `claim` does) and keeps `message`, or a sentence saying it came
- * from an invitation.
+ * rest is ignored; with any other account it opens a claim for the IT Lead, which needs `verification` (as `claim`
+ * does) and keeps `message`, or a sentence saying it came from an invitation.
  */
 export const acceptInviteSchema = z.object({
   token: inviteToken,
@@ -607,12 +597,10 @@ export const invitationSchema = z.object({
   invitedBy: z.string(),
   expiresAt: z.string(),
   /**
-   * The signed-in account uses the invited address: accepting makes it an owner at once. Otherwise, and whenever
-   * `removedOwner`, accepting opens a claim for the IT Lead, with a verification.
+   * The signed-in account uses the invited address: accepting makes it an owner at once. Otherwise accepting opens a
+   * claim for the IT Lead, with a verification.
    */
   addressMatches: z.boolean(),
-  /** The viewer was removed from the project's owners after the invitation was sent. */
-  removedOwner: z.boolean(),
   /** The viewer already owns the project: accepting fails with `ALREADY_OWNER`. */
   mine: z.boolean(),
 })

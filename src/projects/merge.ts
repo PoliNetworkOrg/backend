@@ -1,4 +1,4 @@
-import { and, arrayContains, eq, inArray, isNull, sql } from "drizzle-orm"
+import { and, eq, inArray, isNull, sql } from "drizzle-orm"
 import { projectInvites, projectMail, projectOwners, projectRequests } from "@/db/schema/web/project-portal"
 import type { RegulationsTx } from "@/regulations/db"
 
@@ -84,10 +84,6 @@ export async function applyProjectMerge(tx: RegulationsTx, merge: { from: string
     .update(projectInvites)
     .set({ acceptedBy: merge.into, updatedAt: now })
     .where(eq(projectInvites.acceptedBy, merge.from))
-  await tx
-    .update(projectInvites)
-    .set({ removedOwners: sql`array_replace(${projectInvites.removedOwners}, ${merge.from}, ${merge.into})` })
-    .where(arrayContains(projectInvites.removedOwners, [merge.from]))
   // Unsent emails name their recipient by account, and an owner's copy is checked against the owners when it is sent:
   // they follow the projects. Their lease stays: an attempt already sending must not be sent again.
   await tx

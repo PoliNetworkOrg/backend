@@ -223,7 +223,6 @@ const invitationOut = {
   invitedBy: "Owner",
   expiresAt: inviteOut.expiresAt,
   addressMatches: true,
-  removedOwner: false,
   mine: false,
 }
 const token = "t".repeat(43)

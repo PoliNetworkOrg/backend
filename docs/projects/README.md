@@ -113,33 +113,29 @@ an acceptance opened (`request_id`) and when it was revoked. Deleting the projec
 - `invites.list({ projectId })`: the project's open invitations, oldest first, with their full address and who sent
   them, for its owners and the IT Lead (the admin's project page and the IT Lead's Owner card).
 - `invites.revoke({ id })`: any owner of the project or the IT Lead revokes an open invitation (`INVITE_NOT_FOUND` once
-  it is accepted, revoked or expired). An invitation stays valid if its sender leaves the project. When the IT Lead
-  removes an owner, the project's open invitations that owner sent, and those sent to their address, are revoked.
-  The address is both the one last known and the one read fresh from Auth's directory, so that an account that has just
-  changed address keeps no invitation, to the old one or to the new; without a readable directory it is the one last
-  known, and the removal goes through anyway. The project's other open invitations stay, for whoever they were sent to,
-  and keep the removed account (`removed_owners`, which follows account merges): with one of them it opens a claim for
-  the IT Lead, as any account the invitation wasn't sent to. An invitation sent after the removal works as usual.
+  it is accepted, revoked or expired). An invitation stays valid if its sender leaves the project.
+- When the IT Lead removes an owner (`owners.remove`), all of the project's open invitations close, whoever sent them
+  and to whichever address: they were sent for the owners the project had then. Their rows are deleted, so whoever is
+  still wanted can be invited again the same day; the audit log keeps how many there were (`revokedInvites`).
 - Whoever becomes an owner another way (`owners.add`, a claim approved) has the open invitations to their address on
   that project revoked in the same transaction, before the owner limit is counted: they take the place that was held for
-  them.
+  them. On a claim the address is both the one last known and the one read fresh from Auth's directory, so that an
+  account that has just changed address keeps no invitation, to the old one or to the new; without a readable directory
+  it is the one last known.
 - `invitation({ token })` (signed in): what the landing page shows of an open invitation: the project (id, title, slug,
   logo), who invited (name), the address masked (`u•••@example.org`), when it expires, whether the viewer's account is
   the only one Auth's directory finds for the invited address (`addressMatches`, what `invites.accept` would find; from
-  the address last known while the directory cannot be read), whether the viewer was removed from the owners since it was
-  sent (`removedOwner`, and `addressMatches` is then false) and whether the viewer already owns the project (`mine`).
+  the address last known while the directory cannot be read) and whether the viewer already owns the project (`mine`).
   Never the token or the full address. `INVITE_NOT_FOUND` for an unknown, accepted, revoked or expired token,
   except that an owner of the project still reads one no longer open, with `mine`: they have nothing left to accept.
 - `invites.accept({ token, verification?, message? })` (signed in), once:
   - by the account that uses the invited address (the only one Auth's directory, read fresh, finds for it), the viewer
     becomes an owner at once (`source: "invite"`, `addedBy` the sender), vouched for by whoever invited, with no
     verification; a claim of theirs waiting on the project is approved with it;
-  - by any other account, or by an owner removed since it was sent, the viewer doesn't become an owner: a `submitted`
-    claim opens for the IT Lead. `verification` is then required (`VERIFICATION_REQUIRED`, `UNLISTED_CONTACT` as for
-    `claim`), and `message` is kept, or a sentence saying it came from an invitation. The IT Lead's `review.get` shows
-    the invited address, who invited and whether the requester was removed from the owners since (`invite`, with
-    `removedOwner`). The invitation is used: its place among the owners is freed, and the claim is approved within the
-    limit like any other.
+  - by any other account, it opens a `submitted` claim for the IT Lead, never an owner: `verification` is then required
+    (`VERIFICATION_REQUIRED`, `UNLISTED_CONTACT` as for `claim`), and `message` is kept, or a sentence saying it came
+    from an invitation. The IT Lead's `review.get` shows the invited address and who invited (`invite`). The invitation
+    is used: its place among the owners is freed, and the claim is approved within the limit like any other.
   While the directory cannot be read nobody accepts (`SERVICE_UNAVAILABLE`), and the invitation stays open. The same
   account accepting again gets the same answer and records nothing; any other account finds nothing
   (`INVITE_NOT_FOUND`). An owner gets `ALREADY_OWNER`, an account with a claim waiting on the project `CLAIM_OPEN`,
@@ -240,5 +236,5 @@ and only then, retried after a provider error, canceled, expired, and never an a
 the logs. `tests/project-mail.test.ts` checks the recipients, the template and the provider call without a database.
 `tests/project-invites-postgres.test.ts` takes invitations through PostgreSQL: accepted by the invited address (an
 owner at once) and by another account (a claim), expired, revoked, reused, over the owner limit and the daily limits,
-by a non-owner, after the sender left, by an owner removed since, their emails sent or canceled, and never an invited
-address or a token in the outbox, the audit log or the logs.
+by a non-owner, after the sender left, after an owner was removed, their emails sent or canceled, and never an invited address or a token in the
+outbox, the audit log or the logs.

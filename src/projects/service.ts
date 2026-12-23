@@ -2,7 +2,6 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import {
   and,
-  arrayContains,
   asc,
   count,
   desc,
@@ -464,7 +463,6 @@ const openInvite = (now = new Date()) =>
   and(isNull(projectInvites.acceptedAt), isNull(projectInvites.revokedAt), gt(projectInvites.expiresAt, now))
 /** The claim's message when an invitation accepted with another account comes without one. */
 const INVITE_CLAIM_MESSAGE = "Ho accettato un invito a gestire il progetto con un account diverso da quello invitato."
-const REMOVED_OWNER_CLAIM_MESSAGE = "Ho accettato un invito a gestire di nuovo il progetto."
 
 /** An address as the invitation's landing page shows it: its first character and its domain (`m•••@polimi.it`). */
 export function maskEmail(email: string) {
@@ -1667,7 +1665,6 @@ export function createProjectPortalService(deps: {
                   email: projectInvites.email,
                   invitedBy: projectInvites.invitedBy,
                   createdAt: projectInvites.createdAt,
-                  removedOwners: projectInvites.removedOwners,
                 })
                 .from(projectInvites)
                 .where(eq(projectInvites.requestId, row.id))
@@ -1679,7 +1676,6 @@ export function createProjectPortalService(deps: {
                 email: invite.email,
                 invitedBy: { sub: invite.invitedBy, name: (await identity(invite.invitedBy)).name },
                 createdAt: invite.createdAt.toISOString(),
-                removedOwner: invite.removedOwners.includes(row.requesterSub),
               }
             : null,
           published: row.kind === "change" && project ? await publishedContent(db, project.id) : null,
@@ -2032,9 +2028,12 @@ export function createProjectPortalService(deps: {
         })
       },
 
+      /**
+       * Removes an owner, and with them every open invitation to the project, whoever sent it and to whichever address:
+       * they were sent for the owners it had then. Deleted, not revoked, so that whoever is still wanted can be invited
+       * again the same day.
+       */
       async remove(input: { projectId: number; sub: string }) {
-        // Before the transaction, and never in the way of the removal.
-        const addresses = await addressesOf(input.sub)
         return db.transaction(async (tx) => {
           await awaitMerges(tx)
           const project = await lockProject(tx, input.projectId)
@@ -2043,37 +2042,15 @@ export function createProjectPortalService(deps: {
             .where(and(eq(projectOwners.projectId, project.id), eq(projectOwners.ownerSub, input.sub)))
             .returning()
           if (!removed) fail("NOT_OWNER", "NOT_FOUND")
-          // Whoever is removed must not come back, or bring someone in, through an invitation sent before: one to their
-          // address (sent before they became an owner another way), or one they sent, also as an account since merged into
-          // theirs.
-          const revokedInvites = await revokeInvites(
-            tx,
-            project.id,
-            or(
-              sentTo(addresses),
-              eq(projectInvites.invitedBy, input.sub),
-              inArray(
-                projectInvites.invitedBy,
-                tx.select({ sub: mergedSubjects.sub }).from(mergedSubjects).where(eq(mergedSubjects.intoSub, input.sub))
-              )
-            )
-          )
-          // The others stay for whoever they were sent to, but take the removed account back only with the IT Lead's yes.
-          await tx
-            .update(projectInvites)
-            .set({ removedOwners: sql`array_append(${projectInvites.removedOwners}, ${input.sub})` })
-            .where(
-              and(
-                eq(projectInvites.projectId, project.id),
-                openInvite(),
-                not(arrayContains(projectInvites.removedOwners, [input.sub]))
-              )
-            )
+          const invites = await tx
+            .delete(projectInvites)
+            .where(and(eq(projectInvites.projectId, project.id), openInvite()))
+            .returning({ id: projectInvites.id })
           return {
             result: { projectId: project.id, sub: input.sub },
             target: ownerTarget(project.id, input.sub, project.title),
             before: { owner: true, source: removed.source },
-            after: { owner: false, revokedInvites },
+            after: { owner: false, revokedInvites: invites.length },
           }
         })
       },
@@ -2081,10 +2058,9 @@ export function createProjectPortalService(deps: {
 
     /**
      * An open invitation, for its landing page: the project, who invited, the address masked, and whether the viewer
-     * uses it (accepting then makes them an owner at once, unless they were removed from the owners since), as
-     * `invites.accept` judges it. Never the token or the full address. One no longer open (accepted, revoked or expired)
-     * is still told to an owner of the project, who has nothing left to accept (adding someone as an owner revokes their
-     * invitation); anyone else finds nothing.
+     * uses it (accepting then makes them an owner at once), as `invites.accept` judges it. Never the token or the full
+     * address. One no longer open (accepted, revoked or expired) is still told to an owner of the project, who has nothing
+     * left to accept (adding someone as an owner revokes their invitation); anyone else finds nothing.
      */
     async invitation(viewer: Viewer, token: string): Promise<ProjectInvitation> {
       const [row] = await db
@@ -2095,7 +2071,6 @@ export function createProjectPortalService(deps: {
           logo: projects.logo,
           email: projectInvites.email,
           invitedBy: projectInvites.invitedBy,
-          removedOwners: projectInvites.removedOwners,
           expiresAt: projectInvites.expiresAt,
           open: sql<boolean>`${openInvite()}`,
         })
@@ -2112,7 +2087,6 @@ export function createProjectPortalService(deps: {
         ),
         identity(row.invitedBy),
       ])
-      const removedOwner = row.removedOwners.includes(viewer.sub)
       return {
         projectId: row.projectId,
         title: row.title,
@@ -2121,8 +2095,7 @@ export function createProjectPortalService(deps: {
         email: maskEmail(row.email),
         invitedBy: inviter.name,
         expiresAt: row.expiresAt.toISOString(),
-        addressMatches: addressMatches && !removedOwner,
-        removedOwner,
+        addressMatches,
         mine,
       }
     },
@@ -2275,10 +2248,10 @@ export function createProjectPortalService(deps: {
       /**
        * Accepts an invitation, once. The account that uses the invited address (as PoliNetwork Auth's directory knows it)
        * becomes an owner at once, vouched for by whoever invited it, and a claim it had waiting on the project is
-       * approved with it. Any other account, and an owner removed since the invitation was sent, opens a claim for the IT
-       * Lead instead, with a verification as every claim needs. While the directory cannot be read nobody accepts
-       * (`SERVICE_UNAVAILABLE`) and the invitation stays open: a guess could make the invited account wait for the IT
-       * Lead, and use up its invitation. The same account accepting again gets the same answer (`replay`).
+       * approved with it. Any other account opens a claim for the IT Lead instead, with a verification as every claim
+       * needs. While the directory cannot be read nobody accepts (`SERVICE_UNAVAILABLE`) and the invitation stays open: a
+       * guess could make the invited account wait for the IT Lead, and use up its invitation. The same account accepting
+       * again gets the same answer (`replay`).
        */
       async accept(
         viewer: Viewer,
@@ -2291,7 +2264,6 @@ export function createProjectPortalService(deps: {
             projectId: projectInvites.projectId,
             email: projectInvites.email,
             acceptedBy: projectInvites.acceptedBy,
-            removedOwners: projectInvites.removedOwners,
             open: sql<boolean>`${openInvite()}`,
           })
           .from(projectInvites)
@@ -2302,10 +2274,8 @@ export function createProjectPortalService(deps: {
         if (await owns(db, peek.projectId, viewer.sub)) fail("ALREADY_OWNER")
         if (!peek.open) fail("INVITE_NOT_FOUND")
         const sameAddress = await usesAddress(viewer.sub, peek.email)
-        const atOnce = (invite: { removedOwners: string[] }) =>
-          sameAddress && !invite.removedOwners.includes(viewer.sub)
         const verification = input.verification ?? null
-        if (!atOnce(peek) && !verification) fail("VERIFICATION_REQUIRED")
+        if (!sameAddress && !verification) fail("VERIFICATION_REQUIRED")
         const outcome = await db
           .transaction(async (tx) => {
             await awaitMerges(tx, viewer.sub)
@@ -2325,14 +2295,11 @@ export function createProjectPortalService(deps: {
             if (!locked || locked.acceptedAt || locked.revokedAt || locked.expiresAt <= now) fail("INVITE_NOT_FOUND")
             // Only once this is no replay, which keeps its answer whatever the Recapiti are now. They stay as they are until
             // this commits.
-            const invited = atOnce(locked)
-            // Removed since the first read.
-            if (!invited && !verification) fail("VERIFICATION_REQUIRED")
-            if (!invited) await checkContact(tx, verification)
+            if (!sameAddress) await checkContact(tx, verification)
             const accepted = { acceptedBy: viewer.sub, acceptedAt: now, updatedAt: now }
             const target = inviteTarget(locked.id, project.title)
 
-            if (invited) {
+            if (sameAddress) {
               await tx.update(projectInvites).set(accepted).where(eq(projectInvites.id, locked.id))
               // Its own place is free now that it is accepted: the owner takes it.
               await addOwner(
@@ -2381,7 +2348,7 @@ export function createProjectPortalService(deps: {
                 status: "submitted",
                 projectId: project.id,
                 requesterSub: viewer.sub,
-                message: input.message?.trim() || (sameAddress ? REMOVED_OWNER_CLAIM_MESSAGE : INVITE_CLAIM_MESSAGE),
+                message: input.message?.trim() || INVITE_CLAIM_MESSAGE,
                 verification,
                 submittedAt: now,
                 createdAt: now,
