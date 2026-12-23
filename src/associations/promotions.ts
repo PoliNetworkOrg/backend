@@ -83,8 +83,11 @@ export type PromotionNotice = {
 /** Another promotion's confirmed Telegram group, as the 15-day rule reads it. */
 export type GroupRow = { promotionId: string; telegramId: number; title: string; associationName: string; at: string }
 
-/** Another promotion of `telegramIds` that a promotion at `at`, or later, may clash with. */
-export type ReadGroups = (telegramIds: number[], at: string) => Promise<GroupRow[]>
+/**
+ * The other promotions of `telegramIds` that one at `at`, or later, may clash with, and which of `telegramIds` are
+ * Telegram groups the bot knows.
+ */
+export type ReadGroups = (telegramIds: number[], at: string) => Promise<{ rows: GroupRow[]; known: Set<number> }>
 /** The credits of the promotion's association, in the transaction that changes it. */
 export type Ledger = {
   /** Locks them until the transaction ends, then reads them. */
@@ -142,11 +145,7 @@ export type PromotionDependencies = {
     /** The courses whose tracks list each of these exams in the current academic year. */
     courses(codes: string[]): Promise<Map<string, number[]>>
   }
-  groups: {
-    /** Which of these are Telegram groups the bot knows. */
-    known(telegramIds: number[]): Promise<Set<number>>
-    search(query: string): Promise<PromotionGroup[]>
-  }
+  groups: { search(query: string): Promise<PromotionGroup[]> }
   credits: {
     /** Null with credits off: nothing is priced, checked or charged. */
     pricing: LoadPricing
@@ -160,6 +159,7 @@ function fail(code: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST", mess
   throw new TRPCError({ code, message })
 }
 
+const UNKNOWN_GROUP = "Choose a Telegram group the bot knows for each group target"
 const groupKinds = new Set<string>(PROMOTION_GROUP_KINDS)
 const isGroupTarget = (target: PromotionTarget | undefined) => !!target && groupKinds.has(target.kind)
 /** Still open: what a representative can withdraw, and the system when the association ends. */
@@ -509,11 +509,8 @@ export function createPromotionService(deps: PromotionDependencies) {
       const current = await store.get(c.id)
       if (!current) fail("NOT_FOUND", "Promotion not found")
       const checked = c.action === "save" ? c.content : c.action === "submit" ? current.content : null
-      const [refs, knownGroups, pricing] = await Promise.all([
+      const [refs, pricing] = await Promise.all([
         checked && references(checked, current.eventId),
-        c.action === "approve"
-          ? deps.groups.known(c.groups.flatMap(({ telegramId }) => (telegramId === null ? [] : [telegramId])))
-          : new Set<number>(),
         // Another request the association sends in between is priced without its exams' courses, so in full.
         c.action === "submit" || c.action === "approve"
           ? store
@@ -525,7 +522,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         if (r.deletedAt || !sees(r, v)) fail("NOT_FOUND", "Promotion not found")
         if (p.revision !== c.revision) fail("CONFLICT", "The promotion changed, reload it")
         const from = p.status
-        const mail = await apply(v, c, p, r, { refs, knownGroups, readGroups, pricing, ledger })
+        const mail = await apply(v, c, p, r, { refs, readGroups, pricing, ledger })
         const credits = p.transitions.at(-1)?.data?.credits
         return {
           mail,
@@ -571,13 +568,11 @@ export function createPromotionService(deps: PromotionDependencies) {
     r: Record,
     {
       refs,
-      knownGroups,
       readGroups,
       pricing,
       ledger,
     }: {
       refs: References | null
-      knownGroups: Set<number>
       readGroups: ReadGroups
       pricing: Pricing | null
       ledger: Ledger
@@ -607,8 +602,11 @@ export function createPromotionService(deps: PromotionDependencies) {
     }
     const requireFree = async (groups: PromotionGroupChoice[], when: string) => {
       const ids = telegramGroups(p.content.targets, groups)
-      if (ids.length && groupConflicts(await readGroups(ids, when), when).length)
-        fail("CONFLICT", "A group already has a promotion within 15 days")
+      if (!ids.length) return
+      const { rows, known } = await readGroups(ids, when)
+      // Only an approval chooses the groups: one the bot has left since does not stop a new date.
+      if (c.action === "approve" && !ids.every((id) => known.has(id))) fail("BAD_REQUEST", UNKNOWN_GROUP)
+      if (groupConflicts(rows, when).length) fail("CONFLICT", "A group already has a promotion within 15 days")
     }
     /** The association's credits, with the rules as they are under the lock; null with credits off. */
     const openBook = async () => {
@@ -696,8 +694,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         for (const choice of c.groups) {
           const target = p.content.targets[choice.targetIndex]
           if (!target) fail("BAD_REQUEST", "Confirm the groups of the promotion's own targets")
-          if (isGroupTarget(target) && (choice.telegramId === null || !knownGroups.has(choice.telegramId)))
-            fail("BAD_REQUEST", "Choose a Telegram group the bot knows for each group target")
+          if (isGroupTarget(target) && choice.telegramId === null) fail("BAD_REQUEST", UNKNOWN_GROUP)
         }
         // Each confirmed group is published to, and charged, once.
         const chosen = c.groups.filter((g) => g.telegramId !== null).map((g) => `${g.targetIndex}:${g.telegramId}`)

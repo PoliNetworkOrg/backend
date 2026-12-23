@@ -16,7 +16,7 @@ import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
 import { createEventService, ownUpcoming } from "./events"
 import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
-import { pgPromotionExams, pgPromotionGroups } from "./promotion-sources"
+import { pgPromotionExams } from "./promotion-sources"
 import { createPromotionService } from "./promotions"
 import { createPromotionStore } from "./promotions-pg"
 import { createAssociationService, type Mail } from "./service"
@@ -82,15 +82,16 @@ export const associationPromotions = createPromotionService({
   event: eventStore.event,
   catalogue: courseCatalogue,
   exams: promotionExams,
-  groups: pgPromotionGroups(DB, async (query) =>
+  groups: {
     // Hidden groups too, as every dashboard account finds them (`seesHiddenGroups`).
-    (await searchGroups({ query, limit: 20, includeHidden: true, platforms: ["tg"] })).map((g) => ({
-      telegramId: g.id,
-      title: g.title,
-      tag: g.tag,
-      labels: g.labels,
-    }))
-  ),
+    search: async (query) =>
+      (await searchGroups({ query, limit: 20, includeHidden: true, platforms: ["tg"] })).map((g) => ({
+        telegramId: g.id,
+        title: g.title,
+        tag: g.tag,
+        labels: g.labels,
+      })),
+  },
   credits: { pricing: creditPricing, bonusBalances: (ids) => creditStore.bonusBalances(ids) },
   isUpload,
   dashboardUrl,
