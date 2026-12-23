@@ -610,8 +610,11 @@ export function createPromotionService(deps: PromotionDependencies) {
     }
     /** The association's credits, with the rules as they are under the lock; null with credits off. */
     const openBook = async () => {
-      const book = pricing && (await ledger.book())
-      return pricing && book?.rules.enabled ? { book, pricing: { ...pricing, rules: book.rules } } : null
+      const book = await ledger.book()
+      if (!book.rules.enabled) return null
+      // Turned on since the prices were read: nothing may go through without its cost.
+      if (!pricing) fail("CONFLICT", "The credit rules changed in the meantime")
+      return { book, pricing: { ...pricing, rules: book.rules } }
     }
     const requireCredits = async () => {
       const credits = await openBook()

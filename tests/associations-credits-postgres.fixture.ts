@@ -43,7 +43,8 @@ try {
   const registry = createAssociationStore(db)
   const creditStore = createCreditStore(db)
   const promotionStore = createPromotionStore(db)
-  const exams = pgPromotionExams(db, () => 2998)
+  // In 2999, whose exams are not loaded yet: known, priced and searched as those of the last year loaded.
+  const exams = pgPromotionExams(db, () => 2999)
   const catalogue = pgCourseCatalogue(db)
   const portal = createAssociationService(registry, dashboardUrl, undefined, undefined, undefined, undefined, catalogue)
   const pricing = createPricing({ rules: () => creditStore.rules(), catalogue, examCourses: (c) => exams.courses(c) })
@@ -211,6 +212,7 @@ try {
     granted: 2,
     bonus: 0,
     sanctioned: 0,
+    changed: [],
   })
   assert.deepEqual(await entries(alfa), [])
   const openings = await Promise.all(

@@ -46,10 +46,13 @@ export function createAssociationCreditRouter(
       .input(C.creditOpenPeriodSchema)
       .output(C.creditOpenPeriodResultSchema)
       .mutation(async ({ ctx, input }) => {
-        const result = await credits.openPeriod(ctx.viewer, input)
-        if (input.dryRun) ctx.audit.skip()
+        const { changed, ...result } = await credits.openPeriod(ctx.viewer, input)
+        const { alreadyOpen, granted, bonus, sanctioned } = result
+        // Opened again with nothing left to give, it changed nothing.
+        if (input.dryRun || (alreadyOpen && !changed.length)) ctx.audit.skip()
         else {
-          const { alreadyOpen, granted, bonus, sanctioned } = result
+          for (const id of changed)
+            ctx.audit.add({ action: "associationCredits.renew", target: { type: "web.association.credits", id } })
           ctx.audit.set({ after: { alreadyOpen, granted, bonus, sanctioned } })
         }
         return result

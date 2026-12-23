@@ -185,11 +185,15 @@ describe("Opening a semester", () => {
       granted: 0,
       bonus: 0,
       sanctioned: 0,
+      changed: [],
     })
     expect(t.credit.entries).toHaveLength(1)
     // An association registered meanwhile gets its own.
     const late = await t.association()
-    expect(await t.credits.openPeriod(manager, { period: PERIOD, dryRun: false })).toMatchObject({ granted: 1 })
+    expect(await t.credits.openPeriod(manager, { period: PERIOD, dryRun: false })).toMatchObject({
+      granted: 1,
+      changed: [late],
+    })
     expect(t.balance(late, "general")).toBe(300)
   })
 
@@ -362,6 +366,7 @@ describe("Opening a semester", () => {
       granted: 1,
       bonus: 0,
       sanctioned: 0,
+      changed: [],
     })
     expect([t.credit.entries, t.credit.periods]).toEqual([[], []])
   })
@@ -561,6 +566,27 @@ describe("Promotions and credits", () => {
       expected: { general: 0, bonus: 0 },
       entries: [],
     })
+  })
+
+  it("lets nothing through unpriced when credits are turned on while it is being decided", async () => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    const id = await t.submitted(associationId, content([level]))
+    const waiting = await t.draft(associationId, content([level]))
+    // Off when the prices are read, on when the association's credits are, under the lock.
+    const turnedOnMeanwhile = () => {
+      const reads = [DEFAULT_CREDIT_RULES]
+      Object.defineProperty(t.credit, "rules", { configurable: true, get: () => reads.shift() ?? ON })
+    }
+    const refused = { code: "CONFLICT", message: "The credit rules changed in the meantime" }
+    turnedOnMeanwhile()
+    await expect(t.command(reviewer, id, { action: "approve", groups: groupsFor([level]) })).rejects.toMatchObject(
+      refused
+    )
+    expect(t.promotionRows.get(id)!.status).toBe("submitted")
+    turnedOnMeanwhile()
+    await expect(t.command(owner, waiting, { action: "submit" })).rejects.toMatchObject(refused)
+    expect(t.promotionRows.get(waiting)!.status).toBe("draft")
   })
 })
 

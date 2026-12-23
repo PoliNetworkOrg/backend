@@ -148,7 +148,7 @@ export type CostInput = {
   /** The association's published courses: the course discount (c. 6) and the bonus (c. 7) read only these. */
   courses: readonly number[]
   catalogue: readonly CatalogueCourse[]
-  /** The courses whose tracks list an exam this year, for an exam target without a course. */
+  /** The courses whose tracks list an exam in the last year loaded, for an exam target without a course. */
   examCourses: ReadonlyMap<string, readonly number[]>
   /** What the bonus bucket holds: targets use it in order, each whole or not at all. */
   bonusBalance: number
@@ -225,7 +225,7 @@ export type Pricing = {
 export type PricingSources = {
   rules(): Promise<CreditRules>
   catalogue(): Promise<CatalogueCourse[]>
-  /** The courses whose tracks list each of these exams in the current academic year. */
+  /** The courses whose tracks list each of these exams in the last academic year loaded. */
   examCourses(codes: string[]): Promise<Map<string, number[]>>
 }
 export type LoadPricing = (contents: { targets: readonly PromotionTarget[] }[]) => Promise<Pricing | null>
@@ -559,14 +559,19 @@ export function createCreditService(deps: CreditDependencies) {
     },
     /**
      * Assigns a semester's credits to every association that gets them (see `semesterEntries`). Run again, only those
-     * still without theirs get them, as after the rules changed. `dryRun` only counts.
+     * still without theirs get them, as after the rules changed. `dryRun` only counts. `changed` lists the associations
+     * whose credits moved, also only because what they had left expired: the audit records each.
      */
-    async openPeriod(v: Viewer, input: { period: string; dryRun: boolean }): Promise<CreditOpenPeriodResult> {
+    async openPeriod(
+      v: Viewer,
+      input: { period: string; dryRun: boolean }
+    ): Promise<CreditOpenPeriodResult & { changed: string[] }> {
       requireManager(v)
       const { period } = input
       const catalogue = await deps.catalogue()
       const by = { actorSub: v.sub, at: new Date() }
       const counts = { granted: 0, bonus: 0, sanctioned: 0 }
+      const changed: string[] = []
       const { alreadyOpen } = await store.openPeriod(
         input,
         v,
@@ -587,10 +592,11 @@ export function createCreditService(deps: CreditDependencies) {
           if (sanctioned) counts.sanctioned++
           if (entries.some((e) => e.kind === "grant")) counts.granted++
           if (entries.some((e) => e.kind === "bonus")) counts.bonus++
+          if (entries.length) changed.push(r.id)
           return entries
         }
       )
-      return { ...input, alreadyOpen, ...counts }
+      return { ...input, alreadyOpen, ...counts, changed: input.dryRun ? [] : changed }
     },
     /**
      * Adds or takes credits from one bucket, with a reason the association reads; never below zero. `id` names the
