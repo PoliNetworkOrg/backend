@@ -1,5 +1,13 @@
 export { TRPC_PATH, WS_PATH } from "./constants"
 export type {
+  ActAnswer as TgModerationAnswer,
+  ItemAction as TgModerationAction,
+  ItemKind as TgModerationKind,
+  ItemOutcome as TgModerationOutcome,
+  ItemSnapshot as TgModerationSnapshot,
+  ItemView as TgModerationItem,
+} from "./moderation/contract"
+export type {
   AccountMatch as PeopleAccountMatch,
   AdminSummary as PeopleAdminSummary,
   Assignment as PeopleAssignment,

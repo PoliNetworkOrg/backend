@@ -35,6 +35,7 @@ vi.mock("@/retention", () => {
   return {
     cleanMessages: record("messages"),
     cleanAuditLog: record("auditLog"),
+    cleanModerationItems: record("moderationItems"),
     cleanAuditEvents: record("auditEvents"),
     cleanProjectVerifications: record("projectVerifications"),
   }
@@ -193,6 +194,7 @@ describe("cron", () => {
     expect(state.retention.map((call) => call.name)).toEqual([
       "messages",
       "auditLog",
+      "moderationItems",
       "auditEvents",
       "projectVerifications",
     ])
