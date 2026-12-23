@@ -193,6 +193,57 @@ describe("dashboard totals", () => {
     expect(procedures[path]?._def).toMatchObject({ type: "query" })
   })
 
+  /** The other counts of Overview, with the list each one replaces: the same callers may read both. */
+  it.each([
+    ["audit.activity", "audit.list"],
+    ["tg.groups.history", "tg.groups.getAll"],
+    ["tg.groups.visibility", "tg.groups.getAll"],
+    ["tg.messages.history", "tg.messages.getLastByUser"],
+    ["wa.groups.visibility", "wa.groups.getAll"],
+    ["web.reports.history", "web.reports.list"],
+    ["web.contentCounts", "web.documents.getAdminCatalog"],
+    ["web.projectPortal.counts", "web.projectPortal.directory"],
+    ["people.persons.counts", "people.persons.list"],
+    ["people.persons.history", "people.persons.list"],
+    ["people.linking.approvalsCount", "people.linking.approvals"],
+    ["soci.members.activeCount", "soci.members.list"],
+    ["soci.fees.totals", "soci.fees.list"],
+    ["associationPortal.count", "associationPortal.directory"],
+    ["associationEvents.approvedByMonth", "associationEvents.queue"],
+    ["esign.requests.history", "esign.requests.list"],
+    ["esign.requests.inboxCount", "esign.requests.list"],
+    ["regulations.drafts.counts", "regulations.drafts.list"],
+    ["azure.members.counts", "azure.members.getAll"],
+    ["azure.groups.count", "azure.groups.getAll"],
+  ])("%s takes the dashboard rule of %s, and only that", (path, list) => {
+    const procedures = (appRouter as unknown as { _def: { procedures: Record<string, { _def: { meta?: unknown } }> } })
+      ._def.procedures
+    const policyOf = (name: string) => (procedures[name]?._def.meta as { policy?: { user?: unknown } }).policy
+    expect(policyOf(list)?.user).toBeDefined()
+    expect(policyOf(path)).toEqual({ user: policyOf(list)?.user })
+    expect(procedures[path]?._def).toMatchObject({ type: "query" })
+  })
+
+  it("asks for each new count with one statement that groups in PostgreSQL", async () => {
+    const all = dashboard(["admin:access", "audit:read", "tg:messages:read", "web:reports:manage"])
+    db.answer = (sql) => (sql.includes("web_faqs") || sql.includes("web_project_owners") ? [["1", "1", "1", "1"]] : [])
+    for (const path of [
+      "audit.activity",
+      "tg.groups.history",
+      "tg.messages.history",
+      "web.reports.history",
+      "web.contentCounts",
+      "web.projectPortal.counts",
+    ]) {
+      db.issued = []
+      await call(all, path)
+      expect(db.issued, path).toHaveLength(1)
+    }
+    for (const input of [{ months: 0 }, { months: 61 }, { months: 1.5 }])
+      await expect(outcome(call(all, "tg.groups.history", input))).resolves.toEqual({ code: "BAD_REQUEST" })
+    await expect(outcome(call(all, "audit.activity", { days: 732 }))).resolves.toEqual({ code: "BAD_REQUEST" })
+  })
+
   it("counts the pending reports with the condition of the default list", async () => {
     await call(dashboard(["web:reports:manage"]), "web.reports.list", {})
     await call(dashboard(["web:reports:manage"]), "web.reports.pendingCount")

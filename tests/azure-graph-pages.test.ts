@@ -4,7 +4,7 @@
  * member-writes lock and pending-number cache, and an in-memory register. Set PRINT_PAGE_COUNTS=1 to print the table.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { type FakeTenant, fakeTenant } from "./graph-fake"
+import { type FakeTenant, type FakeUser, fakeTenant } from "./graph-fake"
 import { admitExistingInput, admitInput, memoryStore, registerInput } from "./soci-fixtures"
 
 const graph = vi.hoisted(() => ({ client: undefined as unknown, getAzureClient: () => graph.client }))
@@ -19,11 +19,12 @@ vi.mock("@/utils/wait", () => ({ withRetry: (task: () => Promise<unknown>) => ta
 const ACTOR = "usr_direttivo"
 const USERS = 2500
 const SOCI = 1200
+const GROUPS = 140
 
 /** Fresh modules (no shared reads, no pending numbers) over a fresh tenant and register. */
 async function setup() {
   vi.resetModules()
-  const tenant = fakeTenant({ users: USERS, soci: SOCI, otherMembers: 5 })
+  const tenant = fakeTenant({ users: USERS, soci: SOCI, otherMembers: 5, groups: GROUPS })
   graph.client = tenant.client
   const members = await import("@/azure/functions/members")
   const directory = {
@@ -34,6 +35,8 @@ async function setup() {
     setMemberNumber: members.setMemberNumber,
     createMember: members.createMember,
     getAllGroups: async () => [],
+    countMembers: members.countMembers,
+    countGroups: members.countGroups,
     getSociMembers: members.getSociMembers,
     addToSoci: members.addToSoci,
     removeFromSoci: members.removeFromSoci,
@@ -207,6 +210,30 @@ describe("Graph directory reads and writes", () => {
     const reads = tenant.calls.filter((c) => c.method === "GET")
     expect(reads.length).toBeGreaterThan(0)
     expect(reads.every((c) => c.signal instanceof AbortSignal && c.retries === "off")).toBe(true)
+  })
+
+  it("counts the accounts, the licensed ones and the groups with one short read each, kept for a moment", async () => {
+    const { tenant, directory } = await setup()
+    for (let i = 1; i <= 30; i++) (tenant.users.get(`user-${i}`) as FakeUser).assignedLicenses = [{ skuId: "sku" }]
+    tenant.addUser({
+      mail: "guest@example.org",
+      userPrincipalName: "guest@example.org",
+      assignedLicenses: [{ skuId: "x" }],
+    })
+
+    const counts = await directory.countMembers()
+    expect(counts).toEqual({ accounts: USERS, licensed: 30 })
+    expect(await directory.countGroups()).toBe(GROUPS)
+    expect(tenant.pages()).toBe(3)
+    for (const call of tenant.calls) expect(call.query).toMatchObject({ $select: "id", $top: "1", $count: "true" })
+
+    expect(await directory.countMembers()).toEqual(counts)
+    expect(tenant.pages()).toBe(3)
+    // The list it replaces: one page of up to 999 accounts after the other, and the Soci group.
+    const listed = await directory.getMembers()
+    expect(listed).toHaveLength(counts.accounts)
+    expect(listed.filter((member) => member.assignedLicensesIds.length > 0)).toHaveLength(counts.licensed)
+    expect(tenant.pages()).toBeGreaterThan(6)
   })
 
   it("never lets anything retry creating an account", async () => {

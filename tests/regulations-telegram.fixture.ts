@@ -15,6 +15,7 @@ const { engine, WebSocketServer } = await import("@/websocket")
 /** postRegulation over the real Socket.IO server and devalue parser, with a client acting as the bot. */
 const wss = new WebSocketServer({
   authenticate: async () => ({ kind: "token", client: "bot", expiresAt: Date.now() + 60_000 }),
+  dashboards: { authenticate: async () => ({ kind: "rejected", reason: "Not in this test" }), can: () => false },
 })
 const server = Bun.serve({ port: 0, ...engine.handler(), fetch: (req, srv) => engine.handleRequest(req, srv) })
 const checked: string[] = []

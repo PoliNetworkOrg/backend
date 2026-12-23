@@ -1,8 +1,17 @@
 import { vi } from "vitest"
-import type { Course } from "@/people/contract"
-import { log, newPerson } from "@/people/model"
+import { type Course, TEAM_IDS } from "@/people/contract"
+import { assignmentsOf, log, newPerson } from "@/people/model"
 import { createPeopleService, type PeopleOptions } from "@/people/service"
-import { type Account, type Activity, emptyState, MAIL_STUCK_MS, type UnitOfWork, type Viewer } from "@/people/types"
+import {
+  type Account,
+  type Activity,
+  emptyState,
+  MAIL_STUCK_MS,
+  type PeopleState,
+  type UnitOfWork,
+  type Viewer,
+} from "@/people/types"
+import { monthEnds, romeMonths } from "@/utils/calendar"
 
 type Merge = UnitOfWork["merges"][number]
 
@@ -159,6 +168,28 @@ export function harness(overrides: Partial<PeopleOptions> = {}) {
           (m) => m.status === "sending" && m.attemptedAt && at.getTime() - Date.parse(m.attemptedAt) > MAIL_STUCK_MS
         ).length,
       }
+    },
+    async counts() {
+      const people = (held: (a: PeopleState["assignments"][string]) => boolean) =>
+        new Set(Object.keys(state.persons).filter((id) => assignmentsOf(state, id).some((a) => !a.endedOn && held(a))))
+          .size
+      return {
+        volunteers: people(() => true),
+        inTeams: people((a) => a.kind === "team"),
+        teams: TEAM_IDS.map((team) => ({ team, people: people((a) => a.team === team) })),
+      }
+    },
+    async volunteersByMonth(now, count) {
+      const months = romeMonths(now, count)
+      return monthEnds(now, months).map((day, index) => ({
+        month: months[index],
+        count: Object.keys(state.persons).filter((id) =>
+          assignmentsOf(state, id).some((a) => a.since <= day && (!a.endedOn || a.endedOn > day))
+        ).length,
+      }))
+    },
+    async awaitingApproval() {
+      return Object.values(state.assignments).filter((a) => !a.endedOn && a.status === "needs_approval").length
     },
   }
   const auth = fakeAuth()

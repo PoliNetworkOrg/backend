@@ -3,6 +3,8 @@ import type { AuditRecorder } from "@/audit"
 import { type AuditTargetOf, audit } from "@/audit/option"
 import { SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
+import { MonthCountsSchema, MonthsSchema } from "@/utils/calendar"
+import { CountSchema } from "@/utils/count-schema"
 import * as C from "./contract"
 import { fail, requireGeneral, requireSelf } from "./model"
 import type { PeopleService } from "./service"
@@ -151,6 +153,16 @@ export function createPeopleRouter(people: PeopleService) {
         .input(C.listFilterSchema)
         .output(C.personRowSchema.array())
         .query(({ ctx, input }) => people.listPeople(ctx.viewer, input)),
+      /** The volunteers and the teams they are in, counted instead of listed. */
+      counts: read.output(C.peopleCountsSchema).query(({ ctx }) => people.countPeople(ctx.viewer)),
+      /**
+       * How many volunteers there were at the end of each month (now, for the current one), oldest month first, from the
+       * dates of their roles.
+       */
+      history: read
+        .input(MonthsSchema)
+        .output(MonthCountsSchema)
+        .query(({ ctx, input }) => people.volunteersByMonth(ctx.viewer, input.months)),
       get: read
         .input(z.object({ id: C.personIdSchema }))
         .output(C.personDetailSchema)
@@ -285,6 +297,8 @@ export function createPeopleRouter(people: PeopleService) {
       recent: read.output(C.recentLinkSchema.array()).query(({ ctx }) => people.listRecentLinks(ctx.viewer)),
       attention: read.output(C.attentionSchema.array()).query(({ ctx }) => people.listAttention(ctx.viewer)),
       approvals: read.output(C.assignmentIssueSchema.array()).query(({ ctx }) => people.listApprovals(ctx.viewer)),
+      /** How many roles `approvals` lists. */
+      approvalsCount: read.output(CountSchema).query(({ ctx }) => people.countApprovals(ctx.viewer)),
       dismissAttention: link.input(C.dismissAttentionInputSchema).mutation(({ ctx, input }) => {
         ctx.audit.set({ target: { type: "people.person", id: input.personId } })
         return people.dismissAttention(ctx.viewer, input)

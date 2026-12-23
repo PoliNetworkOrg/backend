@@ -55,7 +55,7 @@ function pick(record: Record<string, unknown>, select: string | undefined) {
   return Object.fromEntries(select.split(",").map((key) => [key.trim(), record[key.trim()] ?? null]))
 }
 
-export function fakeTenant(options: { users?: number; soci?: number; otherMembers?: number } = {}) {
+export function fakeTenant(options: { users?: number; soci?: number; otherMembers?: number; groups?: number } = {}) {
   const users = new Map<string, FakeUser>()
   const soci: string[] = []
   const calls: GraphCall[] = []
@@ -88,18 +88,27 @@ export function fakeTenant(options: { users?: number; soci?: number; otherMember
   // Groups and devices can be members too: only `/members/microsoft.graph.user` leaves them out.
   const others = Array.from({ length: options.otherMembers ?? 0 }, (_, i) => `nested-group-${i}`)
 
+  const groups = Array.from({ length: options.groups ?? 0 }, (_, i) => ({ id: `group-${i}` }))
+
   function page(call: GraphCall, items: Record<string, unknown>[]) {
     const size = pageSize(call.query)
     const offset = Number(call.query.$skiptoken ?? 0)
     const value = items.slice(offset, offset + size).map((item) => pick(item, call.query.$select))
     const next = offset + size < items.length ? offset + size : null
-    if (next === null) return { value }
+    // On the first page, for an advanced query that asks for it.
+    const total =
+      call.query.$count === "true" && call.headers.ConsistencyLevel === "eventual" && offset === 0
+        ? { "@odata.count": items.length }
+        : {}
+    if (next === null) return { ...total, value }
     const params = new URLSearchParams({ ...call.query, $skiptoken: String(next) })
-    return { value, "@odata.nextLink": `${BASE}${call.path}?${params}` }
+    return { ...total, value, "@odata.nextLink": `${BASE}${call.path}?${params}` }
   }
 
-  function filterUsers(filter: string) {
+  function filterUsers(filter: string): FakeUser[] {
     const all = [...users.values()]
+    const licensed = filter.match(/^\((.+)\) and assignedLicenses\/\$count ne 0$/)
+    if (licensed) return filterUsers(licensed[1]).filter((u) => u.assignedLicenses.length > 0)
     const number = filter.match(/^employeeId eq '([^']+)'$/)
     if (number) return all.filter((u) => u.employeeId === number[1])
     const mail = filter.match(/^userPrincipalName eq '([^']+)' or mail eq '([^']+)'$/)
@@ -118,6 +127,7 @@ export function fakeTenant(options: { users?: number; soci?: number; otherMember
         throw new FakeGraphError(400, "Advanced query header missing")
       return page(call, found)
     }
+    if (path === "/groups") return page(call, groups)
     if (path.startsWith("/users/")) {
       const user = users.get(decodeURIComponent(path.slice("/users/".length)))
       if (!user) throw new FakeGraphError(404, "Request_ResourceNotFound")

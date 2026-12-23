@@ -132,6 +132,8 @@ export type Store = {
   published(): Promise<Record[]>
   /** Registered, active associations, published or not: the directory applicants search. */
   active(): Promise<Record[]>
+  /** How many of them the directory lists: counted, no record is loaded. */
+  countActive(): Promise<number>
   /**
    * `prepare` runs only for a new registration, once no saved one answers the command, and outside the transaction: it
    * may read the database without holding a connection. The check it returns runs in the transaction, and refuses the
@@ -708,6 +710,10 @@ export function createAssociationService(
       // The same records as the directory, with a migrated record's public name.
       const r = (await store.active()).find((r) => r.id === id && listed(r))
       return r ? { id: r.id, name: directoryName(r), revision: r.revision } : null
+    },
+    /** How many associations {@link directory} lists. */
+    async count() {
+      return { count: await store.countActive() }
     },
     /**
      * Every registered, active association, published on the website or not, so an applicant can ask to represent one

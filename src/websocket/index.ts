@@ -1,8 +1,11 @@
 import { Server as Engine } from "@socket.io/bun-engine"
 import * as parser from "@socket.io/devalue-parser"
-import { type Socket, Server as SocketIOServer } from "socket.io"
-import type { SocketAuth } from "@/idp/socket-auth"
+import { type Namespace, type Socket, Server as SocketIOServer } from "socket.io"
+import { DASHBOARD_NAMESPACE } from "@/constants"
+import type { DashboardAuth, SocketAuth } from "@/idp/socket-auth"
 import { logger } from "@/logger"
+import type { FromDashboard, LiveTopic, ToDashboard } from "./dashboard"
+import { TOPIC_PERMISSIONS } from "./live"
 import { OFFLINE, type PressAnswer } from "./registry"
 import type * as Telegram from "./telegram"
 
@@ -15,9 +18,18 @@ export interface SocketData {
 
 type ServerSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>
 
+type DashboardUser = Extract<DashboardAuth, { kind: "token" }>["actor"]
+type Dashboards = Namespace<FromDashboard, ToDashboard, Record<string, never>, { user: DashboardUser }>
+
 export type WebSocketServerOptions = {
   /** Checks the handshake's `auth.token`; only the Telegram bot's token is accepted (RFC v3 §8.3). */
   authenticate: (token: unknown) => Promise<SocketAuth>
+  /** The live updates' namespace: the dashboard's server connects once per open dashboard, as its user. */
+  dashboards: {
+    authenticate: (token: unknown) => Promise<DashboardAuth>
+    /** Whether the user holds the permission now: it can change while they are connected. */
+    can: (user: DashboardUser, permission: string) => boolean
+  }
 }
 
 /** A missing acknowledgement must not hang the request that triggered the emit. */
@@ -27,10 +39,17 @@ const PRESS_TIMEOUT_MS = 30_000
 
 export const engine = new Engine()
 
+/** Cuts the connection when its token expires. */
+function disconnectAt(socket: Pick<Socket, "disconnect" | "on">, expiresAt: number) {
+  const timer = setTimeout(() => socket.disconnect(true), Math.max(0, expiresAt - Date.now()))
+  socket.on("disconnect", () => clearTimeout(timer))
+}
+
 export class WebSocketServer {
   private io: SocketIOServer<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>
+  private dashboards: Dashboards
 
-  constructor(options: WebSocketServerOptions) {
+  constructor(private options: WebSocketServerOptions) {
     this.io = new SocketIOServer({ parser })
     this.io.bind(engine)
 
@@ -42,8 +61,7 @@ export class WebSocketServer {
             return next(new Error("Unauthorized"))
           }
           // The bot reconnects with a fresh token.
-          const timer = setTimeout(() => socket.disconnect(true), Math.max(0, auth.expiresAt - Date.now()))
-          socket.on("disconnect", () => clearTimeout(timer))
+          disconnectAt(socket, auth.expiresAt)
           next()
         },
         (error: unknown) => {
@@ -57,12 +75,41 @@ export class WebSocketServer {
       s.data.connectedAt = new Date()
       logger.info("[WS] Telegram socket connected with a token")
     })
+
+    // `of` types every namespace with the server's own events, which are the bot's.
+    this.dashboards = this.io.of(DASHBOARD_NAMESPACE) as unknown as Dashboards
+    this.dashboards.use((socket, next) => {
+      options.dashboards.authenticate(socket.handshake.auth?.token).then(
+        (auth) => {
+          if (auth.kind === "rejected") {
+            logger.warn({ reason: auth.reason }, "[WS] dashboard socket rejected")
+            return next(new Error("Unauthorized"))
+          }
+          socket.data.user = auth.actor
+          // The dashboard's server reconnects with a fresh token.
+          disconnectAt(socket, auth.expiresAt)
+          next()
+        },
+        (error: unknown) => {
+          logger.error({ error }, "[WS] dashboard socket authentication failed")
+          next(new Error("Unauthorized"))
+        }
+      )
+    })
   }
 
   close(): Promise<Error | null> {
     return new Promise((res) => {
       this.io.close((err) => res(err ?? null))
     })
+  }
+
+  /** Tells the connected dashboards whose user may read `topic` that it changed. */
+  announce(topic: LiveTopic): void {
+    const { can } = this.options.dashboards
+    for (const socket of this.dashboards.sockets.values())
+      if (TOPIC_PERMISSIONS[topic].some((permission) => can(socket.data.user, permission)))
+        socket.emit("changed", topic)
   }
 
   /**

@@ -42,6 +42,8 @@ export function createProjectPortalRouter(service: ProjectPortalService, contact
   return createTRPCRouter({
     /** Every published project, without its category and order. */
     directory: signedIn.output(C.directorySchema).query(({ ctx }) => service.directory(ctx.viewer)),
+    /** How many projects `directory` lists, and how many have an owner. */
+    counts: signedIn.output(C.projectCountsSchema).query(() => service.counts()),
     /** The viewer's projects and requests. */
     mine: signedIn.output(C.mineSchema).query(({ ctx }) => service.mine(ctx.viewer)),
     /**

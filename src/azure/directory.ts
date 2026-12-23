@@ -3,6 +3,8 @@ import { azureCredentials } from "./config"
 import { getAllGroups } from "./functions/groups"
 import {
   addToSoci,
+  countGroups,
+  countMembers,
   createMember,
   deleteUser,
   findByMail,
@@ -24,6 +26,8 @@ const graphAzureDirectory: AzureDirectory = {
   setMemberNumber,
   createMember,
   getAllGroups,
+  countMembers,
+  countGroups,
   getSociMembers,
   addToSoci,
   removeFromSoci,

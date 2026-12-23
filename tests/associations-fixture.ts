@@ -14,6 +14,7 @@ import {
   type Viewer,
 } from "@/associations/service"
 import { uploadedImages } from "@/associations/uploads"
+import { romeDay } from "@/utils/calendar"
 
 export const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
 export const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
@@ -61,6 +62,8 @@ export function harness(
       ),
     published: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.published)),
     active: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.status === "active")),
+    countActive: async () =>
+      [...rows.values()].filter((r) => r.registered && r.status === "active" && !r.deletedAt).length,
     async create(r, command, actor, prepare) {
       const key = `${actor}:${command}`
       const previous = creation.get(key)
@@ -216,6 +219,18 @@ export function eventHarness() {
       [...rows.values()].filter(
         (e) => visible(e) && e.status === "submitted" && !(e.associationId && h.rows.get(e.associationId)?.deletedAt)
       ).length,
+    approvedByMonth: async (months) =>
+      months.map((month) => ({
+        month,
+        count: [...rows.values()].filter(
+          (e) =>
+            visible(e) &&
+            e.status === "approved" &&
+            !(e.associationId && h.rows.get(e.associationId)?.deletedAt) &&
+            e.content.startsAt &&
+            romeDay(new Date(e.content.startsAt)).startsWith(month)
+        ).length,
+      })),
     upcoming: async () =>
       structuredClone(
         [...rows.values()].filter((e) => visible(e) && Date.parse(e.published?.content.startsAt ?? "") > 0)
