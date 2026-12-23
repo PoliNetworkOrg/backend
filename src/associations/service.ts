@@ -296,7 +296,7 @@ function completeProfile(input: ProfileInput, r: Record, requestId: string | nul
     courses: input.courses ?? current.courses,
     crossProgramme: input.crossProgramme ?? current.crossProgramme,
     campuses: input.campuses ?? current.campuses,
-    contacts: withoutRestricted(r, contacts, edited?.contacts),
+    contacts: withoutRestricted(r, contacts),
   }
 }
 /** A read whose failure waits for the caller that needs the value: a retry answered by its receipt never does. */
