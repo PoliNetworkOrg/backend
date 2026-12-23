@@ -235,6 +235,18 @@
       },
       "type": "query"
     },
+    "associationPortal.home": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "associationPortal.invitation": {
       "audit": null,
       "input": null,

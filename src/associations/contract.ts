@@ -523,3 +523,51 @@ export type EventManager = z.infer<typeof eventManager>
 export type EventContent = z.infer<typeof eventContentSchema>
 export type EventTransition = z.infer<typeof eventTransitionSchema>
 export type EventCommand = z.infer<typeof eventCommandSchema>
+
+/**
+ * What an account may have to do ("Da fare"). A client shows a kind it does not know generically, so kinds can be added
+ * here first.
+ */
+export const homeItemKinds = [
+  "profile.changes",
+  "profile.draft",
+  "profile.toSubmit",
+  "profile.unpublished",
+  "access.toConfirm",
+  "request.changes",
+  "contact.stale",
+  "event.toAnswer",
+  "event.changes",
+  "event.draft",
+  "event.upcoming",
+] as const
+export const homeItemSchema = z.object({
+  kind: z.enum(homeItemKinds),
+  associationId: z.uuid(),
+  associationName: z.string(),
+  /** The request, event or contact the item is about, when there is one. */
+  targetId: z.string().nullable(),
+  /** "action": someone waits on this account. "todo": unfinished work. "info": no action needed. */
+  urgency: z.enum(["action", "todo", "info"]),
+  /** When it matters: an event's start, or when a request was opened. */
+  at: z.string().nullable(),
+})
+const homeCount = z.number().int().nonnegative()
+export const homeSchema = z.object({
+  /** By urgency, then `at` (undated last), then the association's name. */
+  items: z.array(homeItemSchema),
+  /** How long the approvers' queues are. Null for everyone else; a counter is there only for who reviews its queue. */
+  counters: z
+    .object({
+      /** Profile proposals to review (`associations:review`, as the next three). */
+      profiles: homeCount.optional(),
+      registrations: homeCount.optional(),
+      /** Access and representative requests waiting for the Direttivo, not for a responsible or an invited person. */
+      access: homeCount.optional(),
+      events: homeCount.optional(),
+    })
+    .nullable(),
+})
+export type HomeItemKind = (typeof homeItemKinds)[number]
+export type HomeItem = z.infer<typeof homeItemSchema>
+export type Home = z.infer<typeof homeSchema>
