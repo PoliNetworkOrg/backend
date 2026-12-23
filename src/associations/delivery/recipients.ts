@@ -96,7 +96,7 @@ function makeCheck(
       try: () => openMail(queued),
       catch: (error) => new AssociationRecipientCheckError({ mailId: claim.id, check: "open", code: errorCode(error) }),
     })
-    const reader = (mail.promotion || mail.credits) && mail.recipient?.sub
+    const reader = (mail.promotion || mail.credits || !mail.to) && mail.recipient?.sub
     if (reader) {
       const to = yield* read("recipient", async () => {
         const address = await sources.address?.(reader)

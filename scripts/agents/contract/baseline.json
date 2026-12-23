@@ -230,7 +230,19 @@
     "associationPortal.command": {
       "audit": {
         "capture": "full",
-        "fields": ["action", "decision", "destinationId", "hide", "remove", "requestId", "role", "status", "sub"],
+        "fields": [
+          "action",
+          "decision",
+          "destinationId",
+          "hide",
+          "leave",
+          "remove",
+          "requestId",
+          "role",
+          "status",
+          "step",
+          "sub"
+        ],
         "target": true
       },
       "input": null,

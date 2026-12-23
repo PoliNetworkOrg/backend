@@ -617,8 +617,15 @@ try {
     { sub: "contact-rep", name: "Referente", email: "contact-rep@example.org", operator: false } as never,
     { action: "collaboration", open: true, contactId: reservedContact.id }
   )
+  // So does a handover: it follows its account into another one, and closes once that one is revoked.
+  assert.equal(messy.handover, null)
+  await contactsCommand(
+    { sub: "contact-rep", name: "Referente", email: "contact-rep@example.org", operator: false } as never,
+    { action: "handoverStart" }
+  )
   await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "contact-rep", into: "contact-rep-new" }))
   const mergedContacts = await contactsRecord()
+  assert.equal(mergedContacts.handover?.outgoingSub, "contact-rep-new")
   assert.deepEqual(
     [
       mergedContacts.published?.contacts[0]?.linkedSub,
@@ -631,6 +638,11 @@ try {
   assert.deepEqual(await stale(), [false, false])
   await contactsCommand(staff, { action: "revoke", sub: "contact-rep-new", reason: "Graduated" })
   assert.deepEqual(await stale(), [true, true])
+  const handedOver = await contactsRecord()
+  assert.deepEqual(
+    [handedOver.handover, handedOver.events.filter((e) => e.action.startsWith("handover.")).map((e) => e.action)],
+    [null, ["handover.started", "handover.cancelled"]]
+  )
 
   console.log(
     JSON.stringify({
@@ -648,6 +660,7 @@ try {
         "concurrent requests over the daily limit",
         "courses and campuses",
         "contacts and the collaboration flag",
+        "handover",
       ],
     })
   )

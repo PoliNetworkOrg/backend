@@ -11,6 +11,7 @@ import {
   associationRegistry,
 } from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
+import { settleHandover } from "./handover"
 import { closePendingRepresentation, type Record } from "./service"
 
 /**
@@ -61,6 +62,7 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
   for (const profile of [r.profile, r.published, ...r.requests.map((q) => q.profile)])
     for (const contact of profile?.contacts ?? []) contact.linkedSub = swap(contact.linkedSub)
   for (const contact of r.contacts ?? []) contact.linkedSub = swap(contact.linkedSub)
+  if (r.handover) r.handover.outgoingSub = swap(r.handover.outgoingSub)
   for (const accepted of r.acceptedInvitations ?? []) accepted.sub = swap(accepted.sub)
   const receipts = new Map<string, Record["commands"][number]>()
   for (const entry of r.commands) {
@@ -114,6 +116,7 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     kept = true
     return false
   })
+  settleHandover(r, "PoliNetwork")
   return changed
 }
 

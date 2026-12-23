@@ -33,6 +33,7 @@ export const HOME_URGENCY = {
   "promotion.draft": "todo",
   "promotion.scheduled": "info",
   "promotion.published": "info",
+  "handover.ongoing": "todo",
 } satisfies { [K in HomeItemKind]: HomeItem["urgency"] }
 /** What the commands refuse while the association is suspended: nothing to do about them until it is active again. */
 const NEEDS_ACTIVE: ReadonlySet<HomeItemKind> = new Set(["profile.changes", "contact.stale"])
@@ -153,6 +154,8 @@ function representativeItems(r: Record, v: Viewer, role: Record["members"][numbe
     if (canConfirmAccess(r, q, v.sub)) items.push({ kind: "access.toConfirm", targetId: q.id, at: q.createdAt })
   for (const c of allContacts(r))
     if (isStaleContact(r, c)) items.push({ kind: "contact.stale", targetId: c.id, at: null })
+  if (r.handover?.outgoingSub === v.sub)
+    items.push({ kind: "handover.ongoing", targetId: r.handover.id, at: r.handover.startedAt })
   return items
 }
 
@@ -177,10 +180,11 @@ function applicantItems(r: Record, v: Viewer, member: boolean): Found[] {
   return items
 }
 
-/** Each as its queue lists it. A profile sent with a registration waits for the registration's approval. */
+/** Each as its queue lists it, and the handovers in progress. A profile sent with a registration waits for the registration's approval. */
 function requestCounters(records: Record[]) {
-  const counters = { profiles: 0, registrations: 0, access: 0 }
-  for (const r of records)
+  const counters = { profiles: 0, registrations: 0, access: 0, handovers: 0 }
+  for (const r of records) {
+    if (r.handover) counters.handovers++
     for (const q of r.requests) {
       if (q.status !== "submitted") continue
       if (q.kind === "registration") counters.registrations++
@@ -189,6 +193,7 @@ function requestCounters(records: Record[]) {
       else if (q.kind === "membership" ? q.accepted : !r.members.some((m) => canConfirmAccess(r, q, m.sub)))
         counters.access++
     }
+  }
   return counters
 }
 

@@ -13,7 +13,7 @@ import { createCreditService, createPricing } from "./credits"
 import { createCreditStore } from "./credits-pg"
 import { AssociationDelivery } from "./delivery"
 import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
-import { createEventService } from "./events"
+import { createEventService, ownUpcoming } from "./events"
 import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
 import { pgPromotionExams } from "./promotion-sources"
@@ -43,7 +43,22 @@ export const associationPortal = createAssociationService(
       )
     }),
   associationContact,
-  courseCatalogue
+  courseCatalogue,
+  async (viewer, associationId) => {
+    const [events, promotions] = await Promise.all([
+      associationEvents.list(viewer, associationId),
+      promotionStore.list({ associationId }),
+    ])
+    const item = ({ id, status, content }: { id: string; status: string; content: { title: string } }) => ({
+      id,
+      title: content.title,
+      status,
+    })
+    return {
+      events: ownUpcoming(events, associationId).map(item),
+      promotions: promotions.map(item),
+    }
+  }
 )
 const eventStore = createEventStore(DB)
 export const associationEvents = createEventService(

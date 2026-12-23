@@ -502,6 +502,7 @@ function harnessRecord(): AssociationRecord {
     invitations: [],
     contacts: [],
     collaboration: { open: false, contactId: null, updatedAt: null },
+    handover: null,
     notes: "",
     commands: [],
   }
