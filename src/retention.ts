@@ -6,8 +6,10 @@ import {
   MODERATION_ITEM_CONTENT_RETENTION_DAYS,
   MODERATION_RETENTION_MONTHS,
   PROJECT_VERIFICATION_RETENTION_DAYS,
+  REGULATIONS_COMPILE_RETENTION_DAYS,
 } from "./constants"
 import { auditEvents } from "./db/schema/common/audit-events"
+import { blobs, compileRefs, compiles, diffs, draftCompiles, versions } from "./db/schema/regulations"
 import { auditLog } from "./db/schema/tg/audit-log"
 import { messageDays } from "./db/schema/tg/message-days"
 import { messages } from "./db/schema/tg/messages"
@@ -68,7 +70,11 @@ export async function deleteInBatches(
   target: RetentionTarget,
   options: BatchOptions
 ): Promise<RetentionRun> {
-  const statement = batchDelete(target, options.batchSize)
+  return repeatBatches(client, batchDelete(target, options.batchSize), options)
+}
+
+/** Runs a batch `statement` (one row with the `deleted` count) until a batch comes back short. */
+async function repeatBatches(client: CancellableClient, statement: SQL, options: BatchOptions): Promise<RetentionRun> {
   let deleted = 0
   let batches = 0
   while (batches < options.maxBatches) {
@@ -90,17 +96,27 @@ export type CleanOptions = {
   readonly maxBatches?: number
 }
 
-async function clean(name: string, noun: string, target: RetentionTarget, options: CleanOptions) {
+async function clean(
+  name: string,
+  noun: string,
+  target: RetentionTarget | ((batchSize: number) => SQL),
+  options: CleanOptions
+) {
   try {
-    const run = await deleteInBatches(options.client, target, {
+    const batches: BatchOptions = {
       ...DEADLINES,
       batchSize: options.batchSize ?? DEFAULT_BATCHES.batchSize,
       maxBatches: options.maxBatches ?? DEFAULT_BATCHES.maxBatches,
       signal: options.signal,
-    })
+    }
+    const run =
+      typeof target === "function"
+        ? await repeatBatches(options.client, target(batches.batchSize), batches)
+        : await deleteInBatches(options.client, target, batches)
+    const verb = typeof target !== "function" && target.set ? "cleared" : "deleted"
     logger.info(
       { batches: run.batches, complete: run.complete },
-      `[CRON] END(${name}) ${target.set ? "cleared" : "deleted"} ${run.deleted} ${noun}${run.complete ? "" : ": more remain for the next run"}.`
+      `[CRON] END(${name}) ${verb} ${run.deleted} ${noun}${run.complete ? "" : ": more remain for the next run"}.`
     )
     return run
   } catch (err) {
@@ -235,4 +251,65 @@ export async function cleanProjectVerifications(options: CleanOptions) {
     set: sql`"verification" = null, "revision" = ${projectRequests.revision} + 1`,
   }
   return clean("cleanProjectVerifications", "project verification(s)", target, options)
+}
+
+/** No draft shows `hash` now: it is neither a draft's current compile nor its last good one. */
+const noDraftShows = (hash: SQL | AnyPgColumn) =>
+  sql`not exists (select 1 from ${draftCompiles} where ${draftCompiles.hash} = ${hash} or ${draftCompiles.lastGoodHash} = ${hash})`
+
+/**
+ * The regulations editor's preview compiles nobody used for {@link REGULATIONS_COMPILE_RETENTION_DAYS} days: first the
+ * drafts' references to them, then the compiles no draft refers to, each with its PDF unless something else still
+ * points to that PDF. A draft's current and last good compile always stay.
+ *
+ * Reusing a compile, compiling a text again or storing the same PDF renews `created_at` (`store-pg.ts`, `storedAgain`).
+ * Each batch locks its rows and PostgreSQL checks `created_at` again on a row renewed meanwhile, so a compile or PDF
+ * being used while this runs stays; a writer that needs one this run is deleting waits, finds it gone, and stores it
+ * again. Asset bundles are never deleted here.
+ */
+export async function cleanRegulationsCompiles(options: CleanOptions) {
+  logger.info(`[CRON] START(cleanRegulationsCompiles) retention days = ${REGULATIONS_COMPILE_RETENTION_DAYS}`)
+  const cutoff = new Date(options.now ?? new Date())
+  cutoff.setDate(cutoff.getDate() - REGULATIONS_COMPILE_RETENTION_DAYS)
+  const refs = await clean(
+    "cleanRegulationsCompiles",
+    "draft compile reference(s)",
+    {
+      table: compileRefs,
+      key: [compileRefs.draftId, compileRefs.hash],
+      where: and(lt(compileRefs.createdAt, cutoff), noDraftShows(compileRefs.hash)),
+    },
+    options
+  )
+  const batch = sql.identifier("batch")
+  const gone = sql.identifier("gone")
+  const hash = sql.identifier("hash")
+  const pdfBlob = sql.identifier("pdf_blob")
+  const pdfs = await clean(
+    "cleanRegulationsCompiles",
+    "compile(s) and their PDFs",
+    (batchSize) => sql`with ${batch} as (
+        select ${compiles.hash} from ${compiles}
+        where ${compiles.createdAt} < ${cutoff}
+          and not exists (select 1 from ${compileRefs} where ${compileRefs.hash} = ${compiles.hash})
+          and ${noDraftShows(compiles.hash)}
+        limit ${batchSize} for update skip locked
+      ), ${gone} as (
+        delete from ${compiles} using ${batch} where ${compiles.hash} = ${batch}.${hash}
+        returning ${compiles.hash} as ${hash}, ${compiles.pdfBlob} as ${pdfBlob}
+      ), "pdfs" as (
+        delete from ${blobs}
+        where ${blobs.hash} in (select ${pdfBlob} from ${gone})
+          and ${blobs.createdAt} < ${cutoff}
+          and not exists (
+            select 1 from ${compiles} where ${compiles.pdfBlob} = ${blobs.hash}
+              and ${compiles.hash} not in (select ${hash} from ${gone})
+          )
+          and not exists (select 1 from ${versions} where ${versions.pdfBlob} = ${blobs.hash} or ${versions.assetsBlob} = ${blobs.hash})
+          and not exists (select 1 from ${diffs} where ${diffs.pdfBlob} = ${blobs.hash})
+        returning 1
+      ) select (select count(*) from ${gone})::int as "deleted", (select count(*) from "pdfs")::int as "pdfs"`,
+    options
+  )
+  return { refs, compiles: pdfs }
 }

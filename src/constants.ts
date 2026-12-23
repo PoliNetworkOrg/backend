@@ -24,3 +24,8 @@ export const AUDIT_EVENTS_RETENTION_MONTHS = 24
  * this many days after the IT Lead approves or rejects the request; a withdrawn or closed one loses it at once.
  */
 export const PROJECT_VERIFICATION_RETENTION_DAYS = 30
+/**
+ * The regulations editor stores a PDF for every text a draft compiles. Compiles nobody used for this many days go,
+ * with their PDFs, unless they are a draft's current or last good one.
+ */
+export const REGULATIONS_COMPILE_RETENTION_DAYS = 30

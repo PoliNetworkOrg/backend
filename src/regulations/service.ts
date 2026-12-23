@@ -25,7 +25,7 @@ import { type AssetBundle, bundleHash, sourceHash } from "./compile/protocol"
 import { readCompilePdf, readCompileStatus } from "./compile/store-pg"
 import type * as C from "./contract"
 import { FINAL_STATES, MAX_UPLOAD_BYTES, OPEN_STATES, REGULATION_PERMISSIONS as P } from "./contract"
-import { type RegulationsDb, type RegulationsTx, sha256 } from "./db"
+import { type RegulationsDb, type RegulationsTx, sha256, storedAgain } from "./db"
 import type { Directory } from "./directory"
 import { isEditable } from "./draft-context"
 import { merge3, parseDocument, structureOf } from "./latex"
@@ -1673,7 +1673,10 @@ export function createRegulationsService(deps: RegulationsDeps) {
 
   async function insertUpload(tx: RegulationsTx, documentKey: string, pdf: Uint8Array) {
     const hash = sha256(pdf)
-    await tx.insert(blobs).values({ hash, contentType: "application/pdf", content: pdf }).onConflictDoNothing()
+    await tx
+      .insert(blobs)
+      .values({ hash, contentType: "application/pdf", content: pdf })
+      .onConflictDoUpdate(storedAgain)
     const id = nanoid(16)
     await tx.insert(versions).values({
       id,
@@ -1777,7 +1780,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
       await db
         .insert(blobs)
         .values({ hash: pdfBlob, contentType: "application/pdf", content: pdf })
-        .onConflictDoNothing()
+        .onConflictDoUpdate(storedAgain)
     }
     await db.transaction(async (tx) => {
       // One publication per document at a time: another draft published meanwhile makes this one superseded.

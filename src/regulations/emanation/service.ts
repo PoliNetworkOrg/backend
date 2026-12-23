@@ -20,7 +20,7 @@ import type { AssetBundle } from "../compile/protocol"
 import { sourceHash } from "../compile/protocol"
 import type * as C from "../contract"
 import { EMANATION_STEPS } from "../contract"
-import { type RegulationsDb, sha256 } from "../db"
+import { type RegulationsDb, sha256, storedAgain } from "../db"
 import type { DiffService } from "../diff/service"
 import type { Directory } from "../directory"
 import { applyDelibera, DeliberaMacroMissing, parseDocument } from "../latex"
@@ -594,7 +594,10 @@ export function createEmanationService(deps: {
     }
     const pdf = await gh.downloadAsset(official.id)
     const hash = sha256(pdf)
-    await db.insert(blobs).values({ hash, contentType: "application/pdf", content: pdf }).onConflictDoNothing()
+    await db
+      .insert(blobs)
+      .values({ hash, contentType: "application/pdf", content: pdf })
+      .onConflictDoUpdate(storedAgain)
     await db
       .update(versions)
       .set({ pdfBlob: hash, releaseUrl: release.url })

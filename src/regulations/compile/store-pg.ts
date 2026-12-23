@@ -1,21 +1,30 @@
-import { and, eq } from "drizzle-orm"
+import { and, eq, sql } from "drizzle-orm"
 import { blobs, compileRefs, compiles, draftCompiles } from "@/db/schema/regulations"
 import type { CompileStatus } from "../contract"
-import { type RegulationsDb, sha256 } from "../db"
+import { type RegulationsDb, sha256, storedAgain } from "../db"
 import type { CompileStore } from "./service"
 
 export function createCompileStore(db: RegulationsDb): CompileStore {
   return {
+    // Reusing a cached compile, or compiling a draft's text again, renews `created_at`: the cleanup
+    // (`cleanRegulationsCompiles`) only deletes compiles and references no one used for weeks.
     async findCompile(hash) {
-      const [row] = await db.select().from(compiles).where(eq(compiles.hash, hash))
-      return row ? { ok: row.ok, errors: row.errors, log: row.log } : null
+      const [row] = await db
+        .update(compiles)
+        .set({ createdAt: sql`now()` })
+        .where(eq(compiles.hash, hash))
+        .returning({ ok: compiles.ok, errors: compiles.errors, log: compiles.log })
+      return row ?? null
     },
     async saveCompile(hash, result) {
       let pdfBlob: string | null = null
       if (result.ok && result.pdf) {
         const content = new Uint8Array(Buffer.from(result.pdf, "base64"))
         pdfBlob = sha256(content)
-        await db.insert(blobs).values({ hash: pdfBlob, contentType: "application/pdf", content }).onConflictDoNothing()
+        await db
+          .insert(blobs)
+          .values({ hash: pdfBlob, contentType: "application/pdf", content })
+          .onConflictDoUpdate(storedAgain)
       }
       await db
         .insert(compiles)
@@ -23,7 +32,10 @@ export function createCompileStore(db: RegulationsDb): CompileStore {
         .onConflictDoNothing()
     },
     async addRef(draftId, hash) {
-      await db.insert(compileRefs).values({ draftId, hash }).onConflictDoNothing()
+      await db
+        .insert(compileRefs)
+        .values({ draftId, hash })
+        .onConflictDoUpdate({ target: [compileRefs.draftId, compileRefs.hash], set: { createdAt: sql`now()` } })
     },
     async setDraftStatus(draftId, status) {
       const now = new Date()

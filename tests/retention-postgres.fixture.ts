@@ -291,6 +291,172 @@ try {
   )
   checked.push("an aborted statement is cancelled on the server and rolls back; the transaction deadline applies")
 
+  {
+    // Regulations preview compiles: what goes after 30 days unused, and what must stay.
+    const { cleanRegulationsCompiles } = await import("@/retention")
+    const { schema } = await import("@/db/schema")
+    const r = await import("@/db/schema/regulations")
+    const { createCompileStore } = await import("@/regulations/compile/store-pg")
+    const { storedAgain } = await import("@/regulations/db")
+    const db = drizzle({ client, schema })
+    const OLD = new Date(NOW.getTime() - 60 * DAY)
+    const RECENT = new Date(NOW.getTime() - DAY)
+    const pdf = (name: string) => new TextEncoder().encode(`%PDF-${name}`)
+    await db.insert(r.documents).values({
+      key: "doc",
+      title: "Documento",
+      dir: "doc",
+      entry: "main.tex",
+      sources: ["main.tex"],
+      outputs: { pdf: "doc.pdf" },
+      tagPrefix: "doc-",
+      procedure: "rri",
+    })
+    const blob = (hash: string, createdAt: Date, contentType = "application/pdf") =>
+      db.insert(r.blobs).values({ hash, contentType, content: pdf(hash), createdAt })
+    await blob("assets", OLD, "application/json")
+    await blob("pdf-version", OLD)
+    await blob("pdf-diff", OLD)
+    await blob("orphan", OLD)
+    await db.insert(r.versions).values({
+      id: "v1",
+      documentKey: "doc",
+      tag: null,
+      label: "import",
+      files: { "main.tex": "x" },
+      sourceHash: "x",
+      publishedAt: OLD,
+      assetsBlob: "assets",
+      pdfBlob: "pdf-version",
+    })
+    const draft = (id: string) => ({
+      id,
+      documentKey: "doc",
+      title: id,
+      kind: "modifica" as const,
+      state: "bozza" as const,
+      baseVersionId: "v1",
+      baseFiles: { "main.tex": "x" },
+      createdBy: { id: "anna", name: "Anna", email: null },
+      createdAt: OLD,
+      updatedAt: OLD,
+      stateChangedAt: OLD,
+    })
+    await db.insert(r.drafts).values([draft("d1"), draft("d2")])
+    await db.insert(r.diffs).values({
+      id: "diff1",
+      draftId: "d1",
+      generation: 1,
+      status: "ready",
+      baseLabel: "v1",
+      articles: [],
+      otherChanges: [],
+      pdfBlob: "pdf-diff",
+      createdAt: OLD,
+    })
+    // name, when compiled, its PDF (stored then), when the draft referred to it.
+    const seeded: [hash: string, compiledAt: Date, pdf: string | null, refAt: Date | null][] = [
+      ["unused", OLD, "pdf-unused", OLD],
+      ["unused-failed", OLD, null, OLD],
+      ["no-ref", OLD, "pdf-no-ref", null],
+      ["current", OLD, "pdf-current", OLD],
+      ["last-good", OLD, "pdf-last-good", OLD],
+      ["recent", RECENT, "pdf-recent", RECENT],
+      ["recent-ref", OLD, "pdf-recent-ref", RECENT],
+      ["same-pdf-as-version", OLD, "pdf-version", OLD],
+      ["same-pdf-as-diff", OLD, "pdf-diff", OLD],
+      ["shares-pdf", OLD, "pdf-shared", OLD],
+      ["shares-pdf-recent", RECENT, "pdf-shared", RECENT],
+      ["reused", OLD, "pdf-reused", OLD],
+      ["referred-again", OLD, "pdf-referred-again", OLD],
+      ["pdf-stored-again", OLD, "pdf-again", OLD],
+      ["in-use", OLD, "pdf-in-use", OLD],
+      ["pdf-being-stored", OLD, "pdf-being-stored", OLD],
+    ]
+    for (const [hash, compiledAt, pdfBlob, refAt] of seeded) {
+      if (pdfBlob && !["pdf-version", "pdf-diff"].includes(pdfBlob))
+        await db
+          .insert(r.blobs)
+          .values({ hash: pdfBlob, contentType: "application/pdf", content: pdf(pdfBlob), createdAt: compiledAt })
+          .onConflictDoNothing()
+      await db
+        .insert(r.compiles)
+        .values({ hash, ok: !!pdfBlob, pdfBlob, errors: [], log: "", durationMs: 1, createdAt: compiledAt })
+      if (refAt) await db.insert(r.compileRefs).values({ draftId: "d1", hash, createdAt: refAt })
+    }
+    // d1 shows `current`; d2 shows a text that failed and keeps `last-good` as its last good PDF.
+    await db.insert(r.draftCompiles).values([
+      { draftId: "d1", state: "ok", hash: "current", lastGoodHash: "current", updatedAt: OLD },
+      { draftId: "d2", state: "error", hash: "unknown", lastGoodHash: "last-good", updatedAt: OLD },
+    ])
+    // Used today, after weeks: a cache hit, a draft compiling a text again, the same PDF stored for something else.
+    const store = createCompileStore(db)
+    assert.ok(await store.findCompile("reused"))
+    await store.addRef("d2", "referred-again")
+    await db
+      .insert(r.blobs)
+      .values({ hash: "pdf-again", contentType: "application/pdf", content: pdf("pdf-again") })
+      .onConflictDoUpdate(storedAgain)
+    // Writers busy while the cleanup runs: one holds a compile it is reusing, one is storing a PDF the cleanup wants.
+    const holding = client.begin(async (tx) => {
+      await tx.unsafe("update regulations_compiles set created_at = now() where hash = 'in-use'")
+      await Bun.sleep(1_000)
+    })
+    const storing = client.begin(async (tx) => {
+      await tx.unsafe(
+        "insert into regulations_blobs (hash, content_type, content) values ('pdf-being-stored', 'application/pdf', '\\x00') on conflict (hash) do update set created_at = now()"
+      )
+      await Bun.sleep(1_000)
+    })
+    await Bun.sleep(100)
+    const run = await cleanRegulationsCompiles({ client, signal: live(), now: NOW, batchSize: 2 })
+    await Promise.all([holding, storing])
+    const rows = async (query: string) => ((await client.unsafe(query)) as { hash: string }[]).map((row) => row.hash)
+    assert.deepEqual(await rows("select hash from regulations_compiles order by hash"), [
+      "current",
+      "in-use",
+      "last-good",
+      "recent",
+      "recent-ref",
+      "referred-again",
+      "reused",
+      "shares-pdf-recent",
+    ])
+    // A compile kept for its own use loses the references nobody renewed; `referred-again` keeps only d2's.
+    assert.deepEqual(await rows("select hash from regulations_compile_refs order by hash, draft_id"), [
+      "current",
+      "last-good",
+      "recent",
+      "recent-ref",
+      "referred-again",
+      "shares-pdf-recent",
+    ])
+    assert.deepEqual(await rows("select hash from regulations_blobs order by hash"), [
+      "assets",
+      "orphan",
+      "pdf-again",
+      "pdf-being-stored",
+      "pdf-current",
+      "pdf-diff",
+      "pdf-in-use",
+      "pdf-last-good",
+      "pdf-recent",
+      "pdf-recent-ref",
+      "pdf-referred-again",
+      "pdf-reused",
+      "pdf-shared",
+      "pdf-version",
+    ])
+    assert.deepEqual(run.refs, { deleted: 10, batches: 6, complete: true })
+    assert.deepEqual(run.compiles?.complete, true)
+    assert.equal(run.compiles?.deleted, 8)
+    const again = await cleanRegulationsCompiles({ client, signal: live(), now: NOW, batchSize: 2 })
+    assert.deepEqual([again.refs?.deleted, again.compiles?.deleted], [0, 0])
+    checked.push(
+      "preview compiles unused for 30 days go with their PDFs; a draft's current and last good, and anything used, stay"
+    )
+  }
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()
