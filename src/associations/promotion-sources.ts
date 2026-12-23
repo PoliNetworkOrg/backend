@@ -32,7 +32,7 @@ export function pgPromotionExams(db: typeof DB, year: () => number): PromotionDe
       const rows = await db
         .selectDistinct({ code: trackExams.examCode, course: trackExams.courseCode })
         .from(trackExams)
-        .where(and(eq(trackExams.academicYear, year()), inArray(trackExams.examCode, codes)))
+        .where(and(eq(trackExams.academicYear, loadedYear()), inArray(trackExams.examCode, codes)))
         .orderBy(asc(trackExams.examCode), asc(trackExams.courseCode))
       for (const { code, course } of rows) byExam.set(code, [...(byExam.get(code) ?? []), course])
       return byExam

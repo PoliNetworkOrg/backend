@@ -7,7 +7,10 @@ import { content, eventHarness, harness, owner, partner, profile, staff } from "
 import { infoGroup, manager, promotion, promotionHarness } from "./associations-promotions-fixture"
 
 const audited: Record<string, unknown>[] = []
-vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
+vi.mock("@/audit/store", () => ({
+  writeAuditEvent: async (event: Record<string, unknown> | Record<string, unknown>[]) =>
+    audited.push(...[event].flat()),
+}))
 
 Object.assign(process.env, {
   NODE_ENV: "test",
@@ -544,14 +547,23 @@ describe("Credit API", () => {
     expect(await direttivo.saveRules({ rules: ON, from: DEFAULT_CREDIT_RULES })).toEqual(ON)
     await direttivo.saveRules({ rules: ON, from: ON })
     await direttivo.openPeriod({ period: current, dryRun: true })
-    await direttivo.openPeriod({ period: current, dryRun: false })
+    // Opened again it gives nothing, and records nothing.
+    for (const alreadyOpen of [false, true])
+      expect(await direttivo.openPeriod({ period: current, dryRun: false })).toEqual({
+        period: current,
+        dryRun: false,
+        alreadyOpen,
+        granted: alreadyOpen ? 0 : 1,
+        bonus: 0,
+        sanctioned: 0,
+      })
     const adjustment = { associationId, bucket: "general", amount: -50, reason: "Motivo riservato" } as const
     const sanction = { id: crypto.randomUUID(), associationId, reason: "Motivo riservato" }
     const id = crypto.randomUUID()
     // Each sent twice, as after an answer that never came: recorded once.
     for (let i = 0; i < 2; i++) await direttivo.adjust({ id, ...adjustment })
     for (let i = 0; i < 2; i++) expect(await direttivo.sanction(sanction)).toEqual({ associationId })
-    await vi.waitFor(() => expect(audited).toHaveLength(4))
+    await vi.waitFor(() => expect(audited).toHaveLength(5))
     expect(audited.map((e) => [e.action, e.targetType, e.targetId, e.input, e.before, e.after])).toEqual([
       ["saveRules", "web.association.creditRules", null, {}, DEFAULT_CREDIT_RULES, ON],
       [
@@ -562,6 +574,7 @@ describe("Credit API", () => {
         null,
         { alreadyOpen: false, granted: 1, bonus: 0, sanctioned: 0 },
       ],
+      ["associationCredits.renew", "web.association.credits", associationId, null, null, null],
       [
         "adjust",
         "web.association.credits",
