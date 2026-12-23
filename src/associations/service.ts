@@ -34,6 +34,7 @@ import type {
 } from "./contract"
 import { MAX_OTHER_CONTACTS, MAX_PUBLIC_CONTACTS } from "./contract"
 import { type CourseCatalogue, campusesOf, checkProfileCourses, namesCourses, sortCatalogue } from "./courses"
+import type { CreditNotice } from "./credits"
 import type { EventInvite, EventNotice } from "./events"
 import type { PromotionNotice } from "./promotions"
 
@@ -50,6 +51,8 @@ export type Viewer = {
   override?: boolean
   /** Decides on promotion requests (`associations:promotions:review`): apart from `operator`, neither includes the other. */
   promotionReviewer?: boolean
+  /** Runs the promotion credits (`associations:credits:manage`), likewise on its own. */
+  creditsManager?: boolean
   email?: string
   identity?: RequesterIdentity
 }
@@ -120,6 +123,8 @@ export type Mail = {
   event?: EventNotice
   /** A promotion's notification, likewise; its `to` is read from the account in `recipient` when it is sent. */
   promotion?: PromotionNotice
+  /** A sanction on the association's credits, likewise. */
+  credits?: CreditNotice
   /** Sent only while `sub` still represents the association, as the outbox checks before sending. */
   recipient?: { associationId: string; sub: string }
   accessConfirmation?: { associationId: string; requestId: string; sub: string }

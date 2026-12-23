@@ -1,5 +1,9 @@
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm"
 import {
+  associationCreditEntry,
+  associationCreditPeriod,
+  associationCreditRules,
+  associationCreditSanction,
   associationEvent,
   associationMail,
   associationPromotion,
@@ -147,7 +151,14 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
     .update(associationPromotionTransition)
     .set({ actorSub: merge.into })
     .where(eq(associationPromotionTransition.actorSub, merge.from))
-  // Unsent event and promotion mail and access confirmations name their recipient by account, checked (and, for an invitation,
+  // The credits' movements, sanctions and rules, and who opened each semester.
+  for (const table of [associationCreditEntry, associationCreditSanction, associationCreditRules])
+    await tx.update(table).set({ actorSub: merge.into }).where(eq(table.actorSub, merge.from))
+  await tx
+    .update(associationCreditPeriod)
+    .set({ openedBy: merge.into })
+    .where(eq(associationCreditPeriod.openedBy, merge.from))
+  // Unsent event, promotion and sanction mail and access confirmations name their recipient by account, checked (and, for an invitation,
   // resolved) when it is sent. Moving `next_attempt` also ends a claim taken before the merge: the worker holding it would
   // check the old account and cancel the mail, but can no longer close it, and the mail is claimed again for the
   // surviving account. Due by the database's clock and by this replica's, whichever outbox claims it. A mail already

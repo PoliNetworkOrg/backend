@@ -26,9 +26,20 @@ export function pgPromotionExams(db: typeof DB, year: () => number): PromotionDe
         .where(and(eq(exams.academicYear, loadedYear()), inArray(exams.examCode, codes)))
       return new Set(rows.map(({ code }) => code))
     },
+    async courses(codes) {
+      const byExam = new Map<string, number[]>()
+      if (!codes.length) return byExam
+      const rows = await db
+        .selectDistinct({ code: trackExams.examCode, course: trackExams.courseCode })
+        .from(trackExams)
+        .where(and(eq(trackExams.academicYear, loadedYear()), inArray(trackExams.examCode, codes)))
+        .orderBy(asc(trackExams.examCode), asc(trackExams.courseCode))
+      for (const { code, course } of rows) byExam.set(code, [...(byExam.get(code) ?? []), course])
+      return byExam
+    },
     async search(query, courseCode) {
       const text = escapeLike(query)
-      return db
+      const found = await db
         .select({ examCode: exams.examCode, nameIt: exams.nameIt, nameEn: exams.nameEn })
         .from(exams)
         .where(
@@ -53,6 +64,8 @@ export function pgPromotionExams(db: typeof DB, year: () => number): PromotionDe
         )
         .orderBy(asc(exams.nameIt), asc(exams.examCode))
         .limit(LIMIT)
+      const courses = await this.courses(found.map(({ examCode }) => examCode))
+      return found.map((exam) => ({ ...exam, courses: courses.get(exam.examCode) ?? [] }))
     },
   }
 }

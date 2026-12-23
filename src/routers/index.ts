@@ -1,4 +1,5 @@
 import {
+  associationCredits,
   associationDeliveryOperator,
   associationEvents,
   associationHome,
@@ -9,6 +10,7 @@ import {
   reservePosterUpload,
   supportContacts,
 } from "@/associations"
+import { createAssociationCreditRouter } from "@/associations/credits-router"
 import { createAssociationEventRouter } from "@/associations/events-router"
 import { createAssociationPromotionRouter } from "@/associations/promotions-router"
 import { createAssociationRouter } from "@/associations/router"
@@ -31,6 +33,7 @@ import { webRouter } from "./web"
  * All routers added in /api/routers should be manually added here.
  */
 export const appRouter = createTRPCRouter({
+  associationCredits: createAssociationCreditRouter(associationCredits, associationIdentity),
   associationEvents: createAssociationEventRouter(associationEvents, associationIdentity, reservePosterUpload),
   associationPortal: createAssociationRouter(
     associationPortal,

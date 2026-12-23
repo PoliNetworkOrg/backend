@@ -74,6 +74,11 @@ export const normalizeLogo = (bytes: Buffer, mime: string) => normalizeImage(byt
  * Created by hand in PoliNetwork Auth, like the others.
  */
 export const PROMOTION_REVIEW_PERMISSION = "associations:promotions:review"
+/**
+ * Manages the promotion credits (rules, semesters, adjustments, sanctions), together with `admin:access`. Created by
+ * hand in PoliNetwork Auth, like the others.
+ */
+export const CREDITS_PERMISSION = "associations:credits:manage"
 /** Approves registrations, access requests and representatives, together with `admin:access`. */
 export const REVIEW_PERMISSION = "associations:review"
 /**
@@ -128,6 +133,7 @@ export function viewerProcedures(identity: Identity) {
           operator: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION),
           override: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION) && ctx.can(OVERRIDE_PERMISSION),
           promotionReviewer: ctx.can("admin:access") && ctx.can(PROMOTION_REVIEW_PERMISSION),
+          creditsManager: ctx.can("admin:access") && ctx.can(CREDITS_PERMISSION),
         },
       },
     })

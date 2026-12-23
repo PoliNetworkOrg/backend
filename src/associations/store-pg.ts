@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
 import { and, count, eq, inArray, notInArray, or, sql } from "drizzle-orm"
 import type { DB } from "@/db"
@@ -5,6 +6,8 @@ import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
 import { httpUrl, linkSchema, type Profile, profileSchema } from "./contract"
+import { getsCredits } from "./credits"
+import { beforeRegisteredInsert, settleCredits } from "./credits-pg"
 import { moveEventAndInvitation } from "./events"
 import { requireLiveAssociationActor } from "./live-actor"
 import { sealInvitation } from "./mail-secret"
@@ -214,7 +217,9 @@ export function createAssociationStore(db: typeof DB): Store {
             code: "TOO_MANY_REQUESTS",
             message: "You already have ten registration drafts or requests. Contact PoliNetwork.",
           })
+        if (state.registered) await beforeRegisteredInsert(tx)
         await tx.insert(associationRegistry).values({ id: state.id, state, creationKey })
+        if (state.registered) await settleCredits(tx, state, actor)
         return { id: state.id, replayed: false }
       })
     },
@@ -332,11 +337,14 @@ export function createAssociationStore(db: typeof DB): Store {
         const state = readRecord(row.state)
         const previouslyPublished = state.published
         const wasEnded = ended(state)
+        const gotCredits = getsCredits(state)
         const effects: ChangeEffects = { mail: [], recentRequests, recentInvitation }
         const result = operation(state, effects)
         const { mail } = effects
         await syncCatalog(tx, state, previouslyPublished)
         await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, id))
+        if (!gotCredits || !isDeepStrictEqual(previouslyPublished?.courses, state.published?.courses))
+          await settleCredits(tx, state, options.actor ?? "system")
         if (!wasEnded && ended(state))
           await withdrawPromotions(tx, id, state.deletedAt ? "Associazione eliminata" : "Associazione archiviata")
         if (mail.length) {

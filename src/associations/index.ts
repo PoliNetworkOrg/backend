@@ -9,6 +9,8 @@ import { logger } from "@/logger"
 import { withSpan } from "@/telemetry"
 import type { RequesterIdentity } from "./contract"
 import { cachedCatalogue, pgCourseCatalogue } from "./courses"
+import { createCreditService, createPricing } from "./credits"
+import { createCreditStore } from "./credits-pg"
 import { AssociationDelivery } from "./delivery"
 import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
 import { createEventService } from "./events"
@@ -51,12 +53,20 @@ export const associationEvents = createEventService(
   isUpload,
   associationIdentity
 )
+const promotionStore = createPromotionStore(DB)
+const promotionExams = pgPromotionExams(DB, () => currentAcademicYear(new Date(), env.GROUPS_ACADEMIC_YEAR_SWITCH))
+const creditStore = createCreditStore(DB)
+const creditPricing = createPricing({
+  rules: () => creditStore.rules(),
+  catalogue: courseCatalogue,
+  examCourses: (codes) => promotionExams.courses(codes),
+})
 export const associationPromotions = createPromotionService({
-  store: createPromotionStore(DB),
+  store: promotionStore,
   registry: associationStore,
   event: eventStore.event,
   catalogue: courseCatalogue,
-  exams: pgPromotionExams(DB, () => currentAcademicYear(new Date(), env.GROUPS_ACADEMIC_YEAR_SWITCH)),
+  exams: promotionExams,
   groups: {
     // Hidden groups too, as every dashboard account finds them (`seesHiddenGroups`).
     search: async (query) =>
@@ -67,7 +77,16 @@ export const associationPromotions = createPromotionService({
         labels: g.labels,
       })),
   },
+  credits: { pricing: creditPricing, bonusBalances: (ids) => creditStore.bonusBalances(ids) },
   isUpload,
+  dashboardUrl,
+})
+export const associationCredits = createCreditService({
+  store: creditStore,
+  registry: associationStore,
+  catalogue: courseCatalogue,
+  submitted: (associationId) => promotionStore.list({ associationId, status: "submitted" }),
+  pricing: creditPricing,
   dashboardUrl,
 })
 export const associationHome = createHomeService(associationStore, associationEvents, associationPromotions)

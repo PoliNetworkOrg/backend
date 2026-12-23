@@ -524,6 +524,173 @@ export type EventContent = z.infer<typeof eventContentSchema>
 export type EventTransition = z.infer<typeof eventTransitionSchema>
 export type EventCommand = z.infer<typeof eventCommandSchema>
 
+// Promotion credits (RRI reg. 4 art. 7 c. 4–7 and 10). Every amount is an integer in hundredths of a credit
+// (0.25 = 25). Off until the Direttivo turns them on.
+/** The general credits, and the bonus spendable only in the small courses the rules list (c. 7). */
+export const creditBuckets = ["general", "bonus"] as const
+export const creditBucket = z.enum(creditBuckets)
+export const creditEntryKinds = ["grant", "bonus", "expiry", "debit", "reversal", "adjustment", "sanction"] as const
+export const creditEntryKind = z.enum(creditEntryKinds)
+/** The most any amount in the rules or an adjustment may be: 1000 credits. */
+export const CREDIT_MAX = 100_000
+const credits = z.number().int().min(0).max(CREDIT_MAX)
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+/** A semester's first day in Europe/Rome, the same every year: never 29 February. */
+export const semesterStartSchema = z
+  .object({ month: z.number().int().min(1).max(12), day: z.number().int().min(1).max(31) })
+  .refine((s) => s.day <= DAYS_IN_MONTH[s.month - 1], "Choose a day every year has")
+/** The target kinds with a fixed cost (c. 5); "other" is priced by the reviewer at approval. */
+export const creditCostKinds = [
+  "levelGeneral",
+  "courseAll",
+  "examGroup",
+  "courseBroadcast",
+  "poliassociazioni",
+] as const
+export const creditRulesSchema = z.object({
+  enabled: z.boolean(),
+  /** What every registered association gets each semester (c. 4): it doesn't accumulate. */
+  semesterGrant: credits,
+  semesterStarts: z
+    .array(semesterStartSchema)
+    .min(1)
+    .max(4)
+    .refine(
+      (starts) => new Set(starts.map((s) => `${s.month}-${s.day}`)).size === starts.length,
+      "Semester starts must be different"
+    ),
+  costs: z.object({
+    levelGeneral: credits,
+    courseAll: credits,
+    examGroup: credits,
+    courseBroadcast: credits,
+    poliassociazioni: credits,
+  }),
+  /** The cost in a course the association lists, as a percentage (c. 6). */
+  ownCourseMultiplierPercent: z.number().int().min(0).max(100),
+  /** Associations of small courses (c. 7): this much more a semester, spendable only in those courses. */
+  bonus: z.object({
+    amount: credits,
+    courseCodes: z
+      .array(z.number().int())
+      .max(500)
+      .refine((codes) => new Set(codes).size === codes.length, "List each course once"),
+  }),
+  /** The grants a sanction skips (c. 10). */
+  sanctionSemesters: z.number().int().min(0).max(10),
+})
+/** `from`: the rules the change was made on, refused when they are no longer the ones in force. */
+export const creditSaveRulesSchema = z.object({ rules: creditRulesSchema, from: creditRulesSchema })
+/** A semester, named by its first day: `2027-02-01`. */
+export const creditPeriod = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+export const creditBreakdownSchema = z.object({
+  targetIndex: z.number().int().nonnegative(),
+  /** Null for an "other" target the reviewer hasn't priced yet. */
+  amount: z.number().int().nullable(),
+  /** The course discount applied. */
+  multiplied: z.boolean(),
+  bucket: creditBucket,
+})
+export const promotionCostSchema = z.object({
+  /** The priced targets' total. */
+  estimate: z.number().int(),
+  /** Some "other" target waits for the reviewer's price. */
+  unpriced: z.boolean(),
+  breakdown: z.array(creditBreakdownSchema),
+  /** What approval debited, from the confirmed groups, and in which semester. */
+  final: z
+    .object({ amount: z.number().int(), period: creditPeriod, breakdown: z.array(creditBreakdownSchema) })
+    .nullable()
+    .default(null),
+})
+export const creditEntrySchema = z.object({
+  id: z.string(),
+  period: creditPeriod,
+  kind: creditEntryKind,
+  bucket: creditBucket,
+  /** Signed: a debit is negative. */
+  amount: z.number().int(),
+  promotionId: z.uuid().nullable().default(null),
+  promotionTitle: z.string().nullable().default(null),
+  reversesId: z.string().nullable().default(null),
+  reason: z.string().nullable().default(null),
+  at: z.string(),
+})
+export const creditSanctionSchema = z.object({
+  /** The first semester without a grant, and how many. */
+  fromPeriod: creditPeriod,
+  periods: z.number().int(),
+  reason: z.string(),
+  at: z.string(),
+})
+export const creditAccountSchema = z.object({
+  associationId: z.uuid(),
+  /** The last semester the Direttivo opened, null before the first. */
+  period: creditPeriod.nullable(),
+  balance: z.object({ general: z.number().int(), bonus: z.number().int() }),
+  /**
+   * What the association's submitted requests are expected to take from each bucket, by their estimates: they share one
+   * bonus, and what they leave of each is what another request can count on.
+   */
+  expected: z.object({ general: z.number().int(), bonus: z.number().int() }),
+  /** The association's published courses, which the course discount and the bonus read. */
+  courses: z.array(z.number().int()).default([]),
+  /** A sanction still skipping grants, if any. */
+  sanction: creditSanctionSchema.nullable().default(null),
+  /** Newest first. */
+  entries: z.array(creditEntrySchema),
+})
+export const creditAccountInputSchema = z.object({ associationId: commandUuid })
+export const creditOverviewSchema = z.object({
+  /**
+   * The semester running today (Europe/Rome), and whether its grant has run: the last one opened keeps its first day
+   * when the rules move their starts, until another begins.
+   */
+  current: creditPeriod,
+  open: z.boolean(),
+  /** Every semester opened, newest first. */
+  periods: z.array(z.object({ period: creditPeriod, openedAt: z.string(), openedByName: z.string() })),
+  associations: z.array(
+    z.object({
+      associationId: z.uuid(),
+      name: z.string(),
+      general: z.number().int(),
+      bonus: z.number().int(),
+      lastGrant: creditPeriod.nullable(),
+      /** The last semester a sanction skips, while one does. */
+      sanctionedUntil: creditPeriod.nullable().default(null),
+    })
+  ),
+})
+export const creditOpenPeriodSchema = z.object({ period: creditPeriod, dryRun: z.boolean() })
+export const creditOpenPeriodResultSchema = z.object({
+  period: creditPeriod,
+  dryRun: z.boolean(),
+  /** The semester had already been opened: only associations still without its grant get one. */
+  alreadyOpen: z.boolean(),
+  /** Associations granted, those also given the bonus, and those excluded by a sanction. */
+  granted: z.number().int(),
+  bonus: z.number().int(),
+  sanctioned: z.number().int(),
+})
+/** The longest reason of an adjustment or a sanction. */
+export const CREDIT_REASON_MAX = 1000
+const creditReason = storedText(z.string().trim().min(1).max(CREDIT_REASON_MAX))
+/** `id`, chosen by the client, names the adjustment or the sanction: sent again, it is recorded once. */
+export const creditAdjustSchema = z.object({
+  id: commandUuid,
+  associationId: commandUuid,
+  bucket: creditBucket,
+  amount: z
+    .number()
+    .int()
+    .min(-CREDIT_MAX)
+    .max(CREDIT_MAX)
+    .refine((amount) => amount !== 0, "Give an amount"),
+  reason: creditReason,
+})
+export const creditSanctionInputSchema = z.object({ id: commandUuid, associationId: commandUuid, reason: creditReason })
+
 // Promotion requests (RRI reg. 4 art. 7): an association asks PoliNetwork to post a message in its channels and groups; a
 // reviewer (`associations:promotions:review`) confirms the Telegram groups, schedules it and marks it published once
 // posted by hand.
@@ -613,8 +780,14 @@ export const promotionTransitionSchema = z.object({
   body: z.string(),
   /** Only reviewers see internal notes: the backend never sends them to anyone else. */
   internal: z.boolean(),
-  /** What the command set: the scheduled time (`at`). */
-  data: z.object({ at: z.string().optional() }).nullable().default(null),
+  /**
+   * What the command set: the scheduled time (`at`); for a rejection or withdrawal after an approval that charged
+   * credits, whether they came back (only in the semester that paid them, to an association not sanctioned since).
+   */
+  data: z
+    .object({ at: z.string().optional(), credits: z.enum(["returned", "notReturned"]).optional() })
+    .nullable()
+    .default(null),
 })
 export const promotionPublishedSchema = z.object({
   at: z.string(),
@@ -642,8 +815,10 @@ export const promotionSchema = z.object({
   updatedAt: z.string(),
   /** Internal notes only for reviewers. The lists leave the history out. */
   transitions: z.array(promotionTransitionSchema).default([]),
-  /** The association's published courses, for the course discount of phase 6. */
+  /** The association's published courses, for the course discount. */
   associationCourses: z.array(z.number()).default([]),
+  /** With credits on: the estimate, and the final cost once approved. Null with credits off. */
+  cost: promotionCostSchema.nullable().default(null),
   /** The viewer reviews promotions (`admin:access` and `associations:promotions:review`). */
   reviewer: z.boolean().default(false),
   /** The viewer's own commands as a representative, as the backend allows them now. */
@@ -678,6 +853,11 @@ export const promotionCommandSchema = z.discriminatedUnion("action", [
     ...promotionBase,
     action: z.literal("approve"),
     groups: z.array(promotionGroupChoiceSchema).min(1).max(100),
+    /** With credits on: the reviewer's price of every "other" target, in hundredths. Ignored with credits off. */
+    otherPrices: z
+      .array(z.object({ targetIndex: z.number().int().nonnegative(), amount: credits }))
+      .max(MAX_PROMOTION_TARGETS)
+      .default([]),
   }),
   z.object({ ...promotionBase, action: z.literal("reject"), reason }),
   z.object({ ...promotionBase, action: z.literal("schedule"), at: promotionInstant }),
@@ -717,7 +897,13 @@ export const promotionExamSearchSchema = z.object({
   query: storedText(z.string().trim().min(2).max(100)),
   courseCode: z.number().int().optional(),
 })
-export const promotionExamSchema = z.object({ examCode: z.string(), nameIt: z.string(), nameEn: z.string() })
+export const promotionExamSchema = z.object({
+  examCode: z.string(),
+  nameIt: z.string(),
+  nameEn: z.string(),
+  /** The courses whose tracks list the exam this year, for the course discount's estimate. */
+  courses: z.array(z.number().int()).default([]),
+})
 export const promotionExamListSchema = z.array(promotionExamSchema)
 export type PromotionStatus = z.infer<typeof promotionStatus>
 export type PromotionTarget = z.infer<typeof promotionTargetSchema>
@@ -731,6 +917,16 @@ export type PromotionCommand = z.infer<typeof promotionCommandSchema>
 export type PromotionConflict = z.infer<typeof promotionConflictSchema>
 export type PromotionGroup = z.infer<typeof promotionGroupSchema>
 export type PromotionExam = z.infer<typeof promotionExamSchema>
+export type PromotionCost = z.infer<typeof promotionCostSchema>
+export type CreditBucket = z.infer<typeof creditBucket>
+export type CreditEntryKind = z.infer<typeof creditEntryKind>
+export type CreditRules = z.infer<typeof creditRulesSchema>
+export type CreditBreakdown = z.infer<typeof creditBreakdownSchema>
+export type CreditEntry = z.infer<typeof creditEntrySchema>
+export type CreditSanction = z.infer<typeof creditSanctionSchema>
+export type CreditAccount = z.infer<typeof creditAccountSchema>
+export type CreditOverview = z.infer<typeof creditOverviewSchema>
+export type CreditOpenPeriodResult = z.infer<typeof creditOpenPeriodResultSchema>
 
 /**
  * What an account may have to do ("Da fare"). A client shows a kind it does not know generically, so kinds can be added

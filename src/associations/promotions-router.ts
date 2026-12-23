@@ -51,11 +51,11 @@ export function createAssociationPromotionRouter(
       .input(C.promotionCommandSchema)
       .output(C.refSchema)
       .mutation(async ({ ctx, input }) => {
-        const { id, associationId, from, to, targets, groups } = await promotions.command(ctx.viewer, input)
+        const { id, associationId, from, to, targets, groups, credits } = await promotions.command(ctx.viewer, input)
         ctx.audit.set({
           target: { type: "web.association.promotion", id },
           before: { associationId, status: from },
-          after: { associationId, status: to, targets, groups },
+          after: { associationId, status: to, targets, groups, ...(credits && { credits }) },
         })
         return { id }
       }),

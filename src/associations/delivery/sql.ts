@@ -29,8 +29,8 @@ const daysAgo = (days: number) => sql`now() - ${seconds(days * 86_400)}`
  */
 export const scrubbed = (
   text: string
-) => sql`CASE WHEN 'object' IN (jsonb_typeof(${t.mail}->'event'), jsonb_typeof(${t.mail}->'promotion'))
-  THEN (${t.mail} - 'sealedAction' - 'action' - 'invitation' - 'eventInvite' - 'event' - 'promotion' - 'recipient')
+) => sql`CASE WHEN 'object' IN (jsonb_typeof(${t.mail}->'event'), jsonb_typeof(${t.mail}->'promotion'), jsonb_typeof(${t.mail}->'credits'))
+  THEN (${t.mail} - 'sealedAction' - 'action' - 'invitation' - 'eventInvite' - 'event' - 'promotion' - 'credits' - 'recipient')
     || jsonb_build_object('text', ${text}::text, 'subject', '')
   ELSE (${t.mail} - 'sealedAction' - 'action' - 'invitation' - 'eventInvite') || jsonb_build_object('text', ${text}::text)
   END`

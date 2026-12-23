@@ -10,6 +10,8 @@ import {
   associationPromotionTransition,
   associationRegistry,
 } from "@/db/schema/web/association-portal"
+import type { StoredCreditEntry } from "./credits"
+import { lockedBook, postEntries } from "./credits-pg"
 import { requireLiveAssociationActor } from "./live-actor"
 import { knownGroups } from "./promotion-sources"
 import {
@@ -44,6 +46,7 @@ const toPromotion = (row: Row, transitions: TransitionRow[] = []): StoredPromoti
   resolution: row.resolution,
   scheduledAt: row.scheduledAt?.toISOString() ?? null,
   published: row.published,
+  cost: row.cost,
   createdAt: row.createdAt.toISOString(),
   updatedAt: row.updatedAt.toISOString(),
   transitions: transitions.map((t) => ({
@@ -146,6 +149,11 @@ async function saveGroups(tx: Tx, p: StoredPromotion) {
   await tx.insert(associationPromotionGroup).values(held.map((telegramId) => ({ promotionId: p.id, telegramId, at })))
 }
 
+const creditLedger = (tx: Tx, associationId: string) => ({
+  book: () => lockedBook(tx, associationId),
+  post: (entries: StoredCreditEntry[]) => postEntries(tx, entries),
+})
+
 /**
  * The association was archived or deleted, in the same transaction and under its row lock: every promotion still open is
  * withdrawn (see `withdrawForAssociation`). No email: no one represents the association any more.
@@ -165,7 +173,7 @@ export async function withdrawPromotions(tx: Tx, associationId: string, reason: 
   const at = new Date().toISOString()
   for (const row of rows) {
     const p = toPromotion(row)
-    withdrawForAssociation(p, reason, at)
+    await withdrawForAssociation(p, reason, at, creditLedger(tx, associationId))
     await tx.update(associationPromotion).set(toRow(p)).where(eq(associationPromotion.id, p.id))
     await insertTransitions(tx, p, 0)
     await saveGroups(tx, p)
@@ -332,12 +340,32 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
           throw new TRPCError({ code: "CONFLICT", message: "The promotion changed, reload it" })
         const stored = await history(tx, id)
         const p = toPromotion(row, stored)
-        const { mail, result } = await operation(p, owner, async (telegramIds, at) => {
-          await lockGroups(tx, telegramIds)
-          // One after the other, on the transaction's connection. Read under the lock a migration of the group takes.
-          const rows = await readGroups(tx, telegramIds, at, id)
-          return { rows, known: await knownGroups(tx, telegramIds) }
-        })
+        const { mail, result } = await operation(
+          p,
+          owner,
+          async (telegramIds, at) => {
+            await lockGroups(tx, telegramIds)
+            // One after the other, on the transaction's connection. Read under the lock a migration of the group takes.
+            const rows = await readGroups(tx, telegramIds, at, id)
+            return { rows, known: await knownGroups(tx, telegramIds) }
+          },
+          {
+            ...creditLedger(tx, owner.id),
+            submitted: async () =>
+              (
+                await tx
+                  .select()
+                  .from(associationPromotion)
+                  .where(
+                    and(
+                      eq(associationPromotion.associationId, owner.id),
+                      eq(associationPromotion.status, "submitted"),
+                      ne(associationPromotion.id, id)
+                    )
+                  )
+              ).map((other) => toPromotion(other)),
+          }
+        )
         await tx.update(associationPromotion).set(toRow(p)).where(eq(associationPromotion.id, id))
         await insertTransitions(tx, p, stored.length)
         if (p.status !== row.status || p.scheduledAt !== (row.scheduledAt?.toISOString() ?? null))
