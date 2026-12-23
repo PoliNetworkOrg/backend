@@ -284,8 +284,8 @@ function registrationFingerprint(input: { profile: Profile }) {
 /**
  * The profile a `save` or `publish` leaves, with the course fields and contacts its client left out (see
  * `profileInputSchema`) as they are now: in the request being edited, else in the published profile, else in the
- * registered one. A new proposal and a publication leave out the contacts made non-public meanwhile, which a client may
- * still send as the profile lists them.
+ * registered one. The contacts made non-public meanwhile, which a client may still send as a profile listed them, are
+ * left out.
  */
 function completeProfile(input: ProfileInput, r: Record, requestId: string | null = null): Profile {
   const edited = r.requests.find((q) => q.id === requestId)?.profile
@@ -296,7 +296,7 @@ function completeProfile(input: ProfileInput, r: Record, requestId: string | nul
     courses: input.courses ?? current.courses,
     crossProgramme: input.crossProgramme ?? current.crossProgramme,
     campuses: input.campuses ?? current.campuses,
-    contacts: edited ? contacts : withoutRestricted(r, contacts),
+    contacts: withoutRestricted(r, contacts, edited?.contacts),
   }
 }
 /** A read whose failure waits for the caller that needs the value: a retry answered by its receipt never does. */
