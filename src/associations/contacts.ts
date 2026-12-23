@@ -53,13 +53,21 @@ export const allContacts = (r: AssociationRecord): Contact[] =>
 export const knownContacts = (r: AssociationRecord): Contact[] =>
   uniqueContacts([...allContacts(r), ...r.profile.contacts, ...(r.published?.contacts ?? [])])
 
+/** Every profile a record keeps, closed proposals' too. */
+const storedProfiles = (r: AssociationRecord): Profile[] =>
+  [r.profile, r.published, ...r.requests.map((q) => q.profile)].flatMap((p) => p ?? [])
+
+/** How many contacts `eraseContacts` erases, each once however many copies the record keeps. */
+export const countStoredContacts = (r: AssociationRecord): number =>
+  uniqueContacts([...r.contacts, ...storedProfiles(r).flatMap((p) => p.contacts)]).length
+
 /**
  * Erases every contact of an association merged into another, closed proposals' too: it never comes back, so nobody
  * needs those names and numbers any more.
  */
 export function eraseContacts(r: AssociationRecord) {
   r.contacts = []
-  for (const p of [r.profile, r.published, ...r.requests.map((q) => q.profile)]) if (p) p.contacts = []
+  for (const p of storedProfiles(r)) p.contacts = []
   r.collaboration = { ...r.collaboration, open: false, contactId: null }
 }
 

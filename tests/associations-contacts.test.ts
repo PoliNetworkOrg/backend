@@ -424,13 +424,13 @@ describe("Merging associations with contacts", () => {
     expect(await h.service.mergePreview(staff, input)).toEqual({
       representatives: 1,
       excludedRepresentatives: 0,
-      droppedContacts: 2,
+      droppedContacts: 3,
     })
     expect([...h.rows.values()]).toEqual(before)
     const result = await h.command(staff, source, { action: "merge", destinationId: destination, reason: "Doppione" })
-    expect(result).toMatchObject({ after: { droppedContacts: 2 } })
+    expect(result).toMatchObject({ after: { droppedContacts: 3 } })
     expect(h.rows.get(destination)!.contacts).toEqual([kept])
-    expect(h.rows.get(destination)!.events.at(-1)?.detail).toContain("contatti eliminati: 2")
+    expect(h.rows.get(destination)!.events.at(-1)?.detail).toContain("contatti eliminati: 3")
     const erased = JSON.stringify(h.rows.get(source))
     for (const secret of secrets) expect(erased).not.toContain(secret)
     expect(h.rows.get(source)!.collaboration).toMatchObject({ open: false, contactId: null })
@@ -445,6 +445,28 @@ describe("Merging associations with contacts", () => {
     await expect(h.service.mergePreview(staff, { id: crowded, destinationId: destination })).rejects.toMatchObject({
       message: "An association can have at most 10 representatives. Remove some first.",
     })
+  })
+
+  it("counts the contacts left only in closed proposals, each once", async () => {
+    const h = harness()
+    const source = await h.registered()
+    const destination = await h.registered()
+    // The same contact is in a rejected proposal and in a withdrawn one, and nowhere else.
+    const proposed = contact("public")
+    await save(h, source, [proposed])
+    await approve(h, source, "reject")
+    await save(h, source, [proposed])
+    await h.command(owner, source, { action: "withdraw", requestId: h.rows.get(source)!.requests.at(-1)!.id })
+    expect((await h.service.get(owner, source)).contacts).toEqual([])
+    expect(h.rows.get(source)!.requests.filter((q) => q.profile?.contacts.length)).toHaveLength(2)
+    expect(await h.service.mergePreview(staff, { id: source, destinationId: destination })).toMatchObject({
+      droppedContacts: 1,
+    })
+    const result = await h.command(staff, source, { action: "merge", destinationId: destination, reason: "Doppione" })
+    expect(result).toMatchObject({ after: { droppedContacts: 1 } })
+    expect(h.rows.get(destination)!.events.at(-1)?.detail).toContain("contatti eliminati: 1")
+    const erased = JSON.stringify(h.rows.get(source))
+    for (const secret of secrets) expect(erased).not.toContain(secret)
   })
 })
 
