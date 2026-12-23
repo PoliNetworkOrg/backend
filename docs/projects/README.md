@@ -115,8 +115,9 @@ an acceptance opened (`request_id`) and when it was revoked. Deleting the projec
 - `invites.revoke({ id })`: any owner of the project or the IT Lead revokes an open invitation (`INVITE_NOT_FOUND` once
   it is accepted, revoked or expired). An invitation stays valid if its sender leaves the project.
 - When the IT Lead removes an owner (`owners.remove`), all of the project's open invitations close, whoever sent them
-  and to whichever address: they were sent for the owners the project had then. Their rows are deleted, so whoever is
-  still wanted can be invited again the same day; the audit log keeps how many there were (`revokedInvites`).
+  and to whichever address: they were sent for the owners the project had then. They are revoked and expire at
+  once (`expires_at` = `revoked_at`), so whoever is still wanted can be invited again the same day; they still count
+  among the 20 their sender sent that day. The audit log keeps how many there were (`revokedInvites`).
 - Whoever becomes an owner another way (`owners.add`, a claim approved) has the open invitations to their address on
   that project revoked in the same transaction, before the owner limit is counted: they take the place that was held for
   them. On a claim the address is both the one last known and the one read fresh from Auth's directory, so that an

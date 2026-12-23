@@ -413,12 +413,14 @@ try {
   assert.ok(!(await pia.home()).items.some((item) => item.kind === "invite.pending"))
   const again = await invite(gino, orari.id, address("usr_pia"))
   assert.equal((await pia.invites.accept({ token: again.token })).outcome, "owner")
-  // Without a directory the removal goes through all the same.
+  // Without a directory the removal goes through all the same, and closes what is open.
+  const pending = await invite(gino, orari.id, "altra@example.org")
   addressesDown = true
   await lead.owners.remove({ projectId: orari.id, sub: "usr_pia" })
   addressesDown = false
   assert.deepEqual(await ownersOfOrari(), ["usr_gino"])
   assert.deepEqual(await openOnOrari(), [])
+  assert.equal(await reason(pia.invites.accept({ token: pending.token, verification })), "INVITE_NOT_FOUND")
   const last = await invite(gino, orari.id, "altra@example.org")
   // Whoever is invited takes the place held for them, also when the project is full: Gino, 7 more and 2 invitations.
   for (let n = 0; n < 7; n++) await lead.owners.add({ projectId: orari.id, email: address(`usr_o${n}`) })
@@ -447,6 +449,14 @@ try {
       revokedAt: new Date(),
     }))
   )
+  assert.equal(await reason(alice.invites.create({ projectId: bot.id, email: "nina@example.org" })), "INVITE_LIMIT")
+  // Also once an owner's removal closes one of them: it was sent all the same.
+  await DB.update(I)
+    .set({ revokedAt: null })
+    .where(and(eq(I.projectId, guida.id), eq(I.email, "filler0@example.org")))
+  await lead.owners.add({ projectId: guida.id, email: address("usr_wanda") })
+  await lead.owners.remove({ projectId: guida.id, sub: "usr_wanda" })
+  assert.deepEqual(await lead.invites.list({ projectId: guida.id }), [])
   assert.equal(await reason(alice.invites.create({ projectId: bot.id, email: "nina@example.org" })), "INVITE_LIMIT")
   // Another owner of the same project still may.
   await invite(erin, bot.id, "nina@example.org")

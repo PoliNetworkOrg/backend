@@ -2030,8 +2030,8 @@ export function createProjectPortalService(deps: {
 
       /**
        * Removes an owner, and with them every open invitation to the project, whoever sent it and to whichever address:
-       * they were sent for the owners it had then. Deleted, not revoked, so that whoever is still wanted can be invited
-       * again the same day.
+       * they were sent for the owners it had then. They are revoked and expire at once, which tells them from the ones
+       * revoked by hand: whoever is still wanted can be invited again the same day (`invites.create`).
        */
       async remove(input: { projectId: number; sub: string }) {
         return db.transaction(async (tx) => {
@@ -2042,9 +2042,11 @@ export function createProjectPortalService(deps: {
             .where(and(eq(projectOwners.projectId, project.id), eq(projectOwners.ownerSub, input.sub)))
             .returning()
           if (!removed) fail("NOT_OWNER", "NOT_FOUND")
+          const now = new Date()
           const invites = await tx
-            .delete(projectInvites)
-            .where(and(eq(projectInvites.projectId, project.id), openInvite()))
+            .update(projectInvites)
+            .set({ revokedAt: now, expiresAt: now, updatedAt: now })
+            .where(and(eq(projectInvites.projectId, project.id), openInvite(now)))
             .returning({ id: projectInvites.id })
           return {
             result: { projectId: project.id, sub: input.sub },
@@ -2160,7 +2162,11 @@ export function createProjectPortalService(deps: {
                   sameAddress,
                   or(
                     and(isNull(projectInvites.acceptedAt), isNull(projectInvites.revokedAt)),
-                    gt(projectInvites.createdAt, new Date(now.getTime() - DAY_MS))
+                    and(
+                      gt(projectInvites.createdAt, new Date(now.getTime() - DAY_MS)),
+                      // Not the ones an owner's removal closed: they expired as they were revoked.
+                      or(isNull(projectInvites.revokedAt), gt(projectInvites.expiresAt, projectInvites.revokedAt))
+                    )
                   )
                 )
               )
