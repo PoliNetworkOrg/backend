@@ -1,6 +1,6 @@
-import { AuthKitError, type VerifiedToken } from "@polinetwork/auth-kit"
+import { type Actor, AuthKitError, parseAccessSnapshot, type VerifiedToken } from "@polinetwork/auth-kit"
 import { describe, expect, it } from "vitest"
-import { authenticateSocket } from "@/idp/socket-auth"
+import { authenticateDashboard, authenticateSocket } from "@/idp/socket-auth"
 
 const exp = 1_800_000_000
 const botClientId = "registered-bot-client-7a83"
@@ -70,5 +70,58 @@ describe("authenticateSocket", () => {
 
   it("does not swallow unexpected errors", async () => {
     await expect(authenticateSocket("jwt", verifier(new TypeError("bug")), botClientId)).rejects.toThrow("bug")
+  })
+})
+
+describe("authenticateDashboard", () => {
+  const index = parseAccessSnapshot(
+    JSON.stringify({
+      schema: "polinetwork.access-snapshot/v1",
+      projection: "backend",
+      generation: 1,
+      builtAt: "2026-12-23T10:00:00.000Z",
+      sources: {},
+      subjects: [
+        { sub: "usr_admin", telegramId: "123", permissions: { "admin:access": { validUntil: null } } },
+        { sub: "usr_member", telegramId: null, permissions: { "people:self": { validUntil: null } } },
+      ],
+    }),
+    "backend"
+  )
+  const snapshot = {
+    current: () => index,
+    has: (actor: Actor, permission: string) => actor.kind === "user" && index.has(index.bySub(actor.sub), permission),
+  }
+  const user = (overrides: Partial<VerifiedToken> = {}) =>
+    token({
+      kind: "user",
+      clientId: "admin-dashboard",
+      sub: "usr_admin",
+      scopes: new Set(["backend:admin"]),
+      ...overrides,
+    })
+
+  it("accepts a dashboard user until their token expires", async () => {
+    expect(await authenticateDashboard("jwt", verifier(user()), snapshot)).toEqual({
+      kind: "token",
+      actor: { kind: "user", client: "admin-dashboard", sub: "usr_admin", telegramId: "123" },
+      expiresAt: exp * 1000,
+    })
+  })
+
+  it("refuses services, missing scopes or permissions, and tokens it cannot verify", async () => {
+    const refusal = async (result: VerifiedToken | Error, source: typeof snapshot | null = snapshot) => {
+      const auth = await authenticateDashboard("jwt", verifier(result), source)
+      return auth.kind === "rejected" ? auth.reason : null
+    }
+    expect(await refusal(token())).toBe("Only dashboard users may connect")
+    expect(await refusal(user({ scopes: new Set(["openid"]) }))).toBe("Missing scope")
+    expect(await refusal(user({ sub: "usr_member" }))).toBe("Missing permission")
+    expect(await refusal(user(), null)).toBe("Missing permission")
+    expect(await refusal(user({ claims: {} }))).toBe("Token without expiry")
+    expect(await refusal(new AuthKitError("token_invalid", "bad signature"))).toBe("bad signature")
+    expect(await authenticateDashboard(undefined, verifier(user()), snapshot)).toMatchObject({
+      reason: "Missing token",
+    })
   })
 })

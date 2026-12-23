@@ -6,6 +6,7 @@ import { dashboard, SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import { MonthsSchema, monthOf, monthStart, romeMonths } from "@/utils/calendar"
 import { CountSchema, countRows } from "@/utils/count"
+import { announce } from "@/websocket/live"
 
 const REPORTS = SCHEMA.WEB.groupLinkReports
 const GROUPS = VIEWS.GROUPS.groupsView
@@ -59,6 +60,7 @@ export const reports = createTRPCRouter({
         target: { type: "web.report", id: report.id, label: report.label ?? report.reportedLink },
         after: report,
       })
+      announce("web.reports")
 
       return { ok: true as const }
     }),
@@ -171,6 +173,7 @@ export const reports = createTRPCRouter({
       })
 
       ctx.audit.set({ target: reportsTarget(input.ids), before, after })
+      if (after.length > 0) announce("web.reports")
       return after
     }),
 
@@ -199,6 +202,7 @@ export const reports = createTRPCRouter({
       })
 
       ctx.audit.set({ target: reportsTarget(input.ids), before, after })
+      if (after.length > 0) announce("web.reports")
       return after
     }),
 })

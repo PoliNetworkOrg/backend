@@ -2,7 +2,7 @@ import type { Actor } from "@polinetwork/auth-kit"
 import type { SQL } from "drizzle-orm"
 import { PgDialect } from "drizzle-orm/pg-core"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import type { Context } from "@/trpc"
+import type { Context, Policy } from "@/trpc"
 import { procedureEntries } from "../scripts/agents/contract/inventory"
 
 const REQUIRED_ENV: Record<string, string> = {
@@ -198,6 +198,28 @@ describe("app router", () => {
       "web.projects.deleteProjectResource",
     ])
       expect(policyOf(path)?.policy).toEqual(policyOf("web.projects.editProject")?.policy)
+  })
+
+  it("tells an open dashboard about a topic when its user may read it", async () => {
+    const [{ TOPIC_PERMISSIONS }, { mayView }] = await Promise.all([
+      import("@/websocket/live"),
+      import("@/moderation/items"),
+    ])
+    const reader = (path: string) =>
+      (procedures().find(([name]) => name === path)?.[1]._def.meta?.policy as Policy | undefined)?.user
+    const { "tg.moderation": cards, ...others } = TOPIC_PERMISSIONS
+    expect(others).toEqual({
+      "tg.auditLog": [reader("tg.auditLog.list")?.permission],
+      "tg.groups": [reader("tg.groups.getAll")?.permission],
+      "tg.grants": [reader("tg.grants.getOngoing")?.permission],
+      "web.reports": [reader("web.reports.list")?.permission],
+    })
+    // The cards' policy names only `admin:access`: any one of these opens them.
+    for (const permission of cards)
+      expect(
+        mayView((held) => held === permission),
+        permission
+      ).toBe(true)
   })
 
   it("keeps the Progetti portal's decisions and owners to projects:review, and the rest to any signed-in account", () => {
