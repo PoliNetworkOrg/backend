@@ -250,12 +250,17 @@ const publishedCourses = (r: Pick<Record, "published">) => r.published?.courses 
 type Priced = { content: { targets: readonly PromotionTarget[] } }
 export const estimateCost = (p: Priced, r: Record, pricing: Pricing, bonusBalance: number) =>
   promotionCost(p.content.targets, { ...pricing, courses: publishedCourses(r), bonusBalance })
-/** What submitted requests are expected to take from each bucket: priced together, as they share one bonus. */
-export const expectedUsage = (submitted: readonly Priced[], r: Record, pricing: Pricing, bonusBalance: number) =>
-  bucketTotals(
-    estimateCost({ content: { targets: submitted.flatMap((p) => p.content.targets) } }, r, pricing, bonusBalance)
-      .breakdown
-  )
+type Submitted = Priced & { id: string; createdAt: string }
+/**
+ * What submitted requests are expected to take from each bucket: priced together, as they share one bonus, and always
+ * in the same order, as the order decides which of them the bonus covers.
+ */
+export function expectedUsage(submitted: readonly Submitted[], r: Record, pricing: Pricing, bonusBalance: number) {
+  const targets = [...submitted]
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    .flatMap((p) => p.content.targets)
+  return bucketTotals(estimateCost({ content: { targets } }, r, pricing, bonusBalance).breakdown)
+}
 
 // The ledger. These read a book and return the movements to write, under the association's lock (see credits-pg.ts).
 
@@ -471,7 +476,7 @@ export type CreditDependencies = {
   registry: { get(id: string): Promise<Record | null>; list(): Promise<Record[]> }
   catalogue(): Promise<CatalogueCourse[]>
   /** An association's submitted promotions. */
-  submitted(associationId: string): Promise<Priced[]>
+  submitted(associationId: string): Promise<Submitted[]>
   pricing: LoadPricing
   dashboardUrl: string
 }
