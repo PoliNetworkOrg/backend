@@ -63,6 +63,7 @@ try {
     courses: [],
     crossProgramme: false,
     campuses: [],
+    contacts: [],
   }
   async function association(name: string, responsible = owner) {
     const { id } = await portal.create(responsible, {
@@ -381,7 +382,7 @@ try {
   assert.equal(catalog.n, 0)
 
   // The dashboard's counts, against the directory and the queue they replace, with a deleted association's events.
-  assert.equal((await portal.count()).count, (await portal.directory()).length)
+  assert.equal((await portal.count()).count, (await portal.directory(staff)).length)
   assert.ok((await registry.list()).some((r) => r.deletedAt && r.registered))
   await sqlClient.unsafe(
     `UPDATE web_association_event SET status = 'approved', deleted_at = NULL WHERE starts_at IS NOT NULL`

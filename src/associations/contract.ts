@@ -5,6 +5,7 @@ const storedText = (schema: z.ZodString) =>
     .refine((value) => !value.includes("\u0000"), "Text cannot contain NUL characters")
     .refine((value) => value.isWellFormed(), "Text must be valid Unicode")
 const text = storedText(z.string().trim().max(20000))
+const commandUuid = z.uuid().transform((id) => id.toLowerCase())
 const reason = storedText(z.string().trim().min(1).max(4000))
 export const httpUrl = z
   .url()
@@ -29,6 +30,29 @@ export const linkSchema = z.object({
   label: storedText(z.string().trim().min(1).max(100)),
   url: httpUrl,
 })
+/** An association's contact, by function. Not to be confused with `supportContactsSchema`, PoliNetwork's own. */
+export const contactFunction = z.enum(["presidency", "events", "collaborations", "communication", "other"])
+/**
+ * Who sees a contact: `public` everyone, on the website, once the profile naming it is approved; `associations` the
+ * representatives of active associations; `polinetwork` its own representatives and PoliNetwork's approvers.
+ */
+export const contactVisibility = z.enum(["public", "associations", "polinetwork"])
+export const contactSchema = z.object({
+  /** Chosen by the client, stable across edits. */
+  id: commandUuid,
+  function: contactFunction,
+  label: storedText(z.string().trim().min(1).max(80)),
+  email: z.email().max(320),
+  name: storedText(z.string().trim().max(120)).default(""),
+  /** Free text. */
+  phone: storedText(z.string().trim().max(32)).default(""),
+  visibility: contactVisibility,
+  /** The representative the contact refers to, if any: an active one when linked. */
+  linkedSub: z.string().min(1).max(200).nullable().default(null),
+})
+export const publicContactSchema = contactSchema.extend({ visibility: z.literal("public") })
+export const MAX_PUBLIC_CONTACTS = 10
+export const MAX_OTHER_CONTACTS = 20
 export const profileSchema = z.object({
   name: storedText(z.string().trim().min(1).max(200)),
   acronym: storedText(z.string().trim().max(50)),
@@ -51,15 +75,23 @@ export const profileSchema = z.object({
     .max(6)
     .refine((values) => new Set(values).size === values.length, "List each campus once")
     .default([]),
+  /** The public contacts, reviewed and published with the profile. The others are in `detailSchema.contacts`. */
+  contacts: z
+    .array(publicContactSchema)
+    .max(MAX_PUBLIC_CONTACTS)
+    .refine((values) => new Set(values.map((c) => c.id)).size === values.length, "List each contact once")
+    .default([]),
 })
 /**
- * A profile as `save` and `publish` take it. A client that does not know the course fields, such as an admin tab opened
- * before they existed, leaves them out: the association keeps its current values. An empty list clears them.
+ * A profile as `save` and `publish` take it. A client that does not know the course fields or the contacts, such as an
+ * admin tab opened before they existed, leaves them out: the association keeps its current values. An empty list clears
+ * them.
  */
 export const profileInputSchema = profileSchema.extend({
   courses: profileSchema.shape.courses.removeDefault().optional(),
   crossProgramme: profileSchema.shape.crossProgramme.removeDefault().optional(),
   campuses: profileSchema.shape.campuses.removeDefault().optional(),
+  contacts: profileSchema.shape.contacts.removeDefault().optional(),
 })
 /**
  * A Politecnico course, as the profile editor offers it. A profile refers to the degree: two codes with the same name,
@@ -182,6 +214,12 @@ export const summarySchema = z.object({
   /** The association it was merged into, for one deleted that way. */
   mergedInto: z.uuid().nullable(),
 })
+/** Whether an association is open to collaborations, and which of its contacts (any visibility) to write to. */
+export const collaborationSchema = z.object({
+  open: z.boolean(),
+  contactId: z.uuid().nullable(),
+  updatedAt: z.string().nullable(),
+})
 export const detailSchema = summarySchema.extend({
   revision: z.number().int(),
   profile: profileSchema,
@@ -189,6 +227,13 @@ export const detailSchema = summarySchema.extend({
   members: z.array(memberSchema),
   requests: z.array(requestSchema),
   events: z.array(eventSchema),
+  /**
+   * For its representatives and approvers, empty for anyone else: every contact, the public ones as in the profile being
+   * worked on. `stale` when the linked representative no longer represents the association.
+   */
+  contacts: z.array(contactSchema.extend({ stale: z.boolean() })),
+  /** `contactId` only for its representatives and approvers. */
+  collaboration: collaborationSchema,
   notes: z.string().nullable(),
   canEdit: z.boolean(),
   canSubmit: z.boolean(),
@@ -210,9 +255,12 @@ export const directorySchema = z.array(
     crossProgramme: z.boolean(),
     campuses: z.array(z.string()),
     canAskResponsible: z.boolean().optional(),
+    /** The contacts the viewer may see, public ones as published. Never the representative a contact is linked to. */
+    contacts: z.array(contactSchema.omit({ linkedSub: true })),
+    /** `contactId` only while open, and only when that contact is among `contacts`. */
+    collaboration: collaborationSchema.omit({ updatedAt: true }),
   })
 )
-const commandUuid = z.uuid().transform((id) => id.toLowerCase())
 export const refSchema = z.object({ id: commandUuid })
 export const createSchema = z.object({
   profile: profileSchema,
@@ -273,6 +321,17 @@ export const commandSchema = z.discriminatedUnion("action", [
   z.object({ ...base, action: z.literal("note"), note: text }),
   z.object({ ...base, action: z.literal("leave"), reason }),
   z.object({ ...base, action: z.literal("revoke"), sub: z.string().min(1).max(200), reason }),
+  /**
+   * Replaces the association's contacts. Non-public ones are saved at once; public ones go into the profile being worked
+   * on, as `save` does, and reach the website once that proposal is approved.
+   */
+  z.object({
+    ...base,
+    action: z.literal("contacts"),
+    contacts: z.array(contactSchema).max(MAX_PUBLIC_CONTACTS + MAX_OTHER_CONTACTS),
+  }),
+  /** Open or closed to collaborations, and the contact to write to. Its representatives only, saved at once. */
+  z.object({ ...base, action: z.literal("collaboration"), open: z.boolean(), contactId: commandUuid.nullable() }),
   // The Direttivo's direct changes, without a request to approve.
   /** Saves and publishes the profile at once. */
   z.object({ ...base, action: z.literal("publish"), profile: profileInputSchema, note: text }),
@@ -295,6 +354,18 @@ export const commandSchema = z.discriminatedUnion("action", [
 ])
 export const inviteSchema = z.object({ token: z.string().min(32).max(128) })
 export const invitationSchema = z.object({ associationName: z.string(), role: roleSchema, expiresAt: z.string() })
+export type Contact = z.infer<typeof contactSchema>
+export type PublicContact = z.infer<typeof publicContactSchema>
+export type Collaboration = z.infer<typeof collaborationSchema>
+/** What a merge would move, and leave behind, asked before confirming it. */
+export const mergePreviewSchema = z.object({
+  /** The source's who represent the destination afterwards, those who already did included. */
+  representatives: z.number().int(),
+  /** Those who had left the destination or were revoked there: they are not brought back. */
+  excludedRepresentatives: z.number().int(),
+  /** The destination keeps its own contacts, as its profile: these are erased, for good. */
+  droppedContacts: z.number().int(),
+})
 export type Profile = z.infer<typeof profileSchema>
 export type ProfileInput = z.infer<typeof profileInputSchema>
 export type Request = z.infer<typeof requestSchema>

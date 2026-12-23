@@ -173,7 +173,12 @@ export function createAssociationRouter(
         return { url: uploaded.url }
       }),
     list: scoped.output(C.dashboardSchema).query(({ ctx }) => service.list(ctx.viewer)),
-    directory: signedIn.output(C.directorySchema).query(() => service.directory()),
+    directory: scoped.output(C.directorySchema).query(({ ctx }) => service.directory(ctx.viewer)),
+    /** What a merge would move and drop, for the approver about to confirm it. */
+    mergePreview: scoped
+      .input(z.object({ id: C.refSchema.shape.id, destinationId: C.refSchema.shape.id }))
+      .output(C.mergePreviewSchema)
+      .query(({ ctx, input }) => service.mergePreview(ctx.viewer, input)),
     /** How many associations `directory` lists. */
     count: signedIn.output(CountSchema).query(() => service.count()),
     /** Politecnico's courses and campuses a profile may name. */
@@ -189,7 +194,7 @@ export function createAssociationRouter(
       .output(C.refSchema)
       .mutation(({ ctx, input }) => service.create(ctx.viewer, input, () => ctx.audit.skip())),
     command: user
-      // Profiles and free text stay in the association's own history; the audit keeps the decision.
+      // Profiles, contacts and free text stay in the association's own history; the audit keeps the decision.
       .meta(
         audit.full({
           fields: ["action", "requestId", "decision", "status", "hide", "role", "remove", "sub", "destinationId"],
@@ -209,11 +214,11 @@ export function createAssociationRouter(
             ? current.emails.some((email) => email.toLowerCase() === to.toLowerCase())
             : current.whatsapp.some((number) => sameNumber(number, to)))
         }
-        const { id, replayed, before, after, movedEvents } = await service.command(ctx.viewer, input, {
+        const { id, replayed, unchanged, before, after, movedEvents } = await service.command(ctx.viewer, input, {
           unlistedContact,
         })
         // A retried command changed nothing the first call did not already record.
-        if (replayed) ctx.audit.skip()
+        if (replayed || unchanged) ctx.audit.skip()
         // The Direttivo's direct changes name what they changed: a representative's role, the deletion, the merge.
         else if (before !== undefined || after !== undefined) ctx.audit.set({ before, after })
         // A merge moves the source's calendar events too: each one is recorded, and the merge counts them.

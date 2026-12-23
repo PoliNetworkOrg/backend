@@ -29,6 +29,7 @@ export const profile: Profile = {
   courses: [],
   crossProgramme: false,
   campuses: [],
+  contacts: [],
 }
 export function harness(
   options: {
