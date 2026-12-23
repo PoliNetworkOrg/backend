@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
 import * as TestClock from "effect/testing/TestClock"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
   createGraphReads,
   DEFAULT_READ_POLICY,
@@ -194,7 +194,8 @@ describe("Graph reads: deadlines, cancellation and limits", () => {
         const fake = transport(["hang"])
         const { list } = makeGraphReadEffects(fake.get, policy({ deadlineMs: 30_000 }))
         const fiber = yield* Effect.forkChild(Effect.flip(list("soci.members", "/groups/soci/members")))
-        yield* settle
+        // Not `settle`: on a slow machine its timer can fire before the forked fiber has started.
+        yield* Effect.promise(() => vi.waitFor(() => expect(fake.calls).toHaveLength(1)))
         expect(fake.calls[0].signal.aborted).toBe(false)
         yield* TestClock.adjust(30_000)
         const error = yield* Fiber.join(fiber)
