@@ -403,11 +403,19 @@ describe("Contacts linked to a representative", () => {
 })
 
 describe("Merging associations with contacts", () => {
-  it("keeps the destination's, and says before and after how many of the source's are dropped", async () => {
+  it("keeps the destination's and erases the source's, saying before and after how many", async () => {
     const h = harness()
     const source = await h.registered()
     const destination = await h.registered()
-    await save(h, source, [contact("public"), contact("associations")])
+    // One published, then removed: a closed proposal keeps it. The open one adds another.
+    await save(h, source, [contact("public")])
+    await approve(h, source)
+    await save(h, source, [])
+    await approve(h, source)
+    const reserved = contact("associations")
+    await save(h, source, [contact("public"), reserved])
+    await h.command(owner, source, { action: "collaboration", open: true, contactId: reserved.id })
+    expect(h.rows.get(source)!.requests.filter((q) => q.profile?.contacts.length)).toHaveLength(2)
     const kept = contact("polinetwork")
     await save(h, destination, [kept])
     const input = { id: source, destinationId: destination }
@@ -422,7 +430,10 @@ describe("Merging associations with contacts", () => {
     const result = await h.command(staff, source, { action: "merge", destinationId: destination, reason: "Doppione" })
     expect(result).toMatchObject({ after: { droppedContacts: 2 } })
     expect(h.rows.get(destination)!.contacts).toEqual([kept])
-    expect(h.rows.get(destination)!.events.at(-1)?.detail).toContain("contatti non trasferiti: 2")
+    expect(h.rows.get(destination)!.events.at(-1)?.detail).toContain("contatti eliminati: 2")
+    const erased = JSON.stringify(h.rows.get(source))
+    for (const secret of secrets) expect(erased).not.toContain(secret)
+    expect(h.rows.get(source)!.collaboration).toMatchObject({ open: false, contactId: null })
     await expect(h.service.mergePreview(staff, input)).rejects.toMatchObject({
       message: "Only a registered association can be merged",
     })
