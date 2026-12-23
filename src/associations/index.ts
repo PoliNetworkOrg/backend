@@ -11,6 +11,7 @@ import { AssociationDelivery } from "./delivery"
 import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
 import { createEventService } from "./events"
 import { createEventStore } from "./events-pg"
+import { createHomeService } from "./home"
 import { createAssociationService, type Mail } from "./service"
 import { createAssociationStore } from "./store-pg"
 import { createSupportContactStore } from "./support-contacts"
@@ -44,6 +45,7 @@ export const associationEvents = createEventService(
   isUpload,
   associationIdentity
 )
+export const associationHome = createHomeService(associationStore, associationEvents)
 
 /**
  * The provider call of the outbox, in a span (`association_mail.send`) that names the transport and never the mail:

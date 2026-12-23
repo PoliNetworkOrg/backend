@@ -68,6 +68,8 @@ describe("Association API policies", () => {
         courses: [],
         crossProgramme: false,
         campuses: [],
+        contacts: [],
+        collaboration: { open: false, contactId: null },
         revision: h.rows.get(id)!.revision,
         canAskResponsible: true,
       },

@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
 import { everyMonth, romeMonths } from "@/utils/calendar"
 import type {
+  calendarEventSchema,
   EventCollaborationDecision,
   EventCommand,
   EventContent,
@@ -13,6 +14,13 @@ import type {
   eventCreateSchema,
 } from "./contract"
 import type { Mail, MovedEvent, Record, Viewer } from "./service"
+
+export type PresentedEvent = z.infer<typeof calendarEventSchema>
+/**
+ * An event as Home reads it. `organizerNamed`: the website names the organizing association, from its answer to the
+ * published version; `organizerConsent` is its answer to the version being prepared.
+ */
+export type HomeEvent = PresentedEvent & { organizerNamed: boolean }
 
 export type EventCollaborationDecisions = { [associationId: string]: EventCollaborationDecision | undefined }
 
@@ -116,6 +124,14 @@ export type CalendarEvent = {
 export type EventStore = {
   /** Events not deleted: owned or co-organised by `associationId`, or all of them. */
   events(filter: { associationId?: string; status?: EventStatus }): Promise<CalendarEvent[]>
+  /**
+   * Those that may need someone's attention: owned or co-organized by one of `associationIds` and still being prepared,
+   * waiting for an answer or online and not started yet; with `ownDrafts`, also PoliNetwork's own being prepared for an
+   * association.
+   */
+  pending(filter: { associationIds: string[]; ownDrafts: boolean }): Promise<CalendarEvent[]>
+  /** How many wait for PoliNetwork's review, without those of deleted associations. */
+  countSubmitted(): Promise<number>
   /** How many approved events, of associations not deleted, start in each month of `months`; none is left out. */
   approvedByMonth(months: readonly string[]): Promise<{ month: string; count: number }[]>
   /** Events with a published version that is not over yet, soonest first by that version. */
@@ -205,6 +221,9 @@ const creditedWithoutAnswer = (e: CalendarEvent, id: string) =>
  */
 const sharedWithCoOrganizers = (e: CalendarEvent) =>
   e.transitions.some((t) => t.to === "submitted" || (byPoliNetwork(e) && t.to === "approved"))
+/** The organizer of a Direttivo's event that declined the version online is no longer named there: PoliNetwork is. */
+const organizerDeclinedOnline = (e: Pick<CalendarEvent, "managedBy" | "associationId" | "published">) =>
+  byPoliNetwork(e) && !!e.associationId && e.published?.collaborationDecisions[e.associationId] === "declined"
 /** The associations whose confirmation publication waits for: the co-organizers, and the organizer of a Direttivo's event. */
 const invitedIds = (e: Pick<CalendarEvent, "managedBy" | "associationId" | "content">) => [
   ...(byPoliNetwork(e) && e.associationId ? [e.associationId] : []),
@@ -555,17 +574,55 @@ export function createEventService(
     }
   }
 
+  /** Whether an association's own calendar lists it: its own events, and those it is invited to once they were sent. */
+  const listedFor = (e: CalendarEvent, associationId: string) =>
+    (e.associationId === associationId && !byPoliNetwork(e)) || sharedWithCoOrganizers(e)
+
   return {
     async list(v: Viewer, associationId: string) {
       const associations = await byId()
       const r = associations.get(associationId)
       if (!r || (!v.operator && !represents(r, v.sub))) fail("NOT_FOUND", "Association not found")
       return (await store.events({ associationId })).flatMap((e) =>
-        (e.associationId === associationId && !byPoliNetwork(e)) || sharedWithCoOrganizers(e)
-          ? (present(e, associations, v) ?? [])
-          : []
+        listedFor(e, associationId) ? (present(e, associations, v) ?? []) : []
       )
     },
+    /**
+     * The events that may need the viewer's attention, by association, as `list` shows each of them: those of the
+     * registered associations they represent and, for an operator, the Direttivo's own for any other. One read, whatever
+     * the number of associations; `register` is the whole registry, already read.
+     */
+    async forHome(v: Viewer, register: Record[]): Promise<Map<string, HomeEvent[]>> {
+      const associations = new Map(register.flatMap((r) => (r.deletedAt ? [] : [[r.id, r] as const])))
+      const represented = new Set(
+        [...associations.values()].flatMap((r) => (r.registered && represents(r, v.sub) ? [r.id] : []))
+      )
+      const byAssociation = new Map<string, HomeEvent[]>()
+      if (!represented.size && !v.operator) return byAssociation
+      for (const e of await store.pending({ associationIds: [...represented], ownDrafts: v.operator })) {
+        const presented = present(e, associations, v)
+        if (!presented) continue
+        // An organizer archived or deleted takes its events off the website (see `upcoming`).
+        const organizer = e.associationId ? associations.get(e.associationId) : null
+        const offline = !!e.associationId && (!organizer || organizer.status === "archived")
+        const shown = {
+          ...presented,
+          published: offline ? null : presented.published,
+          organizerNamed: !organizerDeclinedOnline(e),
+        }
+        const concerned = new Set([...(e.associationId ? [e.associationId] : []), ...coOrganizerIdsOf(e)])
+        for (const id of concerned) {
+          const prepared = v.operator && byPoliNetwork(e) && id === e.associationId
+          if ((!represented.has(id) && !prepared) || !listedFor(e, id)) continue
+          const listed = byAssociation.get(id)
+          if (listed) listed.push(shown)
+          else byAssociation.set(id, [shown])
+        }
+      }
+      return byAssociation
+    },
+    /** The length of the operators' queue of events to review. */
+    countSubmitted: () => store.countSubmitted(),
     async queue(v: Viewer, status?: EventStatus) {
       if (!v.operator) fail("FORBIDDEN", "PoliNetwork approval is required")
       const associations = await byId()
@@ -1033,9 +1090,7 @@ export function createEventService(
           ? (listed(e.associationId)?.name ?? namesWithoutProfile.get(e.associationId))
           : POLINETWORK
         if (!organizerName || !p || !c?.startsAt) return []
-        // The organizer of a Direttivo's event that declined it once it was online is no longer named: PoliNetwork is.
-        const declined =
-          byPoliNetwork(e) && !!e.associationId && p.collaborationDecisions[e.associationId] === "declined"
+        const declined = organizerDeclinedOnline(e)
         const owner = e.associationId && !declined ? listed(e.associationId) : null
         const associationName = declined ? POLINETWORK : organizerName
         return [
