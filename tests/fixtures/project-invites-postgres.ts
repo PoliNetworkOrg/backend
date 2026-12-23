@@ -60,6 +60,10 @@ try {
     }),
     address: async (sub) => {
       if (addressesDown) throw new Error("No directory")
+      return staleIdentities.has(sub) ? `old${ADDRESS}` : `${sub}${ADDRESS}`
+    },
+    freshAddress: async (sub) => {
+      if (addressesDown) throw new Error("No directory")
       return `${sub}${ADDRESS}`
     },
     findAccount: async (email) => {
@@ -381,10 +385,14 @@ try {
   assert.equal(await reason(rita.invitation({ token: toRita.token })), "INVITE_NOT_FOUND")
   assert.equal(await reason(rita.invites.accept({ token: toRita.token })), "INVITE_NOT_FOUND")
   assert.ok(!(await rita.home()).items.some((item) => item.kind === "invite.pending"))
-  // The same with a claim approved.
+  // The same with a claim approved, also when the cached identities still have the claimant's old address.
   const saraClaim = await sara.claim({ projectId: orari.id, message: "Mio.", verification })
   const toSara = await invite(gino, orari.id, address("usr_sara"))
+  // One to the address she had until then goes too: she may still read it.
+  await invite(gino, orari.id, address("old"))
+  staleIdentities.add("usr_sara")
   await lead.review.approve({ id: saraClaim.id, revision: saraClaim.revision })
+  staleIdentities.delete("usr_sara")
   assert.deepEqual(await openOnOrari(), [toOther.id])
   await lead.owners.remove({ projectId: orari.id, sub: "usr_sara" })
   assert.equal(await reason(sara.invites.accept({ token: toSara.token })), "INVITE_NOT_FOUND")
@@ -396,6 +404,22 @@ try {
     .where(eq(I.id, toTea.id))
   await lead.owners.remove({ projectId: orari.id, sub: "usr_tea" })
   assert.equal(await reason(as("usr_tea").invites.accept({ token: toTea.token })), "INVITE_NOT_FOUND")
+  // Also when the account took that address after the cached identities were read.
+  await lead.owners.add({ projectId: orari.id, email: address("usr_nora") })
+  const toNora = await invite(gino, orari.id, "nora@example.org")
+  await DB.update(I)
+    .set({ email: address("usr_nora") })
+    .where(eq(I.id, toNora.id))
+  const toOld = await invite(gino, orari.id, "old@example.org")
+  await DB.update(I)
+    .set({ email: address("old") })
+    .where(eq(I.id, toOld.id))
+  staleIdentities.add("usr_nora")
+  await lead.owners.remove({ projectId: orari.id, sub: "usr_nora" })
+  staleIdentities.delete("usr_nora")
+  assert.equal(await reason(as("usr_nora").invites.accept({ token: toNora.token })), "INVITE_NOT_FOUND")
+  // And the one to the address they had before, which they may still read.
+  assert.equal(await reason(as("usr_nora").invites.accept({ token: toOld.token })), "INVITE_NOT_FOUND")
   // Without a directory the removal goes through all the same.
   await lead.owners.add({ projectId: orari.id, email: address("usr_ugo") })
   addressesDown = true

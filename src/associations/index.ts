@@ -204,6 +204,20 @@ export async function associationIdentity(sub: string, { wait = true }: { wait?:
   }
 }
 
+/**
+ * An account's address, from a directory read made for this call: the cache would answer with one the person has since
+ * changed. The address last known when the directory cannot be read, undefined when there is none.
+ */
+export async function associationFreshAddress(sub: string) {
+  const directory = idp?.directory
+  if (!directory) return undefined
+  // A read already under way may have started before the change: wait for it, then read again.
+  await refreshing
+  refreshIdentities(directory)
+  await refreshing
+  return identities?.get(sub)?.email ?? undefined
+}
+
 /** An account's address, and its name if it has one, as the portal shows them when it is read. */
 export async function associationContact(sub: string, { wait = true }: { wait?: boolean } = {}) {
   const account = await directoryAccount(sub, wait)
