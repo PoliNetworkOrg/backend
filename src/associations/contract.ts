@@ -724,7 +724,10 @@ export const promotionTargetKinds = [
   "examGroup",
   "other",
 ] as const
-/** The target kinds that name Telegram groups: the 15-day rule covers only these, never channels or "other". */
+/**
+ * The target kinds that always name a Telegram group. The 15-day rule covers their groups, and the one confirmed for an
+ * "other", if any; never channels.
+ */
 export const PROMOTION_GROUP_KINDS = ["courseAll", "levelGeneral", "examGroup"] as const
 export const promotionTargetSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("poliassociazioni") }),
@@ -759,7 +762,7 @@ export const promotionContentSchema = z
     message: "A message with a poster is at most 1024 characters",
     path: ["text"],
   })
-/** A confirmed destination: for a group target, a Telegram group the bot knows; for a channel or "other", a name. */
+/** A confirmed destination: for a group target, a Telegram group the bot knows; for "other", one or just a name; for a channel, a name. */
 export const promotionGroupChoiceSchema = z.object({
   targetIndex: z.number().int().nonnegative(),
   telegramId: z.number().int().nullable(),

@@ -189,6 +189,32 @@ describe("Home items about associations", () => {
     expect(await kinds(h, partner)).toEqual([])
   })
 
+  it("request.changes: an accepted invitation, for whoever can answer", async () => {
+    const h = eventHarness()
+    const id = await h.association()
+    await h.h.command(owner, id, {
+      action: "invite",
+      role: "collaborator",
+      email: partner.email!,
+      explanation: "Events",
+    })
+    const url = h.h.mails.at(-1)!.action!.url
+    // Opened with an account other than the one invited, it waits for PoliNetwork.
+    await h.h.service.accept(stranger, url.match(/token=([\w-]+)/)![1])
+    expect(await kinds(h, stranger)).toEqual([])
+    await review(h, id, "changes")
+    const asked = [{ kind: "request.changes", associationId: id, targetId: requestId(h, id), urgency: "action" }]
+    expect(await itemsOf(h, stranger)).toMatchObject(asked)
+    expect(await itemsOf(h, owner)).toMatchObject(asked)
+    for (const other of [collaborator, partner, outsider, staff]) expect(await kinds(h, other)).toEqual([])
+    await setStatus(h, id, "suspended")
+    for (const v of [stranger, owner]) expect(await kinds(h, v)).toEqual([])
+    await setStatus(h, id, "active")
+    // One answer is enough.
+    await h.h.command(stranger, id, { action: "reply", requestId: requestId(h, id), explanation: "I run the events" })
+    for (const v of [stranger, owner]) expect(await kinds(h, v)).toEqual([])
+  })
+
   it("contact.stale: one per contact, for the responsibles, until it is linked again", async () => {
     const h = eventHarness()
     const id = await h.association()
