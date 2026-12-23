@@ -2028,9 +2028,12 @@ export function createProjectPortalService(deps: {
         })
       },
 
+      /**
+       * Removes an owner, and with them every open invitation to the project, whoever sent it and to whichever address:
+       * they were sent for the owners it had then. They are revoked and expire at once, which tells them from the ones
+       * revoked by hand: whoever is still wanted can be invited again the same day (`invites.create`).
+       */
       async remove(input: { projectId: number; sub: string }) {
-        // Before the transaction, and never in the way of the removal.
-        const addresses = await addressesOf(input.sub)
         return db.transaction(async (tx) => {
           await awaitMerges(tx)
           const project = await lockProject(tx, input.projectId)
@@ -2039,26 +2042,17 @@ export function createProjectPortalService(deps: {
             .where(and(eq(projectOwners.projectId, project.id), eq(projectOwners.ownerSub, input.sub)))
             .returning()
           if (!removed) fail("NOT_OWNER", "NOT_FOUND")
-          // Whoever is removed must not come back, or bring someone in, through an invitation sent before: one to their
-          // address (sent before they became an owner another way), or one they sent, also as an account since merged into
-          // theirs.
-          const revokedInvites = await revokeInvites(
-            tx,
-            project.id,
-            or(
-              sentTo(addresses),
-              eq(projectInvites.invitedBy, input.sub),
-              inArray(
-                projectInvites.invitedBy,
-                tx.select({ sub: mergedSubjects.sub }).from(mergedSubjects).where(eq(mergedSubjects.intoSub, input.sub))
-              )
-            )
-          )
+          const now = new Date()
+          const invites = await tx
+            .update(projectInvites)
+            .set({ revokedAt: now, expiresAt: now, updatedAt: now })
+            .where(and(eq(projectInvites.projectId, project.id), openInvite(now)))
+            .returning({ id: projectInvites.id })
           return {
             result: { projectId: project.id, sub: input.sub },
             target: ownerTarget(project.id, input.sub, project.title),
             before: { owner: true, source: removed.source },
-            after: { owner: false, revokedInvites },
+            after: { owner: false, revokedInvites: invites.length },
           }
         })
       },
@@ -2168,7 +2162,11 @@ export function createProjectPortalService(deps: {
                   sameAddress,
                   or(
                     and(isNull(projectInvites.acceptedAt), isNull(projectInvites.revokedAt)),
-                    gt(projectInvites.createdAt, new Date(now.getTime() - DAY_MS))
+                    and(
+                      gt(projectInvites.createdAt, new Date(now.getTime() - DAY_MS)),
+                      // Not the ones an owner's removal closed: they expired as they were revoked.
+                      or(isNull(projectInvites.revokedAt), gt(projectInvites.expiresAt, projectInvites.revokedAt))
+                    )
                   )
                 )
               )
