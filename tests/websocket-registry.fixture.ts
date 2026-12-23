@@ -65,12 +65,15 @@ try {
   assert.equal(await telegramBot.logGrantInterrupt({ userId: 1, actor }), false)
   assert.throws(() => telegram(), /non è attivo/)
   await assert.rejects(telegramBot.postRegulation({} as never), /non è attivo/)
+  const press = { itemId: "item-1", action: "ban" as const, actor }
+  assert.equal((await telegramBot.pressModerationButton(press)).status, "offline")
   checked.push("without a registered server the best-effort commands return false and postRegulation throws")
 
   const unregister = registerTelegram(wss)
   assert.equal(telegram(), wss)
   assert.equal(await telegramBot.leaveChat({ chatId: 1, performer: actor }), false)
   await assert.rejects(telegramBot.postRegulation({} as never), /non è connesso/)
+  assert.equal((await telegramBot.pressModerationButton(press)).status, "offline")
   checked.push("with the server registered and no bot connected the commands fail as before")
 
   const calls: string[] = []
@@ -80,6 +83,19 @@ try {
   assert.equal(await telegramBot.leaveChat({ chatId: 1, performer: actor }), true)
   assert.deepEqual(calls, ["second"])
   checked.push("with two bot connections the newest gets the command")
+
+  // Dates in the answer's item cross the socket as dates.
+  const at = new Date(1_700_000_000_000)
+  for (const socket of sockets)
+    socket.on("pressModerationButton", (data, cb) =>
+      cb({ status: "done", message: data.action, item: { id: data.itemId, openedAt: at } })
+    )
+  assert.deepEqual(await telegramBot.pressModerationButton(press), {
+    status: "done",
+    message: "ban",
+    item: { id: "item-1", openedAt: at },
+  })
+  checked.push("a moderation button gets the bot's answer")
 
   first.close()
   await sleep(50)

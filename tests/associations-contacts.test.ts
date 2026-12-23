@@ -119,6 +119,55 @@ describe("Contacts by visibility", () => {
     expect(h.rows.get(id)!.contacts).toEqual([])
   })
 
+  it("keeps a contact non-public when the proposal removing it from the profile is withdrawn or rejected", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const shown = contact("public")
+    const other = contact("public", { label: "Altro" })
+    const hidden = { ...shown, visibility: "polinetwork" as const }
+    await save(h, id, [shown, other])
+    await approve(h, id)
+    const working = async () => (await h.service.get(owner, id)).contacts.map(({ stale: _, ...c }) => c)
+    const publicIds = (contacts?: Contact[]) => contacts?.map((c) => c.id)
+    await save(h, id, [hidden, other])
+    await h.command(owner, id, { action: "withdraw", requestId: h.rows.get(id)!.requests.at(-1)!.id })
+    expect(await working()).toEqual([other, hidden])
+    // Any later save of the contacts proposes the removal again.
+    await save(h, id, [other, hidden])
+    expect(publicIds(h.rows.get(id)!.requests.at(-1)!.profile?.contacts)).toEqual([other.id])
+    await approve(h, id, "reject")
+    expect(await working()).toEqual([other, hidden])
+    // The website keeps it until then, and the next proposal leaves it out, even if its client sends the old profile.
+    const { contacts, ...rest } = h.rows.get(id)!.published!
+    expect(publicIds(contacts)).toEqual([shown.id, other.id])
+    for (const next of [rest, { ...rest, contacts }]) {
+      await h.command(owner, id, { action: "save", requestId: null, profile: next, explanation: "Testi" })
+      const { id: requestId, profile } = h.rows.get(id)!.requests.at(-1)!
+      expect(publicIds(profile?.contacts)).toEqual([other.id])
+      await h.command(owner, id, { action: "withdraw", requestId })
+    }
+    // So does the Direttivo's own publication, which takes it off the website.
+    await h.command(staff, id, { action: "publish", profile: { ...rest, contacts }, note: "" })
+    expect(publicIds(h.rows.get(id)!.published!.contacts)).toEqual([other.id])
+    expect(await working()).toEqual([other, hidden])
+  })
+
+  it("makes a contact kept non-public public again only when its representatives ask", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const shown = contact("public")
+    await save(h, id, [shown])
+    await approve(h, id)
+    await save(h, id, [{ ...shown, visibility: "associations" }])
+    await h.command(owner, id, { action: "withdraw", requestId: h.rows.get(id)!.requests.at(-1)!.id })
+    const proposals = h.rows.get(id)!.requests.length
+    // As it is on the website already: nothing to approve.
+    await save(h, id, [shown])
+    expect(h.rows.get(id)!.requests).toHaveLength(proposals)
+    expect(h.rows.get(id)!.contacts).toEqual([])
+    expect((await h.service.get(owner, id)).contacts).toEqual([{ ...shown, stale: false }])
+  })
+
   it("saves the other contacts at once, opening a proposal only when the public ones change", async () => {
     const h = harness()
     const id = await h.registered()
@@ -391,14 +440,20 @@ describe("Contacts in the history and the audit log", () => {
     await send({ action: "contacts", contacts: [shown, hidden] })
     await send({ action: "contacts", contacts: [{ ...shown, phone: "02 333 0000000" }, reserved] })
     await send({ action: "collaboration", open: true, contactId: reserved.id })
-    await vi.waitFor(() => expect(audited).toHaveLength(3))
+    await send({ action: "collaboration", open: true, contactId: null })
+    await vi.waitFor(() => expect(audited).toHaveLength(4))
     expect(audited).toMatchObject([
       { targetId: id, after: { contacts: { public: 1, associations: 0, polinetwork: 1 } } },
       {
         before: { contacts: { public: 1, associations: 0, polinetwork: 1 } },
         after: { contacts: { public: 1, associations: 1, polinetwork: 0 } },
       },
-      { before: { open: false }, after: { open: true } },
+      { before: { open: false, contactId: null }, after: { open: true, contactId: reserved.id } },
+      { before: { open: true, contactId: reserved.id }, after: { open: true, contactId: null } },
+    ])
+    expect(h.rows.get(id)!.events.slice(-2)).toMatchObject([
+      { action: "Open to collaborations" },
+      { action: "Collaboration contact changed" },
     ])
     const events = h.rows.get(id)!.events
     const [first, second] = events.filter((e) => e.action === "contacts.saved")

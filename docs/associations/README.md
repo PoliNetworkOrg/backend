@@ -42,7 +42,7 @@ An association lists its contacts by function (`presidency`, `events`, `collabor
 | `associations` | active representatives of any active association | the record (`contacts`, at most 20 with the next) | at once |
 | `polinetwork` | its own representatives and approvers | the record | at once |
 
-- **`contacts`** (its representatives and approvers, only while the association is active) replaces the whole list. If the public ones change, they go into the profile proposal being worked on, opening a draft if there is none; while it is under review they are locked, and the others can still change. A contact made less visible stays on the website, and one made public stays as whoever saw it knew it, until the proposal is approved; rejected or withdrawn, it is what it was before. A client that does not know contacts leaves them out of `save` and `publish`, and they stay as they are.
+- **`contacts`** (its representatives and approvers, only while the association is active) replaces the whole list. If the public ones change, they go into the profile proposal being worked on, opening a draft if there is none; while it is under review they are locked, and the others can still change. One made public stays as whoever saw it knew it until the proposal is approved; rejected or withdrawn, it is what it was before. One made less visible stays on the website until a proposal without it is approved, but the choice stands even if that proposal is rejected or withdrawn: it stays in the non-public list, every new proposal and the Direttivo's `publish` leave it out, and only `contacts` can make it public again. A client that does not know contacts leaves them out of `save` and `publish`, and they stay as they are.
 - **Linked representative** (`linkedSub`): an active representative when linked. Once they leave or are revoked the contact reads as stale (`stale` in `detail`, worked out from its link, never stored), until it is linked to someone else or to no one. The link is told only to the association's representatives and approvers. An account merge moves it.
 - **`collaboration`** (its representatives only) says the association is open to collaborations, with one of its contacts to write to. Every signed-in account sees the flag in `directory`, and the contact only when it is one they may see. Removing the contact clears it, and leaves the association open.
 - **Reads**: `directory` gives each viewer the contacts they may see; its public ones are those published, for its own representatives too. `detail` gives representatives and approvers every contact, the public ones as in the working profile. `getAllAssociations` gives the website the published public ones, without id, visibility or link.
@@ -85,7 +85,7 @@ An association lists its contacts by function (`presidency`, `events`, `collabor
 
 | `kind` | Who sees it | `urgency` | `targetId` | `at` |
 | --- | --- | --- | --- | --- |
-| `profile.changes` | representatives, when the Direttivo asked for changes to the profile proposal | `action` | request | its creation |
+| `profile.changes` | representatives, when the Direttivo asked for changes to the profile proposal; before the registration is approved, the applicant who prepared it | `action` | request | its creation |
 | `profile.draft` | its author, an unsent proposal | `todo` | request | its creation |
 | `profile.toSubmit` | responsibles, a draft complete enough to send (theirs or a collaborator's); a responsible reads this about their own draft instead of `profile.draft` | `todo` | request | its creation |
 | `profile.unpublished` | responsibles of a registered association with no published profile and no proposal open | `todo` | none | none |
@@ -95,14 +95,14 @@ An association lists its contacts by function (`presidency`, `events`, `collabor
 | `event.toAnswer` | responsibles of an association asked to appear on an event, until they answer | `action` | event | its start |
 | `event.changes` | whoever can edit the association's event the Direttivo asked to change | `action` | event | its start |
 | `event.draft` | whoever can edit the association's unsent event | `todo` | event | its start |
-| `event.upcoming` | representatives, an event the website shows in the next 7 days, own or co-organized | `info` | event | its start on the website |
+| `event.upcoming` | representatives, an event the website shows in the next 7 days, own (unless the association declined to organize it) or co-organized | `info` | event | its start on the website |
 | `promotion.changes` | representatives of an active association, when a reviewer asked for changes | `action` | promotion | the date asked for |
 | `promotion.draft` | its author and the responsibles, an unsent promotion | `todo` | promotion | the date asked for |
 | `promotion.scheduled` | representatives, scheduled in the next 7 days | `info` | promotion | when it is scheduled |
 | `promotion.published` | representatives, published in the last 7 days | `info` | promotion | when it was posted |
 
 - **Order:** `action`, `todo`, `info`; then `at`, undated last; then the association's name. What is still equal keeps a fixed order.
-- **Associations:** a suspended one keeps only its `action` items; an archived or deleted one has none.
+- **Associations:** a suspended one keeps only the `action` items its commands still allow, so not `contact.stale`, `profile.changes` nor `request.changes` on an access request; an archived or deleted one has none.
 - **Events** follow the `can*` flags and the listing of `associationEvents.list`, so every representative sees a draft they can edit, not only its author. Approvers see the Direttivo's own events for an association once taken back from it (`event.draft`), and no `event.upcoming` unless they represent the association.
 - **`counters`** is `null` for anyone but approvers and promotion reviewers; each gets only the counters of the queues they can open. Each counts what its queue lists: `profiles` (submitted, once the association is registered), `registrations`, `access` (access requests, except those a responsible can still confirm, and accepted representative invitations) and `events` (submitted) for approvers (`admin:access` + `associations:review`); `promotions` (submitted), `promotionsToSchedule` (approved) and `promotionsOverdue` (scheduled in the past, not marked as published) for reviewers.
 
