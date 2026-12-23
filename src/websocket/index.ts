@@ -3,6 +3,7 @@ import * as parser from "@socket.io/devalue-parser"
 import { type Socket, Server as SocketIOServer } from "socket.io"
 import type { SocketAuth } from "@/idp/socket-auth"
 import { logger } from "@/logger"
+import { OFFLINE, type PressAnswer } from "./registry"
 import type * as Telegram from "./telegram"
 
 type ClientToServerEvents = Telegram.ToServer
@@ -21,6 +22,8 @@ export type WebSocketServerOptions = {
 
 /** A missing acknowledgement must not hang the request that triggered the emit. */
 const ACK_TIMEOUT_MS = 10_000
+/** A press waits for the other actions on the same person, and a network ban for its queue. */
+const PRESS_TIMEOUT_MS = 30_000
 
 export const engine = new Engine()
 
@@ -148,6 +151,24 @@ export class WebSocketServer {
           res(false)
         } else {
           res(true)
+        }
+      })
+    })
+  }
+
+  async pressModerationButton(
+    data: Parameters<ServerToClientEvents["pressModerationButton"]>[0]
+  ): Promise<PressAnswer> {
+    const tgSocket = this.telegramSocket("pressModerationButton")
+    if (!tgSocket) return OFFLINE
+
+    return new Promise((res) => {
+      tgSocket.timeout(PRESS_TIMEOUT_MS).emit("pressModerationButton", data, (timeout, answer) => {
+        if (timeout) {
+          logger.error({ err: timeout, itemId: data.itemId }, "[WS] No answer to a moderation button")
+          res({ status: "timeout", message: null, item: null })
+        } else {
+          res(answer)
         }
       })
     })

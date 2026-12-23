@@ -161,8 +161,36 @@ starts normally, and logs `[PROCESS] ignoring settings of earlier releases` with
 
 The nightly retention job deletes expired Telegram messages, moderation records and audit events in batches of 5,000
 rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. In the same way it
-clears the contact details of project requests decided more than 30 days ago (`docs/projects/README.md`). It skips rows
+clears the contact details of project requests decided more than 30 days ago (`docs/projects/README.md`) and what the
+bot's moderation cards said (see [Telegram moderation](#telegram-moderation)). It skips rows
 that another transaction holds, logs how many it deleted, and leaves the rest for the next night.
+
+## Telegram moderation
+
+The cards the bot posts for moderators in its log group (user reports, campaign spam reviews and messages sent with a
+grant) are also in `tg_moderation_items`, so that the dashboard can list the open ones and press their buttons
+(`src/moderation`, `src/routers/tg/moderation.ts`).
+
+- **The bot owns each card.** On every change it sends the whole state with `tg.moderation.sync` and a version that
+  grows, so its retries and an answer that overtakes an update never bring back an older state. PostgreSQL is the
+  dashboard's only source: the backend never reads the bot's Redis.
+- **`tg.moderation.act` presses a button.** The backend checks the button's permission and sends
+  `pressModerationButton` on the bot's socket; the bot checks it again and runs the same code as in Telegram, in the
+  same queue, as the moderator's Telegram account. An account without Telegram is refused (`telegram_not_linked`).
+  `error` tells a refusal from a bot that is offline or did not answer in 30 s, in which case the action may still have
+  run. A card that already ended is not sent to the bot. `TG_DASHBOARD_ACTIONS=off` refuses every press, and leaves the
+  cards visible.
+- **Who sees the cards:** `admin:access` with `tg:moderate`, `tg:moderate:global`, `tg:messages:delete` or
+  `tg:grants:manage`. Each item lists the `actions` its viewer may take.
+- **A card ends** when it is decided, when a newer review of the same person in the same group supersedes it, when a ban
+  from all groups settles the person's earlier reports and reviews, or at `expiresAt`, when its buttons stop working.
+- **Personal data:** names, the message and the review are encrypted together in `content`
+  ([Telegram data encryption](docs/telegram-encryption.md)), cleared 7 days after the card ended
+  (`MODERATION_ITEM_CONTENT_RETENTION_DAYS`). An open card keeps them until it ends, since a moderator needs them to
+  decide. The rest of the row goes after 24 months: IDs, dates, the outcome and the link to the card, which only members
+  of the log group can open. A release from before this table does not clean it: after a long rollback, clear it by hand.
+
+What moderators and the bot did to people is in `tg_audit_log`, listed by `tg.auditLog.list` (`tg:audit:read`).
 
 ## People
 
