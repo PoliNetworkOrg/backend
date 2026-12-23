@@ -457,6 +457,55 @@ try {
     )
   }
 
+  {
+    // The compile step runs oldest first in small batches: a batch that fails (here it waits on a writer's lock past the
+    // 5 s lock timeout) loses only itself, and the batches before it stay done.
+    const { cleanRegulationsCompiles } = await import("@/retention")
+    const OLD = new Date(NOW.getTime() - 60 * DAY)
+    const left = async (prefix: string) =>
+      (
+        (await client.unsafe(
+          `select hash from regulations_compiles where hash like '${prefix}%' union all
+           select hash from regulations_blobs where hash like 'pdf-${prefix}%' order by hash`
+        )) as { hash: string }[]
+      ).map((row) => row.hash)
+    await client.unsafe(
+      `insert into regulations_blobs (hash, content_type, content, created_at)
+       select 'pdf-batch-' || n, 'application/pdf', '\\x00', $1::timestamptz from generate_series(1, 5) n`,
+      [OLD]
+    )
+    await client.unsafe(
+      `insert into regulations_compiles (hash, ok, pdf_blob, errors, log, duration_ms, created_at)
+       select 'batch-' || n, true, 'pdf-batch-' || n, '[]', '', 1, $1::timestamptz + n * interval '1 minute'
+       from generate_series(1, 5) n`,
+      [OLD]
+    )
+    const writer = client.begin(async (tx) => {
+      await tx.unsafe("select 1 from regulations_blobs where hash = 'pdf-batch-4' for update")
+      await Bun.sleep(8_000)
+    })
+    await Bun.sleep(100)
+    const failed = await cleanRegulationsCompiles({ client, signal: live(), now: NOW, batchSize: 1 })
+    assert.equal(failed.compiles, null, "the fourth batch timed out waiting for the lock")
+    assert.deepEqual(await left("batch-"), ["batch-4", "batch-5", "pdf-batch-4", "pdf-batch-5"])
+    await writer
+    const next = await cleanRegulationsCompiles({ client, signal: live(), now: NOW, batchSize: 1 })
+    assert.equal(next.compiles?.deleted, 2)
+    assert.deepEqual(await left("batch-"), [])
+
+    // Without a batch size of its own, the compile step takes 200 compiles per statement, not the default 5,000.
+    await client.unsafe(
+      `insert into regulations_compiles (hash, ok, pdf_blob, errors, log, duration_ms, created_at)
+       select 'many-' || n, false, null, '[]', '', 1, $1::timestamptz from generate_series(1, 250) n`,
+      [OLD]
+    )
+    const first = await cleanRegulationsCompiles({ client, signal: live(), now: NOW, maxBatches: 1 })
+    assert.deepEqual(first.compiles, { deleted: 200, batches: 1, complete: false })
+    const rest = await cleanRegulationsCompiles({ client, signal: live(), now: NOW })
+    assert.deepEqual(rest.compiles, { deleted: 50, batches: 1, complete: true })
+    checked.push("old compiles go oldest first in batches of 200; a failed batch keeps the ones before it done")
+  }
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()

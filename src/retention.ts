@@ -253,14 +253,20 @@ export async function cleanProjectVerifications(options: CleanOptions) {
   return clean("cleanProjectVerifications", "project verification(s)", target, options)
 }
 
+/**
+ * Compiles per batch, each deleted with its PDF (up to about 0.5 MB): about 100 MB per statement, well inside the
+ * statement timeout, so a slow or failed batch loses only itself and the batches before it stay done.
+ */
+const COMPILE_BATCH_SIZE = 200
+
 /** No draft shows `hash` now: it is neither a draft's current compile nor its last good one. */
 const noDraftShows = (hash: SQL | AnyPgColumn) =>
   sql`not exists (select 1 from ${draftCompiles} where ${draftCompiles.hash} = ${hash} or ${draftCompiles.lastGoodHash} = ${hash})`
 
 /**
  * The regulations editor's preview compiles nobody used for {@link REGULATIONS_COMPILE_RETENTION_DAYS} days: first the
- * drafts' references to them, then the compiles no draft refers to, each with its PDF unless something else still
- * points to that PDF. A draft's current and last good compile always stay.
+ * drafts' references to them, then the compiles no draft refers to, oldest first and in small batches, each with its
+ * PDF unless something else still points to that PDF. A draft's current and last good compile always stay.
  *
  * Reusing a compile, compiling a text again or storing the same PDF renews `created_at` (`store-pg.ts`, `storedAgain`).
  * Each batch locks its rows and PostgreSQL checks `created_at` again on a row renewed meanwhile, so a compile or PDF
@@ -293,6 +299,7 @@ export async function cleanRegulationsCompiles(options: CleanOptions) {
         where ${compiles.createdAt} < ${cutoff}
           and not exists (select 1 from ${compileRefs} where ${compileRefs.hash} = ${compiles.hash})
           and ${noDraftShows(compiles.hash)}
+        order by ${compiles.createdAt}
         limit ${batchSize} for update skip locked
       ), ${gone} as (
         delete from ${compiles} using ${batch} where ${compiles.hash} = ${batch}.${hash}
@@ -309,7 +316,7 @@ export async function cleanRegulationsCompiles(options: CleanOptions) {
           and not exists (select 1 from ${diffs} where ${diffs.pdfBlob} = ${blobs.hash})
         returning 1
       ) select (select count(*) from ${gone})::int as "deleted", (select count(*) from "pdfs")::int as "pdfs"`,
-    options
+    { ...options, batchSize: options.batchSize ?? COMPILE_BATCH_SIZE }
   )
   return { refs, compiles: pdfs }
 }
