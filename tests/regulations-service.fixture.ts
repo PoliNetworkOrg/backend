@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SQL } from "bun"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { schema } from "@/db/schema"
@@ -31,7 +31,8 @@ const admin = new SQL({ ...connection, database: "postgres", max: 1 })
 const databaseName = `regs_service_${process.pid}`
 await admin.unsafe(`CREATE DATABASE ${databaseName}`)
 const client = new SQL({ ...connection, database: databaseName, max: 4 })
-const db = drizzle({ client, schema })
+const statements: string[] = []
+const db = drizzle({ client, schema, logger: { logQuery: (query) => statements.push(query) } })
 const checked: string[] = []
 
 async function rejects(promise: Promise<unknown>, code: string, message?: RegExp) {
@@ -113,6 +114,23 @@ try {
     can: (p) => grants[sub]?.includes(p) ?? false,
     person: await directory.person(sub),
   })
+
+  /** `countDrafts` against the open drafts `listDrafts` returns, for everyone, a merged account included. */
+  const sameCounts = async () => {
+    const seen: Record<string, number> = {}
+    for (const { sub } of people) {
+      const viewer = { ...(await as(sub)), ...(sub === "segretario" && { formerSubs: ["segretario-google"] }) }
+      const list = await service.listDrafts(viewer, { includeClosed: false })
+      const of = (state: string) => list.filter((draft) => draft.state === state).length
+      assert.deepEqual(
+        await service.countDrafts(viewer),
+        { bozza: of("bozza"), in_approvazione: of("in_approvazione"), approvata: of("approvata") },
+        sub
+      )
+      seen[sub] = list.length
+    }
+    return seen
+  }
 
   // The collab service, faked over the stored Yjs state.
   const persistence = createYjsPersistence(db)
@@ -266,6 +284,56 @@ try {
   await rejects(service.getDraft(outsider, a.id), "NOT_FOUND")
   assert.equal((await service.me(outsider)).assignedDrafts, 0)
   checked.push("assignees see only their drafts, with capabilities from their role")
+
+  {
+    // Titles and states only: no list selects the text of a document, whose size every row would add.
+    statements.length = 0
+    await service.me(seg)
+    await service.listDocuments(seg)
+    await service.getDocument(seg, "sample")
+    assert.equal((await service.listVersions(seg, "sample")).length, 1)
+    assert.equal((await service.listDrafts(dir, { includeClosed: true })).length, 1)
+    assert.equal((await service.listDrafts(editor, { includeClosed: true })).length, 1)
+    assert.ok(statements.length > 0)
+    const texts = statements.filter((s) => /(?:select|,) (?:"\w+"\.)?"(?:files|base_files|frozen_files)"/.test(s))
+    assert.deepEqual(texts, [])
+
+    // A version without a PDF still offers one exactly when its entry file is among its sources, however stored.
+    const compiling = createRegulationsService({
+      hooks: {},
+      db,
+      directory,
+      collab,
+      collabUrl: "ws://localhost:4100",
+      legal: localLegalSource(legal),
+      compileVersion: async () => assert.fail("a list compiles nothing"),
+    })
+    const available = async () => {
+      const [version] = await compiling.listVersions(seg, "sample")
+      const latest = (await compiling.getDocument(seg, "sample")).latestVersion
+      assert.equal(latest?.pdfAvailable, version.pdfAvailable)
+      return version.pdfAvailable
+    }
+    const [original] = await db.select().from(versions).where(eq(versions.id, versionId))
+    const set = (values: Partial<typeof versions.$inferInsert>) =>
+      db.update(versions).set(values).where(eq(versions.id, versionId))
+    assert.equal(await available(), true)
+    await set({ entry: "assente.tex" })
+    assert.equal(await available(), false)
+    await set({ entry: null })
+    assert.equal(await available(), true)
+    await set({ entry: original.entry, assetsBlob: null })
+    assert.equal(await available(), false)
+    await set({ assetsBlob: original.assetsBlob })
+    await db.execute(
+      sql`update ${versions} set files = jsonb_build_object('main.tex', 'x') where ${versions.id} = ${versionId}`
+    )
+    assert.equal(await available(), true)
+    await set({ entry: "assente.tex" })
+    assert.equal(await available(), false)
+    await set({ entry: original.entry, files: original.files })
+  }
+  checked.push("lists never read the documents' text, and still say which versions have a PDF")
 
   const thread = await service.createComment(commenter, {
     draftId: a.id,
@@ -575,6 +643,9 @@ try {
       kind: "modifica",
     })
     assert.equal(child.secret, true)
+    const seen = await sameCounts()
+    // The creator sees the secret drafts, the others with every permission don't.
+    assert.ok(seen.direttivo > seen.presidente && seen.presidente > seen.outsider)
     await rejects(
       service.createDraft(pres, {
         documentKey: "sample",
@@ -600,6 +671,7 @@ try {
   await rejects(service.deleteDraft(editor, b.id), "NOT_FOUND")
   await service.deleteDraft(dir, b.id)
   await rejects(service.getDraft(dir, b.id), "NOT_FOUND")
+  await sameCounts()
   checked.push("drafts are soft-deleted by the Direttivo")
   console.log(JSON.stringify({ checked }))
 } finally {

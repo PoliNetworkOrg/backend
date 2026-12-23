@@ -1,13 +1,14 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { SQL } from "bun"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { schema } from "@/db/schema"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { activity, assignments, checklists, invites, mail, persons } from "@/db/schema/people"
-import { personRecordSchema } from "@/people/contract"
+import { personRecordSchema, TEAM_IDS } from "@/people/contract"
 import { applyAccountMerge } from "@/people/merge"
 import { createPeopleService } from "@/people/service"
 import { createPeoplePgStore } from "@/people/store-pg"
@@ -384,6 +385,61 @@ try {
     [["mario", false]]
   )
   checked.push("the checklist round-trips per account, and follows an account merge")
+
+  // The dashboard's numbers, against the list they replace: with someone in two teams, someone only in a team that no
+  // longer exists, a Capo in none, and a role that ended.
+  const role = (personId: string, team: string | null, since: string, endedOn: string | null = null) => ({
+    id: randomUUID(),
+    personId,
+    kind: team ? ("team" as const) : ("capo" as const),
+    team,
+    teamRole: team ? ("member" as const) : null,
+    since,
+    endedOn,
+    assignedBy: "hr",
+    change: endedOn ? ("end" as const) : ("start" as const),
+    status: "needs_approval" as const,
+  })
+  const added = []
+  for (const name of ["Uno", "Due", "Tre", "Quattro"]) added.push((await people.createPerson(hr, input(name))).id)
+  const [both, retired, capo, left] = added
+  await db
+    .insert(assignments)
+    .values([
+      role(both, "design", "2024-01-31"),
+      role(both, "events", "2024-02-01"),
+      role(retired, "marketing", "2024-01-01"),
+      role(capo, null, "2024-03-31"),
+      role(left, "design", "2024-01-01", "2024-02-29"),
+    ])
+  const listed = (await service().listPeople(hr)).map((person) => person.assignments.filter((a) => !a.endedOn))
+  const counts = await service().countPeople(hr)
+  assert.deepEqual(counts, {
+    volunteers: listed.filter((current) => current.length).length,
+    inTeams: listed.filter((current) => current.some((a) => a.team)).length,
+    teams: TEAM_IDS.map((team) => ({
+      team,
+      people: listed.filter((current) => current.some((a) => a.team === team)).length,
+    })),
+  })
+  assert.ok(counts.inTeams > 0 && counts.volunteers > counts.inTeams)
+  assert.equal((await service().countApprovals(hr)).count, (await service().listApprovals(hr)).length)
+  // Measured on the last day of each month: a role counts from its first day, and no more on the day it ended.
+  assert.deepEqual(await store.volunteersByMonth(new Date("2024-04-15T10:00:00Z"), 5), [
+    { month: "2023-12", count: 0 },
+    { month: "2024-01", count: 2 },
+    { month: "2024-02", count: 1 },
+    { month: "2024-03", count: 2 },
+    { month: "2024-04", count: 2 },
+  ])
+  assert.equal((await service().volunteersByMonth(hr, 1))[0].count, counts.volunteers)
+  // Without the lock a write may hold for long.
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(198074, 1)`)
+    assert.deepEqual(await store.counts(), counts)
+    await store.awaitingApproval()
+  })
+  checked.push("the dashboard's counts match the lists, without the register's lock")
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()

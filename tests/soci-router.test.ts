@@ -44,6 +44,7 @@ describe("Soci tRPC contract", () => {
       Object.fromEntries(Object.entries(procedures).map(([path, p]) => [path, { policy: p._def.meta.policy }]))
     ).toEqual({
       "members.list": { policy: { user: { scope: "backend:admin", permission: "soci:read" } } },
+      "members.activeCount": { policy: { user: { scope: "backend:admin", permission: "soci:read" } } },
       "members.get": { policy: { user: { scope: "backend:admin", permission: "soci:read" } } },
       "members.unregistered": { policy: { user: { scope: "backend:admin", permission: "soci:read" } } },
       "members.admit": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
@@ -53,6 +54,7 @@ describe("Soci tRPC contract", () => {
       "members.update": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
       "members.setNumber": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
       "fees.list": { policy: { user: { scope: "backend:admin", permission: "soci:read" } } },
+      "fees.totals": { policy: { user: { scope: "backend:admin", permission: "soci:read" } } },
       "fees.file": { policy: { user: { scope: "backend:admin", permission: "soci:read" } } },
       "fees.confirm": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
       "fees.reject": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },

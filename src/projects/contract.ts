@@ -228,6 +228,9 @@ export const directorySchema = z.array(
 )
 export type ProjectDirectory = z.infer<typeof directorySchema>
 
+export const projectCountsSchema = z.object({ total: z.int().nonnegative(), withOwners: z.int().nonnegative() })
+export type ProjectCounts = z.infer<typeof projectCountsSchema>
+
 export const ownerSchema = z.object({
   sub: z.string(),
   name: z.string(),

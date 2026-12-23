@@ -785,6 +785,15 @@ export function createSociService(options: SociOptions) {
 
     // Fees, for the Direttivo.
 
+    /** {@link listFees}' totals alone. */
+    async feeTotals(input: C.FeeTotalsInput): Promise<C.FeeTotals> {
+      const year = input.year ?? currentYear()
+      return { year, label: feeYearLabel(year), totals: await store.feeTotals(year) }
+    },
+    async activeCount() {
+      return { count: await store.activeCount() }
+    },
+
     async listFees(input: C.FeesListInput): Promise<C.FeesList> {
       const year = input.year ?? currentYear()
       const [fees, records] = await Promise.all([store.fees({ year }), store.list()])

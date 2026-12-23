@@ -160,19 +160,26 @@ const startup = Effect.gen(function* () {
   yield* resource({
     name: "websocket",
     acquire: async () => {
-      const [{ WebSocketServer }, { authenticateSocket }, { idp }, { registerTelegram }] = await Promise.all([
+      const [{ WebSocketServer }, auth, { idp }, { registerTelegram }, { registerDashboards }] = await Promise.all([
         import("./websocket"),
         import("./idp/socket-auth"),
         import("./idp"),
         import("./websocket/registry"),
+        import("./websocket/live"),
       ])
+      const verify = idp?.verify ?? null
+      const snapshot = idp?.snapshot ?? null
       const wss = new WebSocketServer({
-        authenticate: (token) => authenticateSocket(token, idp?.verify ?? null, env.OAUTH_BOT_CLIENT_ID),
+        authenticate: (token) => auth.authenticateSocket(token, verify, env.OAUTH_BOT_CLIENT_ID),
+        dashboards: {
+          authenticate: (token) => auth.authenticateDashboard(token, verify, snapshot),
+          can: (user, permission) => snapshot?.has(user, permission) ?? false,
+        },
       })
-      return { wss, unregister: registerTelegram(wss) }
+      return { wss, registrations: [registerTelegram(wss), registerDashboards((topic) => wss.announce(topic))] }
     },
-    release: async ({ wss, unregister }) => {
-      unregister()
+    release: async ({ wss, registrations }) => {
+      for (const unregister of registrations) unregister()
       const err = await wss.close()
       if (err) throw err
     },

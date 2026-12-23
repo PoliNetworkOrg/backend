@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
+import { everyMonth, romeMonths } from "@/utils/calendar"
 import type {
   EventCollaborationDecision,
   EventCommand,
@@ -115,6 +116,8 @@ export type CalendarEvent = {
 export type EventStore = {
   /** Events not deleted: owned or co-organised by `associationId`, or all of them. */
   events(filter: { associationId?: string; status?: EventStatus }): Promise<CalendarEvent[]>
+  /** How many approved events, of associations not deleted, start in each month of `months`; none is left out. */
+  approvedByMonth(months: readonly string[]): Promise<{ month: string; count: number }[]>
   /** Events with a published version that is not over yet, soonest first by that version. */
   upcoming(): Promise<CalendarEvent[]>
   event(id: string): Promise<CalendarEvent | null>
@@ -567,6 +570,12 @@ export function createEventService(
       if (!v.operator) fail("FORBIDDEN", "PoliNetwork approval is required")
       const associations = await byId()
       return (await store.events({ status })).flatMap((e) => present(e, associations, v) ?? [])
+    },
+    /** {@link queue}'s approved events by the month they start in, for operators: counted, no event is loaded. */
+    async approvedByMonth(v: Viewer, input: { months: number; ahead: number }) {
+      if (!v.operator) fail("FORBIDDEN", "PoliNetwork approval is required")
+      const months = romeMonths(new Date(), input.months, input.ahead)
+      return everyMonth(months, await store.approvedByMonth(months))
     },
     async get(v: Viewer, id: string) {
       const e = await store.event(id)
