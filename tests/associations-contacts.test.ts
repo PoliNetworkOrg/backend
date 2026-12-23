@@ -152,6 +152,54 @@ describe("Contacts by visibility", () => {
     expect(await working()).toEqual([other, hidden])
   })
 
+  it("brings back a contact made non-public with no profile a client sends, only with the contacts", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const shown = contact("public")
+    const other = contact("public", { label: "Altro" })
+    const hidden = { ...shown, visibility: "polinetwork" as const }
+    await save(h, id, [shown, other])
+    await approve(h, id)
+    const old = h.rows.get(id)!.published!
+    const last = () => h.rows.get(id)!.requests.at(-1)!
+    const edit = (requestId: string | null) =>
+      h.command(owner, id, { action: "save", requestId, profile: old, explanation: "Testi" })
+    // Editing the proposal that removes it, with the profile as it was before.
+    await save(h, id, [hidden, other])
+    await edit(last().id)
+    expect(last().profile?.contacts).toEqual([other])
+    // Once it is off the website too.
+    await approve(h, id)
+    await edit(null)
+    expect(last().profile?.contacts).toEqual([other])
+    await h.command(staff, id, { action: "publish", profile: old, note: "" })
+    expect(h.rows.get(id)!.published?.contacts).toEqual([other])
+    expect(h.rows.get(id)!.contacts).toEqual([hidden])
+    // Made public by the contacts, it stays in the proposal its client edits.
+    await save(h, id, [other, shown])
+    await edit(last().id)
+    expect(last().profile?.contacts).toEqual([shown, other])
+  })
+
+  it("keeps a non-public contact as it was when its new public version is rejected", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const shown = contact("public")
+    const hidden = { ...shown, visibility: "polinetwork" as const, email: "nuova@private.example.org" }
+    await save(h, id, [shown])
+    await approve(h, id)
+    // Off the list, but still on the website with the old address.
+    await save(h, id, [hidden])
+    await approve(h, id, "reject")
+    await save(h, id, [{ ...hidden, visibility: "public" }])
+    await approve(h, id, "reject")
+    expect((await h.service.get(owner, id)).contacts).toEqual([{ ...hidden, stale: false }])
+    await save(h, id, [{ ...hidden, visibility: "public" }])
+    await approve(h, id)
+    expect(h.rows.get(id)!.published?.contacts).toEqual([{ ...hidden, visibility: "public" }])
+    expect(h.rows.get(id)!.contacts).toEqual([])
+  })
+
   it("makes a contact kept non-public public again only when its representatives ask", async () => {
     const h = harness()
     const id = await h.registered()
