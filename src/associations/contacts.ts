@@ -24,18 +24,20 @@ export function uniqueContacts(contacts: Contact[]): Contact[] {
   return contacts.filter((c) => !seen.has(c.id) && seen.add(c.id))
 }
 
-const approvedIds = (r: AssociationRecord) =>
-  new Set([r.profile, r.published].flatMap((p) => p?.contacts.map((c) => c.id) ?? []))
-
 /**
- * A profile's contacts without those since made non-public, which have both copies: the public one stays in the
- * registered profile and on the website until a proposal without it is approved, but the association's choice stands
- * even when that proposal is withdrawn or rejected. No later proposal or publication carries it along: only a
- * `contacts` command makes it public again.
+ * A profile's contacts without those since made non-public. The public copy of one stays in the registered profile and
+ * on the website until a proposal without it is approved, but the association's choice stands even when that proposal
+ * is withdrawn or rejected, and after it is approved. No other proposal or publication brings it back, whatever its
+ * client sends: only a `contacts` command makes it public again. `edited`: the proposal being edited, whose contacts
+ * that command may have made public already.
  */
-export function withoutRestricted<T extends Contact>(r: AssociationRecord, contacts: T[]): T[] {
-  const approved = approvedIds(r)
-  const restricted = new Set(r.contacts.flatMap((c) => (approved.has(c.id) ? [c.id] : [])))
+export function withoutRestricted<T extends Contact>(
+  r: AssociationRecord,
+  contacts: T[],
+  edited: PublicContact[] = []
+): T[] {
+  const proposed = new Set(edited.map((c) => c.id))
+  const restricted = new Set(r.contacts.flatMap((c) => (proposed.has(c.id) ? [] : [c.id])))
   return contacts.filter((c) => !restricted.has(c.id))
 }
 
@@ -77,12 +79,13 @@ export function inWorkingOrder(r: AssociationRecord, shown: PublicContact[]): Pu
 }
 
 /**
- * The non-public copies of contacts made public but not on the website yet. They are kept, and shown to whoever saw
- * them, until the proposal is approved: rejected or withdrawn, the contact stays as it was.
+ * The non-public copies of contacts made public in a way still to approve: not in the registered profile, or there with
+ * other content. They are kept, and shown to whoever saw them, until the proposal is approved: rejected or withdrawn,
+ * the contact stays as it was.
  */
 export function awaitingPublication(r: AssociationRecord, shown: PublicContact[]): Contact[] {
-  const approved = approvedIds(r)
-  const proposed = new Set(shown.flatMap((c) => (approved.has(c.id) ? [] : [c.id])))
+  const approved = new Map(r.profile.contacts.map((c) => [c.id, c]))
+  const proposed = new Set(shown.flatMap((c) => (isDeepStrictEqual(approved.get(c.id), c) ? [] : [c.id])))
   return r.contacts.filter((c) => proposed.has(c.id))
 }
 
