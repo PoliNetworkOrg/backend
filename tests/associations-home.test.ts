@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import { beforeAll, describe, expect, it } from "vitest"
 import type { Contact, HomeItem, HomeItemKind } from "@/associations/contract"
-import type { PresentedEvent } from "@/associations/events"
+import type { HomeEvent, PresentedEvent } from "@/associations/events"
 import { eventItems, sortHomeItems } from "@/associations/home"
 import type { Viewer } from "@/associations/service"
 import type { Context } from "@/trpc"
@@ -311,6 +311,42 @@ describe("Home items about events", () => {
     expect([await eventsOf(h, owner, id), await eventsOf(h, collaborator, id)]).toEqual([[], []])
   })
 
+  it("event.upcoming: follows the organizer's answer to the version online, not to the one being prepared", async () => {
+    const h = eventHarness()
+    const id = await h.association()
+    const other = await h.h.registered()
+    const { id: event } = await h.events.createAsPoliNetwork(staff, {
+      id: randomUUID(),
+      associationId: id,
+      content: content({ startsAt: inDays(3), endsAt: null }),
+    })
+    const answer = (accept: boolean) =>
+      h.command(owner, event, { action: "respondCollaboration", associationId: id, accept })
+    /** The Direttivo adds or removes a co-organizer, then asks everyone again. */
+    const askAgain = async (coOrganizerIds: string[]) => {
+      await h.command(staff, event, {
+        action: "save",
+        content: content({ startsAt: inDays(3), endsAt: null, coOrganizerIds }),
+      })
+      await h.command(staff, event, { action: "withdraw" })
+      await h.command(staff, event, { action: "submit" })
+    }
+    await h.command(staff, event, { action: "submit" })
+    await answer(true)
+    const upcoming = [["event.upcoming", event]]
+    expect(await eventsOf(h, collaborator, id)).toEqual(upcoming)
+    // The website still names the association that declines the new version.
+    await askAgain([other])
+    await answer(false)
+    expect(await eventsOf(h, collaborator, id)).toEqual(upcoming)
+    // Declined online too, asking again does not bring the reminder back.
+    h.rows.get(event)!.published!.collaborationDecisions[id] = "declined"
+    await h.command(staff, event, { action: "withdraw" })
+    await h.command(staff, event, { action: "submit" })
+    expect(h.rows.get(event)!.collaborationDecisions[id]).toBeUndefined()
+    expect(await eventsOf(h, collaborator, id)).toEqual([])
+  })
+
   it("event.upcoming: the representatives, for what the website shows in the next 7 days", async () => {
     const h = eventHarness()
     const id = await h.association()
@@ -350,15 +386,16 @@ describe("Home items about events", () => {
         id: randomUUID(),
         associationId: alfa,
         organizerConsent: null,
+        organizerNamed: true,
         coOrganizers: [],
         status: "draft",
         canEdit: true,
         published: null,
         content: { startsAt: at(10) },
         ...fields,
-      }) as unknown as PresentedEvent
+      }) as unknown as HomeEvent
     const published = (days: number, coOrganizers: object[] = []) => ({ content: { startsAt: at(days) }, coOrganizers })
-    const cases: [PresentedEvent, HomeItemKind[]][] = [
+    const cases: [HomeEvent, HomeItemKind[]][] = [
       [event({ associationId: beta, coOrganizers: [{ id: alfa, canRespond: true }] }), ["event.toAnswer"]],
       [event({ organizerConsent: { decision: null, canRespond: true } }), ["event.toAnswer"]],
       [event({ associationId: beta, coOrganizers: [{ id: alfa, canRespond: false }] }), []],

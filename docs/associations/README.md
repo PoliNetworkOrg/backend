@@ -120,7 +120,7 @@ A responsible about to leave is guided through handing the association over: a s
 | `event.toAnswer` | responsibles of an association asked to appear on an event, until they answer | `action` | event | its start |
 | `event.changes` | whoever can edit the association's event the Direttivo asked to change | `action` | event | its start |
 | `event.draft` | whoever can edit the association's unsent event | `todo` | event | its start |
-| `event.upcoming` | representatives, an event the website shows in the next 7 days, own (unless the association declined to organize it) or co-organized | `info` | event | its start on the website |
+| `event.upcoming` | representatives, an event the website shows in the next 7 days, own (unless the association declined to organize the version online) or co-organized | `info` | event | its start on the website |
 | `handover.ongoing` | the responsible who started a handover, until it is completed or closed | `todo` | handover | its start |
 | `promotion.changes` | representatives of an active association, when a reviewer asked for changes | `action` | promotion | the date asked for |
 | `promotion.draft` | its author and the responsibles, an unsent promotion | `todo` | promotion | the date asked for |

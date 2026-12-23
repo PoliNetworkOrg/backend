@@ -156,16 +156,24 @@ describe("Contacts by visibility", () => {
     const h = harness()
     const id = await h.registered()
     const shown = contact("public")
-    await save(h, id, [shown])
+    const other = contact("public", { label: "Altro" })
+    const working = async () => (await h.service.get(owner, id)).contacts.map(({ stale: _, ...c }) => c)
+    await save(h, id, [shown, other])
     await approve(h, id)
-    await save(h, id, [{ ...shown, visibility: "associations" }])
+    const hidden = { ...shown, visibility: "associations" as const }
+    await save(h, id, [hidden, other])
     await h.command(owner, id, { action: "withdraw", requestId: h.rows.get(id)!.requests.at(-1)!.id })
+    expect(await working()).toEqual([other, hidden])
     const proposals = h.rows.get(id)!.requests.length
-    // As it is on the website already: nothing to approve.
-    await save(h, id, [shown])
+    // As it is on the website already, though read after the other one: nothing to approve.
+    await save(h, id, [other, shown])
     expect(h.rows.get(id)!.requests).toHaveLength(proposals)
     expect(h.rows.get(id)!.contacts).toEqual([])
-    expect((await h.service.get(owner, id)).contacts).toEqual([{ ...shown, stale: false }])
+    expect(await working()).toEqual([shown, other])
+    // With a new one, only that one is proposed, after them.
+    const added = contact("public", { label: "Nuovo" })
+    await save(h, id, [added, other, shown])
+    expect(h.rows.get(id)!.requests.at(-1)!.profile?.contacts).toEqual([shown, other, added])
   })
 
   it("saves the other contacts at once, opening a proposal only when the public ones change", async () => {
