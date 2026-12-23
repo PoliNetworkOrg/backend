@@ -5,6 +5,7 @@ import {
   type CostInput,
   currentPeriod,
   DEFAULT_CREDIT_RULES,
+  expectedUsage,
   followingPeriod,
   nextPeriod,
   periodsFrom,
@@ -402,6 +403,35 @@ describe("Promotions and credits", () => {
       // The bonus is taken, and the general credits too.
       await expect(t.submitted(t.associationId, content(ownChannel))).rejects.toThrow(/Not enough credits/)
     }
+  })
+
+  it("counts the same use of the bonus, in whatever order the submitted requests are read", async () => {
+    const t = await open({ ...ON, bonus: { amount: 150, courseCodes: [531] } })
+    const r = t.h.rows.get(t.associationId)!
+    const pricing = {
+      rules: { ...ON, bonus: { amount: 150, courseCodes: [531] } },
+      catalogue: [course(531, true, "Ingegneria Informatica"), course(358, true, "Ingegneria Informatica")],
+      examCourses: new Map(),
+    }
+    // Halved in its own course, 150 and 50 credits: the bonus covers either, not both.
+    const all = {
+      id: "b",
+      createdAt: "2027-03-01T10:00:00.000Z",
+      content: { targets: [{ kind: "courseAll", courseCode: 358 } as const] },
+    }
+    const channel = { id: "a", createdAt: "2027-03-02T10:00:00.000Z", content: { targets: [broadcast(358)] } }
+    for (const read of [
+      [all, channel],
+      [channel, all],
+    ])
+      expect(expectedUsage(read, r, pricing, 150)).toEqual({ general: 50, bonus: 150 })
+    // Created together, the id decides.
+    const together = { ...channel, createdAt: all.createdAt }
+    for (const read of [
+      [all, together],
+      [together, all],
+    ])
+      expect(expectedUsage(read, r, pricing, 150)).toEqual({ general: 150, bonus: 50 })
   })
 
   it("prices a request still to send with the bonus the submitted ones leave, as when it is sent", async () => {
