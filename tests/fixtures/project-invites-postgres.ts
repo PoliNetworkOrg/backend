@@ -388,6 +388,8 @@ try {
   // The same with a claim approved, also when the cached identities still have the claimant's old address.
   const saraClaim = await sara.claim({ projectId: orari.id, message: "Mio.", verification })
   const toSara = await invite(gino, orari.id, address("usr_sara"))
+  // One to the address she had until then goes too: she may still read it.
+  await invite(gino, orari.id, address("old"))
   staleIdentities.add("usr_sara")
   await lead.review.approve({ id: saraClaim.id, revision: saraClaim.revision })
   staleIdentities.delete("usr_sara")
@@ -408,10 +410,16 @@ try {
   await DB.update(I)
     .set({ email: address("usr_nora") })
     .where(eq(I.id, toNora.id))
+  const toOld = await invite(gino, orari.id, "old@example.org")
+  await DB.update(I)
+    .set({ email: address("old") })
+    .where(eq(I.id, toOld.id))
   staleIdentities.add("usr_nora")
   await lead.owners.remove({ projectId: orari.id, sub: "usr_nora" })
   staleIdentities.delete("usr_nora")
   assert.equal(await reason(as("usr_nora").invites.accept({ token: toNora.token })), "INVITE_NOT_FOUND")
+  // And the one to the address they had before, which they may still read.
+  assert.equal(await reason(as("usr_nora").invites.accept({ token: toOld.token })), "INVITE_NOT_FOUND")
   // Without a directory the removal goes through all the same.
   await lead.owners.add({ projectId: orari.id, email: address("usr_ugo") })
   addressesDown = true

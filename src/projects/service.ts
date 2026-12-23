@@ -546,6 +546,16 @@ export function createProjectPortalService(deps: {
     return (await read(sub).catch(() => undefined))?.trim().toLowerCase() || null
   }
   /**
+   * An account's address read fresh and the one last known before that read: an invitation may have been sent to either,
+   * when the account changed address in between.
+   */
+  const addressesOf = async (sub: string) => {
+    // In this order: the fresh read replaces the address last known.
+    const known = await addressOf(sub)
+    const fresh = await addressOf(sub, { fresh: true })
+    return [...new Set([known, fresh])]
+  }
+  /**
    * Reads that must agree with each other (owners and claims, the queue's two halves) from one snapshot: an approval
    * writes both at once, and Read Committed would let each read see a different side of it.
    */
@@ -1700,14 +1710,14 @@ export function createProjectPortalService(deps: {
           .select({ sub: projectRequests.requesterSub })
           .from(projectRequests)
           .where(and(eq(projectRequests.id, input.id), eq(projectRequests.kind, "claim")))
-        const address = peek ? await addressOf(peek.sub, { fresh: true }) : null
+        const addresses = peek ? await addressesOf(peek.sub) : []
         return db
           .transaction(async (tx) => {
             await awaitMerges(tx)
             const { row, project } = await lockRequest(tx, input.id, wasSent)
             if (row.status !== "submitted") fail("REQUEST_DECIDED")
             if (row.revision !== input.revision) fail("STALE_REVISION")
-            const requester = { sub: row.requesterSub, addresses: [address] }
+            const requester = { sub: row.requesterSub, addresses }
             const decided = (saved: Request, label: string, extra: Partial<ApproveAudit & { after: object }> = {}) => ({
               result: resultOf(saved),
               target: requestTarget(row.id, label),
@@ -2011,7 +2021,7 @@ export function createProjectPortalService(deps: {
 
       async remove(input: { projectId: number; sub: string }) {
         // Before the transaction, and never in the way of the removal.
-        const address = await addressOf(input.sub, { fresh: true })
+        const addresses = await addressesOf(input.sub)
         return db.transaction(async (tx) => {
           await awaitMerges(tx)
           const project = await lockProject(tx, input.projectId)
@@ -2027,7 +2037,7 @@ export function createProjectPortalService(deps: {
             tx,
             project.id,
             or(
-              sentTo([address]),
+              sentTo(addresses),
               eq(projectInvites.invitedBy, input.sub),
               inArray(
                 projectInvites.invitedBy,
