@@ -67,6 +67,16 @@ export const isStaleContact = (r: Pick<AssociationRecord, "members">, c: Contact
   !!c.linkedSub && !r.members.some((m) => m.sub === c.linkedSub && m.active)
 
 /**
+ * The public contacts sent, in the order of the profile being worked on, new ones last. A contact made non-public is
+ * read after the others, so the order sent says nothing: made public again as it was, it is not a change to approve.
+ */
+export function inWorkingOrder(r: AssociationRecord, shown: PublicContact[]): PublicContact[] {
+  const position = new Map(workingProfile(r).contacts.map((c, index) => [c.id, index]))
+  const at = (c: PublicContact) => position.get(c.id) ?? position.size
+  return shown.toSorted((a, b) => at(a) - at(b))
+}
+
+/**
  * The non-public copies of contacts made public but not on the website yet. They are kept, and shown to whoever saw
  * them, until the proposal is approved: rejected or withdrawn, the contact stays as it was.
  */
