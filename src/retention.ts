@@ -112,13 +112,13 @@ async function clean(name: string, noun: string, target: RetentionTarget, option
 
 /**
  * Counts the messages of each complete day still stored into `tg_message_days`, before {@link cleanMessages} deletes
- * them: from then on the count is all that is left of a day. The whole week is counted again every night, so a missed run
- * or messages stored late correct it; a count only grows. Older days are left alone: the previous run already deleted
- * some of their messages.
+ * them: from then on the count is all that is left of a day. The last six days are counted again every night, so a missed
+ * run or messages stored late correct them; a count only grows. The seventh is left alone: another process's run may have
+ * deleted some of its messages tonight, and older days lost theirs before.
  */
 export async function countMessageDays(options: CleanOptions) {
   const today = romeDay(options.now ?? new Date())
-  const oldest = addDays(today, -MESSAGES_RETENTION_DAYS)
+  const oldest = addDays(today, 1 - MESSAGES_RETENTION_DAYS)
   try {
     const [row] = await runCancellable<{ days: number }>(
       options.client,

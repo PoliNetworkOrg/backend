@@ -41,6 +41,11 @@ await withMigrationDatabase("dashboard_history", async (db) => {
   await event("tg.groups.delete", { telegramId: -8 }, null)
   await event("tg.groups.create", [null, 3, group(-9)], null, { plain: true })
   await event("web.faqs.deleteFaqs", group(-10), null)
+  // The log cut "after": the groups it doesn't show may still be there.
+  await event("tg.groups.create", [group(-11)], [group(-12), "(1 more)"])
+  await event("tg.groups.create", [group(-13)], "(70000 bytes, too large to keep)")
+  await event("tg.groups.create", [], "(70000 bytes, too large to keep)", { plain: true })
+  await event("tg.groups.create", "(70000 bytes, too large to keep)", [group(-14)])
 
   const today = `(date_trunc('day', now() at time zone 'Europe/Rome') at time zone 'Europe/Rome')`
   await sql.unsafe(`insert into tg_messages (chat_id, message_id, author_id, message, timestamp) values
@@ -58,7 +63,9 @@ await withMigrationDatabase("dashboard_history", async (db) => {
     ]),
     [-1, -2, -4, -9].map((id) => [id, "2026-02-01T10:00:00.000Z", "2026-05-01T08:00:00.000Z"])
   )
-  checked.push("the groups deleted before the migration come from the audit log, in either JSON form")
+  checked.push(
+    "the groups deleted before the migration come from the audit log, in either JSON form, unless it was cut"
+  )
 
   const days = await sql`select messages from tg_message_days order by day`
   assert.deepEqual(

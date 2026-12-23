@@ -146,7 +146,7 @@ try {
   await message(2, `${midnight(today)} - interval '1 second'`)
   await message(3, `${midnight(yesterday)} - interval '1 second'`)
   await message(4, midnight(today))
-  await message(7, `${midnight(addDays(today, -7))} - interval '1 second'`) // Its day was partly deleted last night.
+  await message(7, `${midnight(addDays(today, -7))} + interval '5 hours'`) // Its day may already be partly deleted.
   const options = { client: DB.$client, signal: new AbortController().signal }
   assert.equal(await countMessageDays(options), 2)
   const expected = [

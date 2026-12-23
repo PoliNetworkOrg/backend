@@ -27,10 +27,12 @@ CREATE TRIGGER tg_groups_removed AFTER DELETE ON public.tg_groups
   FOR EACH STATEMENT EXECUTE FUNCTION public.tg_groups_removed();--> statement-breakpoint
 -- The groups deleted before the trigger, from the audit log, which keeps the deleted row in "before". Drizzle's bun-sql
 -- driver stored it as a JSON string; `#>> '{}'` reads that and a plain object alike. A chat that migrated to a
--- supergroup is one of the rows `tg.groups.create` replaced: in "before" and not in "after". An event without a readable
--- date is left out.
+-- supergroup is one of the rows `tg.groups.create` replaced: in "before" and not in "after". The log cuts a long copy: past
+-- 100 rows a list ends with the string "(N more)", past 64 KB the whole copy is a string that says so. With "after" cut, a
+-- group missing from it may still be there, so that event is left out, as is one without a readable date.
 WITH events AS (
-  SELECT id, action, created_at, (before #>> '{}')::jsonb AS before, coalesce((after #>> '{}')::jsonb, '[]'::jsonb) AS after
+  SELECT id, action, created_at, (before #>> '{}')::jsonb AS before,
+    CASE WHEN after #>> '{}' IS NULL THEN '[]'::jsonb WHEN left(after #>> '{}', 1) = '[' THEN (after #>> '{}')::jsonb END AS after
   FROM public.common_audit_events
   WHERE action IN ('tg.groups.delete', 'tg.groups.leaveChat', 'tg.groups.create') AND outcome = 'success'
     AND left(before #>> '{}', 1) IN ('{', '[')
@@ -42,6 +44,7 @@ removed AS (
   SELECT e.id, e.created_at, r.item
   FROM events e, jsonb_array_elements(CASE WHEN jsonb_typeof(e.before) = 'array' THEN e.before ELSE '[]'::jsonb END) AS r(item)
   WHERE e.action = 'tg.groups.create' AND jsonb_typeof(r.item) = 'object'
+    AND NOT jsonb_path_exists(e.after, '$[*] ? (@.type() == "string")')
     AND NOT e.after @> jsonb_build_array(jsonb_build_object('telegramId', r.item -> 'telegramId'))
 )
 INSERT INTO public.tg_removed_groups (telegram_id, added_at, removed_at)

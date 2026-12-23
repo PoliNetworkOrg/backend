@@ -194,7 +194,7 @@ The scaling release's rollout switches (`DB_MIGRATE_ON_START`, `ASSOCIATION_DELI
 `SHUTDOWN_*`, `*_EXCEPTION_POLICY`, `*_REJECTION_POLICY`, `TELEMETRY_*`) are gone: a deployment that still sets one
 starts normally, and logs `[PROCESS] ignoring settings of earlier releases` with their names.
 
-The nightly retention job counts the past week's Telegram messages by day (see [Dashboard counts](#dashboard-counts)),
+The nightly retention job counts the last six days of Telegram messages by day (see [Dashboard counts](#dashboard-counts)),
 then deletes expired Telegram messages, moderation records and audit events in batches of 5,000
 rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. In the same way it
 clears the contact details of project requests decided more than 30 days ago (`docs/projects/README.md`) and what the
