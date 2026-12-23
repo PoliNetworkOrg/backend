@@ -371,7 +371,7 @@ describe("The 15-day rule", () => {
     await approve()
   })
 
-  it("exempts channels and other destinations", async () => {
+  it("exempts channels, and other destinations confirmed by name alone", async () => {
     const t = promotionHarness()
     const associationId = await t.association()
     const targets: PromotionContent["targets"] = [
@@ -379,9 +379,31 @@ describe("The 15-day rule", () => {
       { kind: "courseBroadcast", courseCode: 531 },
       { kind: "other", description: "Un gruppo" },
     ]
-    const choices = targets.map((_, targetIndex) => ({ targetIndex, telegramId: GROUPS.info, title: "Canale" }))
+    const choices = targets.map(({ kind }, targetIndex) => ({
+      targetIndex,
+      telegramId: kind === "other" ? null : GROUPS.info,
+      title: "Canale",
+    }))
     for (let i = 0; i < 2; i++) await t.approved(associationId, { targets }, choices)
     await t.approved(associationId)
+  })
+
+  it("covers an other destination confirmed as a Telegram group", async () => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    const targets: PromotionContent["targets"] = [{ kind: "other", description: "Il gruppo del primo anno" }]
+    const id = await t.submitted(associationId, { targets })
+    const approve = (telegramId: number) =>
+      t.command(reviewer, id, { action: "approve", groups: [{ targetIndex: 0, telegramId, title: "Informatica" }] })
+    await expect(approve(-9)).rejects.toThrow("the bot knows")
+    await approve(GROUPS.info)
+    const next = await t.submitted(associationId)
+    await expect(t.command(reviewer, next, { action: "approve", groups: infoGroup })).rejects.toMatchObject({
+      code: "CONFLICT",
+    })
+    const at = (await t.promotions.get(owner, next)).content.desiredAt
+    const { conflicts } = await t.promotions.checkGroups(reviewer, { promotionId: next, groups: infoGroup, at })
+    expect(conflicts).toMatchObject([{ promotionId: id, telegramId: GROUPS.info }])
   })
 })
 

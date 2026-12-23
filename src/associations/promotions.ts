@@ -140,12 +140,14 @@ const HOLDS_GROUPS: PromotionStatus[] = ["approved", "scheduled", "published"]
 export const effectiveAt = (p: Pick<StoredPromotion, "published" | "scheduledAt" | "content">) =>
   p.published?.at ?? p.scheduledAt ?? p.content.desiredAt
 
-/** The Telegram groups among the confirmed destinations: never channels or "other", which the 15-day rule exempts. */
+/** Whether the 15-day rule covers a target once a Telegram group is confirmed for it: any but channels. */
+const mayHoldGroup = (target: PromotionTarget | undefined) => isGroupTarget(target) || target?.kind === "other"
+/** The Telegram groups among the confirmed destinations: never channels, nor an "other" confirmed by name alone. */
 const telegramGroups = (targets: readonly PromotionTarget[], choices: readonly PromotionGroupChoice[]) =>
   [
     ...new Set(
       choices.flatMap(({ targetIndex, telegramId }) =>
-        telegramId !== null && isGroupTarget(targets[targetIndex]) ? [telegramId] : []
+        telegramId !== null && mayHoldGroup(targets[targetIndex]) ? [telegramId] : []
       )
     ),
   ].sort((a, b) => a - b)

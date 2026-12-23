@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
-import type { CatalogueCourse, PromotionCommand, PromotionContent } from "@/associations/contract"
+import type { CatalogueCourse, PromotionCommand, PromotionContent, PromotionGroupChoice } from "@/associations/contract"
 import { createHomeService } from "@/associations/home"
 import {
   createPromotionService,
@@ -132,7 +132,11 @@ export function promotionHarness() {
     await command(owner, id, { action: "submit" })
     return id
   }
-  async function approved(associationId: string, patch: Partial<PromotionContent> = {}, choices = infoGroup) {
+  async function approved(
+    associationId: string,
+    patch: Partial<PromotionContent> = {},
+    choices: PromotionGroupChoice[] = infoGroup
+  ) {
     const id = await submitted(associationId, patch)
     await command(reviewer, id, { action: "approve", groups: choices })
     return id
