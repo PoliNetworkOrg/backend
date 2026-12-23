@@ -39,6 +39,8 @@ export type BatchOptions = Deadlines & {
   readonly maxBatches: number
   /** Shutdown: cancels the batch in progress (it rolls back) and stops. */
   readonly signal: AbortSignal
+  /** Runs first in each batch's transaction, e.g. to take a lock ({@link runCancellable}). */
+  readonly first?: SQL
 }
 
 export type RetentionRun = { readonly deleted: number; readonly batches: number; readonly complete: boolean }
@@ -100,7 +102,7 @@ async function clean(
   name: string,
   noun: string,
   target: RetentionTarget | ((batchSize: number) => SQL),
-  options: CleanOptions
+  options: CleanOptions & Pick<BatchOptions, "first">
 ) {
   try {
     const batches: BatchOptions = {
@@ -108,6 +110,7 @@ async function clean(
       batchSize: options.batchSize ?? DEFAULT_BATCHES.batchSize,
       maxBatches: options.maxBatches ?? DEFAULT_BATCHES.maxBatches,
       signal: options.signal,
+      first: options.first,
     }
     const run =
       typeof target === "function"
@@ -271,9 +274,15 @@ const noDraftShows = (hash: SQL | AnyPgColumn) =>
  * Reusing a compile, compiling a text again or storing the same PDF renews `created_at` (`store-pg.ts`, `storedAgain`).
  * Each batch locks its rows and PostgreSQL checks `created_at` again on a row renewed meanwhile, so a compile or PDF
  * being used while this runs stays; a writer that needs one this run is deleting waits, finds it gone, and stores it
- * again. Asset bundles are never deleted here.
+ * again. Asset bundles are never deleted here. An advisory lock lets one process at a time run a batch: two at once could
+ * each delete one of the compiles that share a PDF, still see the other's, and both leave the PDF behind.
+ *
+ * Does nothing (null) unless `REGULATIONS_COMPILE_CLEANUP` is on. The renewals happen either way, so the dates are right
+ * by the time it is.
  */
 export async function cleanRegulationsCompiles(options: CleanOptions) {
+  if (env.REGULATIONS_COMPILE_CLEANUP === "off") return null
+
   logger.info(`[CRON] START(cleanRegulationsCompiles) retention days = ${REGULATIONS_COMPILE_RETENTION_DAYS}`)
   const cutoff = new Date(options.now ?? new Date())
   cutoff.setDate(cutoff.getDate() - REGULATIONS_COMPILE_RETENTION_DAYS)
@@ -316,7 +325,11 @@ export async function cleanRegulationsCompiles(options: CleanOptions) {
           and not exists (select 1 from ${diffs} where ${diffs.pdfBlob} = ${blobs.hash})
         returning 1
       ) select (select count(*) from ${gone})::int as "deleted", (select count(*) from "pdfs")::int as "pdfs"`,
-    { ...options, batchSize: options.batchSize ?? COMPILE_BATCH_SIZE }
+    {
+      ...options,
+      batchSize: options.batchSize ?? COMPILE_BATCH_SIZE,
+      first: sql`select pg_advisory_xact_lock(hashtext('regulations_compile_cleanup'))`,
+    }
   )
   return { refs, compiles: pdfs }
 }

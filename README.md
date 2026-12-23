@@ -203,6 +203,10 @@ clears the contact details of project requests decided more than 30 days ago (`d
 bot's moderation cards said (see [Telegram moderation](#telegram-moderation)). It skips rows
 that another transaction holds, logs how many it deleted, and leaves the rest for the next night.
 
+With `REGULATIONS_COMPILE_CLEANUP=on` (default `off`) it also deletes the regulations editor's preview compiles that nobody
+used for 30 days, with their PDFs, in batches of 200. A draft's current and last good compile stay, like any PDF that a
+version or a diff uses.
+
 ## Telegram moderation
 
 The cards the bot posts for moderators in its log group (user reports, campaign spam reviews and messages sent with a
