@@ -172,7 +172,7 @@ describe("app router", () => {
       procedures()
         .filter(([name]) => name.startsWith("azure.members."))
         .map(([name]) => name)
-    ).toEqual(["azure.members.getAll"])
+    ).toEqual(["azure.members.counts", "azure.members.getAll"])
     expect(policyOf("azure.groups.getAll")?.policy).toEqual({
       user: { scope: "backend:admin", permission: "azure:groups:read" },
     })
@@ -181,7 +181,7 @@ describe("app router", () => {
       procedures()
         .filter(([name]) => name.startsWith("azure.groups."))
         .map(([name]) => name)
-    ).toEqual(["azure.groups.getAll"])
+    ).toEqual(["azure.groups.count", "azure.groups.getAll"])
     // The Libro Soci: the policy carries the soci permission, and the router also requires admin:access.
     for (const path of ["soci.members.list", "soci.members.get", "soci.members.unregistered"])
       expect(policyOf(path)?.policy, path).toEqual({ user: { scope: "backend:admin", permission: "soci:read" } })

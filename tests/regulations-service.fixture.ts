@@ -114,6 +114,23 @@ try {
     person: await directory.person(sub),
   })
 
+  /** `countDrafts` against the open drafts `listDrafts` returns, for everyone, a merged account included. */
+  const sameCounts = async () => {
+    const seen: Record<string, number> = {}
+    for (const { sub } of people) {
+      const viewer = { ...(await as(sub)), ...(sub === "segretario" && { formerSubs: ["segretario-google"] }) }
+      const list = await service.listDrafts(viewer, { includeClosed: false })
+      const of = (state: string) => list.filter((draft) => draft.state === state).length
+      assert.deepEqual(
+        await service.countDrafts(viewer),
+        { bozza: of("bozza"), in_approvazione: of("in_approvazione"), approvata: of("approvata") },
+        sub
+      )
+      seen[sub] = list.length
+    }
+    return seen
+  }
+
   // The collab service, faked over the stored Yjs state.
   const persistence = createYjsPersistence(db)
   const text = async (draftId: string) => decodeFiles((await persistence.load(draftId)) as Uint8Array)
@@ -575,6 +592,9 @@ try {
       kind: "modifica",
     })
     assert.equal(child.secret, true)
+    const seen = await sameCounts()
+    // The creator sees the secret drafts, the others with every permission don't.
+    assert.ok(seen.direttivo > seen.presidente && seen.presidente > seen.outsider)
     await rejects(
       service.createDraft(pres, {
         documentKey: "sample",
@@ -600,6 +620,7 @@ try {
   await rejects(service.deleteDraft(editor, b.id), "NOT_FOUND")
   await service.deleteDraft(dir, b.id)
   await rejects(service.getDraft(dir, b.id), "NOT_FOUND")
+  await sameCounts()
   checked.push("drafts are soft-deleted by the Direttivo")
   console.log(JSON.stringify({ checked }))
 } finally {

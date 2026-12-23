@@ -33,6 +33,7 @@ vi.mock("@/retention", () => {
   const record = (name: string) => async (options: { signal: AbortSignal; client: unknown }) =>
     void state.retention.push({ name, ...options })
   return {
+    countMessageDays: record("messageDays"),
     cleanMessages: record("messages"),
     cleanAuditLog: record("auditLog"),
     cleanModerationItems: record("moderationItems"),
@@ -192,6 +193,8 @@ describe("cron", () => {
 
     await jobs[0].run()
     expect(state.retention.map((call) => call.name)).toEqual([
+      // Counted before they are deleted.
+      "messageDays",
       "messages",
       "auditLog",
       "moderationItems",

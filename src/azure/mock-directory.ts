@@ -144,6 +144,17 @@ export function createMockAzureDirectory(): AzureDirectory {
       return cloneGroups(groups)
     },
 
+    async countMembers() {
+      return {
+        accounts: members.length,
+        licensed: members.filter((member) => member.assignedLicensesIds.length > 0).length,
+      }
+    },
+
+    async countGroups() {
+      return groups.length
+    },
+
     async getSociMembers() {
       return members
         .filter((member) => member.isMember)

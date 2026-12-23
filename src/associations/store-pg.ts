@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server"
-import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm"
+import { and, count, eq, inArray, notInArray, or, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
@@ -151,6 +151,16 @@ export function createAssociationStore(db: typeof DB): Store {
           sql`(${associationRegistry.state}->>'registered')::boolean AND ${associationRegistry.state}->>'status' = 'active'`
         )
       return rows.map(({ state }) => withImportedText(readRecord(state)))
+    },
+    async countActive() {
+      const { state } = associationRegistry
+      const [row] = await db
+        .select({ count: count() })
+        .from(associationRegistry)
+        .where(
+          sql`(${state}->>'registered')::boolean AND ${state}->>'status' = 'active' AND ${state}->>'deletedAt' IS NULL`
+        )
+      return row?.count ?? 0
     },
     async create(state, commandId, actor, prepare) {
       const creationKey = `${actor}:${commandId}`

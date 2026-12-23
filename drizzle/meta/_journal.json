@@ -575,6 +575,13 @@
       "when": 1797969938244,
       "tag": "0081_tg_moderation_items",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797983671626,
+      "tag": "0082_dashboard_history",
+      "breakpoints": true
     }
   ]
 }

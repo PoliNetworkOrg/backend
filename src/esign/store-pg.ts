@@ -1,13 +1,15 @@
-import { and, asc, desc, eq, exists, inArray, isNull, lt, notExists, or, sql } from "drizzle-orm"
+import { and, asc, count, desc, eq, exists, inArray, isNull, lt, notExists, or, sql } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 import type { DB as Database } from "@/db"
 import { schema } from "@/db/schema/esign"
+import { monthOf } from "@/utils/calendar"
 import type {
   DocumentMeta,
   DocumentRecord,
   EsignStore,
   Job,
   Profile,
+  RequestCountFilter,
   RequestEvent,
   Signer,
   SigningRequest,
@@ -113,6 +115,68 @@ export function createPgStore(db: Db): EsignStore {
     }))
   }
 
+  /** The requests `subs` sign or created. */
+  const involving = (subs: readonly string[]) =>
+    or(
+      inArray(requests.createdBySub, [...subs]),
+      exists(
+        db
+          .select({ one: sql`1` })
+          .from(signers)
+          .where(and(eq(signers.requestId, requests.id), inArray(signers.sub, [...subs])))
+      )
+    )
+
+  function matching(filter: RequestCountFilter) {
+    const conditions = []
+    if (filter.involving) conditions.push(involving(filter.involving))
+    if (filter.awaiting) {
+      // Mirrors `turnOf`: a pending signer, and in an ordered request the first pending one.
+      const earlier = alias(signers, "earlier")
+      conditions.push(
+        eq(requests.status, "in_progress"),
+        exists(
+          db
+            .select({ one: sql`1` })
+            .from(signers)
+            .where(
+              and(
+                eq(signers.requestId, requests.id),
+                eq(signers.sub, filter.awaiting),
+                eq(signers.status, "pending"),
+                or(
+                  eq(requests.ordered, false),
+                  notExists(
+                    db
+                      .select({ one: sql`1` })
+                      .from(earlier)
+                      .where(
+                        and(
+                          eq(earlier.requestId, requests.id),
+                          eq(earlier.status, "pending"),
+                          lt(earlier.position, signers.position)
+                        )
+                      )
+                  )
+                )
+              )
+            )
+        )
+      )
+    }
+    if (filter.status) conditions.push(inArray(requests.status, filter.status))
+    const { drives, unless } = filter.withoutDrives ?? { drives: [], unless: [] }
+    if (drives.length) {
+      const denied = sql.join(
+        drives.map((drive) => sql`${drive}`),
+        sql`, `
+      )
+      const allowed = sql`not (${requests.drives} && array[${denied}]::text[])`
+      conditions.push(unless.length ? or(allowed, involving(unless)) : allowed)
+    }
+    return and(...conditions)
+  }
+
   return {
     async upsertProfile({ sub, name, email }) {
       const [row] = await db
@@ -211,61 +275,17 @@ export function createPgStore(db: Db): EsignStore {
       return (await attachSigners(rows))[0] ?? null
     },
     async listRequests(filter) {
-      const conditions = []
-      if (filter.involving)
-        conditions.push(
-          or(
-            inArray(requests.createdBySub, [...filter.involving]),
-            exists(
-              db
-                .select({ one: sql`1` })
-                .from(signers)
-                .where(and(eq(signers.requestId, requests.id), inArray(signers.sub, [...filter.involving])))
-            )
-          )
-        )
-      if (filter.awaiting) {
-        // Mirrors `turnOf`: a pending signer, and in an ordered request the first pending one.
-        const earlier = alias(signers, "earlier")
-        conditions.push(
-          eq(requests.status, "in_progress"),
-          exists(
-            db
-              .select({ one: sql`1` })
-              .from(signers)
-              .where(
-                and(
-                  eq(signers.requestId, requests.id),
-                  eq(signers.sub, filter.awaiting),
-                  eq(signers.status, "pending"),
-                  or(
-                    eq(requests.ordered, false),
-                    notExists(
-                      db
-                        .select({ one: sql`1` })
-                        .from(earlier)
-                        .where(
-                          and(
-                            eq(earlier.requestId, requests.id),
-                            eq(earlier.status, "pending"),
-                            lt(earlier.position, signers.position)
-                          )
-                        )
-                    )
-                  )
-                )
-              )
-          )
-        )
-      }
-      if (filter.status) conditions.push(inArray(requests.status, filter.status))
       const rows = await db
         .select()
         .from(requests)
-        .where(and(...conditions))
+        .where(matching(filter))
         .orderBy(desc(requests.createdAt))
         .limit(filter.limit ?? 200)
       return attachSigners(rows)
+    },
+    countRequests(filter) {
+      const month = monthOf(requests.createdAt)
+      return db.select({ month, count: count() }).from(requests).where(matching(filter)).groupBy(month)
     },
     async updateRequest(id, patch) {
       await db.update(requests).set(patch).where(eq(requests.id, id))

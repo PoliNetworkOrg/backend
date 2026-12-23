@@ -1,10 +1,11 @@
-import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm"
+import { and, asc, count, countDistinct, desc, eq, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm"
 import type { PgTable } from "drizzle-orm/pg-core"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { activity, assignments, checklists, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
 import { courses } from "@/db/schema/polimi"
-import type { Course } from "./contract"
+import { monthEndRows } from "@/utils/calendar"
+import { type Course, TEAM_IDS } from "./contract"
 import { emptyState, MAIL_STUCK_MS, type OutboxDue, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
 
 type Transaction = Parameters<Parameters<(typeof DB)["transaction"]>[0]>[0]
@@ -23,6 +24,9 @@ const iso = (value: Date | null) => value?.toISOString() ?? null
 const time = (value: string | null) => (value ? new Date(value) : null)
 /** Bun's driver returns `date` columns as a `Date` at UTC midnight, whatever the column's mode. */
 const day = (value: string | Date | null) => (value instanceof Date ? value.toISOString().slice(0, 10) : value)
+
+/** Leaves out the roles in a team that no longer exists, as `assignmentsOf` (src/people/model.ts) does. */
+const inExistingTeam = or(ne(assignments.kind, "team"), inArray(assignments.team, [...TEAM_IDS]))
 
 /** How each collection of the state maps to its table, in an order that satisfies the foreign keys. */
 const TABLES = [
@@ -269,5 +273,49 @@ export function createPeoplePgStore(db: Database): PeopleStore {
       return row?.value ?? 0
     },
     outbox: (at) => readOutbox(db, at),
+    async counts() {
+      const { personId, team, kind, endedOn } = assignments
+      // One pass: a row for everyone, then one per team (and one, without a team, for the other roles).
+      const rows = await db
+        .select({
+          all: sql`grouping(${team})`.mapWith(Number),
+          team,
+          people: countDistinct(personId),
+          inTeams: sql`count(distinct ${personId}) filter (where ${kind} = 'team')`.mapWith(Number),
+        })
+        .from(assignments)
+        .where(and(isNull(endedOn), inExistingTeam))
+        .groupBy(sql`grouping sets ((), (${team}))`)
+      const total = rows.find((row) => row.all === 1)
+      return {
+        volunteers: total?.people ?? 0,
+        inTeams: total?.inTeams ?? 0,
+        teams: TEAM_IDS.map((id) => ({
+          team: id,
+          people: rows.find((row) => row.all === 0 && row.team === id)?.people ?? 0,
+        })),
+      }
+    },
+    volunteersByMonth(now, months) {
+      const { personId, since, endedOn } = assignments
+      const held = and(
+        sql`${since} <= measured.day`,
+        or(isNull(endedOn), sql`${endedOn} > measured.day`),
+        inExistingTeam
+      )
+      return db
+        .select({ month: sql<string>`measured.month`, count: countDistinct(personId) })
+        .from(monthEndRows(now, months).rows)
+        .leftJoin(assignments, held)
+        .groupBy(sql`measured.month`)
+        .orderBy(sql`measured.month`)
+    },
+    async awaitingApproval() {
+      const [row] = await db
+        .select({ count: count() })
+        .from(assignments)
+        .where(and(isNull(assignments.endedOn), eq(assignments.status, "needs_approval")))
+      return row?.count ?? 0
+    },
   }
 }

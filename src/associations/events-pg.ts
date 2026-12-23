@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
-import { and, asc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm"
+import { and, asc, count, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import {
   associationEvent,
@@ -8,6 +8,7 @@ import {
   associationMail,
   associationRegistry,
 } from "@/db/schema/web/association-portal"
+import { addMonths, monthOf, monthStart } from "@/utils/calendar"
 import type { CalendarEvent, EventStore } from "./events"
 import type { Mail } from "./service"
 import { requireLiveAssociationActor } from "./store-pg"
@@ -134,6 +135,24 @@ export function createEventStore(db: typeof DB): EventStore {
           : undefined,
         status ? eq(associationEvent.status, status) : undefined
       ),
+    approvedByMonth(months) {
+      const { status, startsAt, deletedAt, associationId } = associationEvent
+      const month = monthOf(startsAt)
+      return db
+        .select({ month, count: count() })
+        .from(associationEvent)
+        .leftJoin(associationRegistry, eq(associationRegistry.id, associationId))
+        .where(
+          and(
+            eq(status, "approved"),
+            isNull(deletedAt),
+            sql`${associationRegistry.state}->>'deletedAt' IS NULL`,
+            sql`${startsAt} >= ${monthStart(months[0])}`,
+            sql`${startsAt} < ${monthStart(addMonths(months[months.length - 1], 1))}`
+          )
+        )
+        .groupBy(month)
+    },
     // The published version, not over yet: one without an end counts as over a day after it starts. Its times are read
     // from the published content, since the columns follow a change under review. The public calendar shows no history,
     // so it is not read.
