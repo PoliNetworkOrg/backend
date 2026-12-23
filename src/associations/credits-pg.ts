@@ -46,6 +46,7 @@ const readOpened = async (reader: Reader) =>
   ).map(({ period, openedAt }) => ({ period, openedAt: openedAt.toISOString() }))
 
 const toSanction = (row: typeof associationCreditSanction.$inferSelect): StoredSanction => ({
+  id: row.id,
   associationId: row.associationId,
   fromPeriod: row.fromPeriod,
   periods: row.periods,
@@ -132,13 +133,15 @@ export function createCreditStore(db: typeof DB): CreditStore {
     db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" })
   return {
     rules: () => readRules(db),
-    saveRules(rules, actor) {
+    saveRules(rules, actor, from) {
       return db.transaction(async (tx) => {
         await requireLiveAssociationActor(tx, actor)
         // One save at a time, so that each records the rules it replaced; never halfway through an opening.
         await lockPeriods(tx, "exclusive")
         const before = await readRules(tx)
         if (isDeepStrictEqual(before, rules)) return { before, changed: false }
+        if (from && !isDeepStrictEqual(before, from))
+          throw new TRPCError({ code: "CONFLICT", message: "The credit rules changed in the meantime" })
         await tx.insert(associationCreditRules).values({ rules, actorSub: actor })
         return { before, changed: true }
       })
@@ -221,10 +224,7 @@ export function createCreditStore(db: typeof DB): CreditStore {
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Association not found" })
         const { entries, sanction, mail, result } = operation(row.state, await lockedBook(tx, associationId))
         await postEntries(tx, entries)
-        if (sanction)
-          await tx
-            .insert(associationCreditSanction)
-            .values({ id: crypto.randomUUID(), ...sanction, at: new Date(sanction.at) })
+        if (sanction) await tx.insert(associationCreditSanction).values({ ...sanction, at: new Date(sanction.at) })
         if (mail?.length) await tx.insert(associationMail).values(mail.map((m) => ({ id: m.id, mail: m })))
         return result
       })

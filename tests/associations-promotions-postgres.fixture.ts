@@ -42,7 +42,8 @@ try {
   await sql`INSERT INTO polimi_exams (academic_year, exam_code, name_it, name_en) VALUES
     (${year}, '088983', 'Fondamenti di informatica', 'Computer science'),
     (${year}, '081360', 'Analisi 100%', 'Calculus'), (${year - 1}, '000001', 'Informatica vecchia', 'Old')`
-  const exams = pgPromotionExams(db, () => year)
+  // The next year's exams are not loaded yet: the last ones before it are used, never older ones.
+  const exams = pgPromotionExams(db, () => year + 1)
   const codes = async (query: string) => (await exams.search(query)).map((e) => e.examCode)
   assert.deepEqual(await codes("INFORMATICA"), ["088983"])
   assert.deepEqual(await codes("calc"), ["081360"])
@@ -52,7 +53,8 @@ try {
   assert.deepEqual(await codes("0_"), [])
   assert.deepEqual(await exams.search("informatica", 531), [])
   assert.deepEqual(await exams.known(["088983", "000001"]), new Set(["088983"]))
-  checked.push("exams of the current year")
+  checked.push("exams of the last loaded year")
+  assert.deepEqual(await pgPromotionExams(db, () => year - 1).known(["088983", "000001"]), new Set(["000001"]))
 
   const groups = pgPromotionGroups(db, async () => [])
   const [known] =
@@ -223,7 +225,8 @@ try {
   })
   const old = await submitted(alfa)
   await approve(old, 302)
-  await command(reviewer, old, { action: "markPublished", at: inDays(-8), links: [{ resolutionIndex: 0, url: null }] })
+  await command(reviewer, old, { action: "markPublished", at: inDays(0), links: [{ resolutionIndex: 0, url: null }] })
+  await sql`UPDATE web_association_promotion SET published = jsonb_set(published, '{at}', to_jsonb(${inDays(-8)}::text)) WHERE id = ${old}`
   assert.deepEqual((await forHome([alfa])).toSorted(), [soon, draft, posted].toSorted())
   assert.deepEqual(await forHome([]), [])
   const count = async (status: "submitted" | "approved") => (await promotions.queue(reviewer, { status })).length

@@ -16,17 +16,38 @@ export const workingProposal = (r: Pick<AssociationRecord, "requests">): Request
 export const workingProfile = (r: AssociationRecord): Profile => workingProposal(r)?.profile ?? r.profile
 
 /**
- * Each contact once, the first copy: one made non-public stays in the published profile until the proposal that removes
- * it is approved, and stays in the registered one if that proposal is rejected.
+ * Each contact once, the first copy: one made non-public stays in the registered profile and on the website until a
+ * proposal without it is approved.
  */
 export function uniqueContacts(contacts: Contact[]): Contact[] {
   const seen = new Set<string>()
   return contacts.filter((c) => !seen.has(c.id) && seen.add(c.id))
 }
 
-/** The contacts a `contacts` command replaces: the working profile's public ones, then the others. */
+const approvedIds = (r: AssociationRecord) =>
+  new Set([r.profile, r.published].flatMap((p) => p?.contacts.map((c) => c.id) ?? []))
+
+/**
+ * A profile's contacts without those since made non-public, which have both copies: the public one stays in the
+ * registered profile and on the website until a proposal without it is approved, but the association's choice stands
+ * even when that proposal is withdrawn or rejected. No later proposal or publication carries it along: only a
+ * `contacts` command makes it public again.
+ */
+export function withoutRestricted<T extends Contact>(r: AssociationRecord, contacts: T[]): T[] {
+  const approved = approvedIds(r)
+  const restricted = new Set(r.contacts.flatMap((c) => (approved.has(c.id) ? [c.id] : [])))
+  return contacts.filter((c) => !restricted.has(c.id))
+}
+
+/**
+ * The contacts a `contacts` command replaces: the public ones of the open proposal, else of the registered profile
+ * without those since made non-public, then the others.
+ */
 export const allContacts = (r: AssociationRecord): Contact[] =>
-  uniqueContacts([...workingProfile(r).contacts, ...r.contacts])
+  uniqueContacts([
+    ...(workingProposal(r)?.profile?.contacts ?? withoutRestricted(r, r.profile.contacts)),
+    ...r.contacts,
+  ])
 
 /**
  * Every contact the association has anywhere: those above, and those an open proposal removes, still in the registered
@@ -50,16 +71,19 @@ export const isStaleContact = (r: Pick<AssociationRecord, "members">, c: Contact
  * them, until the proposal is approved: rejected or withdrawn, the contact stays as it was.
  */
 export function awaitingPublication(r: AssociationRecord, shown: PublicContact[]): Contact[] {
-  const online = new Set([r.profile, r.published].flatMap((p) => p?.contacts.map((c) => c.id) ?? []))
-  const proposed = new Set(shown.flatMap((c) => (online.has(c.id) ? [] : [c.id])))
+  const approved = approvedIds(r)
+  const proposed = new Set(shown.flatMap((c) => (approved.has(c.id) ? [] : [c.id])))
   return r.contacts.filter((c) => proposed.has(c.id))
 }
 
-/** Without an open proposal, a contact has one copy: the public one if the profile lists it. */
+/**
+ * Once a profile is approved or published, the contacts it makes public lose the non-public copy kept until then, unless
+ * a proposal still open leaves them out.
+ */
 export function dropReplacedContacts(r: AssociationRecord) {
-  if (workingProposal(r)) return
-  const listed = new Set(r.profile.contacts.map((c) => c.id))
-  if (r.contacts.some((c) => listed.has(c.id))) r.contacts = r.contacts.filter((c) => !listed.has(c.id))
+  const working = new Set(workingProfile(r).contacts.map((c) => c.id))
+  const listed = new Set(r.profile.contacts.flatMap((c) => (working.has(c.id) ? [c.id] : [])))
+  r.contacts = r.contacts.filter((c) => !listed.has(c.id))
 }
 
 /** The contact for collaborations is cleared once it is nowhere: no proposal, profile or website has it. */

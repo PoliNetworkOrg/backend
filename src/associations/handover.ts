@@ -24,10 +24,11 @@ const successorReady = (r: Pick<AssociationRecord, "members">, h: Handover) =>
 const isPersonal = (h: Handover) => (c: Contact) => c.linkedSub === h.outgoingSub || !!c.name.trim() || !!c.phone.trim()
 /**
  * What the outgoing responsible reviews: the contacts linked to them, or with a person's name or a phone number. Also
- * those only the website still shows, removed or made impersonal by a proposal PoliNetwork hasn't approved.
+ * those only the website still shows, removed or made impersonal by a proposal PoliNetwork hasn't approved, and those
+ * other associations still see as they were before such a proposal made them public.
  */
 export const personalContacts = (r: AssociationRecord, h: Handover): Contact[] =>
-  uniqueContacts([...allContacts(r), ...(r.published?.contacts ?? [])].filter(isPersonal(h)))
+  uniqueContacts([...allContacts(r), ...r.contacts, ...(r.published?.contacts ?? [])].filter(isPersonal(h)))
 /** Those the association can still correct: a copy only the website shows changes with PoliNetwork's approval. */
 const hasStaleContacts = (r: AssociationRecord, h: Handover) =>
   allContacts(r)

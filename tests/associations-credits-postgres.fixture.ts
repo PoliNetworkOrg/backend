@@ -192,6 +192,10 @@ try {
   const saved = await Promise.all([credits.saveRules(manager, on), credits.saveRules(manager, on)])
   assert.deepEqual(saved.map((s) => s.changed).toSorted(), [false, true])
   assert.deepEqual(await credits.rules(), on)
+  await assert.rejects(
+    credits.saveRules(manager, { ...on, enabled: false }, DEFAULT_CREDIT_RULES),
+    /changed in the meantime/
+  )
   assert.equal((await sql`SELECT count(*)::int AS n FROM web_association_credit_rules`)[0].n, 2)
   checked.push("rules saved once")
 
@@ -316,9 +320,20 @@ try {
   checked.push("credits at registration")
 
   // A sanction empties the account, tells the responsibles in the same transaction, and is kept as written.
-  await credits.adjust(manager, { associationId: gamma, bucket: "bonus", amount: 50, reason: "Correzione" })
+  // Sent several times at once, it is recorded once.
+  const adjustment = {
+    id: crypto.randomUUID(),
+    associationId: gamma,
+    bucket: "bonus" as const,
+    amount: 50,
+    reason: "Correzione",
+  }
+  const adjusted = await Promise.all([1, 2, 3].map(() => credits.adjust(manager, adjustment)))
+  assert.equal(adjusted.filter(Boolean).length, 1)
   await sql`DELETE FROM web_association_mail`
-  await credits.sanction(manager, { associationId: gamma, reason: "Messaggi senza richiesta" })
+  const sanction = { id: crypto.randomUUID(), associationId: gamma, reason: "Messaggi senza richiesta" }
+  await credits.sanction(manager, sanction)
+  assert.equal(await credits.sanction(manager, sanction), null)
   assert.deepEqual((await entries(gamma)).slice(-2), [
     [current, "sanction", -300],
     [current, "sanction", -50],

@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import { beforeAll, describe, expect, it, vi } from "vitest"
-import type { Contact } from "@/associations/contract"
+import {
+  type Contact,
+  commandSchema,
+  MAX_OTHER_CONTACTS,
+  MAX_PUBLIC_CONTACTS,
+  type Profile,
+} from "@/associations/contract"
 import { ownUpcoming } from "@/associations/events"
 import { handoverChecklist, type OpenWork } from "@/associations/handover"
 import { mergeAccountInto } from "@/associations/merge"
@@ -211,6 +217,40 @@ describe("What a handover shows", () => {
     await h.command(staff, id, { action: "publish", profile: { ...profile, contacts: [] }, note: "Known" })
     await h.command(owner, id, { action: "contacts", contacts: [] })
     expect(await toReview()).toEqual([])
+  })
+
+  it("lists a contact other associations still see as it was before a proposal made it public", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const listed = contact({ name: "Nome", phone: "+39 000 0000000", visibility: "associations" })
+    await h.command(owner, id, { action: "contacts", contacts: [listed] })
+    await start(h, id)
+    const toReview = async () => (await h.service.get(owner, id)).handoverChecklist?.personalContacts
+    const impersonal = { ...listed, name: "", phone: "", visibility: "public" as const }
+    await h.command(owner, id, { action: "contacts", contacts: [impersonal] })
+    expect(await toReview()).toEqual([listed.id])
+    await h.command(staff, id, { action: "publish", profile: { ...profile, contacts: [impersonal] }, note: "Known" })
+    expect(await toReview()).toEqual([])
+  })
+
+  it("confirms every personal contact an association can have at once", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const personal = (visibility: "public" | "polinetwork", count: number) =>
+      Array.from({ length: count }, () => ({ ...contact({ name: "Nome" }), visibility }))
+    const published = personal("public", MAX_PUBLIC_CONTACTS) as Profile["contacts"]
+    await h.command(staff, id, { action: "publish", profile: { ...profile, contacts: published }, note: "Known" })
+    await h.command(owner, id, {
+      action: "contacts",
+      contacts: [...personal("public", MAX_PUBLIC_CONTACTS), ...personal("polinetwork", MAX_OTHER_CONTACTS)],
+    })
+    await start(h, id)
+    const ids = (await h.service.get(owner, id)).handoverChecklist!.personalContacts
+    expect(ids).toHaveLength(2 * MAX_PUBLIC_CONTACTS + MAX_OTHER_CONTACTS)
+    const input = { action: "handoverConfirm", step: "contacts", contactIds: ids } as const
+    const base = { id, revision: h.rows.get(id)!.revision, commandId: randomUUID() }
+    await h.service.command(owner, commandSchema.parse({ ...base, ...input }))
+    expect(h.rows.get(id)!.handover!.contactsConfirmedAt).not.toBeNull()
   })
 
   it("counts as open work only the association's own events that are not over", () => {

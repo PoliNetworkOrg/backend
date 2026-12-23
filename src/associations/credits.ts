@@ -26,6 +26,7 @@ export type FinalCost = NonNullable<PromotionCost["final"]>
 export type StoredCreditEntry = CreditEntry & { associationId: string; actorSub: string }
 /** The grants of `periods` semesters from `fromPeriod` on are skipped. */
 export type StoredSanction = {
+  id: string
   associationId: string
   fromPeriod: string
   periods: number
@@ -101,6 +102,31 @@ export function currentPeriod(rules: Starts, now: Date) {
 export function nextPeriod(rules: Starts, period: string) {
   const starts = [...startsOf(rules, yearOf(period)), ...startsOf(rules, yearOf(period) + 1)]
   return starts.find((start) => start > period) ?? starts[starts.length - 1]
+}
+/** How far a semester's start can move and still be the same one's. */
+const MOVED_START_DAYS = 60
+const daysBetween = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 86_400_000
+/**
+ * Whether `start`, a start in the rules after the last semester opened, begins another one. The rules may have moved
+ * the opened one's start meanwhile (1 to 15 September): the semester is already open, and its credits assigned.
+ */
+export function startsAnother(rules: Starts, last: string, start: string) {
+  if (start <= last) return false
+  const distance = daysBetween(last, start)
+  const before = [...startsOf(rules, yearOf(start) - 1), ...startsOf(rules, yearOf(start))].filter((s) => s < start)
+  // Nearer to the one opened than to the start before it, unless the rules' semesters are themselves that short.
+  return distance > MOVED_START_DAYS || distance * 2 >= daysBetween(before.at(-1) ?? last, start)
+}
+/** The semester after the last one opened. */
+export function followingPeriod(rules: Starts, last: string) {
+  let period = nextPeriod(rules, last)
+  while (!startsAnother(rules, last, period)) period = nextPeriod(rules, period)
+  return period
+}
+/** The semester running now: the last one opened, until another one starts. */
+export function runningPeriod(rules: Starts, last: string | null, now: Date) {
+  const current = currentPeriod(rules, now)
+  return last && !startsAnother(rules, last, current) ? last : current
 }
 /** Whether a date is one of the rules' semester starts. */
 export const isPeriodStart = (rules: Starts, period: string) => startsOf(rules, yearOf(period)).includes(period)
@@ -224,9 +250,12 @@ const publishedCourses = (r: Pick<Record, "published">) => r.published?.courses 
 type Priced = { content: { targets: readonly PromotionTarget[] } }
 export const estimateCost = (p: Priced, r: Record, pricing: Pricing, bonusBalance: number) =>
   promotionCost(p.content.targets, { ...pricing, courses: publishedCourses(r), bonusBalance })
-/** What submitted requests are expected to use: their estimates, whatever bucket will pay. */
+/** What submitted requests are expected to take from each bucket: priced together, as they share one bonus. */
 export const expectedUsage = (submitted: readonly Priced[], r: Record, pricing: Pricing, bonusBalance: number) =>
-  submitted.reduce((sum, p) => sum + estimateCost(p, r, pricing, bonusBalance).estimate, 0)
+  bucketTotals(
+    estimateCost({ content: { targets: submitted.flatMap((p) => p.content.targets) } }, r, pricing, bonusBalance)
+      .breakdown
+  )
 
 // The ledger. These read a book and return the movements to write, under the association's lock (see credits-pg.ts).
 
@@ -276,9 +305,9 @@ export function sanctionInForce(
   { opened, rules, sanctions }: Pick<CreditBook, "opened" | "rules" | "sanctions">,
   now: Date
 ) {
-  const current = currentPeriod(rules, now)
   const last = lastOpened({ opened })
-  const next = last ? nextPeriod(rules, last) : current
+  const current = runningPeriod(rules, last, now)
+  const next = last ? followingPeriod(rules, last) : current
   return (
     sanctions
       .flatMap((s) => {
@@ -343,7 +372,7 @@ export function settlementEntries(book: CreditBook, r: Record, catalogue: readon
   const period = lastOpened(book)
   if (!period || !book.rules.enabled) return []
   const { entries } = semesterEntries(book, r, period, catalogue, by)
-  return period >= currentPeriod(book.rules, by.at) ? entries : entries.filter((e) => e.kind === "expiry")
+  return period === runningPeriod(book.rules, period, by.at) ? entries : entries.filter((e) => e.kind === "expiry")
 }
 
 /** The movements an approval's cost writes, one per bucket it takes from. */
@@ -403,8 +432,11 @@ export function releaseEntries(book: CreditBook, promotionId: string, by: By) {
 
 export type CreditStore = {
   rules(): Promise<CreditRules>
-  /** Adds the rules as the latest, unless they are the same; returns those before them. */
-  saveRules(rules: CreditRules, actor: string): Promise<{ before: CreditRules; changed: boolean }>
+  /**
+   * Adds the rules as the latest, unless they are the same; returns those before them. Refuses when those in force are
+   * no longer `from`, the ones the change was made on.
+   */
+  saveRules(rules: CreditRules, actor: string, from?: CreditRules): Promise<{ before: CreditRules; changed: boolean }>
   /** An association's credits, in one snapshot. */
   book(associationId: string): Promise<CreditBook>
   /** What each association's bonus bucket holds. */
@@ -461,13 +493,13 @@ export function createCreditService(deps: CreditDependencies) {
     /** The rules in force, which every signed-in account may read: they are the RRI's costs. */
     rules: () => store.rules(),
     /** Past movements keep the amounts they were written with. */
-    async saveRules(v: Viewer, rules: CreditRules) {
+    async saveRules(v: Viewer, rules: CreditRules, from?: CreditRules) {
       requireManager(v)
       if (rules.bonus.courseCodes.length) {
         const known = new Set((await deps.catalogue()).map((course) => course.code))
         for (const code of rules.bonus.courseCodes) if (!known.has(code)) fail("BAD_REQUEST", `Unknown course ${code}`)
       }
-      return { rules, ...(await store.saveRules(rules, v.sub)) }
+      return { rules, ...(await store.saveRules(rules, v.sub, from)) }
     },
     /** For the association's representatives, operators, promotion reviewers and credit managers. */
     async account(v: Viewer, associationId: string): Promise<CreditAccount> {
@@ -483,7 +515,7 @@ export function createCreditService(deps: CreditDependencies) {
         associationId,
         period: lastOpened(book),
         balance,
-        expected: pricing ? expectedUsage(submitted, r, pricing, balance.bonus) : 0,
+        expected: pricing ? expectedUsage(submitted, r, pricing, balance.bonus) : { general: 0, bonus: 0 },
         courses: publishedCourses(r),
         sanction: sanction && {
           fromPeriod: sanction.fromPeriod,
@@ -502,8 +534,8 @@ export function createCreditService(deps: CreditDependencies) {
         registry.list(),
       ])
       const now = new Date()
-      const current = currentPeriod(rules, now)
       const opened = periods.toReversed()
+      const current = runningPeriod(rules, lastOpened({ opened }), now)
       return {
         current,
         open: periods.some((p) => p.period === current),
@@ -540,9 +572,15 @@ export function createCreditService(deps: CreditDependencies) {
         v,
         (rules, opened) => {
           if (!rules.enabled) fail("BAD_REQUEST", "Turn credits on before opening a semester")
-          if (!isPeriodStart(rules, period)) fail("BAD_REQUEST", "Choose the first day of a semester in the rules")
+          // One already open can be opened again, for those still without their credits, wherever its start moved.
+          if (!opened.includes(period) && !isPeriodStart(rules, period))
+            fail("BAD_REQUEST", "Choose the first day of a semester in the rules")
           if (period > romeToday(by.at)) fail("BAD_REQUEST", "This semester has not started yet")
-          if (opened.some((other) => other > period)) fail("BAD_REQUEST", "A later semester is already open")
+          const last = opened.at(-1)
+          if (!last || last === period) return
+          if (last > period) fail("BAD_REQUEST", "A later semester is already open")
+          if (!startsAnother(rules, last, period))
+            fail("BAD_REQUEST", "This semester is already open, from its start before the rules changed")
         },
         (book, r) => {
           const { entries, sanctioned } = semesterEntries(book, r, period, catalogue, by)
@@ -554,7 +592,10 @@ export function createCreditService(deps: CreditDependencies) {
       )
       return { ...input, alreadyOpen, ...counts }
     },
-    /** Adds or takes credits from one bucket, with a reason the association reads; never below zero. */
+    /**
+     * Adds or takes credits from one bucket, with a reason the association reads; never below zero. `id` names the
+     * movement: sent again, as when the answer was lost, it writes nothing and answers null.
+     */
     async adjust(
       v: Viewer,
       {
@@ -562,30 +603,46 @@ export function createCreditService(deps: CreditDependencies) {
         bucket,
         amount,
         reason,
-      }: { associationId: string; bucket: CreditBucket; amount: number; reason: string }
+        id = randomUUID(),
+      }: { associationId: string; bucket: CreditBucket; amount: number; reason: string; id?: string }
     ) {
       requireManager(v)
       return store.change(associationId, v.sub, (r, book) => {
         requireAccount(r)
+        const written = book.entries.find((e) => e.id === id)
+        if (written) {
+          if (written.bucket !== bucket || written.amount !== amount || written.reason !== reason)
+            fail("CONFLICT", "This adjustment was already recorded with other values")
+          return { entries: [], result: null }
+        }
         if (balanceOf(book)[bucket] + amount < 0) fail("BAD_REQUEST", "A balance cannot go below zero")
         const at = new Date()
         const period = ledgerPeriod(book, at)
         return {
-          entries: [newEntry(r.id, { actorSub: v.sub, at }, { period, kind: "adjustment", bucket, amount, reason })],
+          entries: [
+            newEntry(r.id, { actorSub: v.sub, at }, { id, period, kind: "adjustment", bucket, amount, reason }),
+          ],
           result: { associationId, bucket, amount, period },
         }
       })
     },
-    /** A violation (c. 10): both buckets to zero now, and the next `sanctionSemesters` semesters give nothing. */
-    async sanction(v: Viewer, { associationId, reason }: { associationId: string; reason: string }) {
+    /**
+     * A violation (c. 10): both buckets to zero now, and the next `sanctionSemesters` semesters give nothing. As with
+     * an adjustment, one with an `id` already recorded sanctions no further and answers null.
+     */
+    async sanction(
+      v: Viewer,
+      { associationId, reason, id = randomUUID() }: { associationId: string; reason: string; id?: string }
+    ) {
       requireManager(v)
       return store.change(associationId, v.sub, (r, book) => {
         requireAccount(r)
+        if (book.sanctions.some((s) => s.id === id)) return { entries: [], result: null }
         const by = { actorSub: v.sub, at: new Date() }
         const balance = balanceOf(book)
         const period = ledgerPeriod(book, by.at)
         const last = lastOpened(book)
-        const fromPeriod = last ? nextPeriod(book.rules, last) : currentPeriod(book.rules, by.at)
+        const fromPeriod = last ? followingPeriod(book.rules, last) : currentPeriod(book.rules, by.at)
         const periods = book.rules.sanctionSemesters
         return {
           entries: creditBuckets.flatMap((bucket) =>
@@ -593,7 +650,7 @@ export function createCreditService(deps: CreditDependencies) {
               ? [newEntry(r.id, by, { period, kind: "sanction", bucket, amount: -balance[bucket], reason })]
               : []
           ),
-          sanction: { associationId, fromPeriod, periods, reason, actorSub: v.sub, at: by.at.toISOString() },
+          sanction: { id, associationId, fromPeriod, periods, reason, actorSub: v.sub, at: by.at.toISOString() },
           mail: sanctionMail(r, { reason, semesters: periods, fromPeriod }),
           result: { associationId, period, ...balance, fromPeriod, periods },
         }

@@ -541,12 +541,16 @@ describe("Credit API", () => {
     const direttivo = router.createCaller(as("manager", MANAGE))
     const { current } = await direttivo.overview()
     audited.length = 0
-    expect(await direttivo.saveRules(ON)).toEqual(ON)
-    await direttivo.saveRules(ON)
+    expect(await direttivo.saveRules({ rules: ON, from: DEFAULT_CREDIT_RULES })).toEqual(ON)
+    await direttivo.saveRules({ rules: ON, from: ON })
     await direttivo.openPeriod({ period: current, dryRun: true })
     await direttivo.openPeriod({ period: current, dryRun: false })
-    await direttivo.adjust({ associationId, bucket: "general", amount: -50, reason: "Motivo riservato" })
-    expect(await direttivo.sanction({ associationId, reason: "Motivo riservato" })).toEqual({ associationId })
+    const adjustment = { associationId, bucket: "general", amount: -50, reason: "Motivo riservato" } as const
+    const sanction = { id: crypto.randomUUID(), associationId, reason: "Motivo riservato" }
+    const id = crypto.randomUUID()
+    // Each sent twice, as after an answer that never came: recorded once.
+    for (let i = 0; i < 2; i++) await direttivo.adjust({ id, ...adjustment })
+    for (let i = 0; i < 2; i++) expect(await direttivo.sanction(sanction)).toEqual({ associationId })
     await vi.waitFor(() => expect(audited).toHaveLength(4))
     expect(audited.map((e) => [e.action, e.targetType, e.targetId, e.input, e.before, e.after])).toEqual([
       ["saveRules", "web.association.creditRules", null, {}, DEFAULT_CREDIT_RULES, ON],
@@ -576,6 +580,7 @@ describe("Credit API", () => {
       ],
     ])
     expect(JSON.stringify(audited)).not.toContain("riservato")
+    await expect(direttivo.adjust({ id, ...adjustment, amount: -100 })).rejects.toMatchObject({ code: "CONFLICT" })
   })
 
   it("is managed only with its own permission and `admin:access`; every account reads the rules", async () => {
@@ -586,7 +591,7 @@ describe("Credit API", () => {
     ]) {
       const caller = router.createCaller(as("someone", permissions))
       await expect(caller.overview()).rejects.toMatchObject({ code: "FORBIDDEN" })
-      await expect(caller.saveRules(ON)).rejects.toMatchObject({ code: "FORBIDDEN" })
+      await expect(caller.saveRules({ rules: ON, from: ON })).rejects.toMatchObject({ code: "FORBIDDEN" })
     }
     const someone = router.createCaller(as("someone"))
     expect(await someone.rules()).toEqual(DEFAULT_CREDIT_RULES)

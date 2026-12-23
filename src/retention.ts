@@ -3,11 +3,14 @@ import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core"
 import {
   AUDIT_EVENTS_RETENTION_MONTHS,
   MESSAGES_RETENTION_DAYS,
+  MODERATION_ITEM_CONTENT_RETENTION_DAYS,
+  MODERATION_RETENTION_MONTHS,
   PROJECT_VERIFICATION_RETENTION_DAYS,
 } from "./constants"
 import { auditEvents } from "./db/schema/common/audit-events"
 import { auditLog } from "./db/schema/tg/audit-log"
 import { messages } from "./db/schema/tg/messages"
+import { moderationItems } from "./db/schema/tg/moderation-items"
 import { projectRequests } from "./db/schema/web/project-portal"
 import { env } from "./env"
 import { logger } from "./logger"
@@ -127,6 +130,40 @@ export async function cleanAuditLog(options: CleanOptions) {
     orderBy: auditLog.id,
   }
   return clean("cleanAuditLog", "audit log record(s)", target, options)
+}
+
+/**
+ * The bot's moderation cards (`tg_moderation_items`): an ended one loses what it says after a week, like the messages
+ * themselves, and goes with the moderation records. A card still waiting for a moderator keeps everything.
+ */
+export async function cleanModerationItems(options: CleanOptions) {
+  logger.info(
+    `[CRON] START(cleanModerationItems) content retention days = ${MODERATION_ITEM_CONTENT_RETENTION_DAYS}, retention months = ${MODERATION_RETENTION_MONTHS}`
+  )
+  const now = options.now ?? new Date()
+  const endedAt = sql`coalesce(${moderationItems.closedAt}, ${moderationItems.expiresAt})`
+  const forgotten = new Date(now)
+  forgotten.setMonth(forgotten.getMonth() - MODERATION_RETENTION_MONTHS)
+  const deleted = await clean(
+    "cleanModerationItems",
+    "moderation item(s)",
+    { table: moderationItems, key: [moderationItems.id], where: sql`${endedAt} < ${forgotten.toISOString()}` },
+    options
+  )
+  const cutoff = new Date(now)
+  cutoff.setDate(cutoff.getDate() - MODERATION_ITEM_CONTENT_RETENTION_DAYS)
+  const cleared = await clean(
+    "cleanModerationItems",
+    "moderation item content(s)",
+    {
+      table: moderationItems,
+      key: [moderationItems.id],
+      where: and(isNotNull(moderationItems.content), sql`${endedAt} < ${cutoff.toISOString()}`),
+      set: sql`"content" = null`,
+    },
+    options
+  )
+  return { deleted, cleared }
 }
 
 /** Deletes the backend audit events past their retention, oldest first. */

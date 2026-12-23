@@ -2,7 +2,13 @@ import { Cron, type CronOptions } from "croner"
 import { DB } from "./db"
 import { logger } from "./logger"
 import { regulationsConfig } from "./regulations/config"
-import { cleanAuditEvents, cleanAuditLog, cleanMessages, cleanProjectVerifications } from "./retention"
+import {
+  cleanAuditEvents,
+  cleanAuditLog,
+  cleanMessages,
+  cleanModerationItems,
+  cleanProjectVerifications,
+} from "./retention"
 import type { OpenWork, WorkTracker } from "./runtime/work"
 import { recordJobAge } from "./telemetry"
 
@@ -75,6 +81,7 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
         const options = { client: DB.$client, signal }
         await cleanMessages(options)
         await cleanAuditLog(options)
+        await cleanModerationItems(options)
         await cleanAuditEvents(options)
         await cleanProjectVerifications(options)
         logger.info("[CRON] end")
