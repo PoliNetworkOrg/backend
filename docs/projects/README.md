@@ -106,7 +106,8 @@ an acceptance opened (`request_id`) and when it was revoked. Deleting the projec
 - `invites.create({ projectId, email })`: any owner of the project, or the IT Lead (`NOT_OWNER` for anyone else).
   Valid for 14 days and once. Refused for an owner's own address (`ALREADY_OWNER`, by the addresses Auth's directory
   knows for the owners), for an address with an open invitation to the project (`INVITE_OPEN`; an expired one is
-  deleted and gives way), for an address invited to the project in the last day, even if since revoked, and once the
+  deleted and gives way), for an address invited to the project in the last day, even if since revoked by hand
+  (not if closed by an owner's removal, below), and once the
   account sent 20 invitations in a day across projects (`INVITE_LIMIT`, tRPC `TOO_MANY_REQUESTS`), so that revoking
   and inviting again sends no stream of emails; and when owners and open invitations already make 10 (`OWNER_LIMIT`).
   Returns the invitation as `invites.list` does.
