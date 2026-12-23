@@ -137,6 +137,12 @@ export type RequestFilter = {
   limit?: number
 }
 
+/** The same requests, counted: no limit, and without those the service would leave out after reading them. */
+export type RequestCountFilter = Omit<RequestFilter, "limit"> & {
+  /** Leaves out the requests that use one of these drives, except those that involve one of the subjects `unless`. */
+  withoutDrives?: { drives: readonly string[]; unless: readonly string[] }
+}
+
 /** The signature commit: a new document version, the signer's and the job's new state, atomically. */
 export type SignatureCommit = {
   jobId: string
@@ -192,6 +198,8 @@ export interface EsignStore {
   createRequest(input: NewRequest): Promise<SigningRequest>
   getRequest(id: string): Promise<SigningRequest | null>
   listRequests(filter: RequestFilter): Promise<SigningRequest[]>
+  /** How many requests match, by the month (Europe/Rome) they were created in; months without any are left out. */
+  countRequests(filter: RequestCountFilter): Promise<{ month: string; count: number }[]>
   updateRequest(id: string, patch: Partial<Pick<SigningRequest, "delivery">>): Promise<void>
   /**
    * Cancels an in-progress request and its open jobs, atomically with signature commits. `jobError` tells the agent

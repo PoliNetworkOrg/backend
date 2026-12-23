@@ -233,7 +233,25 @@ export function makeGraphReadEffects(get: GraphGet, policy: GraphReadPolicy) {
     )
   })
 
-  return { list, one }
+  /** How many objects a listing has, read as `@odata.count` with a single one of them. `path` asks for both. */
+  const count = Effect.fn("GraphReads.count")(function* (
+    operation: string,
+    path: string,
+    headers: Readonly<Record<string, string>> = {}
+  ) {
+    return yield* withDeadline(
+      operation,
+      Effect.gen(function* () {
+        const body = yield* getWithRetry(operation, path, headers)
+        const total = (body as { "@odata.count"?: unknown } | null)?.["@odata.count"]
+        if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0)
+          return yield* new GraphInvalidResponse({ operation })
+        return total
+      })
+    )
+  })
+
+  return { list, one, count }
 }
 
 type Flight = {
@@ -357,6 +375,11 @@ export function createGraphReads(
     list(operation: string, path: string, headers: Record<string, string> = {}, options: ReadOptions = {}) {
       const key = JSON.stringify(["list", path, headers])
       return read<unknown[]>(key, effects.list(operation, path, headers), { ...options, keep: true })
+    },
+    /** The size of a listing, for display: see `count` above. Shared and kept as a listing is. */
+    count(operation: string, path: string, headers: Record<string, string> = {}, options: ReadOptions = {}) {
+      const key = JSON.stringify(["count", path, headers])
+      return read<number>(key, effects.count(operation, path, headers), { ...options, keep: true })
     },
     /** One object, or null when it doesn't exist. Always read anew, and never kept. */
     one(operation: string, path: string, headers: Record<string, string> = {}, options: { signal?: AbortSignal } = {}) {

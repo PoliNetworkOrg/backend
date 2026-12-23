@@ -7,11 +7,13 @@ import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
-import { CountSchema, countRows } from "@/utils/count"
+import { dayAfter, MonthCountsSchema, MonthsSchema, monthEndRows } from "@/utils/calendar"
+import { CountSchema, countRows, countVisibility, VisibilitySchema } from "@/utils/count"
 import { lower } from "@/utils/db"
 import { telegramBot } from "@/websocket/registry"
 
 const GROUPS = SCHEMA.TG.groups
+const REMOVED = SCHEMA.TG.removedGroups
 const LABEL_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
@@ -55,6 +57,33 @@ export default createTRPCRouter({
   count: policy(dashboard("admin:access"))
     .output(CountSchema)
     .query(() => countRows(GROUPS)),
+
+  /** The groups of `count`, by whether students can find them. */
+  visibility: policy(dashboard("admin:access"))
+    .output(VisibilitySchema)
+    .query(() => countVisibility(GROUPS)),
+
+  /**
+   * How many groups there were at the end of each month (now, for the current one), oldest month first. Deleted groups
+   * count in the months they were there: `tg_removed_groups` keeps their two dates. Those deleted before the audit log
+   * began are unknown.
+   */
+  history: policy(dashboard("admin:access"))
+    .input(MonthsSchema)
+    .output(MonthCountsSchema)
+    .query(({ input }) => {
+      const { rows } = monthEndRows(new Date(), input.months)
+      const end = dayAfter(sql`measured.day`)
+      return DB.select({
+        month: sql<string>`measured.month`,
+        count: sql`(select count(*) from ${GROUPS} where ${GROUPS.createdAt} < ${end})
+          + (select count(*) from ${REMOVED} where ${REMOVED.addedAt} < ${end} and ${REMOVED.removedAt} >= ${end})`.mapWith(
+          Number
+        ),
+      })
+        .from(rows)
+        .orderBy(sql`measured.month`)
+    }),
 
   /** The bot's `/search`. Ranked by `searchGroups` (README.md, "Groups"); `context` is never logged. */
   search: policy({ service: { scope: [SCOPE.tgRead, SCOPE.publicRead] }, ...dashboard("admin:access") })

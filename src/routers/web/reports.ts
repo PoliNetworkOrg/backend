@@ -4,6 +4,7 @@ import { audit } from "@/audit/option"
 import { DB, SCHEMA, VIEWS } from "@/db"
 import { dashboard, SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
+import { MonthsSchema, monthOf, monthStart, romeMonths } from "@/utils/calendar"
 import { CountSchema, countRows } from "@/utils/count"
 
 const REPORTS = SCHEMA.WEB.groupLinkReports
@@ -12,6 +13,7 @@ const TG_GROUPS = SCHEMA.TG.groups
 const WA_GROUPS = SCHEMA.WA.waGroups
 
 const groupType = z.enum(["tg", "wa"])
+const amount = z.int().nonnegative()
 const reportStatus = z.enum(["pending", "resolved", "dismissed"])
 
 async function assertGroupExists(groupId: number, type: "tg" | "wa") {
@@ -90,6 +92,59 @@ export const reports = createTRPCRouter({
   pendingCount: policy(dashboard("web:reports:manage"))
     .output(CountSchema)
     .query(() => countRows(REPORTS, inArray(REPORTS.status, ["pending"]))),
+
+  /**
+   * The reports of each month, oldest first and the current one included: how many were opened, resolved and dismissed in
+   * it, and the median hours those resolved in it had waited (null without any). A report is closed when it was last
+   * changed (`updated_at`), which only `resolve` and `dismiss` do.
+   */
+  history: policy(dashboard("web:reports:manage"))
+    .input(MonthsSchema)
+    .output(
+      z.array(
+        z.object({
+          month: z.string(),
+          opened: amount,
+          resolved: amount,
+          dismissed: amount,
+          medianHours: z.number().nonnegative().nullable(),
+        })
+      )
+    )
+    .query(async ({ input }) => {
+      const months = romeMonths(new Date(), input.months)
+      const from = monthStart(months[0])
+      const steps = sql`(
+        select ${monthOf(REPORTS.createdAt)} as month, 'opened' as step, null::float8 as hours
+          from ${REPORTS} where ${REPORTS.createdAt} >= ${from}
+        union all
+        select ${monthOf(REPORTS.updatedAt)}, ${REPORTS.status},
+            extract(epoch from ${REPORTS.updatedAt} - ${REPORTS.createdAt})::float8 / 3600
+          from ${REPORTS} where ${REPORTS.status} <> 'pending' and ${REPORTS.updatedAt} >= ${from}
+      ) as steps`
+      const rows = await DB.select({
+        month: sql<string>`month`,
+        opened: sql`count(*) filter (where step = 'opened')`.mapWith(Number),
+        resolved: sql`count(*) filter (where step = 'resolved')`.mapWith(Number),
+        dismissed: sql`count(*) filter (where step = 'dismissed')`.mapWith(Number),
+        medianHours: sql<
+          number | null
+        >`percentile_cont(0.5) within group (order by hours) filter (where step = 'resolved')`,
+      })
+        .from(steps)
+        .groupBy(sql`month`)
+      const byMonth = new Map(rows.map((row) => [row.month, row]))
+      return months.map((month) => {
+        const row = byMonth.get(month)
+        return {
+          month,
+          opened: row?.opened ?? 0,
+          resolved: row?.resolved ?? 0,
+          dismissed: row?.dismissed ?? 0,
+          medianHours: row?.medianHours == null ? null : Math.round(row.medianHours * 10) / 10,
+        }
+      })
+    }),
 
   resolve: policy(dashboard("web:reports:manage"))
     .meta(audit.full())

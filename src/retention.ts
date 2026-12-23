@@ -9,6 +9,7 @@ import {
 } from "./constants"
 import { auditEvents } from "./db/schema/common/audit-events"
 import { auditLog } from "./db/schema/tg/audit-log"
+import { messageDays } from "./db/schema/tg/message-days"
 import { messages } from "./db/schema/tg/messages"
 import { moderationItems } from "./db/schema/tg/moderation-items"
 import { projectRequests } from "./db/schema/web/project-portal"
@@ -16,6 +17,7 @@ import { env } from "./env"
 import { logger } from "./logger"
 import { type CancellableClient, type Deadlines, runCancellable } from "./runtime/sql"
 import { endedMeasures } from "./utils/audit-log"
+import { addDays, dayStart, romeDay } from "./utils/calendar"
 
 /**
  * Rows of `table` matching `where`, deleted `key` by key; `orderBy` chooses which go first when it is indexed. With
@@ -104,6 +106,37 @@ async function clean(name: string, noun: string, target: RetentionTarget, option
   } catch (err) {
     if (options.signal.aborted) logger.warn(`[CRON] ${name} stopped at shutdown: the batch in progress rolled back`)
     else logger.error(err, `[CRON] ${name}`)
+    return null
+  }
+}
+
+/**
+ * Counts the messages of each complete day still stored into `tg_message_days`, before {@link cleanMessages} deletes
+ * them: from then on the count is all that is left of a day. The whole week is counted again every night, so a missed run
+ * or messages stored late correct it; a count only grows. Older days are left alone: the previous run already deleted
+ * some of their messages.
+ */
+export async function countMessageDays(options: CleanOptions) {
+  const today = romeDay(options.now ?? new Date())
+  const oldest = addDays(today, -MESSAGES_RETENTION_DAYS)
+  try {
+    const [row] = await runCancellable<{ days: number }>(
+      options.client,
+      sql`with counted as (
+        insert into ${messageDays} (day, messages)
+          select (${messages.timestamp} at time zone 'Europe/Rome')::date, count(*) from ${messages}
+          where ${messages.timestamp} >= ${dayStart(oldest)} and ${messages.timestamp} < ${dayStart(today)} group by 1
+        on conflict (day) do update set messages = excluded.messages
+          where excluded.messages > ${messageDays.messages}
+        returning 1
+      ) select count(*)::int as days from counted`,
+      { ...DEADLINES, signal: options.signal }
+    )
+    logger.info(`[CRON] countMessageDays: ${row?.days ?? 0} day(s) counted or corrected`)
+    return row?.days ?? 0
+  } catch (err) {
+    if (options.signal.aborted) logger.warn("[CRON] countMessageDays stopped at shutdown")
+    else logger.error(err, "[CRON] countMessageDays")
     return null
   }
 }

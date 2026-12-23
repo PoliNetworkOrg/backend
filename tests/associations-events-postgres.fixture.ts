@@ -11,6 +11,7 @@ import { createAssociationService, type Viewer } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
 import { associationMail } from "@/db/schema/web/association-portal"
+import { romeDay } from "@/utils/calendar"
 import { drainWithEffect } from "./fixtures/effect-outbox"
 
 // One run of the outbox's sender, the delivery-state worker.
@@ -379,9 +380,36 @@ try {
   const [catalog] = await sqlClient.unsafe(`SELECT count(*)::int AS n FROM web_associations WHERE name = 'Gamma'`)
   assert.equal(catalog.n, 0)
 
+  // The dashboard's counts, against the directory and the queue they replace, with a deleted association's events.
+  assert.equal((await portal.count()).count, (await portal.directory()).length)
+  assert.ok((await registry.list()).some((r) => r.deletedAt && r.registered))
+  await sqlClient.unsafe(
+    `UPDATE web_association_event SET status = 'approved', deleted_at = NULL WHERE starts_at IS NOT NULL`
+  )
+  const approved = (await events.queue(staff, "approved")).length
+  // Some event left with an association deleted since: neither shows it.
+  await sqlClient.unsafe(`UPDATE web_association_event SET managed_by = 'association', association_id =
+      (SELECT id FROM web_association_registry WHERE state->>'deletedAt' IS NOT NULL LIMIT 1)
+    WHERE id = (SELECT id FROM web_association_event WHERE status = 'approved' ORDER BY starts_at LIMIT 1)`)
+  assert.equal((await events.queue(staff, "approved")).length, approved - 1)
+  const starts = (await events.queue(staff, "approved")).flatMap((e) =>
+    e.content.startsAt ? [romeDay(new Date(e.content.startsAt)).slice(0, 7)] : []
+  )
+  assert.ok(starts.length > 0)
+  const byMonth = await events.approvedByMonth(staff, { months: 60, ahead: 12 })
+  assert.equal(byMonth.length, 60)
+  for (const { month, count } of byMonth) assert.equal(count, starts.filter((start) => start === month).length, month)
+  const covered = starts.filter((start) => start >= byMonth[0].month && start <= byMonth[59].month)
+  assert.equal(
+    byMonth.reduce((total, { count }) => total + count, 0),
+    covered.length
+  )
+  await assert.rejects(events.approvedByMonth(owner, { months: 12, ahead: 2 }), /approval is required/)
+
   console.log(
     JSON.stringify({
       checked: [
+        "counts for the dashboard",
         "create and replay",
         "co-organizer listing",
         "calendar",

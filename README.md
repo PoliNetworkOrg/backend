@@ -108,6 +108,41 @@ The Progetti portal's outbox (`deliverProjectMail`, the `project-mail` cron job)
 `web_project_mail` keeps its attempts and delivery time, and is queued by a decision or an invitation that is itself
 recorded.
 
+## Dashboard counts
+
+Admin's Overview shows totals and trends. Each one has a procedure that counts in PostgreSQL (or in Microsoft Graph) and
+returns only numbers, so that a card never loads a list to count it. Each is one statement, needs what the list it
+replaces needs, and counts only what the caller would see in it. Days and months are Europe/Rome's.
+
+| Procedure | Counts | Instead of |
+| --- | --- | --- |
+| `audit.activity` | Successful changes by day and area | `audit.list`, page by page |
+| `tg.messages.history` | Telegram messages by day, up to yesterday | |
+| `tg.groups.history` | Groups at the end of each month, those deleted since included | |
+| `tg.groups.visibility`, `wa.groups.visibility` | Visible and hidden groups | `*.groups.getAll` |
+| `web.reports.history` | Reports opened, resolved and dismissed by month, and the median hours to resolve | `web.reports.list` |
+| `web.contentCounts` | Projects, FAQs, documents and labels | four lists |
+| `web.projectPortal.counts` | Projects, and those with an owner | `web.projectPortal.directory` |
+| `people.persons.counts`, `people.persons.history` | Volunteers now, by team, and at the end of each month | `people.persons.list` |
+| `people.linking.approvalsCount` | Roles waiting for approval | `people.linking.approvals` |
+| `soci.members.activeCount`, `soci.fees.totals` | Active soci, and a year's fees by status | `soci.members.list`, `soci.fees.list` |
+| `associationPortal.count`, `associationEvents.approvedByMonth` | Associations, and approved events by the month they start in | `directory`, `queue` |
+| `esign.requests.history`, `esign.requests.inboxCount` | Requests in all and by month, and those waiting for the caller, past the 200 `list` returns | `esign.requests.list` |
+| `regulations.drafts.counts` | Open drafts by state | `regulations.drafts.list` |
+| `azure.members.counts`, `azure.groups.count` | Accounts, licensed accounts and groups | `azure.*.getAll` |
+
+- **Series.** `months` (12, at most 60) and `days` (90, at most 731) end with the current one. A series by month has every
+  month; one by day leaves out the days without rows.
+- **Deleted groups.** A trigger on `tg_groups` keeps the two dates of every deleted group in `tg_removed_groups`. Those
+  deleted before it came from the audit log, so the ones deleted before the log began are missing from past months.
+- **Messages.** `tg_messages` keeps a week. The nightly retention job first writes each day's count to `tg_message_days`,
+  which keeps no chat, author or text, so the series starts six days before that table was added.
+- **Volunteers.** The history comes from the dates of the roles. A role in a team that no longer exists counts in no month,
+  as it does not count today. The register is read as last saved, without its lock and without asking Auth.
+
+`tests/dashboard-totals.test.ts` compares the policies with the lists', and `tests/dashboard-counts-postgres.test.ts` and
+the areas' own PostgreSQL suites compare the numbers.
+
 ## Telegram data encryption
 
 Telegram names, usernames and messages are encrypted field by field, in a format that binds each value to its row and
@@ -159,7 +194,8 @@ The scaling release's rollout switches (`DB_MIGRATE_ON_START`, `ASSOCIATION_DELI
 `SHUTDOWN_*`, `*_EXCEPTION_POLICY`, `*_REJECTION_POLICY`, `TELEMETRY_*`) are gone: a deployment that still sets one
 starts normally, and logs `[PROCESS] ignoring settings of earlier releases` with their names.
 
-The nightly retention job deletes expired Telegram messages, moderation records and audit events in batches of 5,000
+The nightly retention job counts the past week's Telegram messages by day (see [Dashboard counts](#dashboard-counts)),
+then deletes expired Telegram messages, moderation records and audit events in batches of 5,000
 rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. In the same way it
 clears the contact details of project requests decided more than 30 days ago (`docs/projects/README.md`) and what the
 bot's moderation cards said (see [Telegram moderation](#telegram-moderation)). It skips rows

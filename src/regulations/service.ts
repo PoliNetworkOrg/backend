@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server"
-import { and, asc, count, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm"
+import { and, asc, count, desc, eq, exists, gt, inArray, isNull, ne, or, sql } from "drizzle-orm"
 import { nanoid } from "nanoid"
 import {
   assignments,
@@ -864,6 +864,29 @@ export function createRegulationsService(deps: RegulationsDeps) {
       if (role) out.push(await summary(draft, role))
     }
     return out
+  }
+
+  /** How many open drafts {@link listDrafts} returns in each state: the same visibility as `roleOf`, in one statement. */
+  async function countDrafts(viewer: Viewer): Promise<C.DraftCounts> {
+    const assigned = exists(
+      db
+        .select({ one: sql`1` })
+        .from(assignments)
+        .where(and(eq(assignments.draftId, drafts.id), eq(assignments.userSub, viewer.sub)))
+    )
+    // Stored as a JSON string by Drizzle's bun-sql driver: `#>> '{}'` reads that and a plain object alike.
+    const creator = sql`(${drafts.createdBy} #>> '{}')::jsonb ->> 'id'`
+    const visible =
+      viewer.can(P.read) || viewer.can(P.write)
+        ? or(eq(drafts.secret, false), inArray(creator, [viewer.sub, ...(viewer.formerSubs ?? [])]), assigned)
+        : assigned
+    const rows = await db
+      .select({ state: drafts.state, count: count() })
+      .from(drafts)
+      .where(and(isNull(drafts.deletedAt), inArray(drafts.state, [...OPEN_STATES]), visible))
+      .groupBy(drafts.state)
+    const of = (state: C.StateKey) => rows.find((row) => row.state === state)?.count ?? 0
+    return { bozza: of("bozza"), in_approvazione: of("in_approvazione"), approvata: of("approvata") }
   }
 
   async function getDraft(viewer: Viewer, draftId: string) {
@@ -1790,6 +1813,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
     versionPdf,
     createDraft,
     listDrafts,
+    countDrafts,
     getDraft,
     revealDraft,
     renameDraft,

@@ -1,3 +1,4 @@
+import type { MonthCounts } from "@/utils/calendar"
 import type * as C from "./contract"
 import type { RoleCommand } from "./roles"
 
@@ -221,6 +222,15 @@ export interface PeopleStore {
    * act on it check each row again under the lock, and work committed after this read waits for the next run.
    */
   outbox(at: Date): Promise<OutboxDue>
+  /**
+   * The dashboard's numbers, each one statement over `people_assignments` as last committed, without the register's
+   * lock. Roles in a team that no longer exists are left out of the volunteers, as everywhere they are listed.
+   */
+  counts(): Promise<C.PeopleCounts>
+  /** How many volunteers there were at the end of each of the last `months` months (now, for the current one). */
+  volunteersByMonth(now: Date, months: number): Promise<MonthCounts>
+  /** Current roles waiting for approval. */
+  awaitingApproval(): Promise<number>
 }
 
 /** How long an email may stay `sending` before the outbox settles it as failed with an unknown outcome. */
