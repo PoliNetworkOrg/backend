@@ -1,0 +1,1 @@
+ALTER TABLE "web_project_invites" ADD COLUMN "removed_owners" text[] DEFAULT '{}' NOT NULL;

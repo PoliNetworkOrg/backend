@@ -33,6 +33,7 @@ try {
   const { createProjectPortalService } = await import("@/projects/service")
   const { createProjectPortalRouter } = await import("@/projects/router")
   const { createProjectSupportContactStore } = await import("@/projects/support-contacts")
+  const { applyProjectMerge } = await import("@/projects/merge")
   const { drainProjectMail } = await import("@/projects/mail-outbox")
   const { openInviteMail } = await import("@/projects/mail-secret")
   const { logger } = await import("@/logger")
@@ -421,10 +422,53 @@ try {
   // And the one to the address they had before, which they may still read.
   assert.equal(await reason(as("usr_nora").invites.accept({ token: toOld.token })), "INVITE_NOT_FOUND")
   // Without a directory the removal goes through all the same.
-  await lead.owners.add({ projectId: orari.id, email: address("usr_ugo") })
+  await lead.owners.add({ projectId: orari.id, email: address("usr_zeno") })
+  const toZeno = await invite(gino, orari.id, "zeno@example.org")
+  await DB.update(I)
+    .set({ email: address("usr_zeno") })
+    .where(eq(I.id, toZeno.id))
   addressesDown = true
-  await lead.owners.remove({ projectId: orari.id, sub: "usr_ugo" })
+  await lead.owners.remove({ projectId: orari.id, sub: "usr_zeno" })
   addressesDown = false
+
+  // --- An invitation still open after a removal takes the removed owner back only with the IT Lead's yes ---------------
+  const zeno = as("usr_zeno")
+  assert.deepEqual((await openOnOrari()).sort(), [toOther.id, toZeno.id].sort())
+  assert.equal((await zeno.invitation({ token: toZeno.token })).addressMatches, false)
+  assert.equal(await reason(zeno.invites.accept({ token: toZeno.token })), "VERIFICATION_REQUIRED")
+  const zenoClaim = (await zeno.invites.accept({ token: toZeno.token, verification })).request
+  assert.ok(zenoClaim)
+  assert.deepEqual(await ownersOfOrari(), ["usr_gino"])
+  assert.equal((await lead.review.get({ id: zenoClaim.id })).invite?.removedOwner, true)
+  // Also as the account theirs is merged into.
+  await DB.transaction((tx) => applyProjectMerge(tx, { from: "usr_zeno", into: "usr_zeno2" }))
+  assert.equal((await lead.review.get({ id: zenoClaim.id })).invite?.removedOwner, true)
+  assert.deepEqual(
+    (await DB.select({ removed: I.removedOwners }).from(I).where(eq(I.id, toOther.id)))[0]?.removed.toSorted(),
+    ["usr_nora", "usr_rita", "usr_sara", "usr_tea", "usr_zeno2"]
+  )
+  await lead.review.reject({ id: zenoClaim.id, revision: zenoClaim.revision + 1, reason: "Non più." })
+  // Anyone else invited before the removal comes in at once, and so does the removed owner when invited again.
+  const [aule] = await DB.insert(SCHEMA.WEB.projects)
+    .values({
+      title: "Aule",
+      slug: "aule",
+      descriptionIt: "Aule",
+      descriptionEn: "Aule",
+      category: "news",
+      order: 9,
+      createdBySub: "usr_editor",
+    })
+    .returning()
+  assert.ok(aule)
+  await lead.owners.add({ projectId: aule.id, email: address("usr_gino") })
+  await lead.owners.add({ projectId: aule.id, email: address("usr_ada") })
+  const toPia = await invite(gino, aule.id, address("usr_pia"))
+  await lead.owners.remove({ projectId: aule.id, sub: "usr_ada" })
+  assert.equal((await as("usr_pia").invitation({ token: toPia.token })).addressMatches, true)
+  assert.equal((await as("usr_pia").invites.accept({ token: toPia.token })).outcome, "owner")
+  const toAda = await invite(gino, aule.id, address("usr_ada"))
+  assert.equal((await as("usr_ada").invites.accept({ token: toAda.token })).outcome, "owner")
   assert.deepEqual(await ownersOfOrari(), ["usr_gino"])
   assert.deepEqual(await openOnOrari(), [toOther.id])
   // Whoever is invited takes the place held for them, also when the project is full: Gino, 7 more and 2 invitations.
@@ -501,7 +545,8 @@ try {
     .from(SCHEMA.COMMON.auditEvents)
     .where(eq(SCHEMA.COMMON.auditEvents.targetType, "web.project.invite"))
   assert.ok(
-    events.length > 0 && events.every((event) => ["Bot", "Guida", "Mappe", "Orari"].includes(event.targetLabel ?? ""))
+    events.length > 0 &&
+      events.every((event) => ["Aule", "Bot", "Guida", "Mappe", "Orari"].includes(event.targetLabel ?? ""))
   )
   // A retried acceptance recorded nothing more.
   assert.equal(

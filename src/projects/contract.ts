@@ -381,7 +381,15 @@ export const reviewDetailSchema = requestDetailSchema.extend({
    * For a claim opened by accepting an invitation with an account that doesn't use the invited address: the address and
    * who invited it. Null for every other request.
    */
-  invite: z.object({ email: z.string(), invitedBy: accountSchema, createdAt: z.string() }).nullable(),
+  invite: z
+    .object({
+      email: z.string(),
+      invitedBy: accountSchema,
+      createdAt: z.string(),
+      /** The requester was removed from the project's owners after the invitation was sent. */
+      removedOwner: z.boolean(),
+    })
+    .nullable(),
 })
 export type ProjectReviewItem = z.infer<typeof reviewItemSchema>
 export type ProjectReviewDetail = z.infer<typeof reviewDetailSchema>
