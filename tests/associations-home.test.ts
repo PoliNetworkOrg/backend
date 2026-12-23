@@ -171,7 +171,7 @@ describe("Home items about associations", () => {
     ])
     // The Direttivo may ask to change the profile before deciding on the registration.
     const draft = h.h.rows.get(id)!.requests[1]
-    await h.h.command(stranger, id, { action: "reply", requestId: registration.id, explanation: "President" })
+    await h.h.command(stranger, id, { action: "submit", requestId: registration.id })
     await h.h.command(stranger, id, { action: "submit", requestId: draft.id })
     expect(await kinds(h, stranger)).toEqual([])
     await review(h, id, "changes")
