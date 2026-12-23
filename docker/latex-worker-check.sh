@@ -29,6 +29,12 @@ if grep -q 'Running mktex' err.txt || [ -e missfont.log ]; then echo "FAIL: a mi
 echo "ok: a missing font starts no generator"
 cd /work/a
 
+# For a PostScript image xdvipdfmx starts one of these (the command in its dvipdfmx.cfg), readable and in the workdir.
+for b in rungs gs; do
+  if command -v "$b" > /dev/null; then echo "FAIL: $b is installed, and xdvipdfmx starts it in the workdir"; exit 1; fi
+done
+echo "ok: no PostScript converter to start"
+
 # A compile that keeps running: its working directory must not be reachable through /proc.
 printf '%s\n' '\documentclass{article}\begin{document}\count1=0 \loop\advance\count1 1 \ifnum\count1<100000000\repeat\end{document}' > busy.tex
 /usr/bin/prlimit --as=1073741824 -- xelatex -no-shell-escape -interaction=nonstopmode busy.tex > /dev/null 2>&1 &

@@ -29,6 +29,9 @@ RUN mkdir -p /work && chown 1000:1000 /work && fc-cache -f
 RUN set -eu; for b in xetex xdvipdfmx prlimit sh; do \
       f=$(readlink -f "$(command -v "$b")"); chown root:root "$f"; chmod 0711 "$f"; \
     done
+# xdvipdfmx starts this script, which is readable, in the workdir for a PostScript image. It needs Ghostscript, which the
+# image does not have, so those images fail with or without it.
+RUN if f=$(command -v rungs); then rm "$f"; fi
 USER 1000
 ENV WORKER_PORT=4200 WORKER_WORK_DIR=/work WORKER_TMP_DIR=/tmp WORKER_CONCURRENCY=2 WORKER_TIMEOUT_MS=45000
 EXPOSE 4200
