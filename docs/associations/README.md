@@ -90,7 +90,7 @@ An association lists its contacts by function (`presidency`, `events`, `collabor
 | `profile.toSubmit` | responsibles, a draft complete enough to send (theirs or a collaborator's); a responsible reads this about their own draft instead of `profile.draft` | `todo` | request | its creation |
 | `profile.unpublished` | responsibles of a registered association with no published profile and no proposal open | `todo` | none | none |
 | `access.toConfirm` | the responsibles asked to confirm an access request | `action` | request | its creation |
-| `request.changes` | the applicant, changes asked on their own registration or access request | `action` | request | its creation |
+| `request.changes` | whoever can answer when the Direttivo asks for more: the applicant, about their own registration or access request; about an invitation or a role change, the responsible who proposed it and the invitee who accepted | `action` | request | its creation |
 | `contact.stale` | responsibles, one for each stale contact | `action` | contact | none |
 | `event.toAnswer` | responsibles of an association asked to appear on an event, until they answer | `action` | event | its start |
 | `event.changes` | whoever can edit the association's event the Direttivo asked to change | `action` | event | its start |
@@ -102,7 +102,7 @@ An association lists its contacts by function (`presidency`, `events`, `collabor
 | `promotion.published` | representatives, published in the last 7 days | `info` | promotion | when it was posted |
 
 - **Order:** `action`, `todo`, `info`; then `at`, undated last; then the association's name. What is still equal keeps a fixed order.
-- **Associations:** a suspended one keeps only the `action` items its commands still allow, so not `contact.stale`, `profile.changes` nor `request.changes` on an access request; an archived or deleted one has none.
+- **Associations:** a suspended one keeps only the `action` items its commands still allow, so not `contact.stale`, `profile.changes` nor `request.changes` on a request to represent it; an archived or deleted one has none.
 - **Events** follow the `can*` flags and the listing of `associationEvents.list`, so every representative sees a draft they can edit, not only its author. Approvers see the Direttivo's own events for an association once taken back from it (`event.draft`), and no `event.upcoming` unless they represent the association.
 - **`counters`** is `null` for anyone but approvers and promotion reviewers; each gets only the counters of the queues they can open. Each counts what its queue lists: `profiles` (submitted, once the association is registered), `registrations`, `access` (access requests, except those a responsible can still confirm, and accepted representative invitations) and `events` (submitted) for approvers (`admin:access` + `associations:review`); `promotions` (submitted), `promotionsToSchedule` (approved) and `promotionsOverdue` (scheduled in the past, not marked as published) for reviewers.
 
