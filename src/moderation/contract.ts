@@ -17,6 +17,9 @@ const ACTIONS = ["ignore", "delete", "kick", "ban", "ban_all", "confirm", "relea
 export const itemActionSchema = z.enum(ACTIONS)
 export type ItemAction = z.infer<typeof itemActionSchema>
 
+/** Who sees the items: whoever may take one of their actions. */
+export const VIEWER_PERMISSIONS = ["tg:moderate", "tg:moderate:global", "tg:messages:delete", "tg:grants:manage"]
+
 /** How an item ended. An item nobody decided on in time has no outcome: it expires. */
 export const ITEM_OUTCOMES = [
   "ignored",

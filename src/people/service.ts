@@ -1149,6 +1149,20 @@ export function createPeopleService(options: PeopleOptions) {
       await withSocioNumbers(v, rows)
       return rows
     },
+    /** {@link listPeople}'s totals, without loading the register or syncing it with Auth: as last saved. */
+    async countPeople(v: Viewer) {
+      requireGeneral(v, "people:read")
+      return store.counts()
+    },
+    async volunteersByMonth(v: Viewer, months: number) {
+      requireGeneral(v, "people:read")
+      return store.volunteersByMonth(now(), months)
+    },
+    /** How many roles {@link listApprovals} returns. */
+    async countApprovals(v: Viewer) {
+      requireGeneral(v, "people:read")
+      return { count: await store.awaitingApproval() }
+    },
     /**
      * A record with its linked account (`identity`) and, for a viewer with `soci:read`, its socio record, joined at read
      * time: record → account → its PoliNetwork APS account in the access snapshot → `soci_members`.

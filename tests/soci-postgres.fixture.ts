@@ -189,6 +189,17 @@ try {
     claimed[0].id === statuses[0].id ? ["sent", "failed"] : ["failed", "sent"]
   )
   checked.push("an email is queued once per key, claimed once, and fails when its outcome is unknown")
+
+  const all = await store.list()
+  assert.equal(await store.activeCount(), all.filter((s) => s.endedOn === null).length)
+  assert.ok((await store.activeCount()) < all.length)
+  for (const year of [2024, 2025, 2026]) {
+    const totals = { due: 0, uploaded: 0, paid: 0, exempt: 0 }
+    for (const { status } of await store.fees({ year })) totals[status]++
+    assert.deepEqual(await store.feeTotals(year), totals)
+  }
+  assert.equal((await store.feeTotals(2025)).paid, 1)
+  checked.push("active soci and a year's fees are counted as the lists have them")
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()

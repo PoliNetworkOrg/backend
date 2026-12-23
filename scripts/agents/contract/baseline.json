@@ -1,5 +1,17 @@
 {
   "procedures": {
+    "associationEvents.approvedByMonth": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "associationEvents.command": {
       "audit": {
         "capture": "full",
@@ -130,6 +142,18 @@
         }
       },
       "type": "mutation"
+    },
+    "associationPortal.count": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
     },
     "associationPortal.courses": {
       "audit": null,
@@ -314,6 +338,18 @@
       },
       "type": "mutation"
     },
+    "audit.activity": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "audit:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "audit.list": {
       "audit": null,
       "input": null,
@@ -326,6 +362,18 @@
       },
       "type": "query"
     },
+    "azure.groups.count": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "azure:groups:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "azure.groups.getAll": {
       "audit": null,
       "input": null,
@@ -333,6 +381,18 @@
       "policy": {
         "user": {
           "permission": "azure:groups:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "azure.members.counts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "azure:members:read",
           "scope": ["backend:admin"]
         }
       },
@@ -608,6 +668,30 @@
       "type": "mutation"
     },
     "esign.requests.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.requests.history": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.requests.inboxCount": {
       "audit": null,
       "input": null,
       "output": null,
@@ -1128,6 +1212,21 @@
       },
       "type": "query"
     },
+    "people.linking.approvalsCount": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "people.linking.attention": {
       "audit": {
         "capture": "minimal",
@@ -1383,6 +1482,21 @@
       },
       "type": "mutation"
     },
+    "people.persons.counts": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "people.persons.create": {
       "audit": {
         "capture": "minimal",
@@ -1430,6 +1544,21 @@
       "type": "mutation"
     },
     "people.persons.get": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.persons.history": {
       "audit": {
         "capture": "minimal",
         "target": true
@@ -2381,6 +2510,41 @@
       },
       "type": "mutation"
     },
+    "regulations.drafts.counts": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "regulations.drafts.create": {
       "audit": {
         "capture": "full",
@@ -3261,6 +3425,21 @@
       },
       "type": "mutation"
     },
+    "soci.fees.totals": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "soci.me.completeDetails": {
       "audit": {
         "capture": "minimal",
@@ -3305,6 +3484,21 @@
         }
       },
       "type": "mutation"
+    },
+    "soci.members.activeCount": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
     },
     "soci.members.admit": {
       "audit": {
@@ -3828,6 +4022,18 @@
       },
       "type": "query"
     },
+    "tg.groups.history": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "tg.groups.leaveChat": {
       "audit": {
         "capture": "full"
@@ -3894,6 +4100,18 @@
         }
       },
       "type": "mutation"
+    },
+    "tg.groups.visibility": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
     },
     "tg.messages.add": {
       "audit": {
@@ -4018,6 +4236,18 @@
       "responses": {
         "service": {
           "error": "string"
+        }
+      },
+      "type": "query"
+    },
+    "tg.messages.history": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:messages:read",
+          "scope": ["backend:admin"]
         }
       },
       "type": "query"
@@ -4382,6 +4612,18 @@
         }
       },
       "type": "mutation"
+    },
+    "wa.groups.visibility": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
     },
     "web.acknowledgements.credits.create": {
       "audit": {
@@ -4813,6 +5055,18 @@
       "responses": {
         "service": {
           "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
+    "web.contentCounts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
         }
       },
       "type": "query"
@@ -5447,6 +5701,18 @@
         }
       },
       "type": "mutation"
+    },
+    "web.projectPortal.counts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
     },
     "web.projectPortal.directory": {
       "audit": null,
@@ -6095,6 +6361,18 @@
         }
       },
       "type": "mutation"
+    },
+    "web.reports.history": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:reports:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
     },
     "web.reports.list": {
       "audit": null,

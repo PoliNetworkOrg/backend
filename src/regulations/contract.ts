@@ -503,6 +503,14 @@ export const listDraftsInputSchema = z.object({
   includeClosed: z.boolean().default(false),
 })
 
+/** Open drafts, by state. */
+export const draftCountsSchema = z.object({
+  bozza: z.int().nonnegative(),
+  in_approvazione: z.int().nonnegative(),
+  approvata: z.int().nonnegative(),
+})
+export type DraftCounts = z.infer<typeof draftCountsSchema>
+
 export const draftFilesSchema = z.object({
   files: filesSchema,
   structure: structureSchema,

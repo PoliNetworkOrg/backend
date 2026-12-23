@@ -9,6 +9,7 @@ import { MAIL_DOMAIN } from "../mailbox"
 import type {
   CreatedMember,
   CreateMemberInput,
+  MemberCounts,
   MemberSummary,
   ParsedUser,
   ReadOptions,
@@ -49,10 +50,12 @@ const graphGet: GraphGet = (path, { headers, signal }) => {
  */
 const reads = createGraphReads(graphGet)
 
+const IN_POLINETWORK = "endswith(mail, '@polinetwork.org') or endswith(userPrincipalName, '@polinetwork.org')"
 const PN_USERS =
   "/users?$select=displayName,mail,givenName,surname,id,assignedLicenses,employeeId" +
-  "&$filter=endswith(mail, '@polinetwork.org') or endswith(userPrincipalName, '@polinetwork.org')" +
-  "&$count=true&$top=999"
+  `&$filter=${IN_POLINETWORK}&$count=true&$top=999`
+/** Only the total: one id per request instead of every account and its licences. */
+const countUsers = (filter: string) => `/users?$select=id&$filter=${filter}&$count=true&$top=1`
 /** Advanced queries (`endswith`, `$count`) need it, on every page. */
 const ADVANCED = { ConsistencyLevel: "eventual" }
 
@@ -103,6 +106,26 @@ export async function getMembers(options: ReadOptions = {}): Promise<ParsedUser[
     logger.error({ error }, "[Azure Graph API] Could not get users")
     throw error
   }
+}
+
+/** How many accounts {@link getMembers} lists, and how many of them have a licence, for display. */
+export async function countMembers(): Promise<MemberCounts> {
+  const display = { freshness: "display" } as const
+  const [accounts, licensed] = await Promise.all([
+    reads.count("users.count", countUsers(IN_POLINETWORK), ADVANCED, display),
+    reads.count(
+      "users.countLicensed",
+      countUsers(`(${IN_POLINETWORK}) and assignedLicenses/$count ne 0`),
+      ADVANCED,
+      display
+    ),
+  ])
+  return { accounts, licensed }
+}
+
+/** How many groups the tenant has, for display. */
+export async function countGroups(): Promise<number> {
+  return reads.count("groups.count", "/groups?$select=id&$count=true&$top=1", ADVANCED, { freshness: "display" })
 }
 
 function toSummary(user: Partial<MemberSummary> & { id: string }): MemberSummary {

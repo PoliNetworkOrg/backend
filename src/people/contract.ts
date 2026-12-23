@@ -13,6 +13,17 @@ import { accountSocioSchema } from "@/soci/contract"
 export const TEAM_IDS = ["it", "hr", "design", "events"] as const
 
 export const teamIdSchema = z.enum(TEAM_IDS)
+
+const amount = z.int().nonnegative()
+/** The volunteers: people with a current role, as {@link personRowSchema} lists them. */
+export const peopleCountsSchema = z.object({
+  volunteers: amount,
+  /** Those of them in at least one team. */
+  inTeams: amount,
+  /** People in each team, in the order of {@link TEAM_IDS}. Someone in two teams counts in both. */
+  teams: z.array(z.object({ team: teamIdSchema, people: amount })),
+})
+export type PeopleCounts = z.infer<typeof peopleCountsSchema>
 export type TeamId = z.infer<typeof teamIdSchema>
 
 const personRefSchema = z.object({ id: z.string(), name: z.string() })
