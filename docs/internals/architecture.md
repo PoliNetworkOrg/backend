@@ -3,7 +3,7 @@
 ## Decision
 
 The backend is one Bun process. Hono serves tRPC under `/api/trpc`, the public webhook routes, the e-signing agent
-routes and the bot's socket. The same process runs the scheduled jobs. The collaborative editor
+routes and the socket of the bot and the dashboard. The same process runs the scheduled jobs. The collaborative editor
 ([`src/collab.ts`](../../src/collab.ts)) and the regulations worker
 ([`src/regulations/worker/server.ts`](../../src/regulations/worker/server.ts)) are separate entry points.
 
@@ -16,7 +16,9 @@ Only the entry points wire real resources together.
 
 Domain code never imports a process entry point (`src/server.ts`, `src/index.ts`, `src/collab.ts`). A module that
 needs the bot's socket uses [`src/websocket/registry.ts`](../../src/websocket/registry.ts), which `src/server.ts`
-fills at startup. The public route guard runs before every other route.
+fills at startup; one that changes what an open dashboard shows calls `announce` from
+[`src/websocket/live.ts`](../../src/websocket/live.ts), filled the same way. The public route guard runs before every
+other route.
 
 ## Where it is enforced
 

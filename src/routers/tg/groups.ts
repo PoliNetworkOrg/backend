@@ -10,6 +10,7 @@ import { createTRPCRouter, policy } from "@/trpc"
 import { dayAfter, MonthCountsSchema, MonthsSchema, monthEndRows } from "@/utils/calendar"
 import { CountSchema, countRows, countVisibility, VisibilitySchema } from "@/utils/count"
 import { lower } from "@/utils/db"
+import { announce } from "@/websocket/live"
 import { telegramBot } from "@/websocket/registry"
 
 const GROUPS = SCHEMA.TG.groups
@@ -254,6 +255,7 @@ export default createTRPCRouter({
           moved.has(row.telegramId) ? { ...row, labelIds: moved.get(row.telegramId) } : row
         ),
       })
+      announce("tg.groups")
       return rows.map((r) => r.telegramId)
     }),
 
@@ -268,6 +270,7 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const rows = await DB.delete(GROUPS).where(eq(GROUPS.telegramId, input.telegramId)).returning()
       ctx.audit.set({ target: { type: "tg.group", id: input.telegramId, label: rows[0]?.title }, before: rows[0] })
+      if (rows.length > 0) announce("tg.groups")
       return rows.length === 1
     }),
 
@@ -293,6 +296,7 @@ export default createTRPCRouter({
         before,
         after: rows[0] && { hide: rows[0].hide },
       })
+      if (rows.length > 0) announce("tg.groups")
 
       return rows.length === 1
     }),
@@ -317,6 +321,7 @@ export default createTRPCRouter({
 
       const rows = await DB.delete(GROUPS).where(eq(GROUPS.telegramId, input.chatId)).returning()
       if (rows.length === 0) return { error: "NOT_FOUND" }
+      announce("tg.groups")
 
       return { error: null }
     }),

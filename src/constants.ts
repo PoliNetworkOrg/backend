@@ -1,5 +1,7 @@
 export const TRPC_PATH = "/api/trpc"
 export const WS_PATH = "/ws"
+/** The socket.io namespace of the dashboard's live updates; the bot uses the default one. */
+export const DASHBOARD_NAMESPACE = "/dashboard"
 
 export const MESSAGES_RETENTION_DAYS = 7
 /** Temporary moderation measures are deleted this many months after they end (privacy policy, data retention). */

@@ -16,6 +16,7 @@ import { dashboard, SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import { revokedMeasures } from "@/utils/audit-log"
 import { decryptUser } from "@/utils/users"
+import { announce } from "@/websocket/live"
 
 const AUDIT_LOG = SCHEMA.TG.auditLog
 
@@ -133,7 +134,10 @@ export default createTRPCRouter({
         if (revoked) await tx.delete(AUDIT_LOG).where(revoked)
         return row
       })
-      if (inserted) return { id: inserted.id, duplicate: false }
+      if (inserted) {
+        announce("tg.auditLog")
+        return { id: inserted.id, duplicate: false }
+      }
 
       const [existing] = await DB.select({ id: AUDIT_LOG.id })
         .from(AUDIT_LOG)

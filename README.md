@@ -28,6 +28,8 @@ Who acted always comes from the token, never from the input: procedures take no 
 
 The bot's socket.io client authenticates with its service token in `auth.token` (scope `backend:tg:events`) and is disconnected when the token expires; a socket without a token is refused. Set `OAUTH_BOT_CLIENT_ID` on the backend to the same registered OAuth client ID used by the bot. This is the actual client ID, not its display name. Sockets are rejected if this setting is absent, the client ID differs, the token is not a service token or the scope is missing.
 
+The dashboard's server connects to the `/dashboard` namespace of the same socket with its user's token; see [Live updates](#live-updates).
+
 The IdP notifies `POST /internal/events` when access changes, or when two of its users are merged (see "Account
 merges" below); the backend also polls the snapshot every 30 s. The last good signing keys and snapshot are stored in `common_idp_state`, so a restart during an IdP outage resumes from them. Permission checks deny once the snapshot is more than an hour old. Configuration is in `.env.example`.
 
@@ -227,6 +229,26 @@ grant) are also in `tg_moderation_items`, so that the dashboard can list the ope
   of the log group can open. A release from before this table does not clean it: after a long rollback, clear it by hand.
 
 What moderators and the bot did to people is in `tg_audit_log`, listed by `tg.auditLog.list` (`tg:audit:read`).
+
+## Live updates
+
+An open dashboard learns at once that something changed, without asking again and again (`src/websocket/live.ts`):
+
+- **Only the topic travels.** The event `changed` carries a `LiveTopic` ([`src/websocket/dashboard.ts`](src/websocket/dashboard.ts)):
+  `tg.moderation`, `tg.auditLog`, `tg.groups`, `tg.grants` or `web.reports`. The dashboard reads the list again through
+  its procedure, so no name or message leaves on the socket and permissions stay in one place.
+- **Who connects.** The dashboard's server, once per open dashboard, on the `/dashboard` namespace (`DASHBOARD_NAMESPACE`)
+  of the bot's socket path, with its user's access token in `auth.token`: scope `backend:admin` and permission
+  `admin:access`. The browser never connects here: only `/public` is reachable from outside. The socket is cut when the
+  token expires, and the dashboard's server connects again with a fresh one.
+- **Who is told.** Each topic goes to the users who may read it (`TOPIC_PERMISSIONS`), checked against the access snapshot
+  on every event, so a revoked permission stops at once.
+- **A new topic**: add it to `LiveTopic` and to `TOPIC_PERMISSIONS`, then call `announce(topic)` after the write commits.
+  Leave out what changes all the time, such as group messages and the users the bot sees.
+
+It is best effort: events sent while a dashboard is disconnected are lost, so it reads everything again when it connects.
+Events stay in the process, which is enough for the single replica: during a rolling update a dashboard still connected to
+the old process misses what the new one writes until the old one closes its sockets.
 
 ## People
 
