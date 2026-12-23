@@ -70,20 +70,11 @@ export function pgPromotionExams(db: typeof DB, year: () => number): PromotionDe
   }
 }
 
-/** The Telegram groups the bot is in. */
-export function pgPromotionGroups(
-  db: typeof DB,
-  search: PromotionDependencies["groups"]["search"]
-): PromotionDependencies["groups"] {
-  return {
-    async known(telegramIds) {
-      if (!telegramIds.length) return new Set()
-      const rows = await db
-        .select({ telegramId: groups.telegramId })
-        .from(groups)
-        .where(inArray(groups.telegramId, telegramIds))
-      return new Set(rows.map(({ telegramId }) => telegramId))
-    },
-    search,
-  }
+/** Which of these are Telegram groups the bot is in. */
+export async function knownGroups(reader: Pick<typeof DB, "select">, telegramIds: number[]): Promise<Set<number>> {
+  const rows = await reader
+    .select({ telegramId: groups.telegramId })
+    .from(groups)
+    .where(inArray(groups.telegramId, telegramIds))
+  return new Set(rows.map(({ telegramId }) => telegramId))
 }

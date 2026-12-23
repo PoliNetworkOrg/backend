@@ -200,6 +200,23 @@ describe("Contacts by visibility", () => {
     expect(h.rows.get(id)!.contacts).toEqual([])
   })
 
+  it("keeps it too when the Direttivo publishes something else before the decision", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const shown = contact("public")
+    const hidden = { ...shown, visibility: "polinetwork" as const, email: "nuova@private.example.org" }
+    await save(h, id, [shown])
+    await approve(h, id)
+    await save(h, id, [hidden])
+    await approve(h, id, "reject")
+    await save(h, id, [{ ...hidden, visibility: "public" }])
+    const published = { ...h.rows.get(id)!.published!, acronym: "NEW" }
+    await h.command(staff, id, { action: "publish", profile: published, note: "" })
+    expect(h.rows.get(id)!.published).toMatchObject({ acronym: "NEW", contacts: [shown] })
+    await approve(h, id, "reject")
+    expect((await h.service.get(owner, id)).contacts).toEqual([{ ...hidden, stale: false }])
+  })
+
   it("makes a contact kept non-public public again only when its representatives ask", async () => {
     const h = harness()
     const id = await h.registered()

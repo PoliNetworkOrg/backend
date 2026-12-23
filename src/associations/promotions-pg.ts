@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
-import { and, asc, count, desc, eq, gt, gte, inArray, lt, lte, ne, or, type SQL, sql } from "drizzle-orm"
+import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, type SQL, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import {
   associationEvent,
@@ -13,6 +13,7 @@ import {
 import type { StoredCreditEntry } from "./credits"
 import { lockedBook, postEntries } from "./credits-pg"
 import { requireLiveAssociationActor } from "./live-actor"
+import { knownGroups } from "./promotion-sources"
 import {
   BEFORE_PUBLICATION,
   effectiveAt,
@@ -186,31 +187,51 @@ export async function movePromotions(tx: Tx, from: string, into: string) {
     // A page opened before the merge must reload before changing the promotion.
     .set({ associationId: into, revision: sql`${associationPromotion.revision} + 1` })
     .where(eq(associationPromotion.associationId, from))
+  // Their notices still to send too: they go only to who represents the association named, which no longer has anyone.
+  // Moving `next_attempt` ends a claim taken before the merge, as when accounts are merged (see `applyAssociationMerge`).
+  await tx
+    .update(associationMail)
+    .set({
+      mail: sql`jsonb_set(${associationMail.mail}, '{recipient,associationId}', to_jsonb(${into}::text))`,
+      nextAttempt: sql`CASE WHEN ${associationMail.state} IN ('dispatching', 'unknown') THEN ${associationMail.nextAttempt} ELSE least(now(), ${new Date()}::timestamptz) END`,
+    })
+    .where(
+      and(
+        isNull(associationMail.sentAt),
+        sql`${associationMail.mail} ? 'promotion'`,
+        sql`${associationMail.mail} #>> '{recipient,associationId}' = ${from}`
+      )
+    )
 }
 
 /**
  * The chat of the Telegram group `from` migrated to a supergroup, whose ID is `to`: the promotions confirmed there follow
- * it, or the 15-day rule would find the new group free. An approval of the old ID committed at the same moment is missed.
+ * it, or the 15-day rule would find the new group free. `tx` also removes the group `from`: an approval that waited for
+ * its lock finds it gone, and is refused.
  */
 export async function movePromotionGroup(tx: Tx, from: number, to: number) {
-  const rows = (
-    await tx
-      .select({ promotion: associationPromotion })
-      .from(associationPromotion)
-      .innerJoin(associationPromotionGroup, eq(associationPromotionGroup.promotionId, associationPromotion.id))
-      .where(eq(associationPromotionGroup.telegramId, from))
-      .orderBy(associationPromotion.id)
-      .for("update", { of: associationPromotion })
-  ).map(({ promotion }) => toPromotion(promotion))
-  if (!rows.length) return
+  const holding = async () =>
+    (
+      await tx
+        .select({ promotion: associationPromotion })
+        .from(associationPromotion)
+        .innerJoin(associationPromotionGroup, eq(associationPromotionGroup.promotionId, associationPromotion.id))
+        .where(eq(associationPromotionGroup.telegramId, from))
+        .orderBy(associationPromotion.id)
+        .for("update", { of: associationPromotion })
+    ).map(({ promotion }) => toPromotion(promotion))
+  // The promotions first, then the groups, as when a promotion changes. Always `from`, even with no promotion there: an
+  // approval may be booking it now.
+  const booked = await holding()
+  await lockGroups(tx, [...new Set([from, to, ...booked.flatMap(heldGroups)])])
+  // Read again: the approvals that held the lock before have committed, and no other can book `from` any more.
+  const rows = await holding()
   const moved = <T extends { telegramId: number | null }>(group: T): T =>
     group.telegramId === from ? { ...group, telegramId: to } : group
   for (const p of rows) {
     if (p.resolution) p.resolution = { ...p.resolution, groups: p.resolution.groups.map(moved) }
     if (p.published) p.published = { ...p.published, links: p.published.links.map(moved) }
   }
-  // All at once, in ascending order, before the first is saved.
-  await lockGroups(tx, [...new Set([from, ...rows.flatMap(heldGroups)])])
   for (const p of rows) {
     await tx
       .update(associationPromotion)
@@ -324,7 +345,9 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
           owner,
           async (telegramIds, at) => {
             await lockGroups(tx, telegramIds)
-            return readGroups(tx, telegramIds, at, id)
+            // One after the other, on the transaction's connection. Read under the lock a migration of the group takes.
+            const rows = await readGroups(tx, telegramIds, at, id)
+            return { rows, known: await knownGroups(tx, telegramIds) }
           },
           {
             ...creditLedger(tx, owner.id),

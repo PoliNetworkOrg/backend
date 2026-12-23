@@ -187,12 +187,20 @@ export function promotionHarness() {
       if (!p) throw new TRPCError({ code: "NOT_FOUND" })
       const owner = structuredClone(t.h.rows.get(p.associationId)!)
       const posted: StoredCreditEntry[] = []
-      const { mail, result } = await operation(p, owner, (ids, at) => groups(ids, at, id), {
-        book: async () => book(p.associationId),
-        submitted: async () =>
-          all().filter((o) => o.associationId === p.associationId && o.status === "submitted" && o.id !== id),
-        post: async (entries) => void posted.push(...entries),
-      })
+      const { mail, result } = await operation(
+        p,
+        owner,
+        async (ids, at) => ({
+          rows: await groups(ids, at, id),
+          known: new Set(ids.filter((telegramId) => Object.values(GROUPS).includes(telegramId))),
+        }),
+        {
+          book: async () => book(p.associationId),
+          submitted: async () =>
+            all().filter((o) => o.associationId === p.associationId && o.status === "submitted" && o.id !== id),
+          post: async (entries) => void posted.push(...entries),
+        }
+      )
       credit.entries.push(...posted)
       rows.set(id, p)
       mails.push(...mail)
@@ -209,7 +217,6 @@ export function promotionHarness() {
       }
     },
   }
-  const known = new Set(Object.values(GROUPS))
   const promotions = createPromotionService({
     store,
     registry: t.h.store,
@@ -223,7 +230,6 @@ export function promotionHarness() {
       courses: examCourses,
     },
     groups: {
-      known: async (ids) => new Set(ids.filter((id) => known.has(id))),
       search: async () => [{ telegramId: GROUPS.info, title: "Informatica", tag: null, labels: [] }],
     },
     credits: { pricing, bonusBalances: creditStore.bonusBalances },

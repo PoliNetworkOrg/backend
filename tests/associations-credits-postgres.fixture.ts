@@ -14,7 +14,7 @@ import {
 } from "@/associations/credits"
 import { createCreditStore } from "@/associations/credits-pg"
 import { applyAssociationMerge } from "@/associations/merge"
-import { pgPromotionExams, pgPromotionGroups } from "@/associations/promotion-sources"
+import { pgPromotionExams } from "@/associations/promotion-sources"
 import { createPromotionService } from "@/associations/promotions"
 import { createPromotionStore } from "@/associations/promotions-pg"
 import { createAssociationService, type Mail, type Viewer } from "@/associations/service"
@@ -53,7 +53,7 @@ try {
     event: async () => null,
     catalogue,
     exams,
-    groups: { ...pgPromotionGroups(db, async () => []), known: async (ids) => new Set(ids) },
+    groups: { search: async () => [] },
     credits: { pricing, bonusBalances: (ids) => creditStore.bonusBalances(ids) },
     isUpload: () => false,
     dashboardUrl,
@@ -71,6 +71,7 @@ try {
   const reviewer: Viewer = { sub: "reviewer", name: "Reviewer", operator: false, promotionReviewer: true }
   const manager: Viewer = { sub: "manager", name: "Manager", operator: false, creditsManager: true }
 
+  await sql`INSERT INTO tg_groups (telegram_id, title) SELECT n, 'Group ' || n FROM generate_series(1, 100) n`
   let telegramId = 0
   async function association(name: string) {
     const { id } = await portal.create(owner, {
