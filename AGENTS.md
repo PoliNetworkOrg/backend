@@ -32,11 +32,11 @@ architecture checks and those suites. Add `--explain` to see the plan and why, `
 | Change what clients receive or the npm package | [contracts](docs/internals/contracts.md#consumers), [consumer replay](scripts/consumers/README.md) | `bun run consumers:check` (minutes) |
 | Startup, shutdown, readiness or cron jobs | [README: Process lifecycle](README.md#process-lifecycle) | `bun run test tests/runtime-lifecycle.test.ts tests/cron-handles.test.ts` |
 | Deploy a release or change production settings | [production rollout](docs/operations/production-rollout.md), [migrations](docs/operations/migrations.md) | `bun run db:deploy --check` |
-| Metrics, traces, alerts or runbooks | [telemetry](docs/operations/telemetry.md) | `bun run test tests/telemetry-units.test.ts tests/telemetry-alerts.test.ts` |
+| Metrics, traces, alerts or runbooks | [telemetry](docs/operations/telemetry.md), [operations index](docs/operations/README.md) | `bun run test tests/telemetry-units.test.ts tests/telemetry-alerts.test.ts` |
 | Group search | [README: Search](README.md#search), [Prepared search](README.md#prepared-search) | `bun run test tests/groups-ranking.test.ts tests/group-search-serving.test.ts` |
 | People, Soci, e-signing | [README](README.md#people) | `bun run check:changed` |
 | Telegram encryption | [telegram-encryption](docs/telegram-encryption.md) | `bun run test tests/cipher.test.ts` |
-| Regulations | [regulations-dev](docs/regulations-dev.md) | `bun run check:changed` |
+| Regulations | [regulations-dev](docs/regulations-dev.md), [documents](docs/regulations-documents.md) | `bun run check:changed` |
 | Associations | [associations](docs/associations/README.md) | `bun run check:changed` |
 | Progetti portal (owners, claims, new projects, proposals, invitations) | [projects](docs/projects/README.md) | `bun run test tests/project-portal-router.test.ts` |
 
@@ -70,6 +70,15 @@ Use Conventional Commits for every commit message:
 Choose an accurate type such as `feat`, `fix`, `docs`, `refactor`, `test`,
 `build`, `ci`, or `chore`. Add a body when the change needs context. Mark
 breaking changes with `!` or a `BREAKING CHANGE:` footer.
+
+## Pull requests
+
+- Never make a PR unless the developer explicitly asks you to do so.
+- Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
+- Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); End with the model and harness that did the work.
+- UI changes need before/after images; motion or timing needs a short video. Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
+- One request is one PR. Split only when asked.
+- When babysitting: in T3code, call `watch_pull_request` and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; stop when bots are green on the latest commit.
 
 ## Audit log
 

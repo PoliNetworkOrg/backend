@@ -15,7 +15,7 @@ it.skipIf(!process.env.SEED_TEST_DB_PORT)(
         .split("\n")
         .findLast((line) => line.startsWith('{"checked"')) ?? "{}"
     )
-    expect(result.checked).toHaveLength(15)
+    expect(result.checked).toHaveLength(16)
   },
   95_000
 )

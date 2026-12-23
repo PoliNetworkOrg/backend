@@ -11,6 +11,7 @@ import { createTRPCRouter, policy } from "@/trpc"
 import { CountSchema, countRows } from "@/utils/count"
 import { activeGrantByUser, type Grant, grantWindowCondition, listGrants } from "@/utils/grants"
 import { decryptUser } from "@/utils/users"
+import { announce } from "@/websocket/live"
 import { telegramBot } from "@/websocket/registry"
 
 const s = SCHEMA.TG
@@ -97,6 +98,7 @@ export default createTRPCRouter({
           grantedViaClient: actor.client,
         })
         ctx.audit.set({ after: { validSince: input.since, validUntil: input.until } })
+        announce("tg.grants")
 
         if (input.sendTgLog) {
           const author = await describeActor(actor)
@@ -168,6 +170,7 @@ export default createTRPCRouter({
             success: false,
             error: "NOT_FOUND",
           }
+        announce("tg.grants")
 
         if (input.sendTgLog) {
           const author = await describeActor(actor)

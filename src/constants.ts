@@ -1,11 +1,19 @@
 export const TRPC_PATH = "/api/trpc"
 export const WS_PATH = "/ws"
+/** The socket.io namespace of the dashboard's live updates; the bot uses the default one. */
+export const DASHBOARD_NAMESPACE = "/dashboard"
 
 export const MESSAGES_RETENTION_DAYS = 7
 /** Temporary moderation measures are deleted this many months after they end (privacy policy, data retention). */
 export const MODERATION_RETENTION_MONTHS = 24
 /** How long revocations of permanent measures stay in the moderation audit log; see `endedMeasures`. */
 export const ENDED_MODERATION_RETENTION_DAYS = 1
+/**
+ * What the bot's moderation cards say (`tg_moderation_items.content`: names, the message, the review) is cleared this
+ * many days after the card is decided or expires, like the messages themselves. The rest of the row stays
+ * {@link MODERATION_RETENTION_MONTHS} months.
+ */
+export const MODERATION_ITEM_CONTENT_RETENTION_DAYS = 7
 /**
  * Events in the backend audit log (`common_audit_events`) are deleted this many months after they were written. It
  * matches the moderation records' retention; the privacy policy should state it.

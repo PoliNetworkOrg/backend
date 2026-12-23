@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lt, max, type SQL } from "drizzle-orm"
+import { and, asc, count, desc, eq, inArray, isNull, lt, max, type SQL } from "drizzle-orm"
 import type { DB } from "@/db"
 import { activity, fees, files, mail, members, numbers } from "@/db/schema/soci"
 import type {
@@ -183,6 +183,20 @@ export function createSociPgStore(db: Database): SociStore {
         .where(and(...where))
         .orderBy(desc(fees.year), asc(fees.memberId))
       return rows.map(loadFee)
+    },
+    async feeTotals(year) {
+      const rows = await db
+        .select({ status: fees.status, count: count() })
+        .from(fees)
+        .where(eq(fees.year, year))
+        .groupBy(fees.status)
+      const totals = { due: 0, uploaded: 0, paid: 0, exempt: 0 }
+      for (const row of rows) totals[row.status] = row.count
+      return totals
+    },
+    async activeCount() {
+      const [row] = await db.select({ count: count() }).from(members).where(isNull(members.endedOn))
+      return row?.count ?? 0
     },
     openFee: (memberId, fee, entry, outgoing) =>
       db.transaction(async (tx) => {

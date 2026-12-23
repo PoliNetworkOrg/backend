@@ -1,10 +1,11 @@
-import { and, eq } from "drizzle-orm"
+import { and, asc, eq, gte, sql } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
-import { botReadOrDashboard, SCOPE } from "@/idp/policies"
+import { botReadOrDashboard, dashboard, SCOPE } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
+import { DayCountsSchema, DaysSchema, firstOfDays } from "@/utils/calendar"
 import { DecryptError } from "@/utils/cipher"
 import { messageContext, tgMessagesCipher } from "@/utils/messages"
 import { newestMessagesFirst } from "./messages-order"
@@ -38,6 +39,21 @@ function padChatId(chatId: number): number {
 }
 
 export default createTRPCRouter({
+  /**
+   * How many messages were sent on each of the last `days` days (Europe/Rome), oldest first; a day without any is left
+   * out. The last complete day is yesterday, counted by the nightly retention job, so no message is read here.
+   */
+  history: policy(dashboard("tg:messages:read"))
+    .input(DaysSchema)
+    .output(DayCountsSchema)
+    .query(({ input }) =>
+      // As text: Bun's driver returns a `date` as a `Date`, whatever the column's mode.
+      DB.select({ date: sql<string>`to_char(${s.messageDays.day}, 'YYYY-MM-DD')`, count: s.messageDays.messages })
+        .from(s.messageDays)
+        .where(gte(s.messageDays.day, firstOfDays(new Date(), input.days)))
+        .orderBy(asc(s.messageDays.day))
+    ),
+
   get: policy(botReadOrDashboard("tg:messages:read"))
     .input(z.object({ chatId: z.number(), messageId: z.number() }))
     .output(

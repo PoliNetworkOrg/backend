@@ -130,6 +130,9 @@ export interface SociStore {
 
   /** Fees by socio, by year, or both; newest year first. */
   fees(filter: { memberId?: number; year?: number }): Promise<StoredFee[]>
+  /** How many of a year's fees are in each status, and how many records are active: counted, no row is loaded. */
+  feeTotals(year: number): Promise<Record<FeeStatus, number>>
+  activeCount(): Promise<number>
   /**
    * Opens a fee with its history entry and, optionally, an email, in one transaction. Returns `null`, writing nothing,
    * when the socio already has a fee for that year.

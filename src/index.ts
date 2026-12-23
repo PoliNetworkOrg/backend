@@ -1,4 +1,12 @@
-export { TRPC_PATH, WS_PATH } from "./constants"
+export { DASHBOARD_NAMESPACE, TRPC_PATH, WS_PATH } from "./constants"
+export type {
+  ActAnswer as TgModerationAnswer,
+  ItemAction as TgModerationAction,
+  ItemKind as TgModerationKind,
+  ItemOutcome as TgModerationOutcome,
+  ItemSnapshot as TgModerationSnapshot,
+  ItemView as TgModerationItem,
+} from "./moderation/contract"
 export type {
   AccountMatch as PeopleAccountMatch,
   AdminSummary as PeopleAdminSummary,
@@ -65,4 +73,5 @@ export type {
   UpdateInput as SociUpdateInput,
 } from "./soci/contract"
 export type { SocioDetail as SociMemberDetail } from "./soci/router"
+export type { DashboardSocket, LiveTopic } from "./websocket/dashboard"
 export type { TelegramSocket } from "./websocket/telegram"

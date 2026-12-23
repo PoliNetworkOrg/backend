@@ -83,6 +83,8 @@ export type ReadOptions = {
   signal?: AbortSignal
 }
 
+export type MemberCounts = { accounts: number; licensed: number }
+
 export type AzureDirectory = {
   /** Every PoliNetwork account. `freshness` defaults to `decision`: see {@link ReadOptions}. */
   getMembers(options?: ReadOptions): Promise<ParsedUser[]>
@@ -95,6 +97,9 @@ export type AzureDirectory = {
   setMemberNumber(userId: string, assocNumber: number): Promise<{ error: string | null }>
   createMember(input: CreateMemberInput): Promise<CreatedMember>
   getAllGroups(): Promise<ParsedGroup[]>
+  /** For display: totals Graph counts itself, without listing the accounts or the groups. */
+  countMembers(): Promise<MemberCounts>
+  countGroups(): Promise<number>
   /** The users in the Soci group. `freshness` defaults to `decision`: see {@link ReadOptions}. */
   getSociMembers(options?: ReadOptions): Promise<SociGroupMember[]>
   /** Adds an existing user to the Soci group; a user already in it is left as is. */

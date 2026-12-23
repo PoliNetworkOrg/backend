@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { romeDay } from "@/utils/calendar"
 import type {
   DocumentMeta,
   DocumentRecord,
@@ -10,6 +11,7 @@ import type {
   NewJob,
   NewRequest,
   Profile,
+  RequestCountFilter,
   RequestEvent,
   RequestFilter,
   SignatureCommit,
@@ -42,6 +44,20 @@ export function createMemoryStore(): EsignStore {
     const pending = r.signers.filter((s) => s.status === "pending")
     return (r.ordered ? pending.slice(0, 1) : pending).some((s) => s.sub === sub)
   }
+  const involves = (r: SigningRequest, subs: readonly string[]) =>
+    subs.includes(r.createdBySub) || r.signers.some((s) => subs.includes(s.sub))
+  const matching = ({ involving, awaiting, status, withoutDrives }: RequestCountFilter) =>
+    [...requests.values()]
+      .map(withSigners)
+      .filter((r) => !involving || involves(r, involving))
+      .filter((r) => !awaiting || awaits(r, awaiting))
+      .filter((r) => !status || status.includes(r.status))
+      .filter(
+        (r) =>
+          !withoutDrives ||
+          involves(r, withoutDrives.unless) ||
+          !r.drives.some((drive) => withoutDrives.drives.includes(drive))
+      )
   const insertDocument = (doc: NewDocument): DocumentRecord => {
     const record = { ...doc, id: randomUUID(), createdAt: new Date() }
     documents.set(record.id, record)
@@ -150,18 +166,17 @@ export function createMemoryStore(): EsignStore {
       return r ? withSigners(r) : null
     },
     async listRequests(filter: RequestFilter) {
-      return [...requests.values()]
-        .map(withSigners)
-        .filter(
-          (r) =>
-            !filter.involving ||
-            filter.involving.includes(r.createdBySub) ||
-            r.signers.some((s) => filter.involving?.includes(s.sub))
-        )
-        .filter((r) => !filter.awaiting || awaits(r, filter.awaiting))
-        .filter((r) => !filter.status || filter.status.includes(r.status))
+      return matching(filter)
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
         .slice(0, filter.limit ?? 200)
+    },
+    async countRequests(filter) {
+      const months = new Map<string, number>()
+      for (const r of matching(filter)) {
+        const month = romeDay(r.createdAt).slice(0, 7)
+        months.set(month, (months.get(month) ?? 0) + 1)
+      }
+      return Array.from(months, ([month, count]) => ({ month, count }))
     },
     async updateRequest(id, patch) {
       const r = requests.get(id)

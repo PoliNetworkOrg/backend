@@ -2,7 +2,14 @@ import { Cron, type CronOptions } from "croner"
 import { DB } from "./db"
 import { logger } from "./logger"
 import { regulationsConfig } from "./regulations/config"
-import { cleanAuditEvents, cleanAuditLog, cleanMessages, cleanProjectVerifications } from "./retention"
+import {
+  cleanAuditEvents,
+  cleanAuditLog,
+  cleanMessages,
+  cleanModerationItems,
+  cleanProjectVerifications,
+  countMessageDays,
+} from "./retention"
 import type { OpenWork, WorkTracker } from "./runtime/work"
 import { recordJobAge } from "./telemetry"
 
@@ -73,8 +80,11 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
       run: async (signal) => {
         logger.info("[CRON] start")
         const options = { client: DB.$client, signal }
+        // Before the messages it counts are deleted. They go even when it fails: the next night counts the week again.
+        await countMessageDays(options)
         await cleanMessages(options)
         await cleanAuditLog(options)
+        await cleanModerationItems(options)
         await cleanAuditEvents(options)
         await cleanProjectVerifications(options)
         logger.info("[CRON] end")

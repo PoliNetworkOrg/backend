@@ -102,6 +102,9 @@ export const env = createEnv({
     /** OCSP for CIE certificates: require (refuse when unknown), prefer (refuse only revoked), off. */
     ESIGN_REVOCATION: z.enum(["require", "prefer", "off"]).default("prefer"),
 
+    /** Off refuses the moderation buttons pressed from the dashboard; the cards stay visible, and work in Telegram. */
+    TG_DASHBOARD_ACTIONS: z.enum(["on", "off"]).default("on"),
+
     // PoliNetwork IdP (RFC v3 §6, §12). Token authentication is enabled when IDP_PUBLIC_URL and
     // OAUTH_BACKEND_RESOURCE_URI are set; snapshot pulls also need the internal resource and the
     // backend client's credentials. Without them every permission check denies.

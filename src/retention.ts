@@ -3,16 +3,21 @@ import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core"
 import {
   AUDIT_EVENTS_RETENTION_MONTHS,
   MESSAGES_RETENTION_DAYS,
+  MODERATION_ITEM_CONTENT_RETENTION_DAYS,
+  MODERATION_RETENTION_MONTHS,
   PROJECT_VERIFICATION_RETENTION_DAYS,
 } from "./constants"
 import { auditEvents } from "./db/schema/common/audit-events"
 import { auditLog } from "./db/schema/tg/audit-log"
+import { messageDays } from "./db/schema/tg/message-days"
 import { messages } from "./db/schema/tg/messages"
+import { moderationItems } from "./db/schema/tg/moderation-items"
 import { projectRequests } from "./db/schema/web/project-portal"
 import { env } from "./env"
 import { logger } from "./logger"
 import { type CancellableClient, type Deadlines, runCancellable } from "./runtime/sql"
 import { endedMeasures } from "./utils/audit-log"
+import { addDays, dayStart, romeDay } from "./utils/calendar"
 
 /**
  * Rows of `table` matching `where`, deleted `key` by key; `orderBy` chooses which go first when it is indexed. With
@@ -105,6 +110,37 @@ async function clean(name: string, noun: string, target: RetentionTarget, option
   }
 }
 
+/**
+ * Counts the messages of each complete day still stored into `tg_message_days`, before {@link cleanMessages} deletes
+ * them: from then on the count is all that is left of a day. The last six days are counted again every night, so a missed
+ * run or messages stored late correct them; a count only grows. The seventh is left alone: another process's run may have
+ * deleted some of its messages tonight, and older days lost theirs before.
+ */
+export async function countMessageDays(options: CleanOptions) {
+  const today = romeDay(options.now ?? new Date())
+  const oldest = addDays(today, 1 - MESSAGES_RETENTION_DAYS)
+  try {
+    const [row] = await runCancellable<{ days: number }>(
+      options.client,
+      sql`with counted as (
+        insert into ${messageDays} (day, messages)
+          select (${messages.timestamp} at time zone 'Europe/Rome')::date, count(*) from ${messages}
+          where ${messages.timestamp} >= ${dayStart(oldest)} and ${messages.timestamp} < ${dayStart(today)} group by 1
+        on conflict (day) do update set messages = excluded.messages
+          where excluded.messages > ${messageDays.messages}
+        returning 1
+      ) select count(*)::int as days from counted`,
+      { ...DEADLINES, signal: options.signal }
+    )
+    logger.info(`[CRON] countMessageDays: ${row?.days ?? 0} day(s) counted or corrected`)
+    return row?.days ?? 0
+  } catch (err) {
+    if (options.signal.aborted) logger.warn("[CRON] countMessageDays stopped at shutdown")
+    else logger.error(err, "[CRON] countMessageDays")
+    return null
+  }
+}
+
 export async function cleanMessages(options: CleanOptions) {
   // do not run this cronjob unless in production
   if (env.NODE_ENV !== "production") return null
@@ -127,6 +163,40 @@ export async function cleanAuditLog(options: CleanOptions) {
     orderBy: auditLog.id,
   }
   return clean("cleanAuditLog", "audit log record(s)", target, options)
+}
+
+/**
+ * The bot's moderation cards (`tg_moderation_items`): an ended one loses what it says after a week, like the messages
+ * themselves, and goes with the moderation records. A card still waiting for a moderator keeps everything.
+ */
+export async function cleanModerationItems(options: CleanOptions) {
+  logger.info(
+    `[CRON] START(cleanModerationItems) content retention days = ${MODERATION_ITEM_CONTENT_RETENTION_DAYS}, retention months = ${MODERATION_RETENTION_MONTHS}`
+  )
+  const now = options.now ?? new Date()
+  const endedAt = sql`coalesce(${moderationItems.closedAt}, ${moderationItems.expiresAt})`
+  const forgotten = new Date(now)
+  forgotten.setMonth(forgotten.getMonth() - MODERATION_RETENTION_MONTHS)
+  const deleted = await clean(
+    "cleanModerationItems",
+    "moderation item(s)",
+    { table: moderationItems, key: [moderationItems.id], where: sql`${endedAt} < ${forgotten.toISOString()}` },
+    options
+  )
+  const cutoff = new Date(now)
+  cutoff.setDate(cutoff.getDate() - MODERATION_ITEM_CONTENT_RETENTION_DAYS)
+  const cleared = await clean(
+    "cleanModerationItems",
+    "moderation item content(s)",
+    {
+      table: moderationItems,
+      key: [moderationItems.id],
+      where: and(isNotNull(moderationItems.content), sql`${endedAt} < ${cutoff.toISOString()}`),
+      set: sql`"content" = null`,
+    },
+    options
+  )
+  return { deleted, cleared }
 }
 
 /** Deletes the backend audit events past their retention, oldest first. */

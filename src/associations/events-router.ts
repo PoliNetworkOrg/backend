@@ -3,6 +3,7 @@ import { z } from "zod"
 import { type AuditTargetOf, audit } from "@/audit/option"
 import { uploadBlob } from "@/azure/blob"
 import { createTRPCRouter } from "@/trpc"
+import { MonthCountsSchema, MonthsAheadSchema } from "@/utils/calendar"
 import * as C from "./contract"
 import type { createEventService } from "./events"
 import { normalizeImage, viewerProcedures } from "./router"
@@ -40,6 +41,14 @@ export function createAssociationEventRouter(
       .input(C.eventQueueSchema)
       .output(C.calendarEventListSchema)
       .query(({ ctx, input }) => events.queue(ctx.viewer, input.status)),
+    /**
+     * How many approved events start in each month, for operators: the `months` that end `ahead` months after the current
+     * one, oldest first.
+     */
+    approvedByMonth: scoped
+      .input(MonthsAheadSchema)
+      .output(MonthCountsSchema)
+      .query(({ ctx, input }) => events.approvedByMonth(ctx.viewer, input)),
     get: scoped
       .input(C.refSchema)
       .output(C.calendarEventSchema)

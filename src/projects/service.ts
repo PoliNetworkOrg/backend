@@ -40,6 +40,7 @@ import {
   PROJECT_INVITE_DAYS,
   type ProjectChangeState,
   type ProjectContent,
+  type ProjectCounts,
   type ProjectDetail,
   type ProjectDirectory,
   type ProjectHome,
@@ -860,6 +861,14 @@ export function createProjectPortalService(deps: {
   }
 
   return {
+    /** How many projects {@link directory} lists, and how many of them someone manages. */
+    async counts(): Promise<ProjectCounts> {
+      const owned = db.select({ one: sql`1` }).from(projectOwners).where(eq(projectOwners.projectId, projects.id))
+      const [row] = await db
+        .select({ total: count(), withOwners: sql`count(*) filter (where ${exists(owned)})`.mapWith(Number) })
+        .from(projects)
+      return row
+    },
     /** Every published project, by title: never its category or its order. */
     async directory(viewer: Viewer): Promise<ProjectDirectory> {
       const [rows, owners, claims] = await snapshot(
