@@ -86,11 +86,11 @@ export function awaitingPublication(r: AssociationRecord, shown: PublicContact[]
 
 /**
  * Once a profile is approved or published, the contacts it makes public lose the non-public copy kept until then, unless
- * a proposal still open leaves them out.
+ * a proposal still open leaves them out or has another version of them: rejected or withdrawn, the copy is what is left.
  */
 export function dropReplacedContacts(r: AssociationRecord) {
-  const working = new Set(workingProfile(r).contacts.map((c) => c.id))
-  const listed = new Set(r.profile.contacts.flatMap((c) => (working.has(c.id) ? [c.id] : [])))
+  const working = new Map(workingProfile(r).contacts.map((c) => [c.id, c]))
+  const listed = new Set(r.profile.contacts.flatMap((c) => (isDeepStrictEqual(working.get(c.id), c) ? [c.id] : [])))
   r.contacts = r.contacts.filter((c) => !listed.has(c.id))
 }
 
