@@ -5,9 +5,9 @@ import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import type { PromotionCommand, PromotionContent } from "@/associations/contract"
 import { applyAssociationMerge } from "@/associations/merge"
-import { pgPromotionExams, pgPromotionGroups } from "@/associations/promotion-sources"
+import { knownGroups, pgPromotionExams } from "@/associations/promotion-sources"
 import { createPromotionService } from "@/associations/promotions"
-import { createPromotionStore } from "@/associations/promotions-pg"
+import { createPromotionStore, movePromotionGroup } from "@/associations/promotions-pg"
 import { createAssociationService, type Mail, type Viewer } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
@@ -56,10 +56,8 @@ try {
   checked.push("exams of the last loaded year")
   assert.deepEqual(await pgPromotionExams(db, () => year - 1).known(["088983", "000001"]), new Set(["000001"]))
 
-  const groups = pgPromotionGroups(db, async () => [])
-  const [known] =
-    await sql`INSERT INTO tg_groups (telegram_id, title) VALUES (-1001, 'Informatica') RETURNING telegram_id`
-  assert.deepEqual(await groups.known([Number(known.telegram_id), -5]), new Set([-1001]))
+  await sql`INSERT INTO tg_groups (telegram_id, title) SELECT n, 'Group ' || n FROM generate_series(1, 400) n`
+  assert.deepEqual(await knownGroups(db, [1, -5]), new Set([1]))
   checked.push("known groups")
 
   const promotions = createPromotionService({
@@ -68,7 +66,7 @@ try {
     event: async () => null,
     catalogue: async () => [],
     exams,
-    groups: { ...groups, known: async (ids) => new Set(ids) },
+    groups: { search: async () => [] },
     isUpload: () => false,
     dashboardUrl: "https://admin.example.org",
   })
@@ -195,6 +193,33 @@ try {
   }
   checked.push("concurrent approvals")
 
+  // A group becomes a supergroup while a reviewer approves there: the booking follows it, or the approval is refused.
+  const toSupergroup = (from: number, to: number, pause = async () => {}) =>
+    db.transaction(async (tx) => {
+      await movePromotionGroup(tx, from, to)
+      await tx.execute(`DELETE FROM tg_groups WHERE telegram_id = ${from}`)
+      await tx.execute(`INSERT INTO tg_groups (telegram_id, title) VALUES (${to}, 'Supergroup')`)
+      await pause()
+    })
+  const waiting = await submitted(alfa)
+  let late: Promise<unknown> | undefined
+  await toSupergroup(150, -150, async () => {
+    late = assert.rejects(approve(waiting, 150), /Choose a Telegram group the bot knows/)
+    await Bun.sleep(200)
+  })
+  await late
+  assert.equal((await promotions.get(reviewer, waiting)).status, "submitted")
+  for (let round = 1; round <= 8; round++) {
+    const candidate = await submitted(alfa)
+    const [approval, migration] = await Promise.allSettled([
+      approve(candidate, 150 + round),
+      toSupergroup(150 + round, -150 - round),
+    ])
+    assert.equal(migration.status, "fulfilled")
+    assert.deepEqual(await held(candidate), approval.status === "fulfilled" ? [-150 - round] : [])
+  }
+  checked.push("approvals while the group migrates")
+
   // Fifteen days later is free; scheduling moves the booking, and a rejection frees it.
   const base = Date.now() + 10 * DAY
   const at = (days: number) => new Date(base + days * DAY).toISOString()
@@ -302,6 +327,17 @@ try {
   // A merge of associations moves its promotions, as they are.
   const before = await promotions.list(reviewer, alfa)
   const already = (await promotions.list(reviewer, beta)).length
+  const notices = async (associationId: string): Promise<string[]> =>
+    (
+      await sql`SELECT id FROM web_association_mail
+        WHERE mail ? 'promotion' AND mail #>> '{recipient,associationId}' = ${associationId}`
+    )
+      .map((row: { id: string }) => row.id)
+      .toSorted()
+  const [alfaNotices, betaNotices] = [await notices(alfa), await notices(beta)]
+  const [closed] = alfaNotices
+  assert.ok(closed && alfaNotices.length > 1)
+  await sql`UPDATE web_association_mail SET sent_at = now(), state = 'delivered' WHERE id = ${closed}`
   await change(alfa, { action: "merge", destinationId: beta, reason: "One association" })
   const moved = await promotions.list(reviewer, beta)
   assert.equal(moved.length, before.length + already)
@@ -310,6 +346,9 @@ try {
     assert.deepEqual([after?.status, after?.revision, after?.associationName], [p.status, p.revision + 1, "Beta"])
   }
   assert.deepEqual(await held(first), [200])
+  // So do the notices still to send, which only its representatives receive; what was closed stays.
+  assert.deepEqual(await notices(alfa), [closed])
+  assert.deepEqual(await notices(beta), [...betaNotices, ...alfaNotices.filter((n) => n !== closed)].toSorted())
   await change(beta, { action: "delete", reason: "Closed" })
   const [remaining] = await sql`SELECT count(*)::int AS n FROM web_association_promotion
     WHERE association_id = ${beta} AND status NOT IN ('withdrawn', 'rejected', 'published')`

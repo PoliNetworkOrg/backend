@@ -88,7 +88,10 @@ export function promotionHarness() {
       const p = structuredClone(rows.get(id))
       if (!p) throw new TRPCError({ code: "NOT_FOUND" })
       const owner = structuredClone(t.h.rows.get(p.associationId)!)
-      const { mail, result } = await operation(p, owner, (ids, at) => groups(ids, at, id))
+      const { mail, result } = await operation(p, owner, async (ids, at) => ({
+        rows: await groups(ids, at, id),
+        known: new Set(ids.filter((telegramId) => Object.values(GROUPS).includes(telegramId))),
+      }))
       rows.set(id, p)
       mails.push(...mail)
       return result
@@ -104,7 +107,6 @@ export function promotionHarness() {
       }
     },
   }
-  const known = new Set(Object.values(GROUPS))
   const promotions = createPromotionService({
     store,
     registry: t.h.store,
@@ -115,7 +117,6 @@ export function promotionHarness() {
       search: async () => [{ examCode: "088983", nameIt: "Fondamenti di informatica", nameEn: "Computer science" }],
     },
     groups: {
-      known: async (ids) => new Set(ids.filter((id) => known.has(id))),
       search: async () => [{ telegramId: GROUPS.info, title: "Informatica", tag: null, labels: [] }],
     },
     isUpload: uploaded,
