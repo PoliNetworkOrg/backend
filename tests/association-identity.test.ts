@@ -80,3 +80,26 @@ it("never shows an account's address as its name, and reads the name's parts", a
     identity: { givenName: "Ada", familyName: "Lovelace", nameVerified: true },
   })
 })
+
+it("reads an account's address fresh when asked, and falls back to the one last known", async () => {
+  const { associationFreshAddress, associationIdentity } = await import("@/associations")
+  const account = { sub: "owner", name: "Ada", email: "old@example.org" }
+  directory.mockResolvedValueOnce([account]).mockResolvedValueOnce([{ ...account, email: "new@example.org" }])
+  expect((await associationIdentity(account.sub)).email).toBe("old@example.org")
+  expect(await associationFreshAddress(account.sub)).toBe("new@example.org")
+  expect((await associationIdentity(account.sub)).email).toBe("new@example.org")
+  directory.mockRejectedValue(new Error("Directory unavailable"))
+  expect(await associationFreshAddress(account.sub)).toBe("new@example.org")
+  expect(await associationFreshAddress("unknown")).toBeUndefined()
+})
+
+it("does not take a read already under way for a fresh one", async () => {
+  const { associationFreshAddress, associationIdentity } = await import("@/associations")
+  const account = { sub: "owner", name: "Ada", email: "old@example.org" }
+  const { promise, resolve } = Promise.withResolvers<(typeof account)[]>()
+  directory.mockReturnValueOnce(promise).mockResolvedValueOnce([{ ...account, email: "new@example.org" }])
+  void associationIdentity(account.sub, { wait: false })
+  const fresh = associationFreshAddress(account.sub)
+  resolve([account])
+  expect(await fresh).toBe("new@example.org")
+})

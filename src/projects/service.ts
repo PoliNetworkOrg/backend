@@ -526,6 +526,11 @@ export function createProjectPortalService(deps: {
    * directory when it doesn't know the account. Without a readable directory, the address last known, if any.
    */
   address?: (sub: string) => Promise<string | undefined>
+  /**
+   * As `address`, but always from a new directory read: revoking the invitations to an account must find those sent to
+   * an address it has only just taken.
+   */
+  freshAddress?: (sub: string) => Promise<string | undefined>
   findAccount: FindAccount
   contacts: SupportContactStore
   /** Whether a URL names an image `storage` holds (see `uploadedImages`): only those are ever deleted. */
@@ -536,9 +541,20 @@ export function createProjectPortalService(deps: {
 }) {
   const { db, identity, findAccount, contacts } = deps
   /** An account's address as invitations are compared with; null when nothing is known, which stops nothing. */
-  const addressOf = async (sub: string) => {
-    const read = deps.address ?? (async (id: string) => (await identity(id)).email)
+  const addressOf = async (sub: string, { fresh = false } = {}) => {
+    const cached = deps.address ?? (async (id: string) => (await identity(id)).email)
+    const read = fresh ? (deps.freshAddress ?? cached) : cached
     return (await read(sub).catch(() => undefined))?.trim().toLowerCase() || null
+  }
+  /**
+   * An account's address read fresh and the one last known before that read: an invitation may have been sent to either,
+   * when the account changed address in between.
+   */
+  const addressesOf = async (sub: string) => {
+    // In this order: the fresh read replaces the address last known.
+    const known = await addressOf(sub)
+    const fresh = await addressOf(sub, { fresh: true })
+    return [...new Set([known, fresh])]
   }
   /**
    * Reads that must agree with each other (owners and claims, the queue's two halves) from one snapshot: an approval
@@ -1703,14 +1719,14 @@ export function createProjectPortalService(deps: {
           .select({ sub: projectRequests.requesterSub })
           .from(projectRequests)
           .where(and(eq(projectRequests.id, input.id), eq(projectRequests.kind, "claim")))
-        const address = peek ? await addressOf(peek.sub) : null
+        const addresses = peek ? await addressesOf(peek.sub) : []
         return db
           .transaction(async (tx) => {
             await awaitMerges(tx)
             const { row, project } = await lockRequest(tx, input.id, wasSent)
             if (row.status !== "submitted") fail("REQUEST_DECIDED")
             if (row.revision !== input.revision) fail("STALE_REVISION")
-            const requester = { sub: row.requesterSub, addresses: [address] }
+            const requester = { sub: row.requesterSub, addresses }
             const decided = (saved: Request, label: string, extra: Partial<ApproveAudit & { after: object }> = {}) => ({
               result: resultOf(saved),
               target: requestTarget(row.id, label),
@@ -2014,7 +2030,7 @@ export function createProjectPortalService(deps: {
 
       async remove(input: { projectId: number; sub: string }) {
         // Before the transaction, and never in the way of the removal.
-        const address = await addressOf(input.sub)
+        const addresses = await addressesOf(input.sub)
         return db.transaction(async (tx) => {
           await awaitMerges(tx)
           const project = await lockProject(tx, input.projectId)
@@ -2030,7 +2046,7 @@ export function createProjectPortalService(deps: {
             tx,
             project.id,
             or(
-              sentTo([address]),
+              sentTo(addresses),
               eq(projectInvites.invitedBy, input.sub),
               inArray(
                 projectInvites.invitedBy,
