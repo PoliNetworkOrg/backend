@@ -28,15 +28,10 @@ export function uniqueContacts(contacts: Contact[]): Contact[] {
  * A profile's contacts without those since made non-public. The public copy of one stays in the registered profile and
  * on the website until a proposal without it is approved, but the association's choice stands even when that proposal
  * is withdrawn or rejected, and after it is approved. No other proposal or publication brings it back, whatever its
- * client sends: only a `contacts` command makes it public again. `edited`: the proposal being edited, whose contacts
- * that command may have made public already.
+ * client sends: only a `contacts` command makes it public again, by adding it to the open proposal.
  */
-export function withoutRestricted<T extends Contact>(
-  r: AssociationRecord,
-  contacts: T[],
-  edited: PublicContact[] = []
-): T[] {
-  const proposed = new Set(edited.map((c) => c.id))
+export function withoutRestricted<T extends Contact>(r: AssociationRecord, contacts: T[]): T[] {
+  const proposed = new Set(workingProposal(r)?.profile?.contacts.map((c) => c.id))
   const restricted = new Set(r.contacts.flatMap((c) => (proposed.has(c.id) ? [] : [c.id])))
   return contacts.filter((c) => !restricted.has(c.id))
 }
