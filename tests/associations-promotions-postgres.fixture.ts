@@ -209,6 +209,27 @@ try {
   })
   await late
   assert.equal((await promotions.get(reviewer, waiting)).status, "submitted")
+  // The other order: the approval stops at its notices with the group already locked, and the migration waits for it.
+  const lockWaits = async (count: number) => {
+    for (let i = 0; i < 500; i++) {
+      const [{ waiting }] = await sql`SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`
+      if (waiting === count) return
+      await Bun.sleep(20)
+    }
+    assert.fail(`${count} sessions never waited for a lock`)
+  }
+  const early = await submitted(alfa)
+  const ordered = await db.transaction(async (tx) => {
+    await tx.execute("LOCK TABLE web_association_mail IN SHARE MODE")
+    const approval = approve(early, 160)
+    await lockWaits(1)
+    const migration = toSupergroup(160, -160)
+    await lockWaits(2)
+    return { settled: Promise.all([approval, migration]) }
+  })
+  await ordered.settled
+  assert.deepEqual(await held(early), [-160])
   for (let round = 1; round <= 8; round++) {
     const candidate = await submitted(alfa)
     const [approval, migration] = await Promise.allSettled([
