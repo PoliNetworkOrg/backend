@@ -9,6 +9,7 @@ import {
   describeContactChanges,
   dropRemovedCollaborationContact,
   dropReplacedContacts,
+  inWorkingOrder,
   isPublicContact,
   isStaleContact,
   knownContacts,
@@ -1332,7 +1333,7 @@ export function createAssociationService(
               fail("FORBIDDEN", "You cannot edit this association")
             if (new Set(c.contacts.map((x) => x.id)).size !== c.contacts.length)
               fail("BAD_REQUEST", "List each contact once")
-            const shown = c.contacts.filter(isPublicContact)
+            const shown = inWorkingOrder(r, c.contacts.filter(isPublicContact))
             const hidden = c.contacts.filter((x) => !isPublicContact(x))
             if (shown.length > MAX_PUBLIC_CONTACTS)
               fail("BAD_REQUEST", `An association can have at most ${MAX_PUBLIC_CONTACTS} public contacts`)
