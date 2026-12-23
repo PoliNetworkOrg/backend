@@ -436,7 +436,9 @@ try {
           .filter((i) => !viewer.operator || i.kind !== "event.upcoming")
           .toSorted((a, b) => `${a.targetId}${a.kind}`.localeCompare(`${b.targetId}${b.kind}`))
       const found = byId(eventItems(pending.get(r.id) ?? [], r.id))
-      assert.deepEqual(found, byId(eventItems(await events.list(viewer, r.id), r.id)))
+      const named = new Map(pending.get(r.id)?.map((e) => [e.id, e.organizerNamed]))
+      const listed = (await events.list(viewer, r.id)).map((e) => ({ ...e, organizerNamed: named.get(e.id) ?? true }))
+      assert.deepEqual(found, byId(eventItems(listed, r.id)))
       for (const item of found) kindsFound.add(`${item.kind} ${item.targetId}`)
     }
   }

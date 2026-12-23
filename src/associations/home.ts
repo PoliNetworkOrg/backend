@@ -1,6 +1,6 @@
 import { allContacts, isStaleContact, workingProposal } from "./contacts"
 import type { Home, HomeItem, HomeItemKind, Request } from "./contract"
-import type { createEventService, PresentedEvent } from "./events"
+import type { createEventService, HomeEvent } from "./events"
 import { canBePublished, canConfirmAccess, type Record, type Viewer } from "./service"
 
 // "Da fare": what needs an account's attention across the associations it deals with, and how long the approvers'
@@ -35,8 +35,16 @@ type Found = { kind: HomeItemKind; targetId: string | null; at: string | null }
  */
 export function eventItems(
   events: readonly Pick<
-    PresentedEvent,
-    "id" | "associationId" | "organizerConsent" | "coOrganizers" | "status" | "canEdit" | "content" | "published"
+    HomeEvent,
+    | "id"
+    | "associationId"
+    | "organizerConsent"
+    | "organizerNamed"
+    | "coOrganizers"
+    | "status"
+    | "canEdit"
+    | "content"
+    | "published"
   >[],
   associationId: string,
   now = Date.now()
@@ -53,8 +61,9 @@ export function eventItems(
     else if (own && e.canEdit && e.status === "draft") items.push({ kind: "event.draft", targetId: e.id, at })
     // The approved version stays online while a change awaits review.
     const published = e.status === "cancelled" ? null : e.published
-    // Declined, a Direttivo's event may stay online, but under PoliNetwork's name.
-    const organizes = own && e.organizerConsent?.decision !== "declined"
+    // Declined, a Direttivo's event may stay online, but under PoliNetwork's name. Its answer to a later version, not
+    // online yet, changes nothing.
+    const organizes = own && e.organizerNamed
     const startsAt = Date.parse(published?.content.startsAt ?? "")
     if (
       published &&

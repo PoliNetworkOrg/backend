@@ -82,7 +82,7 @@ An association lists its contacts by function (`presidency`, `events`, `collabor
 | `event.toAnswer` | responsibles of an association asked to appear on an event, until they answer | `action` | event | its start |
 | `event.changes` | whoever can edit the association's event the Direttivo asked to change | `action` | event | its start |
 | `event.draft` | whoever can edit the association's unsent event | `todo` | event | its start |
-| `event.upcoming` | representatives, an event the website shows in the next 7 days, own (unless the association declined to organize it) or co-organized | `info` | event | its start on the website |
+| `event.upcoming` | representatives, an event the website shows in the next 7 days, own (unless the association declined to organize the version online) or co-organized | `info` | event | its start on the website |
 
 - **Order:** `action`, `todo`, `info`; then `at`, undated last; then the association's name. What is still equal keeps a fixed order.
 - **Associations:** a suspended one keeps only the `action` items its commands still allow, so not `contact.stale`, `profile.changes` nor `request.changes` on an access request; an archived or deleted one has none.
