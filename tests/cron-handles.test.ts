@@ -39,6 +39,7 @@ vi.mock("@/retention", () => {
     cleanModerationItems: record("moderationItems"),
     cleanAuditEvents: record("auditEvents"),
     cleanProjectVerifications: record("projectVerifications"),
+    cleanRegulationsCompiles: record("regulationsCompiles"),
   }
 })
 
@@ -191,7 +192,10 @@ describe("cron", () => {
     await jobs[4].run()
     expect(associationDelivery).toHaveBeenCalledWith(expect.any(AbortSignal))
 
+    state.logger.error.mockClear()
     await jobs[0].run()
+    // A step that throws ends the run early: the job only logs it.
+    expect(state.logger.error).not.toHaveBeenCalled()
     expect(state.retention.map((call) => call.name)).toEqual([
       // Counted before they are deleted.
       "messageDays",
@@ -200,6 +204,7 @@ describe("cron", () => {
       "moderationItems",
       "auditEvents",
       "projectVerifications",
+      "regulationsCompiles",
     ])
     expect(state.retention.every((call) => call.client === state.client && call.signal instanceof AbortSignal)).toBe(
       true
