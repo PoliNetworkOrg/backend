@@ -29,7 +29,10 @@ const isPersonal = (h: Handover) => (c: Contact) => c.linkedSub === h.outgoingSu
  */
 export const personalContacts = (r: AssociationRecord, h: Handover): Contact[] =>
   uniqueContacts([...allContacts(r), ...r.contacts, ...(r.published?.contacts ?? [])].filter(isPersonal(h)))
-/** Those the association can still correct: a copy only the website shows changes with PoliNetwork's approval. */
+/**
+ * Those stale in the version the association works on. An earlier copy, on the website or kept for other associations,
+ * goes away when PoliNetwork approves the proposal that corrected it.
+ */
 const hasStaleContacts = (r: AssociationRecord, h: Handover) =>
   allContacts(r)
     .filter(isPersonal(h))

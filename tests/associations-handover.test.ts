@@ -264,10 +264,14 @@ describe("What a handover shows", () => {
     const undated = event(null, null)
     const running = event("2026-05-10T10:00:00.000Z", "2026-05-10T14:00:00.000Z")
     const over = event("2026-05-09T10:00:00.000Z", "2026-05-09T14:00:00.000Z")
+    // An unsent draft can have only its end.
+    const ended = event(null, "2026-05-09T14:00:00.000Z")
+    const ending = event(null, "2026-05-11T14:00:00.000Z")
     const next = "2026-06-01T10:00:00.000Z"
     const theirs = event(next, null, { associationId: "b" })
     const poliNetworks = event(next, null, { managedBy: "polinetwork" as const })
-    expect(ownUpcoming([undated, running, over, theirs, poliNetworks], "a", now)).toEqual([undated, running])
+    const all = [undated, running, over, ended, ending, theirs, poliNetworks]
+    expect(ownUpcoming(all, "a", now)).toEqual([undated, running, ending])
   })
 
   it("reaches the outgoing responsible's home and the approvers' counter", async () => {
