@@ -4,6 +4,7 @@ import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
 import { dashboard } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
+import { countVisibility, VisibilitySchema } from "@/utils/count"
 
 const GROUPS = SCHEMA.WA.waGroups
 
@@ -12,6 +13,11 @@ export default createTRPCRouter({
     const results = await DB.select().from(GROUPS)
     return results
   }),
+
+  /** How many groups `getAll` lists, by whether students can find them. */
+  visibility: policy(dashboard("admin:access"))
+    .output(VisibilitySchema)
+    .query(() => countVisibility(GROUPS)),
 
   getById: policy(dashboard("admin:access"))
     .input(

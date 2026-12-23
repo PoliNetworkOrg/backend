@@ -1,4 +1,5 @@
 import { createHash, randomBytes, X509Certificate } from "node:crypto"
+import { everyMonth, romeMonths } from "@/utils/calendar"
 import { outdatedAgent } from "./agent-version"
 import { type Drive, DriveError, folderNameError, MAX_PDF_BYTES } from "./drive/types"
 import { EsignError } from "./errors"
@@ -321,6 +322,11 @@ export function createEsignService(options: ServiceOptions) {
   /** Be asked to sign the drive's documents. */
   function maySign(rules: Rules, sub: string, driveId: string) {
     return satisfies(rules.get(driveId)?.sign, sub)
+  }
+
+  /** The drives whose rule refuses the caller; one without a rule refuses no one. */
+  async function deniedDrives(allows: (rule: DriveAccess) => boolean) {
+    return [...(await accessRules()).values()].filter((rule) => !allows(rule)).map((rule) => rule.driveId)
   }
 
   function driveLabel(id: string) {
@@ -1176,6 +1182,33 @@ export function createEsignService(options: ServiceOptions) {
       const views = await Promise.all(visible.map((r) => view(caller, r, rules)))
       // A signer who may no longer sign a drive's documents can't act on them: they stay under Requests only.
       return scope === "inbox" ? views.filter((r) => r.myTurn) : views
+    },
+
+    /**
+     * How many requests {@link listRequests} would return without its limit, in all and by the month they were sent in,
+     * for the last `months` months. One statement: the drives the caller may not use are part of its condition.
+     */
+    async countRequests(caller: Caller, scope: "mine" | "all", months: number, status?: SigningRequest["status"][]) {
+      if (scope === "all" && !caller.canManage) throw new EsignError("forbidden", "You cannot see every request")
+      const own = [caller.sub, ...(caller.formerSubs ?? [])]
+      const rows = await store.countRequests(
+        scope === "mine"
+          ? { involving: own, status }
+          : {
+              status,
+              withoutDrives: { drives: await deniedDrives((rule) => satisfies(rule.request, caller.sub)), unless: own },
+            }
+      )
+      return {
+        total: rows.reduce((total, row) => total + row.count, 0),
+        months: everyMonth(romeMonths(now(), months), rows),
+      }
+    },
+    /** How many requests wait for the caller's signature: the length of {@link listRequests}' inbox. */
+    async countInbox(caller: Caller) {
+      const drives = await deniedDrives((rule) => satisfies(rule.sign, caller.sub))
+      const rows = await store.countRequests({ awaiting: caller.sub, withoutDrives: { drives, unless: [] } })
+      return { count: rows.reduce((total, row) => total + row.count, 0) }
     },
 
     async getRequest(caller: Caller, id: string) {

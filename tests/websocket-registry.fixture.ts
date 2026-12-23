@@ -27,6 +27,7 @@ const wss = new WebSocketServer({
     token === "bad"
       ? { kind: "rejected", reason: "Only the Telegram bot may connect" }
       : { kind: "token", client: "bot", expiresAt: Date.now() + (token === "short" ? 400 : 60_000) },
+  dashboards: { authenticate: async () => ({ kind: "rejected", reason: "Not in this test" }), can: () => false },
 })
 const server = Bun.serve({ port: 0, ...engine.handler(), fetch: (req, srv) => engine.handleRequest(req, srv) })
 

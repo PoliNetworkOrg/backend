@@ -1,10 +1,11 @@
-import { and, desc, eq, gte, ilike, lt, or, type SQL } from "drizzle-orm"
+import { and, count, desc, eq, gte, ilike, lt, or, type SQL, sql } from "drizzle-orm"
 import { z } from "zod"
 import { telegramNames, userNames } from "@/audit/names"
 import { DB, SCHEMA } from "@/db"
 import { AUDIT_OUTCOME } from "@/db/schema/common/audit-events"
 import { dashboard } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
+import { DaysSchema, dayOf, dayStart, firstOfDays } from "@/utils/calendar"
 
 const EVENTS = SCHEMA.COMMON.auditEvents
 
@@ -25,6 +26,10 @@ export const AUDIT_AREAS = [
   "wa",
   "web",
 ] as const
+
+/** The day and the area of an event. Without parameters, so that `GROUP BY` repeats the same expressions. */
+const day = dayOf(EVENTS.createdAt)
+const area = sql<string>`split_part(${EVENTS.action}, '.', 1)`
 
 const escapeLike = (value: string) => value.replace(/[\\%_]/g, (char) => `\\${char}`)
 
@@ -105,4 +110,25 @@ export const auditRouter = createTRPCRouter({
         nextCursor: rows.length > input.limit ? (page.at(-1)?.id ?? null) : null,
       }
     }),
+
+  /**
+   * How many successful changes were made on each of the last `days` days (Europe/Rome) in each area, oldest day first:
+   * `list` with `outcome: "success"`, counted. A day or an area without changes is left out. `area` is a string because
+   * an area whose router is gone stays in the log.
+   */
+  activity: policy(dashboard("audit:read"))
+    .input(DaysSchema)
+    .output(z.array(z.object({ date: z.string(), area: z.string(), count: z.int().nonnegative() })))
+    .query(({ input }) =>
+      DB.select({ date: day, area, count: count() })
+        .from(EVENTS)
+        .where(
+          and(
+            eq(EVENTS.outcome, AUDIT_OUTCOME.SUCCESS),
+            sql`${EVENTS.createdAt} >= ${dayStart(firstOfDays(new Date(), input.days))}`
+          )
+        )
+        .groupBy(day, area)
+        .orderBy(day, area)
+    ),
 })

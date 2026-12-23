@@ -4,6 +4,7 @@ import { type AuditTargetOf, audit } from "@/audit/option"
 import { uploadBlob } from "@/azure/blob"
 import { SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
+import { CountSchema } from "@/utils/count-schema"
 import * as C from "./contract"
 import { type DeliveryOperator, emptyDeliveryOperator } from "./delivery/operator"
 import { createAssociationDeliveryRouter } from "./delivery/router"
@@ -194,6 +195,8 @@ export function createAssociationRouter(
       .input(z.object({ id: C.refSchema.shape.id, destinationId: C.refSchema.shape.id }))
       .output(C.mergePreviewSchema)
       .query(({ ctx, input }) => service.mergePreview(ctx.viewer, input)),
+    /** How many associations `directory` lists. */
+    count: signedIn.output(CountSchema).query(() => service.count()),
     /** Politecnico's courses and campuses a profile may name. */
     courses: scoped.output(C.coursesSchema).query(({ ctx }) => service.courses(ctx.viewer)),
     get: scoped

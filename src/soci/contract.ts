@@ -353,6 +353,11 @@ export const feesListSchema = z.object({
 })
 export type FeesList = z.infer<typeof feesListSchema>
 
+export const feeTotalsInputSchema = feesListInputSchema.pick({ year: true }).prefault({})
+export type FeeTotalsInput = z.output<typeof feeTotalsInputSchema>
+export const feeTotalsSchema = feesListSchema.omit({ fees: true })
+export type FeeTotals = z.infer<typeof feeTotalsSchema>
+
 export const feeRefInputSchema = z.object({ number: memberNumberSchema, year: feeYearSchema })
 export type FeeRefInput = z.output<typeof feeRefInputSchema>
 
