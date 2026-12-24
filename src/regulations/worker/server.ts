@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { existsSync } from "node:fs"
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -33,8 +33,10 @@ const config = {
 
 const MAX_BODY = 64 * 1024 * 1024
 /**
- * TeX Live doesn't apply `openin_any=p` to `\input` of absolute paths, so xelatex can read any file this user can.
- * Workdir names are keyed with a per-process secret, so one draft's LaTeX can't `\input` another draft's files.
+ * xdvipdfmx doesn't apply `openin_any=p` (`\special{pdf:fstream ...}` embeds any absolute path), and some TeX Live
+ * builds don't apply it to `\input` either, so a compile can read any file this user can. Workdir names are keyed
+ * with a per-process secret, so one draft's LaTeX can't name another draft's files; the image makes the TeX binaries
+ * unreadable, so a running compile is non-dumpable and its `/proc/<pid>/cwd` is closed to the others.
  */
 const WORKDIR_SALT = randomBytes(32)
 const queue = createLatestWinsQueue<Response>(config.concurrency)
@@ -72,12 +74,14 @@ async function storeAssets(hash: string, bundle: AssetBundle): Promise<Response>
   if (!/^[a-f0-9]{64}$/.test(hash)) return json({ error: "bad hash" }, 400)
   if ((await bundleHash(bundle)) !== hash) return json({ error: "hash mismatch" }, 400)
   if (existsSync(assetsDir(hash))) return json({ ok: true })
-  const staging = `${assetsDir(hash)}.${process.pid}.${Date.now()}`
+  // Its own for each upload: a second one could not write over the first one's read-only files.
+  const staging = `${assetsDir(hash)}.${randomUUID()}`
   for (const [path, base64] of Object.entries(bundle.files)) {
     if (!safeRelativePath(path)) return json({ error: `bad path ${path}` }, 400)
     const target = join(staging, path)
     await mkdir(dirname(target), { recursive: true })
-    await writeFile(target, Buffer.from(base64, "base64"))
+    // Read-only: every workdir links to these files, and TeX's openout_any=p checks the path, not the link target.
+    await writeFile(target, Buffer.from(base64, "base64"), { mode: 0o444 })
   }
   await mkdir(staging, { recursive: true })
   await rename(staging, assetsDir(hash)).catch(async () => rm(staging, { recursive: true, force: true }))

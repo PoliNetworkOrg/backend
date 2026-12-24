@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -127,6 +127,64 @@ try {
   assert.equal(shadowed.status === "done" && shadowed.ok, true)
   assert.equal(readFileSync(cachedSty, "utf8"), "\\newcommand\\esempio{Esempio}\n")
   checked.push("a source at an asset's path never changes the cached bundle")
+
+  // LaTeX that opens an asset's path for writing reaches the link in its workdir: the cached file must stay as it was.
+  const overwrite = doc("\\newwrite\\f\\immediate\\openout\\f=shared/esempio.sty\\immediate\\write\\f{\\relax}")
+  const written = await client.compile({
+    key: "d4",
+    hash: await sourceHash({ entry: "main.tex", files: overwrite, assets: assetsHash }),
+    entry: "main.tex",
+    assets: assetsHash,
+    files: overwrite,
+  })
+  assert.equal(written.status === "done" && written.ok, false)
+  assert.equal(readFileSync(cachedSty, "utf8"), "\\newcommand\\esempio{Esempio}\n")
+  const after = await compile(doc("dopo"))
+  assert.equal(after.status === "done" && after.ok, true)
+  checked.push("LaTeX can't write to the cached bundle through an asset's link")
+
+  // A missing font must not start TeX's font generators: other compiles could read this workdir through their processes.
+  // Each one that ran and failed is listed in missfont.log.
+  const fontless = await client.compile({
+    key: "d5",
+    hash: "0".repeat(64),
+    entry: "main.tex",
+    assets: assetsHash,
+    files: doc("\\suppressfontnotfounderror=1 \\font\\x=nosuchfont10 "),
+  })
+  assert.equal(fontless.status === "done" && fontless.ok, true)
+  const workdirs = readdirSync(join(dir, "work/w"), { recursive: true }).map(String)
+  assert.ok(workdirs.some((path) => path.endsWith("main.pdf")))
+  assert.deepEqual(
+    workdirs.filter((path) => path.endsWith("missfont.log")),
+    []
+  )
+  checked.push("a missing font starts none of TeX's font generators")
+
+  // Compiles that miss the same bundle upload it at the same time: every upload succeeds.
+  const shared: AssetBundle = {
+    version: 1,
+    files: Object.fromEntries(
+      Array.from({ length: 20 }, (_, n) => [`shared/f${n}.sty`, Buffer.from(`${n}`).toString("base64")])
+    ),
+  }
+  const sharedHash = await bundleHash(shared)
+  const statuses = await Promise.all(
+    Array.from({ length: 16 }, () =>
+      fetch(`http://127.0.0.1:${server.port}/assets/${sharedHash}`, {
+        method: "PUT",
+        headers: { authorization: "Bearer s3cret" },
+        body: JSON.stringify(shared),
+      }).then((response) => response.status)
+    )
+  )
+  assert.deepEqual(statuses, Array(16).fill(200))
+  assert.deepEqual(
+    readdirSync(join(dir, "work/assets")).filter((name) => name.startsWith(sharedHash)),
+    [sharedHash]
+  )
+  assert.equal(readdirSync(join(dir, "work/assets", sharedHash, "shared")).length, 20)
+  checked.push("uploads of the same bundle at the same time all succeed")
 
   const unauthorized = await fetch(`http://127.0.0.1:${server.port}/compile`, { method: "POST", body: "{}" })
   assert.equal(unauthorized.status, 401)

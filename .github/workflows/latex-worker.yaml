@@ -12,6 +12,7 @@ on:
       - main
     paths:
       - docker/latex-worker.Dockerfile
+      - docker/latex-worker-check.sh
       - src/regulations/worker/**
       - src/regulations/compile/protocol.ts
       - src/regulations/compile/queue.ts
@@ -31,6 +32,8 @@ concurrency:
 
 env:
   BASE_IMAGE: ghcr.io/polinetworkorg/legal-texlive:latest
+  # With the digest read once per run, so the checked and the pushed image have the same base.
+  BASE_REPOSITORY: ghcr.io/polinetworkorg/legal-texlive
   IMAGE: ghcr.io/polinetworkorg/latex-worker:latest
 
 jobs:
@@ -69,7 +72,7 @@ jobs:
         id: plan
         if: steps.base.outputs.readable == 'true'
         run: |
-          key="${{ steps.base.outputs.digest }}-${{ hashFiles('docker/latex-worker.Dockerfile', 'src/regulations/worker/**', 'src/regulations/compile/**', 'package.json', 'bun.lock') }}"
+          key="${{ steps.base.outputs.digest }}-${{ hashFiles('docker/latex-worker.Dockerfile', 'docker/latex-worker-check.sh', 'src/regulations/worker/**', 'src/regulations/compile/**', 'package.json', 'bun.lock') }}"
           echo "key=$key" >> "$GITHUB_OUTPUT"
           current=$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Image}}' 2>/dev/null \
             | jq -r '[.. | objects | .config?.Labels?["org.polinetwork.build-key"]? // empty] | first // ""' || true)
@@ -88,13 +91,32 @@ jobs:
       - uses: docker/setup-buildx-action@v3
         if: steps.plan.outputs.build == 'true'
 
+      # Checks the sandbox before anything is pushed: built for this runner only, then the push reuses the cache.
+      - name: Build the worker image for the sandbox check
+        if: steps.plan.outputs.build == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/latex-worker.Dockerfile
+          build-args: TEXLIVE_IMAGE=${{ env.BASE_REPOSITORY }}@${{ steps.base.outputs.digest }}
+          platforms: linux/amd64
+          load: true
+          tags: latex-worker:check
+
+      - name: Check the sandbox (unreadable TeX binaries, compiles still work)
+        if: steps.plan.outputs.build == 'true'
+        run: |
+          docker run --rm -i --user 10200 --read-only --network none \
+            --tmpfs /work:uid=10200 --tmpfs /tmp:uid=10200 \
+            --entrypoint sh latex-worker:check -s < docker/latex-worker-check.sh
+
       - name: Build and push the worker image
         if: steps.plan.outputs.build == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/latex-worker.Dockerfile
-          build-args: TEXLIVE_IMAGE=${{ env.BASE_IMAGE }}
+          build-args: TEXLIVE_IMAGE=${{ env.BASE_REPOSITORY }}@${{ steps.base.outputs.digest }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ env.IMAGE }}

@@ -65,6 +65,13 @@ export async function runXelatex(dir: string, entry: string, options: XelatexOpt
     openin_any: "p",
     openout_any: "p",
     shell_escape: "f",
+    // No font or format generators for what is missing: other compiles could read this workdir through /proc while one
+    // of their helpers runs in it. The image has the fonts and formats it needs.
+    MKTEXTFM: "0",
+    MKTEXPK: "0",
+    MKTEXMF: "0",
+    MKTEXTEX: "0",
+    MKTEXFMT: "0",
     max_print_line: "10000",
     // The workdir, then the template's shared tree (`shared/`, recursively), then TeX Live's own trees (the trailing
     // colon): nothing else outside the workdir is searched. Classes load fonts by file name (documents.json contract).
