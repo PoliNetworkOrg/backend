@@ -47,10 +47,12 @@ describe("Association registry and scoped review", () => {
       h.command(staff, id, { action: "review", requestId: content.id, decision: "approve", reason: "Ok" })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" })
 
+    expect(await h.service.directory(owner)).toEqual([])
     await h.command(staff, id, { action: "review", requestId: registrationId, decision: "approve", reason: "Verified" })
-    expect(await h.service.directory()).toEqual([])
+    // Not on the website yet, but in the directory: applicants can find it and ask to represent it.
+    expect(await h.service.directory(owner)).toMatchObject([{ id, name: registrationProfile.name, logo: null }])
     await h.command(staff, id, { action: "review", requestId: content.id, decision: "approve", reason: "Ok" })
-    expect(await h.service.directory()).toMatchObject([{ id, name: profile.name }])
+    expect(await h.service.directory(owner)).toMatchObject([{ id, name: profile.name }])
     expect(await h.service.get(owner, id)).toMatchObject({ publishedProfile: profile, role: "responsible" })
   })
   it("closes the public profile sent with a registration that is not approved", async () => {
@@ -89,9 +91,10 @@ describe("Association registry and scoped review", () => {
     row.profile = { ...row.profile, logo: uploadedUrl("draft.png") }
     const listed = async () => (await h.service.list(owner)).associations.find((a) => a.id === id)
     expect((await listed())?.logo).toBeNull()
+    expect((await h.service.directory(owner)).find((a) => a.id === id)?.logo).toBeNull()
     row.published = { ...row.profile, logo: uploadedUrl("published.png") }
     expect((await listed())?.logo).toBe(uploadedUrl("published.png"))
-    expect((await h.service.directory()).find((a) => a.id === id)?.logo).toBe(uploadedUrl("published.png"))
+    expect((await h.service.directory(owner)).find((a) => a.id === id)?.logo).toBe(uploadedUrl("published.png"))
   })
   it("registers an operator-created association without making the operator a representative", async () => {
     const h = harness()
@@ -144,7 +147,8 @@ describe("Association registry and scoped review", () => {
     assert.ok(invite)
     expect(invite.subject).toBe(`Invito a rappresentare ${profile.name}`)
     expect(invite.text).toContain(`come collaboratore di ${profile.name}`)
-    expect(invite.text).toContain("PoliNetwork verificherà il collegamento")
+    // A responsible's invitation: the invited account gets access at once, any other waits for PoliNetwork.
+    expect(invite.text).toContain("Se usi un account diverso, PoliNetwork verificherà la richiesta")
     expect(invite.text).toContain("ora italiana")
     await expect(
       h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "Not yet accepted" })
@@ -262,7 +266,7 @@ describe("Association registry and scoped review", () => {
     ).rejects.toMatchObject({ code: "FORBIDDEN" })
     await h.command(staff, id, { action: "status", status: "archived", hide: true, reason: "Closed" })
     expect((await h.service.get(staff, id)).events.length).toBeGreaterThan(2)
-    expect(await h.service.directory()).toEqual([])
+    expect(await h.service.directory(owner)).toEqual([])
   })
   it("rejects stale writes and makes retried commands idempotent", async () => {
     const h = harness()
@@ -474,8 +478,9 @@ describe("Association registry and scoped review", () => {
     const q = h.rows.get(id)!.requests.at(-1)!
     await h.service.accept(other, h.mails.at(-1)!.action!.url.match(/token=([\w-]+)/)![1])
     const stored = h.rows.get(id)!
-    expect(stored.requests.at(-1)!.targetEmail).toBe("other@example.org")
-    expect(stored.events.at(-1)!.detail).toContain("invited@example.org")
+    // Both addresses stay on the request for PoliNetwork; the history, read by every representative, names neither.
+    expect(stored.requests.at(-1)).toMatchObject({ email: "invited@example.org", targetEmail: "other@example.org" })
+    expect(stored.events.at(-1)).toMatchObject({ action: "Invitation accepted; awaiting PoliNetwork", detail: "" })
     await h.command(staff, id, { action: "review", requestId: q.id, decision: "approve", reason: "ok" })
     await h.command(owner, id, {
       action: "membership",

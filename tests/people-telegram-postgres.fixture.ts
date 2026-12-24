@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { SQL } from "bun"
+import { migratedDb } from "./fixtures/migrated-db"
 
 const port = Number(process.env.SEED_TEST_DB_PORT)
 const admin = new SQL({
@@ -11,7 +12,7 @@ const admin = new SQL({
 })
 const databaseName = `people_telegram_test_${process.pid}`
 await admin.unsafe(`CREATE DATABASE ${databaseName}`)
-// `@/db` connects to, and migrates, the database the environment names when it is first imported.
+// `migratedDb()` migrates the database the environment names, then `@/db` connects to it.
 Object.assign(process.env, {
   DB_HOST: "127.0.0.1",
   DB_PORT: String(port),
@@ -21,7 +22,7 @@ Object.assign(process.env, {
   ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   LOG_LEVEL: "silent",
 })
-const { DB, SCHEMA } = await import("@/db")
+const { DB, SCHEMA } = await migratedDb()
 const { encryptUser } = await import("@/utils/users")
 const { telegramUsernames } = await import("@/people/telegram-pg")
 

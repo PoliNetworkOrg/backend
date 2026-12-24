@@ -6,12 +6,18 @@ import { migrate } from "drizzle-orm/bun-sql/migrator"
 import type { EventContent } from "@/associations/contract"
 import { createEventService } from "@/associations/events"
 import { createEventStore } from "@/associations/events-pg"
-import { drainAssociationMail } from "@/associations/mail-outbox"
+import { createHomeService, eventItems } from "@/associations/home"
 import { applyAssociationMerge } from "@/associations/merge"
 import { createAssociationService, type Viewer } from "@/associations/service"
 import { createAssociationStore } from "@/associations/store-pg"
 import { schema } from "@/db/schema"
 import { associationMail } from "@/db/schema/web/association-portal"
+import { romeDay } from "@/utils/calendar"
+import { noPromotions } from "./associations-fixture"
+import { drainWithEffect } from "./fixtures/effect-outbox"
+
+// One run of the outbox's sender, the delivery-state worker.
+const drainAssociationMail = drainWithEffect
 
 const connection = {
   hostname: "127.0.0.1",
@@ -56,6 +62,10 @@ try {
     email: "",
     logo: null,
     links: [],
+    courses: [],
+    crossProgramme: false,
+    campuses: [],
+    contacts: [],
   }
   async function association(name: string, responsible = owner) {
     const { id } = await portal.create(responsible, {
@@ -241,6 +251,24 @@ try {
     [second]
   )
   assert.deepEqual([retried.sent_at, retried.attempts], [null, 1])
+  // A responsible asked to confirm an access request is still asked after their accounts are merged.
+  const confirmation = randomUUID()
+  await db.insert(associationMail).values({
+    id: confirmation,
+    mail: {
+      id: confirmation,
+      to: "responsible@example.org",
+      subject: "Conferma",
+      text: "",
+      accessConfirmation: { associationId: alfa, requestId: randomUUID(), sub: "responsible-a" },
+    },
+  })
+  await db.transaction((tx) => applyAssociationMerge(tx as never, { from: "responsible-a", into: "responsible-b" }))
+  const [confirming] = await sqlClient.unsafe(
+    `SELECT mail->'accessConfirmation'->>'sub' AS sub FROM web_association_mail WHERE id = $1`,
+    [confirmation]
+  )
+  assert.equal(confirming.sub, "responsible-b")
   // A merge between the outbox claiming an invitation and resolving it: the claim is void, not a cancellation.
   const third = randomUUID()
   await events.create(merged, { id: third, associationId: alfa, content })
@@ -355,9 +383,120 @@ try {
   const [catalog] = await sqlClient.unsafe(`SELECT count(*)::int AS n FROM web_associations WHERE name = 'Gamma'`)
   assert.equal(catalog.n, 0)
 
+  // Home reads every association's events at once: the same items as from each calendar, with a bypassed event still
+  // to answer after it started, a cancelled one and an old approved one among them.
+  const bypassedEvent = randomUUID()
+  await events.createAsPoliNetwork(staff, {
+    id: bypassedEvent,
+    associationId: epsilon,
+    content: { ...content, coOrganizerIds: [delta] },
+  })
+  await events.command({ ...staff, override: true }, { id: bypassedEvent, revision: 0, action: "publish" })
+  const takenBack = randomUUID()
+  await events.createAsPoliNetwork(staff, {
+    id: takenBack,
+    associationId: epsilon,
+    content: { ...content, coOrganizerIds: [] },
+  })
+  await events.command(staff, { id: takenBack, revision: 0, action: "submit" })
+  await events.command(staff, { id: takenBack, revision: 1, action: "withdraw" })
+  const draft = randomUUID()
+  await events.create(epsilonOwner, { id: draft, associationId: epsilon, content: { ...content, coOrganizerIds: [] } })
+  const cancelled = randomUUID()
+  await events.create(epsilonOwner, {
+    id: cancelled,
+    associationId: epsilon,
+    content: { ...content, coOrganizerIds: [delta] },
+  })
+  await events.command(epsilonOwner, { id: cancelled, revision: 0, action: "submit" })
+  await events.command(staff, {
+    id: cancelled,
+    revision: 1,
+    action: "approve",
+    overrideConsent: true,
+    note: "Confirmed by phone",
+  })
+  await events.command(epsilonOwner, { id: cancelled, revision: 2, action: "cancel", note: "" })
+  await sqlClient.unsafe(
+    `UPDATE web_association_event
+     SET published = jsonb_set(published, '{content,startsAt}', to_jsonb('2020-01-01T10:00:00.000Z'::text)) WHERE id = $1`,
+    [bypassedEvent]
+  )
+  const kindsFound = new Set<string>()
+  const register = await registry.list()
+  for (const viewer of [staff, owner, partner, merged, gammaOwner, deltaOwner, epsilonOwner]) {
+    const pending = await events.forHome(viewer, register)
+    for (const r of register) {
+      if (r.deletedAt || (!viewer.operator && !r.members.some((m) => m.sub === viewer.sub && m.active))) {
+        assert.equal(pending.get(r.id)?.length ?? 0, 0)
+        continue
+      }
+      const byId = (items: ReturnType<typeof eventItems>) =>
+        items
+          // An approver's home never announces events, so they are not read.
+          .filter((i) => !viewer.operator || i.kind !== "event.upcoming")
+          .toSorted((a, b) => `${a.targetId}${a.kind}`.localeCompare(`${b.targetId}${b.kind}`))
+      const found = byId(eventItems(pending.get(r.id) ?? [], r.id))
+      const named = new Map(pending.get(r.id)?.map((e) => [e.id, e.organizerNamed]))
+      const listed = (await events.list(viewer, r.id)).map((e) => ({ ...e, organizerNamed: named.get(e.id) ?? true }))
+      assert.deepEqual(found, byId(eventItems(listed, r.id)))
+      for (const item of found) kindsFound.add(`${item.kind} ${item.targetId}`)
+    }
+  }
+  for (const expected of [
+    `event.toAnswer ${bypassedEvent}`,
+    `event.toAnswer ${waitingGamma}`,
+    `event.draft ${takenBack}`,
+    `event.draft ${draft}`,
+  ])
+    assert.ok(kindsFound.has(expected), expected)
+  assert.ok(![...kindsFound].some((k) => k.endsWith(cancelled)))
+  assert.equal(await events.countSubmitted(), (await events.queue(staff, "submitted")).length)
+
+  // The home of a large register: one read of it and one of the events. The time is logged, not asserted.
+  await sqlClient.unsafe(
+    `INSERT INTO web_association_registry (id, state, creation_key)
+     SELECT n.id, jsonb_set(r.state, '{id}', to_jsonb(n.id::text)), n.id::text
+     FROM web_association_registry r, (SELECT gen_random_uuid() AS id FROM generate_series(1, 300)) n WHERE r.id = $1`,
+    [epsilon]
+  )
+  const home = createHomeService(registry, events, noPromotions)
+  await home.home(epsilonOwner)
+  const startedAt = performance.now()
+  const { items } = await home.home(epsilonOwner)
+  const homeMs = Math.round(performance.now() - startedAt)
+  assert.ok(items.some((i) => i.kind === "event.draft" && i.targetId === draft))
+  // The dashboard's counts, against the directory and the queue they replace, with a deleted association's events.
+  assert.equal((await portal.count()).count, (await portal.directory(staff)).length)
+  assert.ok((await registry.list()).some((r) => r.deletedAt && r.registered))
+  await sqlClient.unsafe(
+    `UPDATE web_association_event SET status = 'approved', deleted_at = NULL WHERE starts_at IS NOT NULL`
+  )
+  const approved = (await events.queue(staff, "approved")).length
+  // Some event left with an association deleted since: neither shows it.
+  await sqlClient.unsafe(`UPDATE web_association_event SET managed_by = 'association', association_id =
+      (SELECT id FROM web_association_registry WHERE state->>'deletedAt' IS NOT NULL LIMIT 1)
+    WHERE id = (SELECT id FROM web_association_event WHERE status = 'approved' ORDER BY starts_at LIMIT 1)`)
+  assert.equal((await events.queue(staff, "approved")).length, approved - 1)
+  const starts = (await events.queue(staff, "approved")).flatMap((e) =>
+    e.content.startsAt ? [romeDay(new Date(e.content.startsAt)).slice(0, 7)] : []
+  )
+  assert.ok(starts.length > 0)
+  const byMonth = await events.approvedByMonth(staff, { months: 60, ahead: 12 })
+  assert.equal(byMonth.length, 60)
+  for (const { month, count } of byMonth) assert.equal(count, starts.filter((start) => start === month).length, month)
+  const covered = starts.filter((start) => start >= byMonth[0].month && start <= byMonth[59].month)
+  assert.equal(
+    byMonth.reduce((total, { count }) => total + count, 0),
+    covered.length
+  )
+  await assert.rejects(events.approvedByMonth(owner, { months: 12, ahead: 2 }), /approval is required/)
+
   console.log(
     JSON.stringify({
+      homeMs,
       checked: [
+        "counts for the dashboard",
         "create and replay",
         "co-organizer listing",
         "calendar",
@@ -369,6 +508,7 @@ try {
         "merge during delivery",
         "PoliNetwork's own event",
         "merge moves events",
+        "home",
       ],
     })
   )

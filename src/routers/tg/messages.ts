@@ -1,12 +1,14 @@
-import { and, desc, eq } from "drizzle-orm"
+import { and, asc, eq, gte, sql } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
-import { botReadOrDashboard, SCOPE } from "@/idp/policies"
+import { botReadOrDashboard, dashboard, SCOPE } from "@/idp/policies"
 import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
+import { DayCountsSchema, DaysSchema, firstOfDays } from "@/utils/calendar"
 import { DecryptError } from "@/utils/cipher"
 import { messageContext, tgMessagesCipher } from "@/utils/messages"
+import { newestMessagesFirst } from "./messages-order"
 
 const s = SCHEMA.TG
 const message = z.object({
@@ -24,6 +26,9 @@ const message = z.object({
 })
 type Message = z.infer<typeof message>
 
+/** Rows per insert in `add`: 5 parameters each, far below PostgreSQL's limit of 65,535 per statement. */
+const ADD_CHUNK_ROWS = 1000
+
 function padChatId(chatId: number): number {
   if (chatId < 0) return chatId
 
@@ -37,6 +42,21 @@ function padChatId(chatId: number): number {
 }
 
 export default createTRPCRouter({
+  /**
+   * How many messages were sent on each of the last `days` days (Europe/Rome), oldest first; a day without any is left
+   * out. The last complete day is yesterday, counted by the nightly retention job, so no message is read here.
+   */
+  history: policy(dashboard("tg:messages:read"))
+    .input(DaysSchema)
+    .output(DayCountsSchema)
+    .query(({ input }) =>
+      // As text: Bun's driver returns a `date` as a `Date`, whatever the column's mode.
+      DB.select({ date: sql<string>`to_char(${s.messageDays.day}, 'YYYY-MM-DD')`, count: s.messageDays.messages })
+        .from(s.messageDays)
+        .where(gte(s.messageDays.day, firstOfDays(new Date(), input.days)))
+        .orderBy(asc(s.messageDays.day))
+    ),
+
   get: policy(botReadOrDashboard("tg:messages:read"))
     .input(z.object({ chatId: z.number(), messageId: z.number() }))
     .output(
@@ -82,19 +102,26 @@ export default createTRPCRouter({
     .input(z.object({ messages: z.array(message) }))
     .output(z.object({ error: z.union([z.null(), z.enum(["ENCRYPT_ERROR"])]) }))
     .mutation(async ({ input }) => {
+      let rows: (typeof s.messages.$inferInsert)[]
       try {
-        const messages = input.messages.map(async (m) => ({
-          ...m,
-          message: tgMessagesCipher.encrypt(m.message, messageContext(m)),
-        }))
-        const awaitedMessages = await Promise.all(messages)
-        await DB.insert(s.messages).values(awaitedMessages).onConflictDoNothing()
+        rows = input.messages.map((m) => ({ ...m, message: tgMessagesCipher.encrypt(m.message, messageContext(m)) }))
+      } catch (err) {
+        logger.error(err, "error while encrypting telegram messages")
+        return { error: "ENCRYPT_ERROR" }
+      }
+
+      // The bot sends again every message of a failed batch, with the newer ones: stored chunk by chunk, a batch of any
+      // size stays under PostgreSQL's 65,535 parameters per statement. A resent row is skipped by the primary key, so a
+      // chunk stored before a failure needs no transaction. The output keeps its one error: the bot retries on any.
+      try {
+        for (let at = 0; at < rows.length; at += ADD_CHUNK_ROWS) {
+          await DB.insert(s.messages)
+            .values(rows.slice(at, at + ADD_CHUNK_ROWS))
+            .onConflictDoNothing()
+        }
         return { error: null }
       } catch (err) {
-        logger.error(
-          err,
-          `error while encrypting ${input.messages.length > 1 ? "some telegram messages" : "a telegam message"}`
-        )
+        logger.error(err, `error while storing ${rows.length} telegram messages`)
         return { error: "ENCRYPT_ERROR" }
       }
     }),
@@ -121,7 +148,7 @@ export default createTRPCRouter({
             : eq(s.messages.authorId, input.userId)
         )
         .leftJoin(SCHEMA.TG.groups, eq(s.messages.chatId, SCHEMA.TG.groups.telegramId))
-        .orderBy(desc(s.messages.timestamp))
+        .orderBy(newestMessagesFirst(Boolean(input.chatId)))
         .limit(input.limit)
 
       if (!res) return { messages: null, error: "NOT_FOUND" }
@@ -147,9 +174,10 @@ export default createTRPCRouter({
 
         return { messages, error: null }
       } catch (error) {
+        // The output schema drops any other key: callers receive `{ error }` alone, as before.
         if (error instanceof DecryptError) {
           logger.error(error, "error while decrypting a telegram message")
-          return { message: null, error: "DECRYPT_ERROR" }
+          return { error: "DECRYPT_ERROR" }
         }
 
         return { error: "INTERNAL_SERVER_ERROR" }

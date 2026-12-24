@@ -1,10 +1,12 @@
-import { desc, eq, inArray, sql } from "drizzle-orm"
+import { and, asc, count, countDistinct, desc, eq, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm"
 import type { PgTable } from "drizzle-orm/pg-core"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { activity, assignments, checklists, counters, invites, mail, persons, roleCommands } from "@/db/schema/people"
 import { courses } from "@/db/schema/polimi"
-import { emptyState, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
+import { monthEndRows } from "@/utils/calendar"
+import { type Course, TEAM_IDS } from "./contract"
+import { emptyState, MAIL_STUCK_MS, type OutboxDue, type PeopleState, type PeopleStore, type UnitOfWork } from "./types"
 
 type Transaction = Parameters<Parameters<(typeof DB)["transaction"]>[0]>[0]
 /** The database, or a transaction the People one runs inside (as a savepoint). */
@@ -22,6 +24,9 @@ const iso = (value: Date | null) => value?.toISOString() ?? null
 const time = (value: string | null) => (value ? new Date(value) : null)
 /** Bun's driver returns `date` columns as a `Date` at UTC midnight, whatever the column's mode. */
 const day = (value: string | Date | null) => (value instanceof Date ? value.toISOString().slice(0, 10) : value)
+
+/** Leaves out the roles in a team that no longer exists, as `assignmentsOf` (src/people/model.ts) does. */
+const inExistingTeam = or(ne(assignments.kind, "team"), inArray(assignments.team, [...TEAM_IDS]))
 
 /** How each collection of the state maps to its table, in an order that satisfies the foreign keys. */
 const TABLES = [
@@ -120,19 +125,22 @@ async function loadState(tx: Transaction): Promise<PeopleState> {
   }
   for (const r of await tx.select().from(counters)) state.counters[r.key] = r.value
   // Reference data: read with the register, never written back.
-  for (const c of await tx.select().from(courses))
-    state.courses[c.code] = {
-      code: c.code,
-      name: c.name,
-      level: c.level,
-      school: c.school,
-      regulation: c.regulation,
-      campuses: c.campuses,
-      languages: c.languages,
-      active: c.active,
-    }
+  for (const c of await readCourses(tx)) state.courses[c.code] = c
   return state
 }
+
+/** The columns of `polimi_courses` People shows: a course as `C.Course` has it. */
+const courseColumns = {
+  code: courses.code,
+  name: courses.name,
+  level: courses.level,
+  school: courses.school,
+  regulation: courses.regulation,
+  campuses: courses.campuses,
+  languages: courses.languages,
+  active: courses.active,
+}
+const readCourses = (db: Pick<Transaction, "select">): Promise<Course[]> => db.select(courseColumns).from(courses)
 
 const ends = (value: unknown, previous: unknown) =>
   !!(value as { endedOn?: string | null }).endedOn && !(previous as { endedOn?: string | null }).endedOn
@@ -206,6 +214,32 @@ async function readActivity(db: Pick<Transaction, "select">, personId: string) {
   return rows.map((r) => ({ personId: r.personId, actor: r.actor, text: r.text, at: r.at.toISOString() }))
 }
 
+async function readOutbox(db: Pick<Transaction, "select">, at: Date): Promise<OutboxDue> {
+  const commands = await db
+    .select({ id: roleCommands.id, createdAt: roleCommands.createdAt })
+    .from(roleCommands)
+    .where(eq(roleCommands.status, "queued"))
+    .orderBy(asc(roleCommands.createdAt), asc(roleCommands.id))
+  const due = and(eq(mail.status, "pending"), or(isNull(mail.retryAt), lte(mail.retryAt, at)))
+  const stuck = and(eq(mail.status, "sending"), lt(mail.attemptedAt, new Date(at.getTime() - MAIL_STUCK_MS)))
+  const [counts] = await db
+    .select({
+      mail: sql<number>`count(*) filter (where ${due})`.mapWith(Number),
+      oldestMailAt: sql<Date | null>`min(${invites.sentAt}) filter (where ${due})`.mapWith(invites.sentAt),
+      stuck: sql<number>`count(*) filter (where ${stuck})`.mapWith(Number),
+    })
+    .from(mail)
+    // Every email is an invite's, `invite:<invite ID>`: it was queued when the invite was sent.
+    .leftJoin(invites, eq(mail.id, sql`'invite:' || ${invites.id}`))
+    .where(inArray(mail.status, ["pending", "sending"]))
+  return {
+    commands: commands.map((c) => ({ id: c.id, createdAt: c.createdAt.toISOString() })),
+    mail: counts?.mail ?? 0,
+    oldestMailAt: iso(counts?.oldestMailAt ?? null),
+    stuck: counts?.stuck ?? 0,
+  }
+}
+
 export function createPeoplePgStore(db: Database): PeopleStore {
   return {
     transaction: (fn) =>
@@ -233,5 +267,55 @@ export function createPeoplePgStore(db: Database): PeopleStore {
         return result
       }),
     activity: (personId) => readActivity(db, personId),
+    listCourses: () => readCourses(db),
+    roleRevision: async () => {
+      const [row] = await db.select({ value: counters.value }).from(counters).where(eq(counters.key, "roleRevision"))
+      return row?.value ?? 0
+    },
+    outbox: (at) => readOutbox(db, at),
+    async counts() {
+      const { personId, team, kind, endedOn } = assignments
+      // One pass: a row for everyone, then one per team (and one, without a team, for the other roles).
+      const rows = await db
+        .select({
+          all: sql`grouping(${team})`.mapWith(Number),
+          team,
+          people: countDistinct(personId),
+          inTeams: sql`count(distinct ${personId}) filter (where ${kind} = 'team')`.mapWith(Number),
+        })
+        .from(assignments)
+        .where(and(isNull(endedOn), inExistingTeam))
+        .groupBy(sql`grouping sets ((), (${team}))`)
+      const total = rows.find((row) => row.all === 1)
+      return {
+        volunteers: total?.people ?? 0,
+        inTeams: total?.inTeams ?? 0,
+        teams: TEAM_IDS.map((id) => ({
+          team: id,
+          people: rows.find((row) => row.all === 0 && row.team === id)?.people ?? 0,
+        })),
+      }
+    },
+    volunteersByMonth(now, months) {
+      const { personId, since, endedOn } = assignments
+      const held = and(
+        sql`${since} <= measured.day`,
+        or(isNull(endedOn), sql`${endedOn} > measured.day`),
+        inExistingTeam
+      )
+      return db
+        .select({ month: sql<string>`measured.month`, count: countDistinct(personId) })
+        .from(monthEndRows(now, months).rows)
+        .leftJoin(assignments, held)
+        .groupBy(sql`measured.month`)
+        .orderBy(sql`measured.month`)
+    },
+    async awaitingApproval() {
+      const [row] = await db
+        .select({ count: count() })
+        .from(assignments)
+        .where(and(isNull(assignments.endedOn), eq(assignments.status, "needs_approval")))
+      return row?.count ?? 0
+    },
   }
 }

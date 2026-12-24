@@ -80,6 +80,14 @@ export function memoryStore() {
       log(id, entry)
     },
 
+    async feeTotals(year) {
+      const totals = { due: 0, uploaded: 0, paid: 0, exempt: 0 }
+      for (const fee of fees) if (fee.year === year) totals[fee.status]++
+      return totals
+    },
+    async activeCount() {
+      return rows.filter((r) => r.endedOn === null).length
+    },
     async fees(filter) {
       return structuredClone(
         fees

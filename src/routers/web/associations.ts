@@ -1,9 +1,11 @@
 import { TRPCError } from "@trpc/server"
 import z from "zod"
-import { associationEvents, associationStore } from "@/associations"
-import { httpUrl, linkSchema } from "@/associations/contract"
+import { associationEvents, associationStore, courseCatalogue } from "@/associations"
+import { httpUrl, linkSchema, publicContactSchema } from "@/associations/contract"
+import { catalogueWithin } from "@/associations/courses"
 import { audit } from "@/audit/option"
 import { dashboard, publicData } from "@/idp/policies"
+import { logger } from "@/logger"
 import { createTRPCRouter, policy } from "@/trpc"
 
 const associationLinksSchema = z.object({
@@ -27,6 +29,26 @@ const associationSchema = z.object({
   logo: z.string().nullable(),
   links: associationLinksSchema,
   extraLinks: z.array(linkSchema).optional(),
+  /** The Polimi courses the published profile names. */
+  courses: z
+    .array(
+      z.object({
+        code: z.number(),
+        name: z.string(),
+        level: z.enum(["bachelor", "master", "single-cycle"]),
+        school: z.enum(["auic", "icat", "3i", "design"]),
+        /** "96/23" (current) or "270" (older): the same degree can be listed under both, with different codes. */
+        regulation: z.string(),
+      })
+    )
+    .optional(),
+  /** The association refers to every course ("trasversale"). */
+  crossProgramme: z.boolean().optional(),
+  campuses: z.array(z.string()).optional(),
+  /** The published profile's public contacts, by function. */
+  contacts: z
+    .array(publicContactSchema.pick({ function: true, label: true, email: true, name: true, phone: true }))
+    .optional(),
 })
 
 const publicAssociation = z.object({ id: z.number(), name: z.string() })
@@ -65,6 +87,16 @@ export default createTRPCRouter({
     .output(z.array(associationSchema))
     .query(async () => {
       const records = await associationStore.published()
+      // Course names are joined here, from the published profile only: a profile under review names none.
+      // The list never depends on it: when the catalogue cannot be read, or takes too long, the courses are left out (not emptied), and
+      // every association is still listed.
+      const named = records.some((r) => r.published?.courses.length)
+        ? await catalogueWithin(courseCatalogue()).catch((error: unknown) => {
+            logger.warn({ err: error }, "Course catalogue unavailable: associations listed without their courses")
+            return null
+          })
+        : []
+      const byCode = new Map((named ?? []).map((c) => [c.code, c]))
       return records
         .filter((r) => r.status !== "archived" && r.legacyId !== null)
         .sort((a, b) => (a.legacyId ?? 0) - (b.legacyId ?? 0))
@@ -92,6 +124,39 @@ export default createTRPCRouter({
               spotify: first("spotify"),
             },
             extraLinks: links,
+            courses:
+              named === null && p.courses.length
+                ? undefined
+                : p.courses.flatMap((code) => {
+                    const course = byCode.get(code)
+                    return course
+                      ? [
+                          {
+                            code,
+                            name: course.name,
+                            level: course.level,
+                            school: course.school,
+                            regulation: course.regulation,
+                          },
+                        ]
+                      : []
+                  }),
+            crossProgramme: p.crossProgramme,
+            campuses: p.campuses,
+            contacts: p.contacts.flatMap((stored) => {
+              const { data } = publicContactSchema.safeParse(stored)
+              return data
+                ? [
+                    {
+                      function: data.function,
+                      label: data.label,
+                      email: data.email,
+                      name: data.name,
+                      phone: data.phone,
+                    },
+                  ]
+                : []
+            }),
           }
         })
     }),

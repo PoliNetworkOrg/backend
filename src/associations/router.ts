@@ -4,7 +4,11 @@ import { type AuditTargetOf, audit } from "@/audit/option"
 import { uploadBlob } from "@/azure/blob"
 import { SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
+import { CountSchema } from "@/utils/count-schema"
 import * as C from "./contract"
+import { type DeliveryOperator, emptyDeliveryOperator } from "./delivery/operator"
+import { createAssociationDeliveryRouter } from "./delivery/router"
+import type { createHomeService } from "./home"
 import type { createAssociationService } from "./service"
 
 export const MAX_LOGO_BYTES = 1024 * 1024
@@ -65,6 +69,16 @@ export async function normalizeImage(bytes: Buffer, mime: string, limits: ImageL
 }
 export const normalizeLogo = (bytes: Buffer, mime: string) => normalizeImage(bytes, mime, LOGO)
 
+/**
+ * Decides and schedules promotion requests, together with `admin:access`; `associations:review` does not imply it.
+ * Created by hand in PoliNetwork Auth, like the others.
+ */
+export const PROMOTION_REVIEW_PERMISSION = "associations:promotions:review"
+/**
+ * Manages the promotion credits (rules, semesters, adjustments, sanctions), together with `admin:access`. Created by
+ * hand in PoliNetwork Auth, like the others.
+ */
+export const CREDITS_PERMISSION = "associations:credits:manage"
 /** Approves registrations, access requests and representatives, together with `admin:access`. */
 export const REVIEW_PERMISSION = "associations:review"
 /**
@@ -82,7 +96,28 @@ const idOf = (value: unknown) => {
 const target: AuditTargetOf = ({ input }) => ({ type: "web.association", id: idOf(input) })
 const savedTarget: AuditTargetOf = ({ data }) => ({ type: "web.association", id: idOf(data) })
 
-type Identity = (sub: string) => Promise<{ name: string; email?: string }>
+type Identity = (sub: string) => Promise<{ name: string; email?: string; identity?: C.RequesterIdentity }>
+export type SupportContactStore = {
+  get(): Promise<C.SupportContacts>
+  /** Saves the contacts and returns the ones they replaced, read under the same lock. */
+  replace(value: C.SupportContacts, actor: string): Promise<{ before: C.SupportContacts; after: C.SupportContacts }>
+}
+/** In memory, for tests and previews. */
+export function memorySupportContacts(initial: C.SupportContacts = { emails: [], whatsapp: [] }): SupportContactStore {
+  let value = initial
+  return {
+    get: async () => value,
+    replace: async (next) => {
+      const before = value
+      value = next
+      return { before, after: next }
+    },
+  }
+}
+/** The audit log keeps how many contacts there are, never the addresses and numbers. */
+const contactCounts = (c: C.SupportContacts) => ({ emails: c.emails.length, whatsapp: c.whatsapp.length })
+const sameNumber = (a: string, b: string) => a.replace(/\D/g, "") === b.replace(/\D/g, "")
+const settingsTarget: AuditTargetOf = () => ({ type: "web.association.settings", id: "supportContacts" })
 
 /** Procedures that know who is calling: `scoped` with the account only, `user` also with its name and email. */
 export function viewerProcedures(identity: Identity) {
@@ -97,13 +132,15 @@ export function viewerProcedures(identity: Identity) {
           name: ctx.actor.sub,
           operator: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION),
           override: ctx.can("admin:access") && ctx.can(REVIEW_PERMISSION) && ctx.can(OVERRIDE_PERMISSION),
+          promotionReviewer: ctx.can("admin:access") && ctx.can(PROMOTION_REVIEW_PERMISSION),
+          creditsManager: ctx.can("admin:access") && ctx.can(CREDITS_PERMISSION),
         },
       },
     })
   })
   const user = scoped.use(async ({ ctx, next }) => {
     const subject = await identity(ctx.viewer.sub)
-    return next({ ctx: { viewer: { ...ctx.viewer, name: subject.name, email: subject.email } } })
+    return next({ ctx: { viewer: { ...ctx.viewer, ...subject } } })
   })
   return { signedIn, scoped, user }
 }
@@ -111,10 +148,15 @@ export function viewerProcedures(identity: Identity) {
 export function createAssociationRouter(
   service: ReturnType<typeof createAssociationService>,
   identity: Identity = async (sub) => ({ name: sub }),
-  reserveUpload: (sub: string) => Promise<boolean> = async () => false
+  reserveUpload: (sub: string) => Promise<boolean> = async () => false,
+  contacts: SupportContactStore = memorySupportContacts(),
+  delivery: DeliveryOperator = emptyDeliveryOperator,
+  home: ReturnType<typeof createHomeService> = { home: async () => ({ items: [], counters: null }) }
 ) {
   const { signedIn, scoped, user } = viewerProcedures(identity)
   return createTRPCRouter({
+    /** Unknown delivery outcomes and their resolution, for the reviewers. */
+    delivery: createAssociationDeliveryRouter(delivery, REVIEW_PERMISSION),
     uploadLogo: scoped
       .meta(audit.minimal({ target }))
       .input(
@@ -145,7 +187,18 @@ export function createAssociationRouter(
         return { url: uploaded.url }
       }),
     list: scoped.output(C.dashboardSchema).query(({ ctx }) => service.list(ctx.viewer)),
-    directory: signedIn.output(C.directorySchema).query(() => service.directory()),
+    directory: scoped.output(C.directorySchema).query(({ ctx }) => service.directory(ctx.viewer)),
+    /** What needs the account's attention across its associations and, for approvers, how long their queues are. */
+    home: scoped.output(C.homeSchema).query(({ ctx }) => home.home(ctx.viewer)),
+    /** What a merge would move and drop, for the approver about to confirm it. */
+    mergePreview: scoped
+      .input(z.object({ id: C.refSchema.shape.id, destinationId: C.refSchema.shape.id }))
+      .output(C.mergePreviewSchema)
+      .query(({ ctx, input }) => service.mergePreview(ctx.viewer, input)),
+    /** How many associations `directory` lists. */
+    count: signedIn.output(CountSchema).query(() => service.count()),
+    /** Politecnico's courses and campuses a profile may name. */
+    courses: scoped.output(C.coursesSchema).query(({ ctx }) => service.courses(ctx.viewer)),
     get: scoped
       .input(C.refSchema)
       .output(C.detailSchema)
@@ -157,19 +210,43 @@ export function createAssociationRouter(
       .output(C.refSchema)
       .mutation(({ ctx, input }) => service.create(ctx.viewer, input, () => ctx.audit.skip())),
     command: user
-      // Profiles and free text stay in the association's own history; the audit keeps the decision.
+      // Profiles, contacts and free text stay in the association's own history; the audit keeps the decision.
       .meta(
         audit.full({
-          fields: ["action", "requestId", "decision", "status", "hide", "role", "remove", "sub", "destinationId"],
+          fields: [
+            "action",
+            "requestId",
+            "decision",
+            "status",
+            "hide",
+            "role",
+            "remove",
+            "sub",
+            "destinationId",
+            "step",
+            "leave",
+          ],
           target,
         })
       )
       .input(C.commandSchema)
       .output(C.refSchema)
       .mutation(async ({ ctx, input }) => {
-        const { id, replayed, before, after, movedEvents } = await service.command(ctx.viewer, input)
+        // Only a contact PoliNetwork lists now: the reviewers look for the message there. The service refuses any other
+        // after replaying a retry, which answers as the first call did even if the contacts changed since.
+        let unlistedContact = false
+        if (input.action === "access" && input.verification?.method === "message") {
+          const { channel, to } = input.verification
+          const current = await contacts.get()
+          unlistedContact = !(channel === "email"
+            ? current.emails.some((email) => email.toLowerCase() === to.toLowerCase())
+            : current.whatsapp.some((number) => sameNumber(number, to)))
+        }
+        const { id, replayed, unchanged, before, after, movedEvents } = await service.command(ctx.viewer, input, {
+          unlistedContact,
+        })
         // A retried command changed nothing the first call did not already record.
-        if (replayed) ctx.audit.skip()
+        if (replayed || unchanged) ctx.audit.skip()
         // The Direttivo's direct changes name what they changed: a representative's role, the deletion, the merge.
         else if (before !== undefined || after !== undefined) ctx.audit.set({ before, after })
         // A merge moves the source's calendar events too: each one is recorded, and the merge counts them.
@@ -186,15 +263,35 @@ export function createAssociationRouter(
       .query(({ input }) => service.invitation(input.token)),
     // Never the token: it is the invitation itself.
     accept: user
-      .meta(audit.minimal({ target: savedTarget }))
+      .meta(audit.full({ fields: [], target: savedTarget }))
       .input(C.inviteSchema)
       .output(C.refSchema)
-      .mutation(({ ctx, input }) => service.accept(ctx.viewer, input.token)),
+      .mutation(async ({ ctx, input }) => {
+        const { id, replayed, before, after } = await service.accept(ctx.viewer, input.token)
+        // A retry by the account that accepted changed nothing.
+        if (replayed) ctx.audit.skip()
+        // Whether access began at once, and with which role.
+        else ctx.audit.set({ before, after })
+        return { id }
+      }),
+    /** Where applicants can write to PoliNetwork: every signed-in account reads them. */
+    supportContacts: signedIn.output(C.supportContactsSchema).query(() => contacts.get()),
+    setSupportContacts: scoped
+      .meta(audit.full({ fields: [], target: settingsTarget }))
+      .input(C.supportContactsSchema)
+      .output(C.supportContactsSchema)
+      .mutation(async ({ ctx, input }) => {
+        if (!ctx.viewer.operator) throw new TRPCError({ code: "FORBIDDEN" })
+        const { before, after } = await contacts.replace(input, ctx.viewer.sub)
+        if (JSON.stringify(before) === JSON.stringify(after)) ctx.audit.skip()
+        else ctx.audit.set({ before: contactCounts(before), after: contactCounts(after) })
+        return after
+      }),
     lookup: signedIn
       .input(C.refSchema)
       .output(z.object({ id: z.uuid(), name: z.string(), revision: z.number() }))
       .query(async ({ input }) => {
-        const item = (await service.directory()).find((r) => r.id === input.id)
+        const item = await service.lookup(input.id)
         if (!item) throw new TRPCError({ code: "NOT_FOUND" })
         return item
       }),

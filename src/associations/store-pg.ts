@@ -1,24 +1,23 @@
+import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
-import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm"
+import { and, count, eq, inArray, notInArray, or, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
-import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { httpUrl, linkSchema, type Profile, profileSchema } from "./contract"
+import { getsCredits } from "./credits"
+import { beforeRegisteredInsert, settleCredits } from "./credits-pg"
 import { moveEventAndInvitation } from "./events"
+import { requireLiveAssociationActor } from "./live-actor"
 import { sealInvitation } from "./mail-secret"
+import { movePromotions, withdrawPromotions } from "./promotions-pg"
 import type { ChangeEffects, MovedEvent, Record, Store } from "./service"
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 
-/** A retired account's permissions belong to its old session. Keep the subject live until the write commits. */
-export async function requireLiveAssociationActor(tx: Tx, sub: string) {
-  await lockAccountMerge(tx, "shared")
-  const [alias] = await tx.select({ sub: mergedSubjects.sub }).from(mergedSubjects).where(eq(mergedSubjects.sub, sub))
-  if (alias)
-    throw new TRPCError({ code: "CONFLICT", message: "Your account was merged. Sign in again before continuing." })
-}
+/** Archived or deleted, an association can no longer be represented: its open promotions are withdrawn. */
+const ended = (r: Record) => r.status === "archived" || !!r.deletedAt
 /** PostgreSQL counts Unicode characters while the portal contract limits UTF-16 code units. */
 const legacyText = (value: string, limit: number) =>
   value
@@ -26,11 +25,22 @@ const legacyText = (value: string, limit: number) =>
     .slice(0, limit)
     .replace(/[\uD800-\uDBFF]$/, "")
 
+/** A profile saved before courses, campuses and contacts existed lists none. */
+function withDefaults(value: Profile): Profile {
+  return {
+    ...value,
+    courses: value.courses ?? [],
+    crossProgramme: value.crossProgramme ?? false,
+    campuses: value.campuses ?? [],
+    contacts: value.contacts ?? [],
+  }
+}
+
 /** SQL prefilters legacy profiles. Enforce the portal's text limits and URL validity on read. */
-function readRecord(record: Record) {
+export function readRecord(record: Record) {
   function profile(value: Profile) {
     return {
-      ...value,
+      ...withDefaults(value),
       name: legacyText(value.name, 200) || "Association",
       descriptionIt: legacyText(value.descriptionIt, 20_000),
       descriptionEn: legacyText(value.descriptionEn, 20_000),
@@ -41,6 +51,23 @@ function readRecord(record: Record) {
   }
   record.profile = profile(record.profile)
   if (record.published) record.published = profile(record.published)
+  for (const q of record.requests) if (q.profile) q.profile = withDefaults(q.profile)
+  record.contacts ??= []
+  record.collaboration ??= { open: false, contactId: null, updatedAt: null }
+  record.handover ??= null
+  return record
+}
+
+/** A migrated record's public text, kept apart from the published profile until it is published again. */
+function withImportedText(record: Record) {
+  if (record.published && record.importedPublicationText) {
+    const text = record.importedPublicationText
+    record.published = {
+      ...record.published,
+      ...text,
+      name: text.name.trim() ? text.name : record.published.name,
+    }
+  }
   return record
 }
 
@@ -106,7 +133,7 @@ export function createAssociationStore(db: typeof DB): Store {
         .from(associationRegistry)
         // Built in SQL: a JSON text parameter cast to jsonb arrives from Bun SQL as a jsonb string and matches nothing.
         .where(
-          sql`${associationRegistry.state}->'invitations' @> jsonb_build_array(jsonb_build_object('hash', ${hash}::text))`
+          sql`${associationRegistry.state}->'invitations' @> jsonb_build_array(jsonb_build_object('hash', ${hash}::text)) OR ${associationRegistry.state}->'acceptedInvitations' @> jsonb_build_array(jsonb_build_object('hash', ${hash}::text))`
         )
       return row ? readRecord(row.state) : null
     },
@@ -117,31 +144,37 @@ export function createAssociationStore(db: typeof DB): Store {
         .where(
           sql`(${associationRegistry.state}->>'registered')::boolean AND jsonb_typeof(${associationRegistry.state}->'published') = 'object'`
         )
-      return rows.map(({ state }) => {
-        const record = readRecord(state)
-        if (record.published && record.importedPublicationText) {
-          const text = record.importedPublicationText
-          record.published = {
-            ...record.published,
-            ...text,
-            name: text.name.trim() ? text.name : record.published.name,
-          }
-        }
-        return record
-      })
+      return rows.map(({ state }) => withImportedText(readRecord(state)))
     },
-    async create(state, commandId, actor) {
+    async active() {
+      const rows = await db
+        .select({ state: associationRegistry.state })
+        .from(associationRegistry)
+        .where(
+          sql`(${associationRegistry.state}->>'registered')::boolean AND ${associationRegistry.state}->>'status' = 'active'`
+        )
+      return rows.map(({ state }) => withImportedText(readRecord(state)))
+    },
+    async countActive() {
+      const { state } = associationRegistry
+      const [row] = await db
+        .select({ count: count() })
+        .from(associationRegistry)
+        .where(
+          sql`(${state}->>'registered')::boolean AND ${state}->>'status' = 'active' AND ${state}->>'deletedAt' IS NULL`
+        )
+      return row?.count ?? 0
+    },
+    async create(state, commandId, actor, prepare) {
       const creationKey = `${actor}:${commandId}`
-      return db.transaction(async (tx) => {
-        await requireLiveAssociationActor(tx, actor)
-        // Per-account lock bounds abandoned submissions and concurrent retries without blocking other applicants.
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${actor}, 0))`)
+      /** The registrations this command already saved. */
+      const saved = (on: Pick<Tx, "select">) => {
         // A retry can carry the same command after signing back in as the surviving account.
-        const previousKeys = tx
+        const previousKeys = on
           .select({ key: sql<string>`${mergedSubjects.sub} || ':' || ${commandId}` })
           .from(mergedSubjects)
           .where(eq(mergedSubjects.intoSub, actor))
-        const existing = await tx
+        return on
           .select({
             id: associationRegistry.id,
             key: associationRegistry.creationKey,
@@ -151,6 +184,16 @@ export function createAssociationStore(db: typeof DB): Store {
           .where(
             or(eq(associationRegistry.creationKey, creationKey), inArray(associationRegistry.creationKey, previousKeys))
           )
+      }
+      // Before the transaction: inside it, `prepare` would need a second connection while holding one, and registrations
+      // arriving together could take every connection and wait for each other.
+      const answered = !!prepare && (await saved(db)).length > 0
+      const check = answered ? undefined : await prepare?.()
+      return db.transaction(async (tx) => {
+        await requireLiveAssociationActor(tx, actor)
+        // Per-account lock bounds abandoned submissions and concurrent retries without blocking other applicants.
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${actor}, 0))`)
+        const existing = await saved(tx)
         if (existing.length) {
           const direct = existing.find((row) => row.key === creationKey)
           const matches = (direct ? [direct] : existing).filter((row) => row.fingerprint === state.creationFingerprint)
@@ -158,6 +201,9 @@ export function createAssociationStore(db: typeof DB): Store {
             throw new TRPCError({ code: "CONFLICT", message: "This registration command ID was already used." })
           return { id: matches[0].id, replayed: true }
         }
+        // Never expected, as registrations are kept: a new one must not be saved unchecked.
+        if (answered) throw new TRPCError({ code: "CONFLICT", message: "Reload before continuing." })
+        check?.()
         // Only open applications count: rejected, withdrawn and redirected ones must not lock a user out for good.
         const [{ count }] = await tx
           .select({ count: sql<number>`count(*)::int` })
@@ -172,7 +218,9 @@ export function createAssociationStore(db: typeof DB): Store {
             code: "TOO_MANY_REQUESTS",
             message: "You already have ten registration drafts or requests. Contact PoliNetwork.",
           })
+        if (state.registered) await beforeRegisteredInsert(tx)
         await tx.insert(associationRegistry).values({ id: state.id, state, creationKey })
+        if (state.registered) await settleCredits(tx, state, actor)
         return { id: state.id, replayed: false }
       })
     },
@@ -245,6 +293,7 @@ export function createAssociationStore(db: typeof DB): Store {
             })
             .where(eq(associationEvent.id, e.id))
         }
+        if (moveEvents) await movePromotions(tx, from, to)
         moveEvents?.(moved)
         return result
       })
@@ -288,11 +337,17 @@ export function createAssociationStore(db: typeof DB): Store {
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Association not found" })
         const state = readRecord(row.state)
         const previouslyPublished = state.published
+        const wasEnded = ended(state)
+        const gotCredits = getsCredits(state)
         const effects: ChangeEffects = { mail: [], recentRequests, recentInvitation }
         const result = operation(state, effects)
         const { mail } = effects
         await syncCatalog(tx, state, previouslyPublished)
         await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, id))
+        if (!gotCredits || !isDeepStrictEqual(previouslyPublished?.courses, state.published?.courses))
+          await settleCredits(tx, state, options.actor ?? "system")
+        if (!wasEnded && ended(state))
+          await withdrawPromotions(tx, id, state.deletedAt ? "Associazione eliminata" : "Associazione archiviata")
         if (mail.length) {
           try {
             await tx.insert(associationMail).values(mail.map((m) => ({ id: m.id, mail: sealInvitation(m) })))

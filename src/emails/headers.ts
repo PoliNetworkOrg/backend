@@ -16,6 +16,7 @@ export const EMAIL_HEADERS = {
   "association-request-approved": "Richiesta approvata",
   "association-request-changes": "Integrazioni richieste",
   "association-request-rejected": "Richiesta respinta",
+  "association-credit-sanction": "Crediti azzerati",
   "association-event-approved": "Evento approvato",
   "association-event-changes": "Modifiche richieste",
   "association-event-rejected": "Evento respinto",
@@ -23,6 +24,10 @@ export const EMAIL_HEADERS = {
   "association-event-comment": "Nuovo commento",
   "association-event-cancelled": "Evento annullato",
   "association-event-deleted": "Evento eliminato",
+  "project-request-approved": "Richiesta approvata",
+  "project-request-rejected": "Richiesta respinta",
+  "project-request-update": "Aggiornamento richiesta",
+  "project-invite": "Invito come owner",
 } as const
 
 export type EmailHeaderKind = keyof typeof EMAIL_HEADERS

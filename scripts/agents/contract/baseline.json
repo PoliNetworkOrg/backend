@@ -1,0 +1,6649 @@
+{
+  "procedures": {
+    "associationCredits.account": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationCredits.adjust": {
+      "audit": {
+        "capture": "full",
+        "fields": ["amount", "associationId", "bucket"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationCredits.openPeriod": {
+      "audit": {
+        "capture": "full",
+        "fields": ["period"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationCredits.overview": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationCredits.rules": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationCredits.sanction": {
+      "audit": {
+        "capture": "full",
+        "fields": ["associationId"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationCredits.saveRules": {
+      "audit": {
+        "capture": "full",
+        "fields": [],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationEvents.approvedByMonth": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationEvents.command": {
+      "audit": {
+        "capture": "full",
+        "fields": ["accept", "action", "associationId", "id", "internal", "overrideConsent"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationEvents.create": {
+      "audit": {
+        "capture": "full",
+        "fields": ["associationId", "id"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationEvents.createAsPoliNetwork": {
+      "audit": {
+        "capture": "full",
+        "fields": ["associationId", "id"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationEvents.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationEvents.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationEvents.queue": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationEvents.uploadPoster": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPortal.accept": {
+      "audit": {
+        "capture": "full",
+        "fields": [],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPortal.command": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "action",
+          "decision",
+          "destinationId",
+          "hide",
+          "leave",
+          "remove",
+          "requestId",
+          "role",
+          "status",
+          "step",
+          "sub"
+        ],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPortal.count": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.courses": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.create": {
+      "audit": {
+        "capture": "full",
+        "fields": ["submit"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPortal.delivery.overview": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "associations:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.delivery.resolve": {
+      "audit": {
+        "capture": "full",
+        "fields": ["attemptId", "id", "resend", "resolution"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "associations:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPortal.directory": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.home": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.invitation": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.lookup": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.mergePreview": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.setSupportContacts": {
+      "audit": {
+        "capture": "full",
+        "fields": [],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPortal.supportContacts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPortal.uploadLogo": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPromotions.checkGroups": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.command": {
+      "audit": {
+        "capture": "full",
+        "fields": ["action", "id", "internal"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPromotions.create": {
+      "audit": {
+        "capture": "full",
+        "fields": ["associationId", "eventId", "id"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "associationPromotions.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.queue": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.searchExams": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.searchGroups": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.uploadPoster": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "audit.activity": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "audit:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "audit.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "audit:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "azure.groups.count": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "azure:groups:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "azure.groups.getAll": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "azure:groups:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "azure.members.counts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "azure:members:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "azure.members.getAll": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "azure:members:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.config": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.documents.content": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.documents.fromDrive": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.documents.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.documents.upload": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.drive.access": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.drive.accessImpact": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.drive.createFolder": {
+      "audit": {
+        "capture": "full",
+        "fields": ["driveId", "name", "parentId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.drive.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.drive.setAccess": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.jobs.cancel": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.jobs.create": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.jobs.statuses": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.profile.sync": {
+      "audit": {
+        "capture": "none",
+        "why": "Copies the signed-in user's name and email on each visit, not a change made by someone"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.requests.cancel": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.requests.create": {
+      "audit": {
+        "capture": "full",
+        "fields": ["documentId", "ordered", "output.driveId", "output.fileName", "output.folderId", "title"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.requests.decline": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.requests.delete": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.requests.deleteFile": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.requests.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.requests.history": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.requests.inboxCount": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.requests.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.requests.locateFile": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.requests.retryDelivery": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.requests.uploadSigned": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "esign.signers.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "esign.signers.resetIdentity": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "esign:sign",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.labels.create": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.labels.delete": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.labels.getAll": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.labels.modify": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.labels.tagGroup": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.labels.untagGroup": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.search.getAll": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "[]": "empty"
+        }
+      },
+      "type": "query"
+    },
+    "groups.search.getById": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.search.getByInviteLink": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.search.search": {
+      "audit": null,
+      "input": {
+        "context?": {
+          "campus?": "string",
+          "course?": "string",
+          "language?": "enum(en|it)"
+        },
+        "excludedLabels?": {
+          "[]": "string"
+        },
+        "limit?": "number",
+        "query?": "string",
+        "requiredLabels?": {
+          "[]": "string"
+        },
+        "showHidden?": "boolean"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "count": "number",
+          "groups": {
+            "[]": "empty"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "me.access": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.admins.assign": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.admins.assignMany": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.admins.end": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.admins.list": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.admins.setCapoOfReference": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.assignments.adopt": {
+      "audit": {
+        "capture": "minimal"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.assignments.approve": {
+      "audit": {
+        "capture": "minimal"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.assignments.checkPending": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.associations.suggest": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.batches.get": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.capo.get": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.capos.appoint": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.capos.end": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.capos.list": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.capos.setScope": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.courses.list": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.linking.approvals": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.linking.approvalsCount": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.linking.attention": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.linking.dismissAttention": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.linking.invites": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.linking.link": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.linking.recent": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.linking.revokeInvite": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.linking.revokeInvites": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.linking.searchAccounts": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.linking.sendInvite": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.linking.sendInvites": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.linking.unlink": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.me.acceptInvite": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.me.get": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.me.invite": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.me.roles": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.me.status": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.me.updateChecklist": {
+      "audit": {
+        "capture": "full",
+        "fields": ["done", "notSocio", "passkeyDismissed"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.persons.counts": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.persons.create": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.persons.createMany": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.persons.delete": {
+      "audit": {
+        "capture": "full",
+        "fields": ["dryRun", "personId"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.persons.get": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.persons.history": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.persons.list": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.persons.merge": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.persons.setNote": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.persons.update": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.teams.addMember": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.teams.addMembers": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.teams.candidates": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.teams.endMembership": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "people.teams.list": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "people.teams.updateFields": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.assignments.list": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.assignments.remove": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.assignments.set": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.collabTicket": {
+      "audit": {
+        "capture": "none",
+        "why": "Hands out a one-minute ticket to connect to the editor; it changes nothing"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.comments.create": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.comments.delete": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.comments.list": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.comments.reopen": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.comments.reply": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.comments.resolve": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.compile.pdf": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.compile.status": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.deleghe.create": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.deleghe.list": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.deleghe.revoke": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.diff.get": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.diff.pdf": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.diff.regenerate": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.documents.create": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "regulations:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.documents.get": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.documents.list": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.documents.sync": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.documents.upload": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "regulations:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.drafts.counts": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.drafts.create": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.drafts.delete": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.drafts.files": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.drafts.get": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.drafts.list": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.drafts.rename": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.drafts.reveal": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.drafts.transition": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.emanation.get": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.emanation.retry": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.emanation.start": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.me.get": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.merge.execute": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.merge.preview": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.snapshots.create": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.snapshots.get": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.snapshots.list": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.snapshots.restore": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "regulations.templates.list": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.users.search": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.versions.list": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.versions.pdf": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "regulations.versions.upload": {
+      "audit": {
+        "capture": "full",
+        "fields": [
+          "commentId",
+          "delegaId",
+          "documentKey",
+          "draftId",
+          "expiresAt",
+          "from.id",
+          "from.kind",
+          "kind",
+          "name",
+          "role",
+          "snapshotId",
+          "source.id",
+          "source.kind",
+          "storage",
+          "targetDraftId",
+          "template",
+          "title",
+          "to",
+          "userId"
+        ]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "regulations:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "soci.fees.confirm": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "soci.fees.file": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.fees.list": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.fees.markPaid": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "soci.fees.reject": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "soci.fees.totals": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.me.completeDetails": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "people:self",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "soci.me.get": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "people:self",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.me.uploadReceipt": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "people:self",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "soci.members.activeCount": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.members.admit": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "soci.members.admitExisting": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "soci.members.findAccount": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.members.get": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.members.list": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.members.register": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "soci.members.setNumber": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "soci.members.unregistered": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.members.update": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.access.resolve": {
+      "audit": null,
+      "input": {
+        "telegramIds": {
+          "[]": "number"
+        }
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "telegram": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "BAD_REQUEST"
+        },
+        "telegram": {
+          "error": "BAD_REQUEST"
+        }
+      },
+      "type": "query"
+    },
+    "tg.auditLog.getById": {
+      "audit": null,
+      "input": {
+        "targetId": "number"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "telegram": {
+          "permission": "tg:audit:read",
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "tg:audit:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "[]": {
+            "admin": "null",
+            "groupTitle": "undefined"
+          }
+        },
+        "telegram": {
+          "[]": {
+            "admin": "null",
+            "groupTitle": "undefined"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "tg.auditLog.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:audit:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.auditLog.record": {
+      "audit": {
+        "capture": "none",
+        "why": "Moderation is kept in tg_audit_log, under its own retention rules"
+      },
+      "input": {
+        "actorTelegramId": "number",
+        "basis": "enum(automatic|idp_permission|telegram_chat_admin|telegram_ui)",
+        "groupId": "number",
+        "idempotencyKey": "string",
+        "reason?": "string",
+        "targetId": "number",
+        "type": "enum(ban|ban_all|kick|mute|unban|unban_all|unmute)",
+        "until": "date"
+      },
+      "output": {
+        "duplicate": "boolean",
+        "id": "number"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:audit"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.grants.activeCount": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:grants:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.grants.checkUser": {
+      "audit": null,
+      "input": {
+        "userId": "number"
+      },
+      "output": {
+        "grant": {
+          "grantedBySub": "string",
+          "validSince": "date",
+          "validUntil": "date"
+        },
+        "isGranted": "boolean"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "tg:grants:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "grant": {
+            "grantedBySub": "string",
+            "validSince": "date",
+            "validUntil": "date"
+          },
+          "isGranted": "boolean"
+        }
+      },
+      "type": "query"
+    },
+    "tg.grants.create": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:grants:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.grants.getOngoing": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:grants:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.grants.getScheduled": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:grants:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.grants.interrupt": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": {
+        "sendTgLog?": "boolean",
+        "userId": "number"
+      },
+      "output": {
+        "anyOf": [
+          {
+            "error": "null",
+            "success": "literal(true)"
+          },
+          {
+            "error": "enum(INTERNAL_SERVER_ERROR|NOT_FOUND|UNAUTHORIZED)",
+            "success": "literal(false)"
+          }
+        ]
+      },
+      "policy": {
+        "telegram": {
+          "permission": "tg:grants:manage",
+          "scope": ["backend:tg:act-as"]
+        },
+        "user": {
+          "permission": "tg:grants:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.groups.count": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.groups.create": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": {
+        "[]": {
+          "link": "string",
+          "tag?": "string",
+          "telegramId": "number",
+          "title": "string"
+        }
+      },
+      "output": {
+        "[]": "number"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:groups:sync"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.groups.delete": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": {
+        "telegramId": "number"
+      },
+      "output": "boolean",
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:groups:sync"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.groups.getAll": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "[]": {
+            "createdAt": "date",
+            "hide": "boolean",
+            "link": "string",
+            "tag": "string",
+            "telegramId": "number",
+            "title": "string",
+            "updatedAt": "date"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "tg.groups.getById": {
+      "audit": null,
+      "input": {
+        "telegramId": "number"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "createdAt": "date",
+          "hide": "boolean",
+          "link": "string",
+          "tag": "string",
+          "telegramId": "number",
+          "title": "string",
+          "updatedAt": "date"
+        }
+      },
+      "type": "query"
+    },
+    "tg.groups.getByInviteLink": {
+      "audit": null,
+      "input": {
+        "inviteLink": "string"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "createdAt": "date",
+          "hide": "boolean",
+          "link": "string",
+          "tag": "string",
+          "telegramId": "number",
+          "title": "string",
+          "updatedAt": "date"
+        }
+      },
+      "type": "query"
+    },
+    "tg.groups.getByTag": {
+      "audit": null,
+      "input": {
+        "tag": "string"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "createdAt": "date",
+          "hide": "boolean",
+          "link": "string",
+          "tag": "string",
+          "telegramId": "number",
+          "title": "string",
+          "updatedAt": "date"
+        }
+      },
+      "type": "query"
+    },
+    "tg.groups.history": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.groups.leaveChat": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:groups:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.groups.search": {
+      "audit": null,
+      "input": {
+        "context?": {
+          "campus?": "string",
+          "course?": "string",
+          "language?": "enum(en|it)"
+        },
+        "excludedLabels?": {
+          "[]": "string"
+        },
+        "limit?": "number",
+        "query?": "string",
+        "requiredLabels?": {
+          "[]": "string"
+        },
+        "showHidden?": "boolean"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read", "backend:tg:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "count": "number",
+          "groups": {
+            "[]": "empty"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "tg.groups.setHide": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:groups:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.groups.visibility": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.messages.add": {
+      "audit": {
+        "capture": "none",
+        "why": "The bot's ingestion of group messages, not changes made by someone"
+      },
+      "input": {
+        "messages": {
+          "[]": {
+            "authorId": "number",
+            "chatId": "number",
+            "group?": {
+              "inviteLink": "string",
+              "title": "string"
+            },
+            "message": "string",
+            "messageId": "number",
+            "timestamp": "date"
+          }
+        }
+      },
+      "output": {
+        "error": {
+          "anyOf": ["null", "enum(ENCRYPT_ERROR)"]
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:ingest"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.messages.get": {
+      "audit": null,
+      "input": {
+        "chatId": "number",
+        "messageId": "number"
+      },
+      "output": {
+        "anyOf": [
+          {
+            "error": "null",
+            "message": {
+              "authorId": "number",
+              "chatId": "number",
+              "group?": {
+                "inviteLink": "string",
+                "title": "string"
+              },
+              "message": "string",
+              "messageId": "number",
+              "timestamp": "date"
+            }
+          },
+          {
+            "error": "enum(DECRYPT_ERROR|INTERNAL_SERVER_ERROR|NOT_FOUND)",
+            "message?": "null"
+          }
+        ]
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "tg:messages:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "string",
+          "message": "null"
+        }
+      },
+      "type": "query"
+    },
+    "tg.messages.getLastByUser": {
+      "audit": null,
+      "input": {
+        "chatId?": "number",
+        "limit?": "number",
+        "userId": "number"
+      },
+      "output": {
+        "anyOf": [
+          {
+            "error": "null",
+            "messages": {
+              "[]": {
+                "authorId": "number",
+                "chatId": "number",
+                "group?": {
+                  "inviteLink": "string",
+                  "title": "string"
+                },
+                "message": "string",
+                "messageId": "number",
+                "timestamp": "date"
+              }
+            }
+          },
+          {
+            "error": "enum(DECRYPT_ERROR|INTERNAL_SERVER_ERROR|NOT_FOUND)",
+            "messages?": "null"
+          }
+        ]
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "tg:messages:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "string"
+        }
+      },
+      "type": "query"
+    },
+    "tg.messages.history": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:messages:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.moderation.act": {
+      "audit": {
+        "capture": "full",
+        "fields": ["action", "id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.moderation.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.moderation.openCounts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.moderation.sync": {
+      "audit": {
+        "capture": "none",
+        "why": "The bot's own state; the actions behind it are in tg_audit_log"
+      },
+      "input": {
+        "cardUrl": "string",
+        "chat": {
+          "id": "number",
+          "title": "string"
+        },
+        "done": {
+          "[]": "enum(ban|ban_all|confirm|delete|ignore|interrupt|kick|release)"
+        },
+        "expiresAt": "date",
+        "id": "string",
+        "kind": "enum(campaign_review|granted_message|report)",
+        "message": {
+          "media": "string",
+          "sentAt": "date",
+          "text": "string",
+          "url": "string"
+        },
+        "openedAt": "date",
+        "reporter": {
+          "id": "number",
+          "name": "string",
+          "username": "string"
+        },
+        "resolution": {
+          "at": "date",
+          "by": {
+            "id": "number",
+            "name": "string"
+          },
+          "outcome": "enum(already_banned|ban_all|banned|confirmed|deleted|handled|ignored|kicked|released|superseded)",
+          "via": "enum(dashboard|telegram)"
+        },
+        "review": {
+          "attempts": "number",
+          "edit": {
+            "originalText": "string",
+            "secondsAfterPost": "number"
+          },
+          "firstAttemptAt": "date",
+          "hiddenLinks": {
+            "[]": "string"
+          },
+          "joinedAt": "date",
+          "messageDeleted": "boolean",
+          "mutedUntil": "date",
+          "reasons": {
+            "[]": "string"
+          },
+          "source": "enum(join_request|member_join|message)",
+          "suspicion": "enum(high|low|medium)",
+          "topics": {
+            "[]": "string"
+          }
+        },
+        "target": {
+          "id": "number",
+          "name": "string",
+          "username": "string"
+        },
+        "version": "number"
+      },
+      "output": {
+        "stored": "boolean"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:audit"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.users.add": {
+      "audit": {
+        "capture": "none",
+        "why": "The bot's ingestion of the users it sees, not changes made by someone"
+      },
+      "input": {
+        "users": {
+          "[]": {
+            "firstName": "string",
+            "id": "number",
+            "isBot": "boolean",
+            "langCode?": "string",
+            "lastName?": "string",
+            "username?": "string"
+          }
+        }
+      },
+      "output": {
+        "anyOf": [
+          {
+            "error": {
+              "anyOf": ["null", "enum(ENCRYPT_ERROR|INTERNAL_SERVER_ERROR)"]
+            }
+          }
+        ]
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:ingest"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.users.get": {
+      "audit": null,
+      "input": {
+        "userId": "number"
+      },
+      "output": {
+        "anyOf": [
+          {
+            "error": "null",
+            "user": {
+              "firstName": "string",
+              "id": "number",
+              "isBot": "boolean",
+              "langCode?": "string",
+              "lastName?": "string",
+              "username?": "string"
+            }
+          },
+          {
+            "error": "enum(DECRYPT_ERROR|INTERNAL_SERVER_ERROR|NOT_FOUND)",
+            "user?": "null"
+          }
+        ]
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "tg:users:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "string"
+        }
+      },
+      "type": "query"
+    },
+    "tg.users.getAll": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:users:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.users.getByUsername": {
+      "audit": null,
+      "input": {
+        "username": "string"
+      },
+      "output": {
+        "anyOf": [
+          {
+            "error": "null",
+            "user": {
+              "firstName": "string",
+              "id": "number",
+              "isBot": "boolean",
+              "langCode?": "string",
+              "lastName?": "string",
+              "username?": "string"
+            }
+          },
+          {
+            "error": "enum(DECRYPT_ERROR|INTERNAL_SERVER_ERROR|NOT_FOUND)",
+            "user?": "null"
+          }
+        ]
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "tg:users:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "string"
+        }
+      },
+      "type": "query"
+    },
+    "tg.users.getCreationHistory": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:users:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "tg.users.storedCount": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:users:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "wa.groups.add": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "wa:groups:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "wa.groups.delete": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "wa:groups:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "wa.groups.getAll": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "wa.groups.getById": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "wa.groups.getByInviteLink": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "wa.groups.modify": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "wa:groups:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "wa.groups.setHide": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "wa:groups:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "wa.groups.visibility": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.acknowledgements.credits.create": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId", "sectionId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.credits.delete": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.credits.reorder": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId", "sectionId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.credits.update": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "projectId", "sectionId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.list": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "projects": {
+          "[]": {
+            "credits": {
+              "[]": {
+                "id": "number",
+                "name": "string",
+                "tag": "string",
+                "tagEn": "string"
+              }
+            },
+            "id": "number",
+            "name": "string",
+            "nameEn": "string",
+            "sections": {
+              "[]": {
+                "credits": {
+                  "[]": {
+                    "id": "number",
+                    "name": "string",
+                    "tag": "string",
+                    "tagEn": "string"
+                  }
+                },
+                "icon": "enum(book|camera|code|heart|megaphone|palette|server|settings|shield|smile|star|users)",
+                "id": "number",
+                "name": "string",
+                "nameEn": "string"
+              }
+            },
+            "url": "string"
+          }
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "projects": {
+            "[]": {
+              "credits": {
+                "[]": "empty"
+              },
+              "id": "number",
+              "name": "string",
+              "nameEn": "string",
+              "sections": {
+                "[]": {
+                  "credits": {
+                    "[]": {
+                      "id": "number",
+                      "name": "string",
+                      "tag": "string",
+                      "tagEn": "string"
+                    }
+                  },
+                  "icon": "string",
+                  "id": "number",
+                  "name": "string",
+                  "nameEn": "string"
+                }
+              },
+              "url": "string"
+            }
+          }
+        }
+      },
+      "type": "query"
+    },
+    "web.acknowledgements.projects.create": {
+      "audit": {
+        "capture": "full",
+        "fields": []
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.projects.delete": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.projects.reorder": {
+      "audit": {
+        "capture": "full",
+        "fields": []
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.projects.update": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.sections.create": {
+      "audit": {
+        "capture": "full",
+        "fields": ["icon", "projectId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.sections.delete": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.sections.reorder": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.acknowledgements.sections.update": {
+      "audit": {
+        "capture": "full",
+        "fields": ["icon", "id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.associations.addAssociation": {
+      "audit": {
+        "capture": "none",
+        "why": "Retired: always refused. Associations change through associationPortal, which is audited."
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.associations.deleteAssociation": {
+      "audit": {
+        "capture": "none",
+        "why": "Retired: always refused. Associations change through associationPortal, which is audited."
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.associations.editAssociation": {
+      "audit": {
+        "capture": "none",
+        "why": "Retired: always refused. Associations change through associationPortal, which is audited."
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.associations.editAssociationLinks": {
+      "audit": {
+        "capture": "none",
+        "why": "Retired: always refused. Associations change through associationPortal, which is audited."
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.associations.getAllAssociations": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "[]": {
+          "campuses?": {
+            "[]": "string"
+          },
+          "contacts?": {
+            "[]": {
+              "email": "string",
+              "function": "enum(collaborations|communication|events|other|presidency)",
+              "label": "string",
+              "name?": "string",
+              "phone?": "string"
+            }
+          },
+          "courses?": {
+            "[]": {
+              "code": "number",
+              "level": "enum(bachelor|master|single-cycle)",
+              "name": "string",
+              "regulation": "string",
+              "school": "enum(3i|auic|design|icat)"
+            }
+          },
+          "crossProgramme?": "boolean",
+          "descriptionEn": "string",
+          "descriptionIt": "string",
+          "extraLinks?": {
+            "[]": {
+              "label": "string",
+              "platform": "enum(facebook|instagram|linkedin|other|spotify|telegram|tiktok|twitch|website|x|youtube)",
+              "url": "string"
+            }
+          },
+          "id": "number",
+          "links": {
+            "email": "string",
+            "facebook": "string",
+            "instagram": "string",
+            "linkedin": "string",
+            "spotify": "string",
+            "telegram": "string",
+            "tiktok": "string",
+            "website": "string",
+            "x": "string",
+            "youtube": "string"
+          },
+          "logo": "string",
+          "name": "string"
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
+    "web.associations.getUpcomingEvents": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "[]": {
+          "associationId": "number",
+          "associationName": "string",
+          "campus": "null",
+          "coOrganizers": {
+            "[]": {
+              "id": "number",
+              "name": "string"
+            }
+          },
+          "descriptionEn": "string",
+          "descriptionIt": "string",
+          "endsAt": "string",
+          "id": "string",
+          "link": "string",
+          "online": "boolean",
+          "poster": "string",
+          "startsAt": "string",
+          "status": "enum(approved|cancelled)",
+          "title": "string",
+          "venue": "string"
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
+    "web.contentCounts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.documents.addVersion": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.documents.createCategory": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.documents.createDocument": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.documents.deleteCategory": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.documents.deleteDocument": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.documents.deleteVersion": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.documents.getAdminCatalog": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.documents.getCatalog": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "[]": {
+          "description": "string",
+          "documents": {
+            "[]": {
+              "description": "string",
+              "id": "number",
+              "latest": {
+                "date": "string",
+                "file": "string",
+                "id": "number",
+                "version": "string"
+              },
+              "position": "number",
+              "slug": "string",
+              "title": "string"
+            }
+          },
+          "id": "number",
+          "listed": "boolean",
+          "position": "number",
+          "slug": "string",
+          "title": "string"
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "[]": "empty"
+        }
+      },
+      "type": "query"
+    },
+    "web.documents.getDocument": {
+      "audit": null,
+      "input": {
+        "slug": "string"
+      },
+      "output": {
+        "category": {
+          "id": "number",
+          "listed": "boolean",
+          "slug": "string",
+          "title": "string"
+        },
+        "description": "string",
+        "id": "number",
+        "latest": {
+          "date": "string",
+          "file": "string",
+          "id": "number",
+          "version": "string"
+        },
+        "slug": "string",
+        "title": "string",
+        "versions": {
+          "[]": {
+            "date": "string",
+            "file": "string",
+            "id": "number",
+            "version": "string"
+          }
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
+    "web.documents.reorderCategories": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.documents.reorderDocuments": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.documents.updateCategory": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.documents.updateDocument": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.faqs.addFaqs": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.faqs.addFaqsCategory": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.faqs.deleteFaqs": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.faqs.deleteFaqsCategory": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.faqs.editFaqs": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.faqs.editFaqsCategory": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.faqs.getAllFaqs": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "[]": {
+          "categoryId": "number",
+          "faqs": {
+            "[]": {
+              "descriptionEn": "string",
+              "descriptionIt": "string",
+              "faqId": "number",
+              "titleEn": "string",
+              "titleIt": "string"
+            }
+          },
+          "icon": "string",
+          "titleEn": "string",
+          "titleIt": "string"
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "[]": {
+            "categoryId": "number",
+            "faqs": {
+              "[]": {
+                "descriptionEn": "string",
+                "descriptionIt": "string",
+                "faqId": "number",
+                "titleEn": "string",
+                "titleIt": "string"
+              }
+            },
+            "icon": "string",
+            "titleEn": "string",
+            "titleIt": "string"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "web.faqs.reorderFaqs": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.faqs.reorderFaqsCategories": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.freshman.getContent": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "faqs": {
+          "[]": {
+            "descriptionEn": "string",
+            "descriptionIt": "string",
+            "faqId": "number",
+            "titleEn": "string",
+            "titleIt": "string"
+          }
+        },
+        "resources": {
+          "[]": {
+            "description": "string",
+            "descriptionEn": "string",
+            "group": "string",
+            "href": "string",
+            "icon": "enum(bell|book|cart|chart|folder|home|map|money|monitor|news|refresh|repeat|user|users)",
+            "id": "string",
+            "title": "string",
+            "titleEn": "string"
+          }
+        },
+        "telegram": {
+          "[]": {
+            "customTitle": "string",
+            "description": "string",
+            "descriptionEn": "string",
+            "group": "string",
+            "href": "string",
+            "icon": "enum(bell|book|cart|chart|folder|home|map|money|monitor|news|refresh|repeat|user|users)",
+            "id": "string",
+            "telegramGroup": {
+              "hide": "boolean",
+              "link": "string",
+              "telegramId": "number",
+              "title": "string"
+            },
+            "title": "string",
+            "titleEn": "string"
+          }
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
+    "web.freshman.moveCard": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.freshman.selectFaq": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.freshman.updateCard": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.freshman.updateTelegramCard": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.guides_matricole.addGuide": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.guides_matricole.deleteGuide": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.guides_matricole.getAllGuides": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "[]": {
+          "date": "string",
+          "file": "string",
+          "id": "number",
+          "version": "string"
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "[]": {
+            "date": "string",
+            "file": "string",
+            "id": "number",
+            "version": "string"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "web.guides_matricole.getLatestGuide": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "date": "string",
+        "file": "string",
+        "id": "number",
+        "version": "string"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "date": "string",
+          "file": "string",
+          "id": "number",
+          "version": "string"
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.claim": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.counts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.directory": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.home": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.invitation": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.invites.accept": {
+      "audit": {
+        "capture": "full",
+        "fields": []
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.invites.create": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.invites.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.invites.revoke": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.leave": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.mine": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.owners.add": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.owners.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.owners.remove": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId", "sub"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.request": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.review.approve": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision", "slug"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.review.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.review.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.review.markDuplicate": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "projectId", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.review.pendingCount": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.review.reject": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.review.setSupportContacts": {
+      "audit": {
+        "capture": "full",
+        "fields": [],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "projects:review",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.saveChange": {
+      "audit": {
+        "capture": "full",
+        "fields": ["projectId", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.saveCreation": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.submit": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.supportContacts": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.projectPortal.uploadLogo": {
+      "audit": {
+        "capture": "full",
+        "fields": ["requestId", "revision"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projectPortal.withdraw": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projects.addProject": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projects.addProjectResource": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projects.deleteProject": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projects.deleteProjectResource": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projects.editProject": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projects.editProjectResource": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projects.getAllProjects": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "[]": {
+          "category": "enum(deprecated|general|news)",
+          "descriptionEn": "string",
+          "descriptionIt": "string",
+          "id": "number",
+          "link": "string",
+          "logo": "string",
+          "resources": {
+            "[]": {
+              "id": "number",
+              "kind": "enum(android|ios|linux|macos|source|telegram|web|windows)",
+              "labelEn": "string",
+              "labelIt": "string",
+              "url": "string"
+            }
+          },
+          "slug": "string",
+          "title": "string"
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "[]": {
+            "category": "string",
+            "descriptionEn": "string",
+            "descriptionIt": "string",
+            "id": "number",
+            "link": "string",
+            "logo": "string",
+            "resources": {
+              "[]": {
+                "id": "number",
+                "kind": "string",
+                "labelEn": "string",
+                "labelIt": "string",
+                "url": "string"
+              }
+            },
+            "slug": "string",
+            "title": "string"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "web.projects.getProject": {
+      "audit": null,
+      "input": {
+        "anyOf": [
+          {
+            "id": "number"
+          },
+          {
+            "slug": "string"
+          }
+        ]
+      },
+      "output": {
+        "category": "enum(deprecated|general|news)",
+        "descriptionEn": "string",
+        "descriptionIt": "string",
+        "id": "number",
+        "link": "string",
+        "logo": "string",
+        "resources": {
+          "[]": {
+            "id": "number",
+            "kind": "enum(android|ios|linux|macos|source|telegram|web|windows)",
+            "labelEn": "string",
+            "labelIt": "string",
+            "url": "string"
+          }
+        },
+        "slug": "string",
+        "title": "string"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "category": "string",
+          "descriptionEn": "string",
+          "descriptionIt": "string",
+          "id": "number",
+          "link": "string",
+          "logo": "string",
+          "resources": {
+            "[]": {
+              "id": "number",
+              "kind": "string",
+              "labelEn": "string",
+              "labelIt": "string",
+              "url": "string"
+            }
+          },
+          "slug": "string",
+          "title": "string"
+        }
+      },
+      "type": "query"
+    },
+    "web.projects.reorderProjectResources": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.projects.reorderProjects": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:content:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.reports.create": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": {
+        "anyOf": [
+          {
+            "groupId": "number",
+            "reportedLink": "string",
+            "reportType": "literal(\"broken_link\")",
+            "type": "enum(tg|wa)"
+          },
+          {
+            "details": "string",
+            "label": "string",
+            "reportType": "literal(\"missing\")"
+          }
+        ]
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.reports.dismiss": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:reports:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.reports.history": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:reports:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.reports.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:reports:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.reports.pendingCount": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:reports:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.reports.resolve": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:reports:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    }
+  },
+  "publicRoutes": ["POST /public/webhooks/github"],
+  "version": 1
+}

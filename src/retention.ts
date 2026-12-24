@@ -1,0 +1,238 @@
+import { and, inArray, isNotNull, lt, or, type SQL, sql } from "drizzle-orm"
+import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core"
+import {
+  AUDIT_EVENTS_RETENTION_MONTHS,
+  MESSAGES_RETENTION_DAYS,
+  MODERATION_ITEM_CONTENT_RETENTION_DAYS,
+  MODERATION_RETENTION_MONTHS,
+  PROJECT_VERIFICATION_RETENTION_DAYS,
+} from "./constants"
+import { auditEvents } from "./db/schema/common/audit-events"
+import { auditLog } from "./db/schema/tg/audit-log"
+import { messageDays } from "./db/schema/tg/message-days"
+import { messages } from "./db/schema/tg/messages"
+import { moderationItems } from "./db/schema/tg/moderation-items"
+import { projectRequests } from "./db/schema/web/project-portal"
+import { env } from "./env"
+import { logger } from "./logger"
+import { type CancellableClient, type Deadlines, runCancellable } from "./runtime/sql"
+import { endedMeasures } from "./utils/audit-log"
+import { addDays, dayStart, romeDay } from "./utils/calendar"
+
+/**
+ * Rows of `table` matching `where`, deleted `key` by key; `orderBy` chooses which go first when it is indexed. With
+ * `set`, the rows stay and lose only what it clears: `where` must no longer match them afterwards.
+ */
+export type RetentionTarget = {
+  readonly table: PgTable
+  readonly key: readonly AnyPgColumn[]
+  readonly where: SQL | undefined
+  readonly orderBy?: AnyPgColumn
+  readonly set?: SQL
+}
+
+export type BatchOptions = Deadlines & {
+  readonly batchSize: number
+  /** A run stops after this many batches; the next run continues. */
+  readonly maxBatches: number
+  /** Shutdown: cancels the batch in progress (it rolls back) and stops. */
+  readonly signal: AbortSignal
+}
+
+export type RetentionRun = { readonly deleted: number; readonly batches: number; readonly complete: boolean }
+
+const DEADLINES: Deadlines = { statementTimeoutMs: 30_000, lockTimeoutMs: 5_000 }
+const DEFAULT_BATCHES = { batchSize: 5_000, maxBatches: 200 }
+
+/**
+ * One batch: the matching rows' keys, locked (rows a writer holds are skipped until the next run), deleted, and counted
+ * on the server. The predicate is evaluated again for every batch, so a batch never deletes a row that no longer matches.
+ */
+export function batchDelete(target: RetentionTarget, batchSize: number): SQL {
+  const batch = sql.identifier("batch")
+  const keys = sql.join([...target.key], sql`, `)
+  const join = sql.join(
+    target.key.map((column) => sql`${column} = ${batch}.${sql.identifier(column.name)}`),
+    sql` and `
+  )
+  const order = target.orderBy ? sql` order by ${target.orderBy}` : sql``
+  const change = target.set
+    ? sql`update ${target.table} set ${target.set} from ${batch}`
+    : sql`delete from ${target.table} using ${batch}`
+  return sql`with ${batch} as (select ${keys} from ${target.table} where ${target.where ?? sql`true`}${order} limit ${batchSize} for update skip locked), "deleted" as (${change} where ${join} returning 1) select count(*)::int as "deleted" from "deleted"`
+}
+
+/** Deletes the target's rows in bounded batches until one comes back short, `maxBatches` pass or the signal aborts. */
+export async function deleteInBatches(
+  client: CancellableClient,
+  target: RetentionTarget,
+  options: BatchOptions
+): Promise<RetentionRun> {
+  const statement = batchDelete(target, options.batchSize)
+  let deleted = 0
+  let batches = 0
+  while (batches < options.maxBatches) {
+    if (options.signal.aborted) return { deleted, batches, complete: false }
+    const [row] = await runCancellable<{ deleted: number }>(client, statement, options)
+    batches++
+    const count = row?.deleted ?? 0
+    deleted += count
+    if (count < options.batchSize) return { deleted, batches, complete: true }
+  }
+  return { deleted, batches, complete: false }
+}
+
+export type CleanOptions = {
+  readonly client: CancellableClient
+  readonly signal: AbortSignal
+  readonly now?: Date
+  readonly batchSize?: number
+  readonly maxBatches?: number
+}
+
+async function clean(name: string, noun: string, target: RetentionTarget, options: CleanOptions) {
+  try {
+    const run = await deleteInBatches(options.client, target, {
+      ...DEADLINES,
+      batchSize: options.batchSize ?? DEFAULT_BATCHES.batchSize,
+      maxBatches: options.maxBatches ?? DEFAULT_BATCHES.maxBatches,
+      signal: options.signal,
+    })
+    logger.info(
+      { batches: run.batches, complete: run.complete },
+      `[CRON] END(${name}) ${target.set ? "cleared" : "deleted"} ${run.deleted} ${noun}${run.complete ? "" : ": more remain for the next run"}.`
+    )
+    return run
+  } catch (err) {
+    if (options.signal.aborted) logger.warn(`[CRON] ${name} stopped at shutdown: the batch in progress rolled back`)
+    else logger.error(err, `[CRON] ${name}`)
+    return null
+  }
+}
+
+/**
+ * Counts the messages of each complete day still stored into `tg_message_days`, before {@link cleanMessages} deletes
+ * them: from then on the count is all that is left of a day. The last six days are counted again every night, so a missed
+ * run or messages stored late correct them; a count only grows. The seventh is left alone: another process's run may have
+ * deleted some of its messages tonight, and older days lost theirs before.
+ */
+export async function countMessageDays(options: CleanOptions) {
+  const today = romeDay(options.now ?? new Date())
+  const oldest = addDays(today, 1 - MESSAGES_RETENTION_DAYS)
+  try {
+    const [row] = await runCancellable<{ days: number }>(
+      options.client,
+      sql`with counted as (
+        insert into ${messageDays} (day, messages)
+          select (${messages.timestamp} at time zone 'Europe/Rome')::date, count(*) from ${messages}
+          where ${messages.timestamp} >= ${dayStart(oldest)} and ${messages.timestamp} < ${dayStart(today)} group by 1
+        on conflict (day) do update set messages = excluded.messages
+          where excluded.messages > ${messageDays.messages}
+        returning 1
+      ) select count(*)::int as days from counted`,
+      { ...DEADLINES, signal: options.signal }
+    )
+    logger.info(`[CRON] countMessageDays: ${row?.days ?? 0} day(s) counted or corrected`)
+    return row?.days ?? 0
+  } catch (err) {
+    if (options.signal.aborted) logger.warn("[CRON] countMessageDays stopped at shutdown")
+    else logger.error(err, "[CRON] countMessageDays")
+    return null
+  }
+}
+
+export async function cleanMessages(options: CleanOptions) {
+  // do not run this cronjob unless in production
+  if (env.NODE_ENV !== "production") return null
+
+  logger.info(`[CRON] START(cleanMessages) retention days = ${MESSAGES_RETENTION_DAYS}`)
+  const daysAgo = new Date(options.now ?? new Date())
+  daysAgo.setDate(daysAgo.getDate() - MESSAGES_RETENTION_DAYS)
+  // No order: every match goes, and the timestamp has no index of its own.
+  const target = { table: messages, key: [messages.chatId, messages.messageId], where: lt(messages.timestamp, daysAgo) }
+  return clean("cleanMessages", "message(s)", target, options)
+}
+
+/** Moderation records past their retention ({@link endedMeasures}), oldest first. */
+export async function cleanAuditLog(options: CleanOptions) {
+  logger.info(`[CRON] START(cleanAuditLog)`)
+  const target = {
+    table: auditLog,
+    key: [auditLog.id],
+    where: endedMeasures(options.now ?? new Date()),
+    orderBy: auditLog.id,
+  }
+  return clean("cleanAuditLog", "audit log record(s)", target, options)
+}
+
+/**
+ * The bot's moderation cards (`tg_moderation_items`): an ended one loses what it says after a week, like the messages
+ * themselves, and goes with the moderation records. A card still waiting for a moderator keeps everything.
+ */
+export async function cleanModerationItems(options: CleanOptions) {
+  logger.info(
+    `[CRON] START(cleanModerationItems) content retention days = ${MODERATION_ITEM_CONTENT_RETENTION_DAYS}, retention months = ${MODERATION_RETENTION_MONTHS}`
+  )
+  const now = options.now ?? new Date()
+  const endedAt = sql`coalesce(${moderationItems.closedAt}, ${moderationItems.expiresAt})`
+  const forgotten = new Date(now)
+  forgotten.setMonth(forgotten.getMonth() - MODERATION_RETENTION_MONTHS)
+  const deleted = await clean(
+    "cleanModerationItems",
+    "moderation item(s)",
+    { table: moderationItems, key: [moderationItems.id], where: sql`${endedAt} < ${forgotten.toISOString()}` },
+    options
+  )
+  const cutoff = new Date(now)
+  cutoff.setDate(cutoff.getDate() - MODERATION_ITEM_CONTENT_RETENTION_DAYS)
+  const cleared = await clean(
+    "cleanModerationItems",
+    "moderation item content(s)",
+    {
+      table: moderationItems,
+      key: [moderationItems.id],
+      where: and(isNotNull(moderationItems.content), sql`${endedAt} < ${cutoff.toISOString()}`),
+      set: sql`"content" = null`,
+    },
+    options
+  )
+  return { deleted, cleared }
+}
+
+/** Deletes the backend audit events past their retention, oldest first. */
+export async function cleanAuditEvents(options: CleanOptions) {
+  logger.info(`[CRON] START(cleanAuditEvents) retention months = ${AUDIT_EVENTS_RETENTION_MONTHS}`)
+  const cutoff = new Date(options.now ?? new Date())
+  cutoff.setMonth(cutoff.getMonth() - AUDIT_EVENTS_RETENTION_MONTHS)
+  const target = {
+    table: auditEvents,
+    key: [auditEvents.id],
+    where: lt(auditEvents.createdAt, cutoff),
+    orderBy: auditEvents.createdAt,
+  }
+  return clean("cleanAuditEvents", "audit event(s)", target, options)
+}
+
+/**
+ * Clears the contact details of project requests nobody waits on any more: 30 days after the IT Lead approved or rejected
+ * one. The requests stay. A withdrawn or closed request lost them already; one that still has any loses them here.
+ */
+export async function cleanProjectVerifications(options: CleanOptions) {
+  logger.info(`[CRON] START(cleanProjectVerifications) retention days = ${PROJECT_VERIFICATION_RETENTION_DAYS}`)
+  const cutoff = new Date(options.now ?? new Date())
+  cutoff.setDate(cutoff.getDate() - PROJECT_VERIFICATION_RETENTION_DAYS)
+  const target = {
+    table: projectRequests,
+    key: [projectRequests.id],
+    where: and(
+      isNotNull(projectRequests.verification),
+      or(
+        inArray(projectRequests.status, ["withdrawn", "closed"]),
+        and(inArray(projectRequests.status, ["approved", "rejected"]), lt(projectRequests.decidedAt, cutoff))
+      )
+    ),
+    // `updated_at` stays: it says when someone last acted on the request.
+    set: sql`"verification" = null, "revision" = ${projectRequests.revision} + 1`,
+  }
+  return clean("cleanProjectVerifications", "project verification(s)", target, options)
+}

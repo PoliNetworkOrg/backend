@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import { beforeAll, describe, expect, it, vi } from "vitest"
+import { DEFAULT_CREDIT_RULES } from "@/associations/credits"
 import type { Context } from "@/trpc"
 import { content, eventHarness, harness, owner, partner, profile, staff } from "./associations-fixture"
+import { infoGroup, manager, promotion, promotionHarness } from "./associations-promotions-fixture"
 
 const audited: Record<string, unknown>[] = []
-vi.mock("@/audit/store", () => ({ writeAuditEvent: async (event: Record<string, unknown>) => audited.push(event) }))
+vi.mock("@/audit/store", () => ({
+  writeAuditEvent: async (event: Record<string, unknown> | Record<string, unknown>[]) =>
+    audited.push(...[event].flat()),
+}))
 
 Object.assign(process.env, {
   NODE_ENV: "test",
@@ -17,8 +22,9 @@ Object.assign(process.env, {
 })
 let makeRouter: typeof import("@/associations/router").createAssociationRouter
 let imageKind: typeof import("@/associations/router").imageKind
+let memorySupportContacts: typeof import("@/associations/router").memorySupportContacts
 beforeAll(async () => {
-  ;({ createAssociationRouter: makeRouter, imageKind } = await import("@/associations/router"))
+  ;({ createAssociationRouter: makeRouter, imageKind, memorySupportContacts } = await import("@/associations/router"))
 })
 function context(
   permissions: string[] = [],
@@ -57,13 +63,111 @@ describe("Association API policies", () => {
       context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
     )
     await expect(stranger.get({ id })).rejects.toMatchObject({ code: "NOT_FOUND" })
-    expect(await stranger.directory()).toEqual([])
-    await expect(stranger.lookup({ id })).rejects.toMatchObject({ code: "NOT_FOUND" })
+    // The directory names registered associations, published or not, and no one's account.
+    const name = h.rows.get(id)!.profile.name
+    expect(await stranger.directory()).toEqual([
+      {
+        id,
+        name,
+        logo: null,
+        courses: [],
+        crossProgramme: false,
+        campuses: [],
+        contacts: [],
+        collaboration: { open: false, contactId: null },
+        revision: h.rows.get(id)!.revision,
+        canAskResponsible: true,
+      },
+    ])
+    expect(await stranger.lookup({ id })).toEqual({ id, name, revision: h.rows.get(id)!.revision })
     // Approving needs associations:review with admin:access; editing website content is not enough any more.
     expect((await router.createCaller(context(["associations:review"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access", "web:content:write"])).list()).operator).toBe(false)
     expect((await router.createCaller(context(["admin:access", "associations:review"])).list()).operator).toBe(true)
+  })
+  it("lets approvers set PoliNetwork's support contacts, which every account reads and an access request must name", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const router = makeRouter(h.service, undefined, undefined, memorySupportContacts())
+    const stranger = router.createCaller(
+      context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null })
+    )
+    expect(await stranger.supportContacts()).toEqual({ emails: [], whatsapp: [] })
+    const contacts = { emails: ["direttivo@example.org"], whatsapp: ["+39 300 000 0000"] }
+    await expect(stranger.setSupportContacts(contacts)).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(
+      router.createCaller(context(["associations:review"])).setSupportContacts(contacts)
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    const approver = router.createCaller(
+      context(["admin:access", "associations:review"], {
+        kind: "user",
+        sub: staff.sub,
+        client: "admin",
+        telegramId: null,
+      })
+    )
+    audited.length = 0
+    expect(await approver.setSupportContacts(contacts)).toEqual(contacts)
+    await vi.waitFor(() => expect(audited).toHaveLength(1))
+    // How many contacts, never the addresses and numbers themselves.
+    expect(audited[0]).toMatchObject({
+      action: "setSupportContacts",
+      targetType: "web.association.settings",
+      before: { emails: 0, whatsapp: 0 },
+      after: { emails: 1, whatsapp: 1 },
+    })
+    expect(JSON.stringify(audited[0])).not.toContain("direttivo@example.org")
+    expect(JSON.stringify(audited[0])).not.toContain("300 000")
+    // Saving the same contacts again changes nothing, and records nothing.
+    expect(await approver.setSupportContacts(contacts)).toEqual(contacts)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(audited).toHaveLength(1)
+    expect(await stranger.supportContacts()).toEqual(contacts)
+    // WhatsApp opens international numbers only, and each contact is listed once.
+    for (const invalid of [
+      { emails: [], whatsapp: ["300 000 0000"] },
+      { emails: ["a@example.org", "A@example.org"], whatsapp: [] },
+    ])
+      await expect(approver.setSupportContacts(invalid)).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    const access = (channel: "email" | "whatsapp", to: string) =>
+      stranger.command({
+        id,
+        revision: h.rows.get(id)!.revision,
+        commandId: randomUUID(),
+        action: "access",
+        explanation: "Sono il tesoriere.",
+        verification: { method: "message", channel, to },
+      })
+    await expect(access("email", "someone@example.org")).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    await expect(access("email", "+393000000000")).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    expect(await access("whatsapp", "+393000000000")).toEqual({ id })
+    expect((await stranger.get({ id })).requests[0]?.verification).toEqual({
+      method: "message",
+      channel: "whatsapp",
+      to: "+393000000000",
+    })
+  })
+  it("stores the name's parts Auth knows for whoever asks for access", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const identity = { givenName: "Sara", familyName: "Rossi", nameVerified: true }
+    const router = makeRouter(h.service, async (sub) => ({ name: "Sara Rossi", email: `${sub}@example.org`, identity }))
+    await router
+      .createCaller(context([], { kind: "user", sub: "stranger", client: "admin", telegramId: null }))
+      .command({
+        id,
+        revision: h.rows.get(id)!.revision,
+        commandId: randomUUID(),
+        action: "access",
+        explanation: "Sono il tesoriere.",
+      })
+    expect(h.rows.get(id)!.requests.at(-1)).toMatchObject({
+      kind: "access",
+      byName: "Sara Rossi",
+      email: "stranger@example.org",
+      requesterIdentity: identity,
+    })
   })
   it("records a command once, not its retries, with the association as target and no free text", async () => {
     const h = harness()
@@ -304,5 +408,208 @@ describe("Association event API", () => {
       ],
     ])
     expect(JSON.stringify(audited)).not.toMatch(/Gamma non risponde/)
+  })
+})
+
+describe("Promotion API", () => {
+  const as = (sub: string, permissions: string[] = []) =>
+    context(permissions, { kind: "user", sub, client: "admin", telegramId: null })
+  async function setup() {
+    const { createAssociationPromotionRouter } = await import("@/associations/promotions-router")
+    const t = promotionHarness()
+    const router = createAssociationPromotionRouter(t.promotions, async (sub) => ({ name: sub }))
+    return { t, router, associationId: await t.association() }
+  }
+
+  it("records who did what to which promotion, never its text, comments or reasons", async () => {
+    const { t, router, associationId } = await setup()
+    const caller = router.createCaller(as(owner.sub))
+    const reviewer = router.createCaller(as("reviewer", ["admin:access", "associations:promotions:review"]))
+    audited.length = 0
+    const id = randomUUID()
+    const body = { id, associationId, content: promotion({ text: "Chiamate +39 333 000 0000" }) }
+    await caller.create(body)
+    // A retry changes nothing, and is not recorded.
+    await caller.create(body)
+    await caller.command({ id, revision: 0, action: "submit" })
+    await reviewer.command({ id, revision: 1, action: "comment", body: "Nota riservata", internal: true })
+    await reviewer.command({ id, revision: 1, action: "approve", groups: infoGroup })
+    await reviewer.command({ id, revision: 2, action: "reject", reason: "Motivo riservato" })
+    await vi.waitFor(() => expect(audited).toHaveLength(5))
+    const target = ["web.association.promotion", id]
+    expect(audited.map((e) => [e.action, e.targetType, e.targetId, e.input])).toEqual([
+      ["create", ...target, { id, associationId }],
+      ["command", ...target, { id, action: "submit" }],
+      ["command", ...target, { id, action: "comment", internal: true }],
+      ["command", ...target, { id, action: "approve" }],
+      ["command", ...target, { id, action: "reject" }],
+    ])
+    const targets = ["courseAll"]
+    expect(audited.slice(1).map((e) => [e.before, e.after])).toEqual([
+      [
+        { associationId, status: "draft" },
+        { associationId, status: "submitted", targets, groups: [] },
+      ],
+      [
+        { associationId, status: "submitted" },
+        { associationId, status: "submitted", targets, groups: [] },
+      ],
+      [
+        { associationId, status: "submitted" },
+        { associationId, status: "approved", targets, groups: [infoGroup[0].telegramId] },
+      ],
+      [
+        { associationId, status: "approved" },
+        { associationId, status: "rejected", targets, groups: [] },
+      ],
+    ])
+    expect(JSON.stringify(audited)).not.toMatch(/\+39|riservat/)
+    expect(t.promotionRows.get(id)?.status).toBe("rejected")
+  })
+
+  it("records the credits an approval charged and a rejection gave back", async () => {
+    const { t, router, associationId } = await setup()
+    await t.credits.saveRules(manager, { ...DEFAULT_CREDIT_RULES, enabled: true })
+    const { current } = await t.credits.overview(manager)
+    await t.credits.openPeriod(manager, { period: current, dryRun: false })
+    const id = await t.submitted(associationId, { targets: [{ kind: "levelGeneral", level: "bachelor" }] })
+    const reviewer = router.createCaller(as("reviewer", ["admin:access", "associations:promotions:review"]))
+    audited.length = 0
+    await reviewer.command({ id, revision: 1, action: "approve", groups: infoGroup })
+    await reviewer.command({ id, revision: 2, action: "reject", reason: "No" })
+    await vi.waitFor(() => expect(audited).toHaveLength(2))
+    expect(audited.map((e) => e.after)).toMatchObject([
+      { status: "approved", credits: { amount: 200, period: current, outcome: "charged" } },
+      { status: "rejected", credits: { amount: 200, period: current, outcome: "returned" } },
+    ])
+  })
+
+  it("reviews only with its own permission and `admin:access`", async () => {
+    const { t, router, associationId } = await setup()
+    const id = await t.submitted(associationId)
+    for (const permissions of [
+      ["admin:access", "associations:review"],
+      ["associations:promotions:review"],
+      ["admin:access", "associations:review", "associations:override"],
+    ]) {
+      const caller = router.createCaller(as("someone", permissions))
+      await expect(caller.queue({})).rejects.toMatchObject({ code: "FORBIDDEN" })
+      await expect(caller.searchGroups({ query: "info" })).rejects.toMatchObject({ code: "FORBIDDEN" })
+      await expect(
+        caller.checkGroups({ promotionId: id, groups: infoGroup, at: promotion().desiredAt })
+      ).rejects.toMatchObject({ code: "FORBIDDEN" })
+      await expect(caller.command({ id, revision: 1, action: "approve", groups: infoGroup })).rejects.toMatchObject({
+        code: expect.stringMatching(/FORBIDDEN|NOT_FOUND/),
+      })
+    }
+    const reviewer = router.createCaller(as("reviewer", ["admin:access", "associations:promotions:review"]))
+    expect(await reviewer.queue({})).toHaveLength(1)
+    expect(await reviewer.searchGroups({ query: "info" })).toHaveLength(1)
+    // The exams are public data, for any signed-in account.
+    expect(await router.createCaller(as("someone")).searchExams({ query: "fond" })).toHaveLength(1)
+  })
+
+  it("takes posters only from a representative of an active association, within the shared quota", async () => {
+    const { t, router, associationId } = await setup()
+    const upload = (sub: string, permissions: string[] = []) => {
+      const data = new FormData()
+      data.set("associationId", associationId)
+      data.set("file", new File(["x"], "poster.png", { type: "image/png" }))
+      return router.createCaller(as(sub, permissions)).uploadPoster(data)
+    }
+    await expect(upload("someone")).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(upload("reviewer", ["admin:access", "associations:promotions:review"])).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    })
+    await expect(upload(owner.sub)).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" })
+    t.h.rows.get(associationId)!.status = "suspended"
+    await expect(upload(owner.sub)).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
+})
+
+describe("Credit API", () => {
+  const ON = { ...DEFAULT_CREDIT_RULES, enabled: true }
+  const MANAGE = ["admin:access", "associations:credits:manage"]
+  const as = (sub: string, permissions: string[] = []) =>
+    context(permissions, { kind: "user", sub, client: "admin", telegramId: null })
+  async function setup() {
+    const { createAssociationCreditRouter } = await import("@/associations/credits-router")
+    const t = promotionHarness()
+    const router = createAssociationCreditRouter(t.credits, async (sub) => ({ name: sub }))
+    return { t, router, associationId: await t.association() }
+  }
+
+  it("records what changed in which account, never the reasons, and not what changed nothing", async () => {
+    const { router, associationId } = await setup()
+    const direttivo = router.createCaller(as("manager", MANAGE))
+    const { current } = await direttivo.overview()
+    audited.length = 0
+    expect(await direttivo.saveRules({ rules: ON, from: DEFAULT_CREDIT_RULES })).toEqual(ON)
+    await direttivo.saveRules({ rules: ON, from: ON })
+    await direttivo.openPeriod({ period: current, dryRun: true })
+    // Opened again it gives nothing, and records nothing.
+    for (const alreadyOpen of [false, true])
+      expect(await direttivo.openPeriod({ period: current, dryRun: false })).toEqual({
+        period: current,
+        dryRun: false,
+        alreadyOpen,
+        granted: alreadyOpen ? 0 : 1,
+        bonus: 0,
+        sanctioned: 0,
+      })
+    const adjustment = { associationId, bucket: "general", amount: -50, reason: "Motivo riservato" } as const
+    const sanction = { id: crypto.randomUUID(), associationId, reason: "Motivo riservato" }
+    const id = crypto.randomUUID()
+    // Each sent twice, as after an answer that never came: recorded once.
+    for (let i = 0; i < 2; i++) await direttivo.adjust({ id, ...adjustment })
+    for (let i = 0; i < 2; i++) expect(await direttivo.sanction(sanction)).toEqual({ associationId })
+    await vi.waitFor(() => expect(audited).toHaveLength(5))
+    expect(audited.map((e) => [e.action, e.targetType, e.targetId, e.input, e.before, e.after])).toEqual([
+      ["saveRules", "web.association.creditRules", null, {}, DEFAULT_CREDIT_RULES, ON],
+      [
+        "openPeriod",
+        "web.association.creditPeriod",
+        current,
+        { period: current },
+        null,
+        { alreadyOpen: false, granted: 1, bonus: 0, sanctioned: 0 },
+      ],
+      ["associationCredits.renew", "web.association.credits", associationId, null, null, null],
+      [
+        "adjust",
+        "web.association.credits",
+        associationId,
+        { associationId, bucket: "general", amount: -50 },
+        null,
+        { bucket: "general", amount: -50, period: current },
+      ],
+      [
+        "sanction",
+        "web.association.credits",
+        associationId,
+        { associationId },
+        null,
+        { period: current, general: 250, bonus: 0, fromPeriod: expect.any(String), periods: 2 },
+      ],
+    ])
+    expect(JSON.stringify(audited)).not.toContain("riservato")
+    await expect(direttivo.adjust({ id, ...adjustment, amount: -100 })).rejects.toMatchObject({ code: "CONFLICT" })
+  })
+
+  it("is managed only with its own permission and `admin:access`; every account reads the rules", async () => {
+    const { t, router, associationId } = await setup()
+    for (const permissions of [
+      ["associations:credits:manage"],
+      ["admin:access", "associations:review", "associations:promotions:review"],
+    ]) {
+      const caller = router.createCaller(as("someone", permissions))
+      await expect(caller.overview()).rejects.toMatchObject({ code: "FORBIDDEN" })
+      await expect(caller.saveRules({ rules: ON, from: ON })).rejects.toMatchObject({ code: "FORBIDDEN" })
+    }
+    const someone = router.createCaller(as("someone"))
+    expect(await someone.rules()).toEqual(DEFAULT_CREDIT_RULES)
+    await expect(someone.account({ associationId })).rejects.toMatchObject({ code: "NOT_FOUND" })
+    expect(await router.createCaller(as(owner.sub)).account({ associationId })).toMatchObject({ associationId })
+    expect(t.credit.entries).toEqual([])
   })
 })

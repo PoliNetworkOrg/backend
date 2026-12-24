@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { z } from "zod"
+import { everyMonth, romeMonths } from "@/utils/calendar"
 import type {
+  calendarEventSchema,
   EventCollaborationDecision,
   EventCommand,
   EventContent,
@@ -12,6 +14,13 @@ import type {
   eventCreateSchema,
 } from "./contract"
 import type { Mail, MovedEvent, Record, Viewer } from "./service"
+
+export type PresentedEvent = z.infer<typeof calendarEventSchema>
+/**
+ * An event as Home reads it. `organizerNamed`: the website names the organizing association, from its answer to the
+ * published version; `organizerConsent` is its answer to the version being prepared.
+ */
+export type HomeEvent = PresentedEvent & { organizerNamed: boolean }
 
 export type EventCollaborationDecisions = { [associationId: string]: EventCollaborationDecision | undefined }
 
@@ -115,6 +124,16 @@ export type CalendarEvent = {
 export type EventStore = {
   /** Events not deleted: owned or co-organised by `associationId`, or all of them. */
   events(filter: { associationId?: string; status?: EventStatus }): Promise<CalendarEvent[]>
+  /**
+   * Those that may need someone's attention: owned or co-organized by one of `associationIds` and still being prepared,
+   * waiting for an answer or online and not started yet; with `ownDrafts`, also PoliNetwork's own being prepared for an
+   * association.
+   */
+  pending(filter: { associationIds: string[]; ownDrafts: boolean }): Promise<CalendarEvent[]>
+  /** How many wait for PoliNetwork's review, without those of deleted associations. */
+  countSubmitted(): Promise<number>
+  /** How many approved events, of associations not deleted, start in each month of `months`; none is left out. */
+  approvedByMonth(months: readonly string[]): Promise<{ month: string; count: number }[]>
   /** Events with a published version that is not over yet, soonest first by that version. */
   upcoming(): Promise<CalendarEvent[]>
   event(id: string): Promise<CalendarEvent | null>
@@ -151,6 +170,7 @@ export type EventOutcome =
   | "organizer-invite"
   | "collaboration-confirmed"
   | "collaboration-declined"
+  | "change-proposal"
 export type EventInvite = { eventId: string; associationId: string; submissionId: string; recipientSub: string }
 type Recipient = { name: string; email: string }
 export type EventNotice = {
@@ -177,9 +197,23 @@ export const represents = (r: Record, sub: string) =>
   r.status !== "archived" ? r.members.find((m) => m.sub === sub && m.active) : undefined
 const responsibleFor = (r: Record, sub: string) => r.status === "active" && represents(r, sub)?.role === "responsible"
 /** A confirmation, or a co-organizer added before they were asked. */
-const consents = (decision: EventCollaborationDecision | undefined) =>
+export const consents = (decision: EventCollaborationDecision | undefined) =>
   decision === "confirmed" || decision === "legacy" || decision === "polinetwork"
 const byPoliNetwork = (e: Pick<CalendarEvent, "managedBy">) => e.managedBy === "polinetwork"
+/**
+ * Whether an invited association can still answer: while the event waits for it, or, once the Master Admin published
+ * the Direttivo's event without its answer (`polinetwork`), at any time until it is cancelled, to confirm or decline it.
+ */
+const canAnswer = (e: Pick<CalendarEvent, "status">, decision: EventCollaborationDecision | null | undefined) =>
+  e.status !== "cancelled" && (decision === "polinetwork" || (e.status === "submitted" && !decision))
+/**
+ * Credited on the website by the Master Admin's bypass without having answered: it can confirm or decline that version
+ * until the event is cancelled, whatever the version being prepared says (withdrawn, or no longer naming it).
+ */
+const creditedWithoutAnswer = (e: CalendarEvent, id: string) =>
+  e.status !== "cancelled" &&
+  e.published?.collaborationDecisions[id] === "polinetwork" &&
+  (id === e.associationId || e.published.content.coOrganizerIds.includes(id))
 /**
  * Invited associations see an event, read-only, once it has been sent: from then on in every status, including a later
  * draft or a change PoliNetwork asked for. A first draft stays its author's. The Direttivo's event goes straight to
@@ -187,6 +221,9 @@ const byPoliNetwork = (e: Pick<CalendarEvent, "managedBy">) => e.managedBy === "
  */
 const sharedWithCoOrganizers = (e: CalendarEvent) =>
   e.transitions.some((t) => t.to === "submitted" || (byPoliNetwork(e) && t.to === "approved"))
+/** The organizer of a Direttivo's event that declined the version online is no longer named there: PoliNetwork is. */
+const organizerDeclinedOnline = (e: Pick<CalendarEvent, "managedBy" | "associationId" | "published">) =>
+  byPoliNetwork(e) && !!e.associationId && e.published?.collaborationDecisions[e.associationId] === "declined"
 /** The associations whose confirmation publication waits for: the co-organizers, and the organizer of a Direttivo's event. */
 const invitedIds = (e: Pick<CalendarEvent, "managedBy" | "associationId" | "content">) => [
   ...(byPoliNetwork(e) && e.associationId ? [e.associationId] : []),
@@ -211,6 +248,22 @@ const DAY_MS = 86_400_000
 /** When an event is over: at its end, or a day after it starts without one (as the website's calendar counts it). */
 const endOf = (c: EventContent) =>
   c.endsAt ? Date.parse(c.endsAt) : c.startsAt ? Date.parse(c.startsAt) + DAY_MS : Number.NEGATIVE_INFINITY
+
+/**
+ * The events an association still has to work on, by status in `handover.ts`: its own, not those it only co-organizes
+ * nor PoliNetwork's, and not over. A draft without any date is not over.
+ */
+export const ownUpcoming = <T extends Pick<CalendarEvent, "associationId" | "managedBy" | "content">>(
+  events: T[],
+  associationId: string,
+  now = Date.now()
+) =>
+  events.filter(
+    (e) =>
+      e.associationId === associationId &&
+      !byPoliNetwork(e) &&
+      ((!e.content.startsAt && !e.content.endsAt) || endOf(e.content) >= now)
+  )
 
 /**
  * Drafts may be incomplete; what goes to PoliNetwork must be complete and in the future (`upcoming`). A change to an
@@ -309,7 +362,12 @@ export function createEventService(
     const open = e.status === "draft" || e.status === "changes_requested"
     // The Direttivo prepares, sends and changes its own events as an association's responsible does.
     const manager = managed && v.operator
-    const organizerDecision = managed && owner ? (e.collaborationDecisions[owner.id] ?? null) : null
+    /** The answer the viewer sees: the version being prepared's, or the website's bypass while it still stands. */
+    const decisionOf = (id: string) =>
+      e.collaborationDecisions[id] ?? (creditedWithoutAnswer(e, id) ? ("polinetwork" as const) : null)
+    const answerableBy = (r: Record, decision: EventCollaborationDecision | null) =>
+      (canAnswer(e, decision) || creditedWithoutAnswer(e, r.id)) && responsibleFor(r, v.sub)
+    const organizerDecision = managed && owner ? decisionOf(owner.id) : null
     return {
       id: e.id,
       associationId: e.associationId,
@@ -319,21 +377,21 @@ export function createEventService(
         managed && owner
           ? {
               decision: organizerDecision,
-              canRespond: e.status === "submitted" && !organizerDecision && responsibleFor(owner, v.sub),
+              canRespond: answerableBy(owner, organizerDecision),
             }
           : null,
-      coOrganizers: e.content.coOrganizerIds.flatMap((id) => {
+      // Those the version being prepared names, then those the website still credits without their answer, who can
+      // still answer it.
+      coOrganizers: [
+        ...new Set([
+          ...e.content.coOrganizerIds,
+          ...(e.published?.content.coOrganizerIds.filter((id) => creditedWithoutAnswer(e, id)) ?? []),
+        ]),
+      ].flatMap((id) => {
         const r = associations.get(id)
         if (!r) return []
-        const decision = e.collaborationDecisions[id] ?? null
-        return [
-          {
-            id,
-            name: r.profile.name,
-            decision,
-            canRespond: e.status === "submitted" && !decision && responsibleFor(r, v.sub),
-          },
-        ]
+        const decision = decisionOf(id)
+        return [{ id, name: r.profile.name, decision, canRespond: answerableBy(r, decision) }]
       }),
       status: e.status,
       revision: e.revision,
@@ -365,10 +423,21 @@ export function createEventService(
       // Cancelling takes the published version off the calendar's list, marked as cancelled, even during a review.
       canCancel:
         (e.status === "approved" || (!!e.published && e.status !== "cancelled")) && (responsible || v.operator),
-      canDelete: responsible || v.operator || (e.status === "draft" && e.createdBy === v.sub && !!writer),
-      canComment: !!writer || v.operator,
+      // Its author may delete a draft that never reached the website; a published one, only a responsible.
+      canDelete:
+        responsible || v.operator || (e.status === "draft" && !e.published && e.createdBy === v.sub && !!writer),
+      // The responsibles of the associations a Direttivo's event names propose changes to it with a comment.
+      canComment: !!writer || v.operator || (managed && !!proposerOf(e, associations, v)),
       operator: v.operator,
     }
+  }
+
+  /** The association whose responsible proposes a change to a Direttivo's event: one it names, once it was sent. */
+  function proposerOf(e: CalendarEvent, associations: Map<string, Record>, v: Viewer) {
+    if (!byPoliNetwork(e) || !sharedWithCoOrganizers(e)) return undefined
+    return coOrganizerIdsOf(e)
+      .map((id) => associations.get(id))
+      .find((r): r is Record => !!r && responsibleFor(r, v.sub))
   }
 
   /** The content without the co-organizers that are gone (deleted associations). */
@@ -521,21 +590,65 @@ export function createEventService(
     }
   }
 
+  /** Whether an association's own calendar lists it: its own events, and those it is invited to once they were sent. */
+  const listedFor = (e: CalendarEvent, associationId: string) =>
+    (e.associationId === associationId && !byPoliNetwork(e)) || sharedWithCoOrganizers(e)
+
   return {
     async list(v: Viewer, associationId: string) {
       const associations = await byId()
       const r = associations.get(associationId)
       if (!r || (!v.operator && !represents(r, v.sub))) fail("NOT_FOUND", "Association not found")
       return (await store.events({ associationId })).flatMap((e) =>
-        (e.associationId === associationId && !byPoliNetwork(e)) || sharedWithCoOrganizers(e)
-          ? (present(e, associations, v) ?? [])
-          : []
+        listedFor(e, associationId) ? (present(e, associations, v) ?? []) : []
       )
     },
+    /**
+     * The events that may need the viewer's attention, by association, as `list` shows each of them: those of the
+     * registered associations they represent and, for an operator, the Direttivo's own for any other. One read, whatever
+     * the number of associations; `register` is the whole registry, already read.
+     */
+    async forHome(v: Viewer, register: Record[]): Promise<Map<string, HomeEvent[]>> {
+      const associations = new Map(register.flatMap((r) => (r.deletedAt ? [] : [[r.id, r] as const])))
+      const represented = new Set(
+        [...associations.values()].flatMap((r) => (r.registered && represents(r, v.sub) ? [r.id] : []))
+      )
+      const byAssociation = new Map<string, HomeEvent[]>()
+      if (!represented.size && !v.operator) return byAssociation
+      for (const e of await store.pending({ associationIds: [...represented], ownDrafts: v.operator })) {
+        const presented = present(e, associations, v)
+        if (!presented) continue
+        // An organizer archived or deleted takes its events off the website (see `upcoming`).
+        const organizer = e.associationId ? associations.get(e.associationId) : null
+        const offline = !!e.associationId && (!organizer || organizer.status === "archived")
+        const shown = {
+          ...presented,
+          published: offline ? null : presented.published,
+          organizerNamed: !organizerDeclinedOnline(e),
+        }
+        const concerned = new Set([...(e.associationId ? [e.associationId] : []), ...coOrganizerIdsOf(e)])
+        for (const id of concerned) {
+          const prepared = v.operator && byPoliNetwork(e) && id === e.associationId
+          if ((!represented.has(id) && !prepared) || !listedFor(e, id)) continue
+          const listed = byAssociation.get(id)
+          if (listed) listed.push(shown)
+          else byAssociation.set(id, [shown])
+        }
+      }
+      return byAssociation
+    },
+    /** The length of the operators' queue of events to review. */
+    countSubmitted: () => store.countSubmitted(),
     async queue(v: Viewer, status?: EventStatus) {
       if (!v.operator) fail("FORBIDDEN", "PoliNetwork approval is required")
       const associations = await byId()
       return (await store.events({ status })).flatMap((e) => present(e, associations, v) ?? [])
+    },
+    /** {@link queue}'s approved events by the month they start in, for operators: counted, no event is loaded. */
+    async approvedByMonth(v: Viewer, input: { months: number; ahead: number }) {
+      if (!v.operator) fail("FORBIDDEN", "PoliNetwork approval is required")
+      const months = romeMonths(new Date(), input.months, input.ahead)
+      return everyMonth(months, await store.approvedByMonth(months))
     },
     async get(v: Viewer, id: string) {
       const e = await store.event(id)
@@ -543,8 +656,12 @@ export function createEventService(
       if (!shown) fail("NOT_FOUND", "Event not found")
       return shown
     },
-    /** Null closes an obsolete invitation; a missing address is retried by the outbox. */
-    async resolveInvite(invitation: EventInvite) {
+    /**
+     * Null closes an obsolete invitation; a missing address is retried by the outbox. While the invited association is
+     * suspended the invitation waits (`paused`), as an association's own invitations do: once it is reactivated, its
+     * responsible is still asked.
+     */
+    async resolveInvite(invitation: EventInvite): Promise<string | null | { paused: true }> {
       const [e, association] = await Promise.all([
         store.event(invitation.eventId),
         registry.get(invitation.associationId),
@@ -555,9 +672,15 @@ export function createEventService(
         e.collaborationDecisions[invitation.associationId] ||
         e.submissionId !== invitation.submissionId ||
         !association ||
-        !responsibleFor(association, invitation.recipientSub)
+        association.deletedAt
       )
         return null
+      if (
+        association.status === "suspended" &&
+        represents(association, invitation.recipientSub)?.role === "responsible"
+      )
+        return { paused: true }
+      if (!responsibleFor(association, invitation.recipientSub)) return null
       const { email } = await identity(invitation.recipientSub)
       if (!email) throw new Error("Calendar invitation recipient email is unavailable")
       return email
@@ -666,7 +789,7 @@ export function createEventService(
         const managed = byPoliNetwork(e)
         const view = present(e, associations, v)
         if (!view) fail("NOT_FOUND", "Event not found")
-        if (view.coOrganizer && c.action !== "respondCollaboration" && !v.operator)
+        if (view.coOrganizer && c.action !== "respondCollaboration" && c.action !== "comment" && !v.operator)
           fail("FORBIDDEN", "Only the owner association can change the event")
         // Two co-organizers answering at once both succeed; anything else needs the event as the viewer last saw it.
         if (
@@ -817,16 +940,22 @@ export function createEventService(
             break
           case "respondCollaboration": {
             const association = associations.get(c.associationId)
-            if (!association || !invitedIds(e).includes(c.associationId) || !responsibleFor(association, v.sub))
+            const invited = invitedIds(e).includes(c.associationId)
+            const credited = creditedWithoutAnswer(e, c.associationId)
+            if (!association || !(invited || credited) || !responsibleFor(association, v.sub))
               fail("FORBIDDEN", "Only a responsible of the invited association can respond")
-            if (e.status !== "submitted" || e.collaborationDecisions[c.associationId])
-              fail("CONFLICT", "The collaboration invitation is no longer open")
-            e.collaborationDecisions[c.associationId] = c.accept ? "confirmed" : "declined"
-            collaboration = {
-              associationId: c.associationId,
-              before: null,
-              after: e.collaborationDecisions[c.associationId] ?? null,
-            }
+            const before = e.collaborationDecisions[c.associationId] ?? (credited ? "polinetwork" : null)
+            if (!credited && !canAnswer(e, before)) fail("CONFLICT", "The collaboration invitation is no longer open")
+            const decision = c.accept ? "confirmed" : "declined"
+            // The version being prepared records it only if it still names the association.
+            if (invited) e.collaborationDecisions[c.associationId] = decision
+            // Published without its answer: the website follows it at once, crediting it or no longer naming it.
+            if (credited && e.published)
+              e.published = {
+                ...e.published,
+                collaborationDecisions: { ...e.published.collaborationDecisions, [c.associationId]: decision },
+              }
+            collaboration = { associationId: c.associationId, before, after: decision }
             const name = association.profile.name
             const organizer = managed && c.associationId === e.associationId
             record(
@@ -846,6 +975,7 @@ export function createEventService(
             // or its organizer can no longer appear on the website.
             if (
               managed &&
+              e.status === "submitted" &&
               invitedIds(e).every((id) => consents(e.collaborationDecisions[id])) &&
               endOf(e.content) >= Date.now() &&
               (!owner || owner.status === "active")
@@ -925,6 +1055,9 @@ export function createEventService(
             if (!view.canComment) fail("FORBIDDEN", "You cannot comment on this event")
             record(null, c.note, v.operator && c.internal)
             if (v.operator && !c.internal && !managed) mail = notify(e, owner, v, "comment", c.note)
+            // An association's proposal reaches the Direttivo members who created and sent the event.
+            if (!v.operator && managed && view.coOrganizer)
+              mail = notify(e, owner, v, "change-proposal", c.note, proposerOf(e, associations, v)?.profile.name)
             break
         }
         e.revision++
@@ -943,7 +1076,8 @@ export function createEventService(
     },
     /**
      * The website's calendar uses the approved version, including during review of a change, and marks cancellations.
-     * An active organizer without a published profile appears by name only. Co-organizers must consent and be listed.
+     * An organizer without a published profile (never published, taken off the website, or suspended) appears by name
+     * only, until it is archived or deleted. Co-organizers must consent and be listed.
      */
     async upcoming() {
       const [events, published] = await Promise.all([store.upcoming(), registry.published()])
@@ -961,17 +1095,20 @@ export function createEventService(
       await Promise.all(
         [...unlistedIds].map(async (id) => {
           const r = await registry.get(id)
-          if (r?.registered && !r.deletedAt && r.status === "active") namesWithoutProfile.set(id, r.profile.name)
+          if (r?.registered && !r.deletedAt && r.status !== "archived") namesWithoutProfile.set(id, r.profile.name)
         })
       )
       return events.flatMap((e) => {
-        const owner = e.associationId ? listed(e.associationId) : null
-        const associationName = e.associationId
-          ? (owner?.name ?? namesWithoutProfile.get(e.associationId))
-          : POLINETWORK
         const p = e.published
         const c = p?.content
-        if (!associationName || !p || !c?.startsAt) return []
+        // An organizer archived or deleted takes its events off the website, even one it declined.
+        const organizerName = e.associationId
+          ? (listed(e.associationId)?.name ?? namesWithoutProfile.get(e.associationId))
+          : POLINETWORK
+        if (!organizerName || !p || !c?.startsAt) return []
+        const declined = organizerDeclinedOnline(e)
+        const owner = e.associationId && !declined ? listed(e.associationId) : null
+        const associationName = declined ? POLINETWORK : organizerName
         return [
           {
             id: e.id,

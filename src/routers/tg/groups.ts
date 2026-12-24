@@ -1,16 +1,21 @@
 import { and, eq, inArray, ne, sql } from "drizzle-orm"
 import { z } from "zod"
+import { movePromotionGroup } from "@/associations/promotions-pg"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
 import { searchContextSchema, searchGroups } from "@/groups/search"
 import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
 import { logger } from "@/logger"
-import { WSS } from "@/server"
 import { createTRPCRouter, policy } from "@/trpc"
+import { dayAfter, MonthCountsSchema, MonthsSchema, monthEndRows } from "@/utils/calendar"
+import { CountSchema, countRows, countVisibility, VisibilitySchema } from "@/utils/count"
 import { lower } from "@/utils/db"
+import { announce } from "@/websocket/live"
+import { telegramBot } from "@/websocket/registry"
 
 const GROUPS = SCHEMA.TG.groups
+const REMOVED = SCHEMA.TG.removedGroups
 const LABEL_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
@@ -18,7 +23,7 @@ type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 /**
  * Moves what hangs off the groups `fromIds` to the group `toId`, when their chat migrated to a supergroup. Called
  * before the old rows are deleted, which cascades: it reads their labels, and `write` puts them on `toId` once that
- * row exists. Later per-group tables (exam links, suggestions, signals, join codes from #208, #212, #147) extend it.
+ * row exists. Associations' promotions, which name groups without a reference to their row, move at once. Later per-group tables (exam links, suggestions, signals, join codes from #208, #212, #147) extend it.
  */
 async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
   const labels = await tx
@@ -26,6 +31,7 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
     .from(LABEL_RELATIONS)
     .where(inArray(LABEL_RELATIONS.groupId, fromIds))
   const labelIds = [...new Set(labels.map((label) => label.labelId))]
+  for (const fromId of fromIds) await movePromotionGroup(tx, fromId, toId)
   const write = async () => {
     if (labelIds.length === 0) return
     await tx
@@ -50,6 +56,38 @@ export default createTRPCRouter({
     return results
   }),
 
+  /** How many groups `getAll` lists, hidden ones included: the dashboard's total, without loading them. */
+  count: policy(dashboard("admin:access"))
+    .output(CountSchema)
+    .query(() => countRows(GROUPS)),
+
+  /** The groups of `count`, by whether students can find them. */
+  visibility: policy(dashboard("admin:access"))
+    .output(VisibilitySchema)
+    .query(() => countVisibility(GROUPS)),
+
+  /**
+   * How many groups there were at the end of each month (now, for the current one), oldest month first. Deleted groups
+   * count in the months they were there: `tg_removed_groups` keeps their two dates. Those deleted before the audit log
+   * began are unknown.
+   */
+  history: policy(dashboard("admin:access"))
+    .input(MonthsSchema)
+    .output(MonthCountsSchema)
+    .query(({ input }) => {
+      const { rows } = monthEndRows(new Date(), input.months)
+      const end = dayAfter(sql`measured.day`)
+      return DB.select({
+        month: sql<string>`measured.month`,
+        count: sql`(select count(*) from ${GROUPS} where ${GROUPS.createdAt} < ${end})
+          + (select count(*) from ${REMOVED} where ${REMOVED.addedAt} < ${end} and ${REMOVED.removedAt} >= ${end})`.mapWith(
+          Number
+        ),
+      })
+        .from(rows)
+        .orderBy(sql`measured.month`)
+    }),
+
   /** The bot's `/search`. Ranked by `searchGroups` (README.md, "Groups"); `context` is never logged. */
   search: policy({ service: { scope: [SCOPE.tgRead, SCOPE.publicRead] }, ...dashboard("admin:access") })
     .input(
@@ -63,15 +101,18 @@ export default createTRPCRouter({
       })
     )
     .query(async ({ input, ctx }) => {
-      const found = await searchGroups({
-        query: input.query,
-        limit: input.limit,
-        requiredLabels: input.requiredLabels,
-        excludedLabels: input.excludedLabels,
-        includeHidden: input.showHidden && seesHiddenGroups(ctx.actor),
-        platforms: ["tg"],
-        context: input.context,
-      })
+      const found = await searchGroups(
+        {
+          query: input.query,
+          limit: input.limit,
+          requiredLabels: input.requiredLabels,
+          excludedLabels: input.excludedLabels,
+          includeHidden: input.showHidden && seesHiddenGroups(ctx.actor),
+          platforms: ["tg"],
+          context: input.context,
+        },
+        { observe: ctx.observe }
+      )
       const groups = found.map((group) => ({
         telegramId: group.id,
         title: group.title,
@@ -216,6 +257,7 @@ export default createTRPCRouter({
           moved.has(row.telegramId) ? { ...row, labelIds: moved.get(row.telegramId) } : row
         ),
       })
+      announce("tg.groups")
       return rows.map((r) => r.telegramId)
     }),
 
@@ -230,6 +272,7 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const rows = await DB.delete(GROUPS).where(eq(GROUPS.telegramId, input.telegramId)).returning()
       ctx.audit.set({ target: { type: "tg.group", id: input.telegramId, label: rows[0]?.title }, before: rows[0] })
+      if (rows.length > 0) announce("tg.groups")
       return rows.length === 1
     }),
 
@@ -255,6 +298,7 @@ export default createTRPCRouter({
         before,
         after: rows[0] && { hide: rows[0].hide },
       })
+      if (rows.length > 0) announce("tg.groups")
 
       return rows.length === 1
     }),
@@ -271,7 +315,7 @@ export default createTRPCRouter({
       const performer = await describeActor(ctx.actor)
       const [group] = await DB.select().from(GROUPS).where(eq(GROUPS.telegramId, input.chatId)).limit(1)
       ctx.audit.set({ target: { type: "tg.group", id: input.chatId, label: group?.title }, before: group })
-      const left = await WSS.leaveChat({
+      const left = await telegramBot.leaveChat({
         chatId: input.chatId,
         performer,
       })
@@ -279,6 +323,7 @@ export default createTRPCRouter({
 
       const rows = await DB.delete(GROUPS).where(eq(GROUPS.telegramId, input.chatId)).returning()
       if (rows.length === 0) return { error: "NOT_FOUND" }
+      announce("tg.groups")
 
       return { error: null }
     }),

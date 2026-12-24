@@ -28,6 +28,8 @@ Who acted always comes from the token, never from the input: procedures take no 
 
 The bot's socket.io client authenticates with its service token in `auth.token` (scope `backend:tg:events`) and is disconnected when the token expires; a socket without a token is refused. Set `OAUTH_BOT_CLIENT_ID` on the backend to the same registered OAuth client ID used by the bot. This is the actual client ID, not its display name. Sockets are rejected if this setting is absent, the client ID differs, the token is not a service token or the scope is missing.
 
+The dashboard's server connects to the `/dashboard` namespace of the same socket with its user's token; see [Live updates](#live-updates).
+
 The IdP notifies `POST /internal/events` when access changes, or when two of its users are merged (see "Account
 merges" below); the backend also polls the snapshot every 30 s. The last good signing keys and snapshot are stored in `common_idp_state`, so a restart during an IdP outage resumes from them. Permission checks deny once the snapshot is more than an hour old. Configuration is in `.env.example`.
 
@@ -53,6 +55,10 @@ was merged since lands on the user it became.
     an active one for the same document, the longer-lasting one stays and the other is revoked by "PoliNetwork Auth").
   - **eSign:** pending signatures and open signing jobs. `into` gets `from`'s profile, with the CIE identity bound to
     it, when it has none, once: a later event for `from` doesn't bind an identity a manager reset since.
+  - **Progetti:** the projects `from` manages and the requests it sent (`src/projects/merge.ts`). A project both manage
+    is `into`'s once; where both have a claim waiting on the same project, `into`'s stays and `from`'s closes. A claim
+    waiting on a project the other account managed closes. Emails not sent yet go to `into`, and an invitation `from`
+    accepted counts as accepted by `into`.
 - **Columns recording who did something** (`*_by`, `actor_sub`, `created_by_sub`, …) keep the old subject. `from` is
   kept in `common_merged_subjects` (a chain of merges points at the last user): names shown for it resolve to `into`,
   and rights that come from having done something (a draft's creator, a comment's author, an eSign request's
@@ -94,12 +100,155 @@ document creations completing when their pull request merges, which keep their e
 `creation` state) and roles and permissions in the IdP. Account merges announced by the IdP are recorded explicitly, as
 `people.accountMerged` by the `polinetwork-auth` service.
 
+The association mail worker (`deliverAssociationMail`, or `AssociationDelivery.drain()` in the `effect` mode, see
+[Association mail delivery](#association-mail-delivery)) runs outside tRPC and is not in the log: each row of
+`web_association_mail` keeps its own state, attempts and delivery time. An operator's decision on a mail whose delivery
+is unknown is a mutation, `associationPortal.delivery.resolve`, recorded in full: the mail's id, the attempt, the
+resolution and whether it is sent again, with the state before and after, never a recipient or a mail.
+
+The Progetti portal's outbox (`deliverProjectMail`, the `project-mail` cron job) runs outside tRPC too: each row of
+`web_project_mail` keeps its attempts and delivery time, and is queued by a decision or an invitation that is itself
+recorded.
+
+## Dashboard counts
+
+Admin's Overview shows totals and trends. Each one has a procedure that counts in PostgreSQL (or in Microsoft Graph) and
+returns only numbers, so that a card never loads a list to count it. Each is one statement, needs what the list it
+replaces needs, and counts only what the caller would see in it. Days and months are Europe/Rome's.
+
+| Procedure | Counts | Instead of |
+| --- | --- | --- |
+| `audit.activity` | Successful changes by day and area | `audit.list`, page by page |
+| `tg.messages.history` | Telegram messages by day, up to yesterday | |
+| `tg.groups.history` | Groups at the end of each month, those deleted since included | |
+| `tg.groups.visibility`, `wa.groups.visibility` | Visible and hidden groups | `*.groups.getAll` |
+| `web.reports.history` | Reports opened, resolved and dismissed by month, and the median hours to resolve | `web.reports.list` |
+| `web.contentCounts` | Projects, FAQs, documents and labels | four lists |
+| `web.projectPortal.counts` | Projects, and those with an owner | `web.projectPortal.directory` |
+| `people.persons.counts`, `people.persons.history` | Volunteers now, by team, and at the end of each month | `people.persons.list` |
+| `people.linking.approvalsCount` | Roles waiting for approval | `people.linking.approvals` |
+| `soci.members.activeCount`, `soci.fees.totals` | Active soci, and a year's fees by status | `soci.members.list`, `soci.fees.list` |
+| `associationPortal.count`, `associationEvents.approvedByMonth` | Associations, and approved events by the month they start in | `directory`, `queue` |
+| `esign.requests.history`, `esign.requests.inboxCount` | Requests in all and by month, and those waiting for the caller, past the 200 `list` returns | `esign.requests.list` |
+| `regulations.drafts.counts` | Open drafts by state | `regulations.drafts.list` |
+| `azure.members.counts`, `azure.groups.count` | Accounts, licensed accounts and groups | `azure.*.getAll` |
+
+- **Series.** `months` (12, at most 60) and `days` (90, at most 731) end with the current one. A series by month has every
+  month; one by day leaves out the days without rows.
+- **Deleted groups.** A trigger on `tg_groups` keeps the two dates of every deleted group in `tg_removed_groups`. Those
+  deleted before it came from the audit log, so the ones deleted before the log began are missing from past months.
+- **Messages.** `tg_messages` keeps a week. The nightly retention job first writes each day's count to `tg_message_days`,
+  which keeps no chat, author or text, so the series starts six days before that table was added.
+- **Volunteers.** The history comes from the dates of the roles. A role in a team that no longer exists counts in no month,
+  as it does not count today. The register is read as last saved, without its lock and without asking Auth.
+
+`tests/dashboard-totals.test.ts` compares the policies with the lists', and `tests/dashboard-counts-postgres.test.ts` and
+the areas' own PostgreSQL suites compare the numbers.
+
 ## Telegram data encryption
 
 Telegram names, usernames and messages are encrypted field by field, in a format that binds each value to its row and
 column, with a username blind index for lookups. [docs/telegram-encryption.md](docs/telegram-encryption.md) describes
 the format, the rollout of backend#136 that replaced the legacy zero-IV format, and what that means for restoring older
 backups.
+
+## Process lifecycle
+
+`src/server.ts` starts the backend one resource at a time and stops it in reverse order: the database (it applies the
+pending migrations under the migration lock, building a release's new indexes online first, checks that the schema has
+every migration of this build, then checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
+telemetry ([docs/operations/telemetry.md](docs/operations/telemetry.md)), the Effect runtime, the IdP client, the bot's
+socket server, HTTP and the cron jobs. When a step fails, what was already started is released and the process exits
+with code 1. It never serves requests or schedules jobs against a database it could not reach, nor against one that
+lacks a migration of this build (`SchemaIncompatibleError`): the previous release keeps serving
+([docs/operations/migrations.md](docs/operations/migrations.md)). Importing `@/db` never migrates.
+
+There is one readiness state. It follows this process: not ready while starting, ready once every resource has started,
+not ready again from the moment a stop begins. While ready, it also checks the database (`select 1`, 1 s deadline,
+results cached for 2 s). `GET /readyz` answers 200 with the check names, or 503 with `starting`, `draining` or the
+failed check. `GET /ready` gives the same answer and is kept as an alias. `GET /livez` (and `GET /`) always answer, for
+liveness. All of them, and `/internal/metrics`, are in-cluster only. The collab service (`src/collab.ts`) and the
+regulations worker are separate entry points and are unchanged.
+
+On SIGTERM or SIGINT, readiness is withdrawn, the cron jobs stop scheduling and the server stops accepting
+connections. It then waits up to 15 s for the requests in progress (streamed responses included) and the running jobs.
+Whatever is still running then gets its `AbortSignal` aborted: the retention job cancels its statement on the database,
+which rolls the batch back. After a short wait the remaining connections are closed and the other resources released. A
+second signal changes nothing. If the whole stop takes longer than 25 s, the process exits and logs the work still open.
+Telemetry is flushed after the Effect runtime is disposed and before Redis and the database close, for at most 2.5 s;
+spans not exported by then are dropped and counted.
+
+These budgets are constants (`STOP_BUDGET` in `src/runtime/stop-budget.ts`), not settings: they fit Kubernetes' default
+termination grace period of 30 s. tRPC requests may run for up to 255 s (Bun's idle timeout), and those still running at
+the drain deadline are aborted. An uncaught exception is logged as a sanitized failure event and stops the process
+within the same budget (exit code 70), and Kubernetes restarts it; an unexpected unhandled rejection is only logged, and
+so is every cancellation (`AbortError`, timeouts). Each process runs the cron jobs, and their overlap protection is per
+process: two replicas run every job twice (the group search refresh shares its work through a lock).
+
+| Exit code | Meaning                                    |
+| --------- | ------------------------------------------ |
+| 0         | stopped                                    |
+| 1         | startup failed; the log names the resource |
+| 70        | stopped after an uncaught exception        |
+| 124       | the stop exceeded its 25 s budget          |
+
+The scaling release's rollout switches (`DB_MIGRATE_ON_START`, `ASSOCIATION_DELIVERY_MODE`, `GROUP_SEARCH_*`,
+`SHUTDOWN_*`, `*_EXCEPTION_POLICY`, `*_REJECTION_POLICY`, `TELEMETRY_*`) are gone: a deployment that still sets one
+starts normally, and logs `[PROCESS] ignoring settings of earlier releases` with their names.
+
+The nightly retention job counts the last six days of Telegram messages by day (see [Dashboard counts](#dashboard-counts)),
+then deletes expired Telegram messages, moderation records and audit events in batches of 5,000
+rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. In the same way it
+clears the contact details of project requests decided more than 30 days ago (`docs/projects/README.md`) and what the
+bot's moderation cards said (see [Telegram moderation](#telegram-moderation)). It skips rows
+that another transaction holds, logs how many it deleted, and leaves the rest for the next night.
+
+## Telegram moderation
+
+The cards the bot posts for moderators in its log group (user reports, campaign spam reviews and messages sent with a
+grant) are also in `tg_moderation_items`, so that the dashboard can list the open ones and press their buttons
+(`src/moderation`, `src/routers/tg/moderation.ts`).
+
+- **The bot owns each card.** On every change it sends the whole state with `tg.moderation.sync` and a version that
+  grows, so its retries and an answer that overtakes an update never bring back an older state. PostgreSQL is the
+  dashboard's only source: the backend never reads the bot's Redis.
+- **`tg.moderation.act` presses a button.** The backend checks the button's permission and sends
+  `pressModerationButton` on the bot's socket; the bot checks it again and runs the same code as in Telegram, in the
+  same queue, as the moderator's Telegram account. An account without Telegram is refused (`telegram_not_linked`).
+  `error` tells a refusal from a bot that is offline or did not answer in 30 s, in which case the action may still have
+  run. A card that already ended is not sent to the bot. `TG_DASHBOARD_ACTIONS=off` refuses every press, and leaves the
+  cards visible.
+- **Who sees the cards:** `admin:access` with `tg:moderate`, `tg:moderate:global`, `tg:messages:delete` or
+  `tg:grants:manage`. Each item lists the `actions` its viewer may take.
+- **A card ends** when it is decided, when a newer review of the same person in the same group supersedes it, when a ban
+  from all groups settles the person's earlier reports and reviews, or at `expiresAt`, when its buttons stop working.
+- **Personal data:** names, the message and the review are encrypted together in `content`
+  ([Telegram data encryption](docs/telegram-encryption.md)), cleared 7 days after the card ended
+  (`MODERATION_ITEM_CONTENT_RETENTION_DAYS`). An open card keeps them until it ends, since a moderator needs them to
+  decide. The rest of the row goes after 24 months: IDs, dates, the outcome and the link to the card, which only members
+  of the log group can open. A release from before this table does not clean it: after a long rollback, clear it by hand.
+
+What moderators and the bot did to people is in `tg_audit_log`, listed by `tg.auditLog.list` (`tg:audit:read`).
+
+## Live updates
+
+An open dashboard learns at once that something changed, without asking again and again (`src/websocket/live.ts`):
+
+- **Only the topic travels.** The event `changed` carries a `LiveTopic` ([`src/websocket/dashboard.ts`](src/websocket/dashboard.ts)):
+  `tg.moderation`, `tg.auditLog`, `tg.groups`, `tg.grants` or `web.reports`. The dashboard reads the list again through
+  its procedure, so no name or message leaves on the socket and permissions stay in one place.
+- **Who connects.** The dashboard's server, once per open dashboard, on the `/dashboard` namespace (`DASHBOARD_NAMESPACE`)
+  of the bot's socket path, with its user's access token in `auth.token`: scope `backend:admin` and permission
+  `admin:access`. The browser never connects here: only `/public` is reachable from outside. The socket is cut when the
+  token expires, and the dashboard's server connects again with a fresh one.
+- **Who is told.** Each topic goes to the users who may read it (`TOPIC_PERMISSIONS`), checked against the access snapshot
+  on every event, so a revoked permission stops at once.
+- **A new topic**: add it to `LiveTopic` and to `TOPIC_PERMISSIONS`, then call `announce(topic)` after the write commits.
+  Leave out what changes all the time, such as group messages and the users the bot sees.
+
+It is best effort: events sent while a dashboard is disconnected are lost, so it reads everything again when it connects.
+Events stay in the process, which is enough for the single replica: during a rolling update a dashboard still connected to
+the old process misses what the new one writes until the old one closes its sockets.
 
 ## People
 
@@ -341,6 +490,11 @@ file) or `soci:write` (admit, findAccount, admitExisting, register, update, setN
 a time behind an in-process lock (`src/azure/member-writes.ts`), which also remembers numbers Entra's searches don't
 show yet. `azure.members` is read-only: admitting a socio and changing a member number go through `soci.members.*`.
 
+Directory reads go through `src/azure/graph-reads.ts`: at most 4 Graph requests at once, `Retry-After` honoured on
+429 and 503, backoff with jitter for GETs only, and 30 seconds per read. Pages that show the Soci group or the accounts
+(`members.list`, `get`, `unregistered`, `azure.members.getAll`) share a listing being read and reuse one read in the
+last 10 seconds, until the next Microsoft 365 write through the backend. Admission and numbering always read anew.
+
 ### Local CSV import preview
 
 `scripts/soci-import-preview.ts` normalizes a UTF-8 Libro Soci CSV **locally**, without a database, Microsoft 365,
@@ -515,6 +669,75 @@ on synthetic groups against PostgreSQL (`informatica` puts the current cohort fi
 together even when a context boost scores them apart, `analisi 1` excludes Analisi 2, `fisica` keeps cross-platform
 duplicates together and a past cohort's section down): run it after changing a weight or the clustering.
 
+### Prepared search
+
+Deriving every group's search text (labels, folded title, words) on each request costs most of a search. Migration
+`0076_group_search_prepared` keeps it in `common_group_search_prepared`, one row per group of both platforms, rebuilt by
+`common_group_search_refresh()` from the same SQL functions the live query uses (`common_group_search_fold`,
+`common_group_search_words`). Statement-level triggers append to `common_group_search_invalidations`, in the writer's
+transaction, every change that can alter a group's text: inserts, deletions, key, title and tag changes, label edits and
+relationship moves, cascades, bulk imports and truncation. Links, visibility and timestamps are read live and append
+nothing.
+
+`searchGroups` serves only **eligible** searches from it: no hidden groups, words to find, no label filters. The others
+(dashboard searches with `showHidden`, `requiredLabels`/`excludedLabels`, empty or punctuation-only queries) keep the live
+query. Only the derived text comes from the prepared row; the title, tag, invite link and visibility come from the
+group's row on the same platform, and hidden groups are filtered there. The token matcher, similarity, ranking, `context`
+and limit are the live ones, and so are the procedures' outputs.
+
+**Readiness per group.** An eligible search sends one statement (`gatedSearch` in `src/groups/prepared-search.ts`). In
+that statement's snapshot it reads the pending invalidations of the platforms it searches, and serves when the text was
+built in format 1 and none of them covers a whole platform (`platform` or `source_id` null). Groups that a pending
+invalidation names, and groups without a prepared row, are derived live in the same statement, one at a time, from
+`common_group_search_source`, the view the refresh itself builds from. Every other group reads its prepared row. This is
+exact in every snapshot: a change appends an invalidation naming its group in the writer's transaction, and the refresh
+deletes only the invalidations its snapshot saw, so an unnamed group still has the text of the last refresh visible to
+that snapshot. A label rename names the groups carrying the label when its trigger runs; a relation to that label added
+meanwhile waits for the rename to commit (the label is unique, so the rename locks its row against the relation's
+foreign key check) and names its group itself.
+
+The live query runs next, as its own statement, when the text is in another format, when an invalidation covers a whole
+searched platform (a truncation, or the migration's marker), or beyond the limits: more than 5,000 pending invalidations
+of any platform (`PENDING_LIMIT`, duplicates included; the search reads no more) or more than 1,000 groups to derive
+(`DERIVED_LIMIT`). The live query stays out of
+the first statement because PostgreSQL counts the cost of even a skipped branch, and above `jit_above_cost` it would
+compile the plan on every search. The groups derived inside it are read through CTEs capped at those limits, so its
+estimated cost stays bounded (about 50,000 with 20,000 groups and 1,000 groups to derive) and below `jit_above_cost`
+(100,000) at any backlog. No `SET LOCAL jit = off` is needed.
+
+**Serving.** Eligible searches read the prepared text, except a fixed 1 % sample (`COMPARE_SAMPLE_PERCENT`) that runs
+`compare`: it serves the live result, and ranks the prepared one from the same statement (same snapshot) and compares
+every field, score and position. That sample is the mismatch breaker's signal. When the prepared text is not ready, the
+prepared path serves the live query (`fallback`). This is `GROUP_SEARCH_SERVING` in `src/groups/prepared-search.ts`,
+not a setting; tests and the replay pass their own to measure one path.
+
+A comparison records only counts and field names (never the query, a title, a label or an id), logged once at error
+level. The first difference trips the breaker: every eligible search then runs `compare` (serves the live result) until
+the process restarts. A failed statement is retried with the live query alone and logged by SQLSTATE only.
+`groupSearchStatus()` in `src/groups/prepared-search.ts` reports the serving, the process's counters (`live`, `prepared`, `partial`, `fallback`, `compared`, `notReady`, `mismatches`,
+`errors`; `partial` counts the searches that derived some groups live), the breaker, and from the database `ready` (no
+invalidation left), `servable` (searches of both platforms are served now), `stale` (the groups they derive live), the
+rows, the age of the text and the backlog of invalidations. Each search also names what served it as its call's telemetry
+variant (`live`, `prepared`, `fallback` or `compare`), so `pn_rpc_calls_total` and `pn_rpc_call_duration_seconds` split
+`groups.search.search` and `tg.groups.search` by path.
+
+**Refresh.** `refreshOnce()` in `src/groups/search-refresh.ts` rebuilds the text when it is not ready: in a REPEATABLE
+READ transaction, behind a transaction-scoped try-lock, with DELETE and INSERT (never TRUNCATE), deleting only the
+invalidations its snapshot saw. A write committed during a refresh keeps naming its group until the next one. It
+returns `refreshed`, `clean`, `busy` (another worker holds the lock) or `conflict` (serialization failures after 3
+attempts) with the counts, age and backlog, and throws only unexpected errors. `groupSearchRefresher.tick()` wraps it for
+the scheduler: it never throws or overlaps, refreshes at most every 5 seconds, and backs off up to 5 minutes after
+failures. Every backend server process schedules the cron job `group-search-refresh`, which ticks it every 2 seconds
+(`protect: true`); the try-lock leaves each refresh to one process (the collab service runs no cron job). Between
+refreshes, searches derive the changed groups live: each costs about as much
+as one group of the live query, so a burst of writes costs little, and only a backlog beyond the limits (or a truncation)
+costs the live search's latency until the next refresh. The full refresh of 2,000 groups takes about 0.1 s.
+
+**Checking it.** The log line `[groups] prepared search differs from the live one: serving the live search only` means
+the breaker tripped; `pn_rpc_calls_total{procedure=~"groups.search.search|tg.groups.search"}` shows the eligible searches
+as `variant="prepared"`, about 1 % as `compare`, and the others as `live`. `scripts/group-search-replay.ts` measures both paths on synthetic data, and
+`tests/group-search-serving-postgres.fixture.ts` checks their parity and the races with writers.
+
 ### Reserved labels
 
 - `no-reco`: the group stays searchable but is demoted (−50) and never pulled up next to a group with its title or
@@ -561,3 +784,37 @@ Telegram slot only has `titleEn`); an empty English text means the website shows
 and tags have `nameEn` and `tagEn` in the same way.
 The development seed also initializes the card slots and selections; `--force` clears those selections before
 replacing the sample FAQ catalog.
+
+## Association mail delivery
+
+The association portal queues its emails in `web_association_mail`; a cron sweep sends them with `AssociationDelivery`
+(`src/associations/delivery`), the only sender. Each sweep first applies the retention: a `dispatching` mail whose lease
+expired becomes `unknown`, closed mail is deleted 30 days after it closed, and unknown mail is reduced and expired (see
+below). It then claims up to 20 mails, one at a time, each for five minutes, and counts the attempt before sending. Just
+before sending it checks the invitation, the representation, suspensions and the recipient again, then marks the mail
+`dispatching`. An acceptance within 60 seconds closes it as `delivered`. A definite refusal is tried again after 1, 2,
+4… minutes, at most an hour, and the 20th attempt closes it as `undeliverable`. A send whose outcome cannot be known (no
+answer, a timeout, a crash after the mark, an acceptance the database could not save) becomes `unknown` and is never
+sent again on its own. An answer that arrives within five minutes after a timeout still closes it, unless an operator
+settled it first. Claims use `FOR UPDATE SKIP LOCKED` and every write is fenced by the attempt, so several processes
+never send a mail twice.
+
+Portal reviewers (`associations:review` with `admin:access`) see, with `associationPortal.delivery.overview`, how many
+mails are in each open state, how long the oldest unknown one has waited, and each unknown attempt's id. Once the
+provider's message trace for its Message-ID (`<association-{id}@polinetwork.org>`) has settled it,
+`associationPortal.delivery.resolve` closes it as delivered or not delivered. A mail confirmed as not delivered can be
+sent again (`resend: true`) within seven days. The resend needs permissions read from a fresh access snapshot and gets
+one more attempt. After seven days an unknown mail keeps only its id, and it is deleted after 30 days, like closed mail.
+
+Every sweep also exports the queue's state: `pn_job_oldest_age_seconds{queue="association_mail"}` (how
+long the oldest due mail has waited) and `pn_delivery_unknown_outcomes` (unknown outcomes no operator has settled),
+counts and ages only. The provider call is traced as `association_mail.send` with the transport, never the recipient.
+The sweep runs on the process runtime (src/runtime/association-delivery.ts); its log lines go to the process log.
+
+During a rolling update from an image that still had the legacy sender, both run for a few seconds. Both claim only
+`pending` and `leased` rows with `SKIP LOCKED` and move `next_attempt` to a five-minute lease, so they don't take the same
+row at once. The one window left is the legacy sender's own: it doesn't recheck its lease before calling the provider, so
+if its recipient checks took longer than the five-minute lease, the new worker could claim the row and both could send.
+The trigger of migration `0075` fences database transitions, not provider calls; it refuses the oldest image's claims of
+`dispatching` or `unknown` rows
+([docs/operations/delivery-recovery.md](docs/operations/delivery-recovery.md)).

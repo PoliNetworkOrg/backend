@@ -29,3 +29,4 @@ db.sqlite
 
 # Raw pages kept by scripts/polimi-courses/fetch.ts --cache
 scripts/polimi-courses/.cache/
+.bench/

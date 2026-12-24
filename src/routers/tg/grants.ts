@@ -7,10 +7,12 @@ import { describeActor } from "@/idp/actor-info"
 import { ACT_AS_SCOPE } from "@/idp/auth"
 import { botReadOrDashboard, dashboard } from "@/idp/policies"
 import { logger } from "@/logger"
-import { WSS } from "@/server"
 import { createTRPCRouter, policy } from "@/trpc"
-import { activeGrantByUser, type Grant, listGrants } from "@/utils/grants"
+import { CountSchema, countRows } from "@/utils/count"
+import { activeGrantByUser, type Grant, grantWindowCondition, listGrants } from "@/utils/grants"
 import { decryptUser } from "@/utils/users"
+import { announce } from "@/websocket/live"
+import { telegramBot } from "@/websocket/registry"
 
 const s = SCHEMA.TG
 
@@ -96,10 +98,11 @@ export default createTRPCRouter({
           grantedViaClient: actor.client,
         })
         ctx.audit.set({ after: { validSince: input.since, validUntil: input.until } })
+        announce("tg.grants")
 
         if (input.sendTgLog) {
           const author = await describeActor(actor)
-          await WSS.logGrantCreate({
+          await telegramBot.logGrantCreate({
             userId: input.userId,
             actor: author,
             validSince: input.since,
@@ -167,10 +170,11 @@ export default createTRPCRouter({
             success: false,
             error: "NOT_FOUND",
           }
+        announce("tg.grants")
 
         if (input.sendTgLog) {
           const author = await describeActor(actor)
-          await WSS.logGrantInterrupt({
+          await telegramBot.logGrantInterrupt({
             userId: input.userId,
             actor: author,
           })
@@ -190,4 +194,9 @@ export default createTRPCRouter({
   getScheduled: policy(dashboard("tg:grants:read")).query(async () => {
     return { grants: await withUsers(await listGrants("scheduled")) }
   }),
+
+  /** How many grants `getOngoing` lists, without loading them or their users. */
+  activeCount: policy(dashboard("tg:grants:read"))
+    .output(CountSchema)
+    .query(() => countRows(s.grants, grantWindowCondition("active", new Date()))),
 })

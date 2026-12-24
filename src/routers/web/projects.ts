@@ -1,14 +1,18 @@
 import { and, asc, eq, max, ne, sql } from "drizzle-orm"
 import z from "zod"
+import { uploadedImages } from "@/associations/uploads"
 import { audit } from "@/audit/option"
 import { deleteBlob, uploadBlob } from "@/azure/blob"
 import { DB, SCHEMA } from "@/db"
 import { projectResourceKinds, projectsCategories } from "@/db/schema/web/projects"
+import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { authorOf, createdByColumns, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { logger } from "@/logger"
+import { logoDiscarder } from "@/projects/logos"
+import { closeProjectRequests } from "@/projects/service"
 import { createTRPCRouter, policy } from "@/trpc"
-import { violatedUnique } from "@/utils/db"
+import { listOrder, violatedUnique } from "@/utils/db"
 import { freeSlug, projectSlugFromTitle, projectSlugSchema } from "@/utils/slug"
 import { getImageExtension } from "@/utils/web"
 
@@ -109,6 +113,14 @@ async function slugForTitle(title: string) {
   // There are a few dozen projects.
   const rows = await DB.select({ slug: PROJECTS.slug }).from(PROJECTS)
   return freeSlug(projectSlugFromTitle(title), new Set(rows.map((row) => row.slug)))
+}
+
+/** Deletes the logos the Progetti portal's owners uploaded for the requests a deletion closed. */
+async function discardPortalLogos(urls: string[]) {
+  if (urls.length === 0) return
+  const { env } = await import("@/env")
+  const isUpload = uploadedImages(env.AZURE_BLOB_STORAGE_ACCOUNT, env.AZURE_BLOB_STORAGE_CONTAINER)
+  await logoDiscarder(DB, isUpload, deleteBlob)(urls)
 }
 
 /** Deletes a logo uploaded for a save that didn't happen; a failure is logged, not reported to the caller. */
@@ -288,12 +300,15 @@ export default createTRPCRouter({
         // also waits for edits holding row locks (which would otherwise deadlock with this update); plain reads go on.
         await tx.execute(sql`LOCK TABLE ${PROJECTS} IN EXCLUSIVE MODE`)
         const before = await order()
-        const updated = await Promise.all(
-          input.projectIds.map((id, index) =>
-            tx.update(PROJECTS).set({ order: index }).where(eq(PROJECTS.id, id)).returning({ id: PROJECTS.id })
-          )
-        )
-        return { before, after: await order(), updatedCount: updated.reduce((total, rows) => total + rows.length, 0) }
+        // Ids that match no project are left out, as before: the order of the others is still saved.
+        const saved = listOrder(input.projectIds)
+        const updated = await tx
+          .update(PROJECTS)
+          .set({ order: saved.position })
+          .from(saved.source)
+          .where(eq(PROJECTS.id, saved.id))
+          .returning({ id: PROJECTS.id })
+        return { before, after: await order(), updatedCount: updated.length }
       })
 
       if (updatedCount === 0) ctx.audit.skip()
@@ -310,8 +325,24 @@ export default createTRPCRouter({
     )
     .mutation(async ({ input, ctx }) => {
       const { id } = input
-      const deleted = await DB.delete(PROJECTS).where(eq(PROJECTS.id, id)).returning()
+      // The Progetti portal's requests still open on it close with it, in the same transaction.
+      const { deleted, closed, logos } = await DB.transaction(async (tx) => {
+        // Before the project, as every portal write: the other way round, a merge waiting for this project's owners would
+        // deadlock with a deletion waiting for the merge.
+        await lockAccountMerge(tx, "shared")
+        const [project] = await tx.select({ id: PROJECTS.id }).from(PROJECTS).where(eq(PROJECTS.id, id)).for("update")
+        if (!project) return { deleted: [], closed: [], logos: [] }
+        const { closed, logos } = await closeProjectRequests(tx, id, authorOf(ctx.actor).sub)
+        return { deleted: await tx.delete(PROJECTS).where(eq(PROJECTS.id, id)).returning(), closed, logos }
+      })
       ctx.audit.set({ target: { type: "web.project", id, label: deleted[0]?.title }, before: deleted[0] })
+      for (const request of closed)
+        ctx.audit.add({
+          action: "web.projectPortal.close",
+          target: { type: "web.project.request", id: request.id, label: deleted[0]?.title },
+        })
+      // Logos uploaded for its open proposal; the project's own logo stays, as it always has.
+      await discardPortalLogos(logos.filter((logo) => logo !== deleted[0]?.logo))
 
       if (deleted.length === 0) return { error: "NOT_FOUND" }
       return { error: null }
@@ -440,8 +471,12 @@ export default createTRPCRouter({
           )
         )
           return { error: "INVALID_ORDER" as const }
-        for (const [index, id] of input.resourceIds.entries())
-          await tx.update(PROJECT_RESOURCES).set({ order: index }).where(eq(PROJECT_RESOURCES.id, id))
+        const saved = listOrder(input.resourceIds)
+        await tx
+          .update(PROJECT_RESOURCES)
+          .set({ order: saved.position })
+          .from(saved.source)
+          .where(eq(PROJECT_RESOURCES.id, saved.id))
         return { error: null, before, after: await order() }
       })
 

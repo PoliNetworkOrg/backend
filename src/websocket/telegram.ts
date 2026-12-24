@@ -1,4 +1,5 @@
 import type { Socket } from "socket.io-client"
+import type { ActAnswer, ItemAction } from "@/moderation/contract"
 
 /** Who performed an action: the IdP subject when known, and a name for the log message. */
 export type SocketActor = { sub: string | null; telegramId: string | null; displayName: string }
@@ -31,6 +32,14 @@ export type PostRegulation = {
    * (verified in tests/regulations-telegram.fixture.ts).
    */
   files: { filename: string; contentType: string; base64: string }[]
+}
+
+export type PressModerationButton = {
+  /** The bot's id of the item, as it sent it in `tg.moderation.sync`. */
+  itemId: string
+  action: ItemAction
+  /** Always with a Telegram ID: the bot acts as this moderator, after checking the button's permission again. */
+  actor: SocketActor
 }
 
 // the backend ask the telegram bot to do something
@@ -73,6 +82,8 @@ export interface ToClient {
     },
     cb: (ok: boolean) => void
   ) => void
+  /** Presses a button of one of the bot's moderation cards for a dashboard user (`tg.moderation.act`). */
+  pressModerationButton: (data: PressModerationButton, cb: (answer: ActAnswer) => void) => void
 }
 
 // the telegram bot answers the backend

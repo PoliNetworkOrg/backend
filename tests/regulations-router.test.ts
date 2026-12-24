@@ -156,6 +156,7 @@ describe("regulations tRPC router", () => {
         "documents.list",
         "documents.sync",
         "documents.upload",
+        "drafts.counts",
         "drafts.create",
         "drafts.delete",
         "drafts.files",

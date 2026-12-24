@@ -69,8 +69,25 @@ export type CreatedMember = {
   password: string
 }
 
+/**
+ * `display`: what a page shows. It may reuse a listing read moments ago, or join one in flight, unless a write through
+ * the backend came after that read started. `decision`: what a write depends on (admission, member numbers): always
+ * read anew. See `graph-reads.ts`.
+ */
+export type Freshness = "display" | "decision"
+
+export type ReadOptions = {
+  /** Defaults to `decision`. */
+  freshness?: Freshness
+  /** Gives up waiting; the read itself stops once every caller waiting for it has given up. */
+  signal?: AbortSignal
+}
+
+export type MemberCounts = { accounts: number; licensed: number }
+
 export type AzureDirectory = {
-  getMembers(): Promise<ParsedUser[]>
+  /** Every PoliNetwork account. `freshness` defaults to `decision`: see {@link ReadOptions}. */
+  getMembers(options?: ReadOptions): Promise<ParsedUser[]>
   /** Null when no user has this id. */
   getMember(userId: string): Promise<MemberSummary | null>
   /** Any user whose `employeeId` is this number. */
@@ -80,8 +97,11 @@ export type AzureDirectory = {
   setMemberNumber(userId: string, assocNumber: number): Promise<{ error: string | null }>
   createMember(input: CreateMemberInput): Promise<CreatedMember>
   getAllGroups(): Promise<ParsedGroup[]>
-  /** The users in the Soci group. */
-  getSociMembers(): Promise<SociGroupMember[]>
+  /** For display: totals Graph counts itself, without listing the accounts or the groups. */
+  countMembers(): Promise<MemberCounts>
+  countGroups(): Promise<number>
+  /** The users in the Soci group. `freshness` defaults to `decision`: see {@link ReadOptions}. */
+  getSociMembers(options?: ReadOptions): Promise<SociGroupMember[]>
   /** Adds an existing user to the Soci group; a user already in it is left as is. */
   addToSoci(userId: string): Promise<void>
   /** Removes a user from the Soci group; a user not in it is left as is. */

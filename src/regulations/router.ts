@@ -150,6 +150,8 @@ export function createRegulationsRouter(
         .input(C.listDraftsInputSchema)
         .output(C.draftSummarySchema.array())
         .query(({ ctx, input }) => service.listDrafts(ctx.viewer, input)),
+      /** How many of the open drafts `list` returns are in each state. */
+      counts: user.output(C.draftCountsSchema).query(({ ctx }) => service.countDrafts(ctx.viewer)),
       get: user
         .input(draftRef)
         .output(C.draftSchema)

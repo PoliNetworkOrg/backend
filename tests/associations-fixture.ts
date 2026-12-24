@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { TRPCError } from "@trpc/server"
 import type { Command, EventCommand, EventContent, Profile } from "@/associations/contract"
+import type { CourseCatalogue } from "@/associations/courses"
 import { type CalendarEvent, createEventService, type EventStore, moveEventAndInvitation } from "@/associations/events"
+import { createHomeService } from "@/associations/home"
 import {
   type Account,
   createAssociationService,
@@ -12,6 +14,7 @@ import {
   type Viewer,
 } from "@/associations/service"
 import { uploadedImages } from "@/associations/uploads"
+import { romeDay } from "@/utils/calendar"
 
 export const owner: Viewer = { sub: "owner", name: "Owner", email: "owner@example.org", operator: false }
 export const staff: Viewer = { sub: "staff", name: "Staff", operator: true }
@@ -24,12 +27,25 @@ export const profile: Profile = {
   email: "info@example.org",
   logo: null,
   links: [{ platform: "telegram", label: "Canale", url: "https://t.me/example" }],
+  courses: [],
+  crossProgramme: false,
+  campuses: [],
+  contacts: [],
+}
+/** For the parts of the home that are not about promotions. */
+export const noPromotions = {
+  forHome: async () => [],
+  counts: async () => ({ promotions: 0, promotionsToSchedule: 0, promotionsOverdue: 0 }),
 }
 export function harness(
   options: {
     afterMerge?: (v: Viewer, destinationId: string, moved: MovedEvent[]) => Promise<void>
     /** Replaces the directory lookup, e.g. to make it fail. */
     findAccount?: (email: string) => Promise<Account | null>
+    /** The names accounts have in Auth now, by account. */
+    names?: Map<string, string>
+    /** Politecnico's courses, for profiles that name some. */
+    catalogue?: CourseCatalogue
   } = {}
 ) {
   const rows = new Map<string, Record>()
@@ -39,15 +55,24 @@ export function harness(
     list: async () => structuredClone([...rows.values()]),
     get: async (id) => structuredClone(rows.get(id) ?? null),
     byInvitation: async (hash) =>
-      structuredClone([...rows.values()].find((r) => r.invitations.some((i) => i.hash === hash)) ?? null),
+      structuredClone(
+        [...rows.values()].find(
+          (r) => r.invitations.some((i) => i.hash === hash) || !!r.acceptedInvitations?.some((i) => i.hash === hash)
+        ) ?? null
+      ),
     published: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.published)),
-    async create(r, command, actor) {
+    active: async () => structuredClone([...rows.values()].filter((r) => r.registered && r.status === "active")),
+    countActive: async () =>
+      [...rows.values()].filter((r) => r.registered && r.status === "active" && !r.deletedAt).length,
+    async create(r, command, actor, prepare) {
       const key = `${actor}:${command}`
       const previous = creation.get(key)
       if (previous) {
         if (rows.get(previous)?.creationFingerprint !== r.creationFingerprint) throw new TRPCError({ code: "CONFLICT" })
         return { id: previous, replayed: true }
       }
+      const check = await prepare?.()
+      check?.()
       rows.set(r.id, structuredClone(r))
       creation.set(key, r.id)
       return { id: r.id, replayed: false }
@@ -94,12 +119,19 @@ export function harness(
     const account = [owner, collaborator, partner, stranger].find((v) => v.email === email.toLowerCase())
     return account ? { sub: account.sub, name: account.name, email: account.email ?? null } : null
   }
+  // Their addresses, for the responsibles asked to confirm an access request.
+  const contact = async (sub: string) => ({
+    email: [owner, collaborator, partner, stranger].find((v) => v.sub === sub)?.email,
+    name: options.names?.get(sub),
+  })
   const service = createAssociationService(
     store,
     "https://admin.example.org",
     uploaded,
     options.findAccount ?? findAccount,
-    options.afterMerge
+    options.afterMerge,
+    contact,
+    options.catalogue
   )
   async function command(
     v: Viewer,
@@ -169,6 +201,36 @@ export function eventHarness() {
             (!status || e.status === status)
         )
       ),
+    // Every event of theirs: which ones need attention is decided by the service, PostgreSQL only skips the others.
+    pending: async ({ associationIds, ownDrafts }) =>
+      structuredClone(
+        [...rows.values()].filter(
+          (e) =>
+            visible(e) &&
+            (associationIds.some((id) =>
+              [e.associationId, ...e.content.coOrganizerIds, ...(e.published?.content.coOrganizerIds ?? [])].includes(
+                id
+              )
+            ) ||
+              (ownDrafts && e.managedBy === "polinetwork" && ["draft", "changes_requested"].includes(e.status)))
+        )
+      ),
+    countSubmitted: async () =>
+      [...rows.values()].filter(
+        (e) => visible(e) && e.status === "submitted" && !(e.associationId && h.rows.get(e.associationId)?.deletedAt)
+      ).length,
+    approvedByMonth: async (months) =>
+      months.map((month) => ({
+        month,
+        count: [...rows.values()].filter(
+          (e) =>
+            visible(e) &&
+            e.status === "approved" &&
+            !(e.associationId && h.rows.get(e.associationId)?.deletedAt) &&
+            e.content.startsAt &&
+            romeDay(new Date(e.content.startsAt)).startsWith(month)
+        ).length,
+      })),
     upcoming: async () =>
       structuredClone(
         [...rows.values()].filter((e) => visible(e) && Date.parse(e.published?.content.startsAt ?? "") > 0)
@@ -249,5 +311,6 @@ export function eventHarness() {
     await command(owner, id, { action: "submit" })
     return id
   }
-  return { h, rows, mails, events, association, command, submitted }
+  const home = createHomeService(h.store, events, noPromotions)
+  return { h, rows, mails, events, home, association, command, submitted }
 }

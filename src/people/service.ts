@@ -68,7 +68,17 @@ import {
 } from "./roles"
 import { type BoundRole, peopleRoleChangeProblem } from "./rules"
 import { reconcile, syncDirectory } from "./sync"
-import type { Account, Actor, Assignment, PeopleStore, Person, StoredCommand, UnitOfWork, Viewer } from "./types"
+import {
+  type Account,
+  type Actor,
+  type Assignment,
+  MAIL_STUCK_MS,
+  type PeopleStore,
+  type Person,
+  type StoredCommand,
+  type UnitOfWork,
+  type Viewer,
+} from "./types"
 
 /** The Libro Soci entries of some PoliNetwork APS accounts, by Microsoft 365 object ID; one without is left out. */
 export type SocioLookup = (entraObjectIds: string[]) => Promise<Map<string, AccountSocio>>
@@ -203,6 +213,21 @@ const DELIVERY_CHUNK = 25
 export const DELIVERY_BUDGET_MS = 20_000
 /** How long the minute's sweep sends role commands, before it sends the mail. */
 const SWEEP_BUDGET_MS = 30_000
+/** What the outbox found due when a {@link PeopleService.deliverPending} run started. */
+export type OutboxRun = {
+  /** Nothing was due: the run entered no People transaction. */
+  idle: boolean
+  /** Queued role commands. */
+  commands: number
+  /** Emails due. */
+  mail: number
+  /** Emails left `sending` by an interrupted run, settled as failed. */
+  stuck: number
+  /** How long the oldest queued role command had waited, in milliseconds; null when none. */
+  oldestCommandMs: number | null
+  /** How long the oldest email due had waited since it was queued, in milliseconds; null when none. */
+  oldestMailMs: number | null
+}
 /** Thrown inside a dry run's transaction with its result, so that nothing it changed is saved. */
 class DryRun<T> {
   constructor(readonly result: T) {}
@@ -279,8 +304,9 @@ export function createPeopleService(options: PeopleOptions) {
     if (!peopleRoles) return null
     const at = now().getTime()
     if (!fresh && !stale && directoryRead && at - directoryRead.at < DIRECTORY_TTL_MS) return directoryRead
-    // A role change Auth confirms while it answers makes this answer older than the register.
-    const revision = await store.transaction(async (u) => u.state.counters.roleRevision ?? 0)
+    // A role change Auth confirms while it answers makes this answer older than the register. Read without the lock:
+    // a revision older than a change still being saved makes this answer look stale, never the reverse.
+    const revision = await store.roleRevision()
     try {
       const value = await peopleRoles.directory()
       // Answers can arrive out of order: one from a read that started earlier never replaces a later one.
@@ -1123,6 +1149,20 @@ export function createPeopleService(options: PeopleOptions) {
       await withSocioNumbers(v, rows)
       return rows
     },
+    /** {@link listPeople}'s totals, without loading the register or syncing it with Auth: as last saved. */
+    async countPeople(v: Viewer) {
+      requireGeneral(v, "people:read")
+      return store.counts()
+    },
+    async volunteersByMonth(v: Viewer, months: number) {
+      requireGeneral(v, "people:read")
+      return store.volunteersByMonth(now(), months)
+    },
+    /** How many roles {@link listApprovals} returns. */
+    async countApprovals(v: Viewer) {
+      requireGeneral(v, "people:read")
+      return { count: await store.awaitingApproval() }
+    },
     /**
      * A record with its linked account (`identity`) and, for a viewer with `soci:read`, its socio record, joined at read
      * time: record → account → its PoliNetwork APS account in the access snapshot → `soci_members`.
@@ -1227,7 +1267,8 @@ export function createPeopleService(options: PeopleOptions) {
     /** Every course, active or not: records may still point to one no longer offered. */
     async listCourses(v: Viewer): Promise<C.Course[]> {
       requireGeneral(v, "people:read")
-      const courses = await store.transaction(async (u) => Object.values(u.state.courses))
+      // Reference data People never writes: read on its own, without the register or its lock.
+      const courses = await store.listCourses()
       return courses.sort(
         (a, b) =>
           C.SCHOOL_IDS.indexOf(a.school) - C.SCHOOL_IDS.indexOf(b.school) ||
@@ -2189,15 +2230,30 @@ export function createPeopleService(options: PeopleOptions) {
       })
     },
 
-    /** Sends queued mail and role commands; the cron calls it every minute. */
-    async deliverPending() {
-      const commands = await store.transaction(async (u) =>
-        Object.values(u.state.commands)
-          .filter((c) => c.status === "queued")
-          .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))
-          .map((c) => c.id)
-      )
-      await deliver(commands, SWEEP_BUDGET_MS)
+    /**
+     * Sends queued mail and role commands; the cron calls it every minute. It first reads what is due without the
+     * register's lock, and enters no People transaction when nothing is. Returns what was due, and how long the oldest
+     * of it had waited.
+     */
+    async deliverPending(): Promise<OutboxRun> {
+      const at = now()
+      const due = await store.outbox(at)
+      const age = (since: string | null) => (since === null ? null : Math.max(0, at.getTime() - Date.parse(since)))
+      const run: OutboxRun = {
+        idle: !due.commands.length && !due.mail && !due.stuck,
+        commands: due.commands.length,
+        mail: due.mail,
+        stuck: due.stuck,
+        oldestCommandMs: age(due.commands[0]?.createdAt ?? null),
+        oldestMailMs: age(due.oldestMailAt),
+      }
+      // Each command is checked again under the lock: one answered since is only reported.
+      if (due.commands.length)
+        await deliver(
+          due.commands.map((c) => c.id),
+          SWEEP_BUDGET_MS
+        )
+      if (!due.mail && !due.stuck) return run
 
       // Claim and record intent before network I/O, one email at a time: an invite withdrawn while earlier emails go out
       // is never sent. A transient failure is tried again later; an unknown outcome is not.
@@ -2209,7 +2265,7 @@ export function createPeopleService(options: PeopleOptions) {
               if (
                 mail.status === "sending" &&
                 mail.attemptedAt &&
-                at.getTime() - Date.parse(mail.attemptedAt) > 10 * 60000
+                at.getTime() - Date.parse(mail.attemptedAt) > MAIL_STUCK_MS
               ) {
                 settleMail(
                   mail,
@@ -2273,6 +2329,7 @@ export function createPeopleService(options: PeopleOptions) {
         // Throttled, or Graph is down: the rest wait for the next minute rather than each wait for a timeout.
         if (!sent && transient(error)) break
       }
+      return run
     },
   }
 }

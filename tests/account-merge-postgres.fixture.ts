@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { SQL } from "bun"
 import { eq } from "drizzle-orm"
+import { migratedDb } from "./fixtures/migrated-db"
 
 const port = Number(process.env.SEED_TEST_DB_PORT)
 const admin = new SQL({
@@ -13,7 +14,7 @@ const admin = new SQL({
 })
 const databaseName = `account_merge_test_${process.pid}`
 await admin.unsafe(`CREATE DATABASE ${databaseName}`)
-// `@/db` connects to, and migrates, the database the environment names when it is first imported.
+// `migratedDb()` migrates the database the environment names, then `@/db` connects to it.
 Object.assign(process.env, {
   DB_HOST: "127.0.0.1",
   DB_PORT: String(port),
@@ -23,7 +24,7 @@ Object.assign(process.env, {
   ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   LOG_LEVEL: "silent",
 })
-const { DB } = await import("@/db")
+const { DB } = await migratedDb()
 const { schema } = await import("@/db/schema")
 const { applyAccountMerge } = await import("@/idp/account-merge")
 const { createAssociationStore } = await import("@/associations/store-pg")
@@ -33,6 +34,10 @@ const { userNames } = await import("@/audit/names")
 const { log, newAssignment, newPerson } = await import("@/people/model")
 const { createPeoplePgStore } = await import("@/people/store-pg")
 const { associationRegistry } = await import("@/db/schema/web/association-portal")
+const { projectInvites, projectMail, projectOwners, projectRequests } = await import("@/db/schema/web/project-portal")
+const { projects } = await import("@/db/schema/web/projects")
+const { createProjectPortalService } = await import("@/projects/service")
+const { memoryProjectSupportContacts } = await import("@/projects/support-contacts")
 
 const P = { persons: schema.peoplePersons, assignments: schema.peopleAssignments, activity: schema.peopleActivity }
 const R = {
@@ -144,27 +149,140 @@ try {
     creator: B.id,
     registered: true,
     status: "active" as const,
-    profile: { name: "Club", acronym: "", descriptionIt: "", descriptionEn: "", logo: null, email: "", links: [] },
+    profile: {
+      name: "Club",
+      acronym: "",
+      descriptionIt: "",
+      descriptionEn: "",
+      logo: null,
+      email: "",
+      links: [],
+      courses: [],
+      crossProgramme: false,
+      campuses: [],
+      contacts: [],
+    },
     published: null,
     members: [{ sub: B.id, name: B.name, role: "responsible" as const, active: true }],
     requests: [],
     events: [],
     invitations: [],
+    contacts: [
+      {
+        id: "00000000-0000-4000-8000-0000000000c1",
+        function: "presidency" as const,
+        label: "Presidenza",
+        email: "presidenza@example.org",
+        name: "",
+        phone: "",
+        visibility: "associations" as const,
+        linkedSub: B.id,
+      },
+    ],
+    collaboration: { open: false, contactId: null, updatedAt: null },
+    handover: {
+      id: "00000000-0000-4000-8000-0000000000d1",
+      outgoingSub: B.id,
+      startedAt: "2026-07-20T10:00:00.000Z",
+      contactsConfirmedAt: null,
+      openItemsReviewedAt: null,
+    },
     notes: "",
     commands: [`${B.id}:command-1`],
   }
+  // Saved before profiles had courses and contacts: its fingerprint covers the profile without them.
+  const { courses: _, crossProgramme: __, campuses: ___, contacts: ____, ...savedProfile } = association.profile
   await DB.insert(associationRegistry).values({
     id: associationId,
     state: {
       ...association,
       creationFingerprint: fingerprint({
-        profile: association.profile,
+        profile: savedProfile,
         explanation: "Retrying a draft after signing in again",
         submit: false,
       }),
     },
     creationKey: `${B.id}:${originalCreationCommand}`,
   })
+
+  // Progetti: B manages one project alone and one with A, and both wait on a claim for a third, which B also lost once.
+  const [solo, sharedProject, wanted, taken] = await DB.insert(projects)
+    .values(
+      ["solo", "shared", "wanted", "taken"].map((slug) => ({
+        title: slug,
+        slug,
+        descriptionIt: "",
+        descriptionEn: "",
+        createdBySub: "it-lead",
+      }))
+    )
+    .returning()
+  const ownerRow = (projectId: number, ownerSub: string) => ({
+    projectId,
+    ownerSub,
+    source: "operator" as const,
+    addedBy: "it-lead",
+    updatedAt: now,
+  })
+  await DB.insert(projectOwners).values([
+    ownerRow(solo.id, B.id),
+    ownerRow(sharedProject.id, B.id),
+    ownerRow(sharedProject.id, A.id),
+    ownerRow(taken.id, A.id),
+  ])
+  const claimRow = (requesterSub: string, status: "submitted" | "rejected", projectId = wanted.id) => ({
+    id: randomUUID(),
+    kind: "claim" as const,
+    status,
+    projectId,
+    requesterSub,
+    message: "È mio.",
+    verification: { method: "email" as const, email: "luca@example.org" },
+    submittedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  })
+  // Each also waits on a project the other one manages.
+  const [bClaim, bLost, aClaim, bOnTaken, aOnSolo] = await DB.insert(projectRequests)
+    .values([
+      claimRow(B.id, "submitted"),
+      claimRow(B.id, "rejected"),
+      claimRow(A.id, "submitted"),
+      claimRow(B.id, "submitted", taken.id),
+      claimRow(A.id, "submitted", solo.id),
+    ])
+    .returning()
+  // An owner's copy of a decision, still to be sent to B.
+  const mailId = randomUUID()
+  await DB.insert(projectMail).values({
+    id: mailId,
+    mail: {
+      id: mailId,
+      kind: "decision",
+      to: { sub: B.id, ownerOf: solo.id },
+      requestId: bLost.id,
+      outcome: "update",
+      subject: "Aggiornamento",
+      text: "",
+      action: { label: "Apri", url: "https://admin.example.org" },
+    },
+  })
+
+  // The invitation B became an owner with.
+  const inviteToken = "t".repeat(43)
+  const [invitation] = await DB.insert(projectInvites)
+    .values({
+      id: randomUUID(),
+      projectId: solo.id,
+      email: "luca@example.org",
+      tokenHash: createHash("sha256").update(inviteToken).digest("hex"),
+      invitedBy: "it-lead",
+      expiresAt: new Date(now.getTime() + 86_400_000),
+      acceptedBy: B.id,
+      acceptedAt: now,
+      updatedAt: now,
+    })
+    .returning()
 
   // The event, its retry arriving while it still runs, and a later replay.
   const merge = { jti: "account-merged-1", from: B.id, into: A.id }
@@ -178,16 +296,70 @@ try {
     regulations: { memberships: 1, mergedMemberships: 1, deleghe: 2, revokedDeleghe: 1 },
     esign: { profile: "copied", signers: 1, jobs: 0 },
     associations: 1,
+    projects: { owners: 2, requests: 3, closedClaims: 3 },
   })
   assert.equal(await applyAccountMerge(merge, { now: () => now }), null)
   assert.equal((await DB.select().from(C.merges)).length, 1)
   checked.push("an event and its concurrent retry are applied once, and a replay changes nothing")
+
+  const owners = await DB.select().from(projectOwners)
+  assert.deepEqual(
+    owners.map((o) => `${o.projectId}:${o.ownerSub}`).sort(),
+    [`${solo.id}:${A.id}`, `${sharedProject.id}:${A.id}`, `${taken.id}:${A.id}`].sort()
+  )
+  const requestsAfter = new Map((await DB.select().from(projectRequests)).map((q) => [q.id, q]))
+  assert.deepEqual(
+    [bClaim, bLost, aClaim, bOnTaken, aOnSolo].map((q) => {
+      const after = requestsAfter.get(q.id)
+      return [after?.requesterSub, after?.status, after?.revision, after?.verification !== null]
+    }),
+    [
+      [A.id, "closed", 2, false],
+      [A.id, "rejected", 1, true],
+      [A.id, "submitted", 0, true],
+      // Nothing left to ask: A manages both projects now.
+      [A.id, "closed", 2, false],
+      [A.id, "closed", 1, false],
+    ]
+  )
+  const [mail] = await DB.select().from(projectMail).where(eq(projectMail.id, mailId))
+  assert.deepEqual(mail && "to" in mail.mail ? mail.mail.to : null, { sub: A.id, ownerOf: solo.id })
+  // B's old session can no longer write: its rows would land under a retired subject.
+  const portal = createProjectPortalService({
+    db: DB,
+    identity: async (sub) => ({ name: sub }),
+    findAccount: async () => null,
+    contacts: memoryProjectSupportContacts(),
+    dashboardUrl: "https://admin.example.org",
+  })
+  await assert.rejects(
+    portal.leave({ sub: B.id, reviewer: false }, solo.id),
+    (error: { cause?: { reason?: string } }) => {
+      assert.equal(error.cause?.reason, "ACCOUNT_MERGED")
+      return true
+    }
+  )
+  assert.deepEqual(
+    (await portal.mine({ sub: A.id, reviewer: false })).projects.map((p) => p.id).sort(),
+    [solo.id, sharedProject.id, taken.id].sort()
+  )
+  // A accepting B's invitation again gets B's answer.
+  const [movedInvite] = await DB.select().from(projectInvites).where(eq(projectInvites.id, invitation.id))
+  assert.equal(movedInvite?.acceptedBy, A.id)
+  const replayed = await portal.invites.accept({ sub: A.id, reviewer: false }, { token: inviteToken })
+  assert.deepEqual(replayed, { result: { projectId: solo.id, outcome: "owner", request: null }, replay: true })
+  checked.push("projects and requests follow the merge, duplicates collapse, and the old subject cannot write")
 
   const [club] = await DB.select().from(associationRegistry)
   assert.deepEqual(
     [club?.state.creator, club?.state.members.map((m) => m.sub), club?.state.commands, club?.state.revision],
     [A.id, [A.id], [`${A.id}:command-1`], 4]
   )
+  assert.deepEqual(
+    club?.state.contacts.map((c) => c.linkedSub),
+    [A.id]
+  )
+  assert.equal(club?.state.handover?.outgoingSub, A.id)
   const oldViewer = { sub: B.id, name: B.name, operator: false }
   const associationService = createAssociationService(createAssociationStore(DB), "https://admin.example.org")
   await assert.rejects(
@@ -282,6 +454,7 @@ try {
     regulations: { memberships: 0, mergedMemberships: 0, deleghe: 0, revokedDeleghe: 0 },
     esign: { profile: "none", signers: 0, jobs: 0 },
     associations: 0,
+    projects: { owners: 0, requests: 0, closedClaims: 0 },
   })
   checked.push("a chain of merges resolves to the last user, and the same merge twice is harmless")
 

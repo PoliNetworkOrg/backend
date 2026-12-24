@@ -107,9 +107,11 @@ the same format when you start the stand-in. It checks no client credentials and
 | `bun dev`            | Development server on http://localhost:3000, restarted on every change             |
 | `bun run test`       | Vitest. The default run skips tests that need PostgreSQL                          |
 | `bun run typecheck`  | TypeScript checks                                                                  |
+| `bun run check:changed` | The checks your branch's changes need; `--explain` shows the plan             |
 | `bun run check`      | Formatting and lint (Biome); `bun run check:fix` applies the fixes                 |
 | `bun db:generate`    | Generates a Drizzle migration after a change to `src/db/schema`                    |
 | `bun db:migrate`     | Applies the migrations                                                             |
+| `bun run db:deploy`  | Applies them as production does: locked, large indexes built online first         |
 | `bun run seed:db`    | Sample data. Use `--force` only to reset a disposable database                     |
 | `bun run email`      | Previews the email templates on http://localhost:3012                              |
 | `docker compose down`| Stops PostgreSQL and Redis; add `-v` to also delete their data                     |
@@ -121,6 +123,10 @@ A database skips any migration whose journal `when` is not later than the last o
 migration's number, delete it (`.sql`, snapshot and journal entry) and generate it again to get a fresh `when`. Keep
 any SQL you wrote by hand and copy it back: a custom migration starts empty. `tests/drizzle-journal.test.ts` fails when
 the journal is out of order.
+
+An index on a large existing table must not block writes while it builds: write its migration to adopt an identical
+index built beforehand, and register it for the pre-deploy step. [Database migrations in
+deployment](docs/operations/migrations.md) explains the pre-deploy step and how to register such an index.
 
 ## PostgreSQL integration tests
 
@@ -180,7 +186,8 @@ for the URLs to update across the stack.
 
 ## Pull requests
 
-- Run `bun run typecheck`, `bun run test` and `bun run biome ci .` before pushing. For CI-equivalent test coverage,
+- Run `bun run check:changed` before pushing; it picks the typecheck, lint, contract and test runs your change needs.
+  Run `bun run typecheck`, `bun run test` and `bun run biome ci .` for the full set. For CI-equivalent test coverage,
   enable the test database as described in [PostgreSQL integration tests](#postgresql-integration-tests).
 - Every tRPC procedure is built with `policy(...)` from `src/trpc.ts`, which declares who may call it;
   `tests/idp-router.test.ts` fails on a procedure without one.

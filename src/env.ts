@@ -1,5 +1,6 @@
 import { createEnv } from "@t3-oss/env-core"
 import { z } from "zod"
+import { DATABASE_ENV } from "@/db/connection-env"
 import { DEFAULT_YEAR_SWITCH, parseYearSwitch } from "@/groups/ranking"
 
 const PORT = 3000
@@ -22,11 +23,7 @@ export const env = createEnv({
       .max(1024),
 
     // main postgres db
-    DB_HOST: z.string().min(1),
-    DB_PORT: z.coerce.number().min(1).max(65535).default(5432),
-    DB_USER: z.string().min(1),
-    DB_PASS: z.string().min(1),
-    DB_NAME: z.string().min(3).default("polinetwork_backend"),
+    ...DATABASE_ENV,
 
     // main redis
     REDIS_HOST: z.string().min(1).optional(),
@@ -104,6 +101,9 @@ export const env = createEnv({
 
     /** OCSP for CIE certificates: require (refuse when unknown), prefer (refuse only revoked), off. */
     ESIGN_REVOCATION: z.enum(["require", "prefer", "off"]).default("prefer"),
+
+    /** Off refuses the moderation buttons pressed from the dashboard; the cards stay visible, and work in Telegram. */
+    TG_DASHBOARD_ACTIONS: z.enum(["on", "off"]).default("on"),
 
     // PoliNetwork IdP (RFC v3 §6, §12). Token authentication is enabled when IDP_PUBLIC_URL and
     // OAUTH_BACKEND_RESOURCE_URI are set; snapshot pulls also need the internal resource and the

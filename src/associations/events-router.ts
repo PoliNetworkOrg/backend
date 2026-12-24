@@ -1,18 +1,12 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { type AuditTargetOf, audit } from "@/audit/option"
-import { uploadBlob } from "@/azure/blob"
 import { createTRPCRouter } from "@/trpc"
+import { MonthCountsSchema, MonthsAheadSchema } from "@/utils/calendar"
 import * as C from "./contract"
 import type { createEventService } from "./events"
-import { normalizeImage, viewerProcedures } from "./router"
-
-export const MAX_POSTER_BYTES = 5 * 1024 * 1024
-const POSTER = {
-  bytes: MAX_POSTER_BYTES,
-  pixels: 16_777_216,
-  message: "Choose a valid PNG or JPEG poster up to 5 MiB and 16 megapixels",
-}
+import { posterFile, savePoster } from "./posters"
+import { viewerProcedures } from "./router"
 
 const field = (value: unknown, name: string) => {
   if (value instanceof FormData) value = { [name]: value.get(name) }
@@ -40,6 +34,14 @@ export function createAssociationEventRouter(
       .input(C.eventQueueSchema)
       .output(C.calendarEventListSchema)
       .query(({ ctx, input }) => events.queue(ctx.viewer, input.status)),
+    /**
+     * How many approved events start in each month, for operators: the `months` that end `ahead` months after the current
+     * one, oldest first.
+     */
+    approvedByMonth: scoped
+      .input(MonthsAheadSchema)
+      .output(MonthCountsSchema)
+      .query(({ ctx, input }) => events.approvedByMonth(ctx.viewer, input)),
     get: scoped
       .input(C.refSchema)
       .output(C.calendarEventSchema)
@@ -100,7 +102,7 @@ export function createAssociationEventRouter(
           .pipe(
             z.object({
               associationId: z.uuid().nullable(),
-              file: z.file().min(1).max(MAX_POSTER_BYTES).mime(["image/png", "image/jpeg"]),
+              file: posterFile,
             })
           )
       )
@@ -109,10 +111,7 @@ export function createAssociationEventRouter(
         const allowed =
           ctx.viewer.operator || (input.associationId && (await events.canPropose(ctx.viewer, input.associationId)))
         if (!allowed) throw new TRPCError({ code: "FORBIDDEN" })
-        if (!(await reserveUpload(ctx.viewer.sub)))
-          throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many uploads. Try later." })
-        const image = await normalizeImage(Buffer.from(await input.file.arrayBuffer()), input.file.type, POSTER)
-        return { url: (await uploadBlob(image.bytes, image.extension, input.file.type)).url }
+        return savePoster(input.file, ctx.viewer.sub, reserveUpload)
       }),
   })
 }
