@@ -150,6 +150,7 @@ export const regulations = createRegulationsService({
   directory: regulationsDirectory,
   collab,
   collabUrl: config.REGULATIONS_COLLAB_PUBLIC_URL ?? null,
+  log: logger,
   legal: legalSource(),
   compileVersion: worker
     ? async (version) => {

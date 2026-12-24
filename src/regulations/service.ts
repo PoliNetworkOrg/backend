@@ -4,6 +4,7 @@ import { nanoid } from "nanoid"
 import {
   assignments,
   blobs,
+  collabTickets,
   comments,
   deleghe,
   delibere,
@@ -102,6 +103,8 @@ export type RegulationsDeps = {
   }) => Promise<Uint8Array | null>
   hooks?: RegulationsHooks
   now?: () => Date
+  /** Where best-effort failures (the collab service down) are reported. */
+  log?: { warn: (details: object, message: string) => void }
 }
 
 const iso = (d: Date | null | undefined) => d?.toISOString() ?? null
@@ -933,6 +936,7 @@ export function createRegulationsService(deps: RegulationsDeps) {
     const view = await draftView(viewer, draft, role)
     if (!view.can.delete) fail("FORBIDDEN", "Questa bozza non può essere eliminata.")
     await db.update(drafts).set({ deletedAt: now(), deletedBy: viewer.person }).where(eq(drafts.id, draft.id))
+    await endCollabAccess(draft.id)
   }
 
   /** A secret draft becomes an ordinary one, seen by `regulations:read`, with its procedure open. For good. */
@@ -1125,10 +1129,12 @@ export function createRegulationsService(deps: RegulationsDeps) {
     const user = await directory.find(input.userId)
     if (!user) fail("NOT_FOUND", "Account non trovato tra quelli di PoliNetwork.")
     const values = { user, role: input.role, assignedBy: viewer.person, assignedAt: now() }
+    const previous = await assignmentOf(draft.id, user.id)
     await db
       .insert(assignments)
       .values({ draftId: draft.id, userSub: user.id, ...values })
       .onConflictDoUpdate({ target: [assignments.draftId, assignments.userSub], set: values })
+    if (previous?.role !== input.role) await endCollabAccess(draft.id, [input.userId, user.id])
   }
 
   async function removeAssignment(viewer: Viewer, input: { draftId: string; userId: string }) {
@@ -1142,14 +1148,51 @@ export function createRegulationsService(deps: RegulationsDeps) {
       .where(
         and(eq(assignments.draftId, input.draftId), inArray(assignments.userSub, [...new Set([input.userId, sub])]))
       )
+    await endCollabAccess(draft.id, [input.userId, sub])
+  }
+
+  /**
+   * After someone's access to a draft changed (`users`; everyone's when the draft is deleted): their unused collab
+   * tickets are dropped and their open connections closed, so they reconnect with a ticket for the role they have now,
+   * or are refused. The collab service is told on a best-effort basis: the change in the database stands without it.
+   */
+  async function endCollabAccess(draftId: string, users?: string[]) {
+    const ids = users ? [...new Set(users)] : undefined
+    const unused = await db
+      .select({ hash: collabTickets.hash, user: collabTickets.user })
+      .from(collabTickets)
+      .where(and(eq(collabTickets.draftId, draftId), isNull(collabTickets.usedAt)))
+    const stale = unused.filter((ticket) => !ids || ids.includes(ticket.user.id)).map((ticket) => ticket.hash)
+    if (stale.length) await db.delete(collabTickets).where(inArray(collabTickets.hash, stale))
+    await deps.collab
+      ?.disconnect(draftId, ids)
+      .catch((err) => deps.log?.warn({ err, draftId }, "[REGULATIONS] Could not close collab connections"))
   }
 
   async function collabTicket(viewer: Viewer, draftId: string): Promise<C.CollabTicket> {
-    const { draft, role } = await access(viewer, draftId)
-    if (!deps.collabUrl) fail("PRECONDITION_FAILED", "Il servizio di collaborazione non è configurato.")
-    const readOnly = role !== "editor" || !isEditable(draft) || (await emanationOf(draft.id)) !== null
-    const { ticket, expiresAt } = await issueTicket(db, { draftId: draft.id, user: viewer.person, role, readOnly })
-    return { url: deps.collabUrl, documentName: draft.id, ticket, role, readOnly, expiresAt: expiresAt.toISOString() }
+    for (let attempt = 1; ; attempt++) {
+      const { draft, role } = await access(viewer, draftId)
+      if (!deps.collabUrl) fail("PRECONDITION_FAILED", "Il servizio di collaborazione non è configurato.")
+      const readOnly = role !== "editor" || !isEditable(draft) || (await emanationOf(draft.id)) !== null
+      const { ticket, expiresAt } = await issueTicket(db, { draftId: draft.id, user: viewer.person, role, readOnly })
+      // Access can change between the check above and the insert, and `endCollabAccess` deletes only the tickets that
+      // exist when it runs: read the role again now. A ticket inserted before that delete is gone; one inserted after
+      // it is checked here against the new role, and withdrawn if access is gone or lower.
+      const now = await loadDraft(draft.id)
+        .then((current) => roleOf(viewer, current))
+        .catch(() => null)
+      if (now && ROLE_RANK[now] >= ROLE_RANK[role])
+        return {
+          url: deps.collabUrl,
+          documentName: draft.id,
+          ticket,
+          role,
+          readOnly,
+          expiresAt: expiresAt.toISOString(),
+        }
+      await db.delete(collabTickets).where(eq(collabTickets.hash, sha256(ticket)))
+      if (attempt === 3) fail("CONFLICT", "L'accesso alla bozza è appena cambiato: riprova.")
+    }
   }
 
   async function compileStatus(viewer: Viewer, draftId: string) {

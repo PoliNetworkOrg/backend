@@ -10,6 +10,7 @@ import { schema } from "@/db/schema"
 import { blobs, delibere, drafts, versions, ydocs } from "@/db/schema/regulations"
 import type { CollabControl } from "@/regulations/collab/internal-client"
 import { createYjsPersistence } from "@/regulations/collab/persistence"
+import { consumeTicket } from "@/regulations/collab/tickets"
 import { decodeFiles, encodeFiles } from "@/regulations/collab/ydoc"
 import type { Files } from "@/regulations/contract"
 import { REGULATION_PERMISSIONS as P } from "@/regulations/contract"
@@ -140,6 +141,8 @@ try {
     await db.insert(ydocs).values({ draftId, state: encodeFiles(files), updatedAt: new Date() })
   }
   const broadcasts: string[] = []
+  const disconnects: { draftId: string; users?: string[] }[] = []
+  let collabDown = false
   const collab: CollabControl = {
     text,
     replace: async (draftId, files) => {
@@ -155,6 +158,10 @@ try {
       broadcasts.push(String(message.type))
     },
     refresh: async () => {},
+    disconnect: async (draftId, users) => {
+      if (collabDown) throw new Error("collab service unreachable")
+      disconnects.push({ draftId, users })
+    },
   }
   let clock = new Date("2026-11-10T10:00:00Z")
   const hooks: RegulationsHooks = {}
@@ -284,6 +291,96 @@ try {
   await rejects(service.getDraft(outsider, a.id), "NOT_FOUND")
   assert.equal((await service.me(outsider)).assignedDrafts, 0)
   checked.push("assignees see only their drafts, with capabilities from their role")
+
+  {
+    // A change of role or a removal drops that person's unused tickets and closes their open collab connections.
+    disconnects.length = 0
+    const commenterTicket = await service.collabTicket(commenter, a.id)
+    const editorTicket = await service.collabTicket(editor, a.id)
+    await service.setAssignment(dir, { draftId: a.id, userId: "commenter", role: "commenter" })
+    assert.deepEqual(disconnects, [], "the same role again changes nothing")
+    await service.setAssignment(dir, { draftId: a.id, userId: "commenter", role: "viewer" })
+    assert.deepEqual(disconnects, [{ draftId: a.id, users: ["commenter"] }])
+    assert.equal(await consumeTicket(db, commenterTicket.ticket, a.id), null)
+    assert.ok(await consumeTicket(db, editorTicket.ticket, a.id), "other people's tickets still work")
+    await service.setAssignment(dir, { draftId: a.id, userId: "commenter", role: "commenter" })
+
+    disconnects.length = 0
+    await service.setAssignment(dir, { draftId: a.id, userId: "outsider", role: "editor" })
+    const outsiderTicket = await service.collabTicket(outsider, a.id)
+    await service.removeAssignment(dir, { draftId: a.id, userId: "outsider" })
+    assert.deepEqual(disconnects.at(-1), { draftId: a.id, users: ["outsider"] })
+    assert.equal(await consumeTicket(db, outsiderTicket.ticket, a.id), null)
+    // A merged subject: both the subject given and the user it belongs to now.
+    await service.setAssignment(dir, { draftId: a.id, userId: "segretario-google", role: "viewer" })
+    await service.removeAssignment(dir, { draftId: a.id, userId: "segretario-google" })
+    assert.deepEqual(disconnects.at(-1), { draftId: a.id, users: ["segretario-google", "segretario"] })
+    // The collab service down: the change stands.
+    collabDown = true
+    await service.setAssignment(dir, { draftId: a.id, userId: "outsider", role: "viewer" })
+    await service.removeAssignment(dir, { draftId: a.id, userId: "outsider" })
+    collabDown = false
+    await rejects(service.getDraft(outsider, a.id), "NOT_FOUND")
+    assert.equal((await service.listAssignments(editor, a.id)).length, 3)
+  }
+  checked.push("a role change or a removal ends that person's collab connections and unused tickets")
+
+  {
+    // Tickets asked for while access changes: 4 loops keep asking while the person is downgraded, removed, or the draft
+    // deleted. Afterwards no ticket may carry more than the access left.
+    let downgrades = 0
+    let removals = 0
+    let commenterTickets = 0
+    const race = async (draftId: string, change: () => Promise<unknown>) => {
+      let stop = false
+      const tickets: string[] = []
+      const loop = async () => {
+        while (!stop)
+          await service.collabTicket(outsider, draftId).then(
+            (t) => tickets.push(t.ticket),
+            () => {}
+          )
+      }
+      const loops = [loop(), loop(), loop(), loop()]
+      // The change comes once every loop can have a ticket, and is asking for the next.
+      while (tickets.length < loops.length) await Bun.sleep(1)
+      await change()
+      stop = true
+      await Promise.all(loops)
+      const usable = []
+      for (const ticket of tickets) {
+        const used = await consumeTicket(db, ticket, draftId)
+        if (used) usable.push(used)
+      }
+      return usable
+    }
+    for (let round = 0; round < 20; round++) {
+      await service.setAssignment(dir, { draftId: a.id, userId: "outsider", role: "editor" })
+      const afterDowngrade = await race(a.id, () =>
+        service.setAssignment(dir, { draftId: a.id, userId: "outsider", role: "commenter" })
+      )
+      if (afterDowngrade.some((t) => t.role === "editor" || !t.readOnly)) downgrades++
+      commenterTickets += afterDowngrade.filter((t) => t.role === "commenter").length
+      await service.setAssignment(dir, { draftId: a.id, userId: "outsider", role: "editor" })
+      const afterRemoval = await race(a.id, () => service.removeAssignment(dir, { draftId: a.id, userId: "outsider" }))
+      if (afterRemoval.length) removals++
+    }
+    let deletions = 0
+    for (let round = 0; round < 10; round++) {
+      const doomed = await service.createDraft(dir, {
+        documentKey: "sample",
+        title: `Da eliminare ${round}`,
+        from: { kind: "version", id: versionId },
+        kind: "modifica",
+      })
+      await service.setAssignment(dir, { draftId: doomed.id, userId: "outsider", role: "editor" })
+      if ((await race(doomed.id, () => service.deleteDraft(dir, doomed.id))).length) deletions++
+    }
+    assert.deepEqual({ downgrades, removals, deletions }, { downgrades: 0, removals: 0, deletions: 0 })
+    // A downgraded person still gets their tickets.
+    assert.ok(commenterTickets > 0)
+  }
+  checked.push("tickets asked for while access changes never carry more than the access left")
 
   {
     // Titles and states only: no list selects the text of a document, whose size every row would add.
@@ -669,10 +766,13 @@ try {
   checked.push("secret drafts are seen only by their creator and chosen members, and move only once made visible")
 
   await rejects(service.deleteDraft(editor, b.id), "NOT_FOUND")
+  const beforeDeletion = await service.collabTicket(dir, b.id)
   await service.deleteDraft(dir, b.id)
+  assert.deepEqual(disconnects.at(-1), { draftId: b.id, users: undefined })
+  assert.equal(await consumeTicket(db, beforeDeletion.ticket, b.id), null)
   await rejects(service.getDraft(dir, b.id), "NOT_FOUND")
   await sameCounts()
-  checked.push("drafts are soft-deleted by the Direttivo")
+  checked.push("drafts are soft-deleted by the Direttivo, closing their collab connections")
   console.log(JSON.stringify({ checked }))
 } finally {
   await client.close()

@@ -18,7 +18,7 @@ import { applyTextEdits, filesFromDoc, replaceFiles } from "./ydoc"
  *
  * While people type it inserts missing ids, records whether the text parses, and asks the compiler for a new PDF
  * about 1.5 s after the last edit. The backend drives it through an internal HTTP API (text, replace, freeze,
- * reopen, broadcast) on a port that is never exposed publicly.
+ * reopen, broadcast, disconnect) on a port that is never exposed publicly.
  */
 
 /** `writable`: the ticket allows editing (an editor's), whatever the draft's state. */
@@ -182,7 +182,7 @@ export async function startCollab(options: CollabOptions) {
           connections: server.hocuspocus.getConnectionsCount(),
         })
       if (!authorized(req)) return Response.json({ error: "unauthorized" }, { status: 401 })
-      const match = /^\/drafts\/([A-Za-z0-9_-]{8,40})\/(text|replace|freeze|reopen|broadcast|refresh)$/.exec(
+      const match = /^\/drafts\/([A-Za-z0-9_-]{8,40})\/(text|replace|freeze|reopen|broadcast|refresh|disconnect)$/.exec(
         url.pathname
       )
       if (!match || req.method !== "POST") return Response.json({ error: "not found" }, { status: 404 })
@@ -229,6 +229,22 @@ export async function startCollab(options: CollabOptions) {
           case "refresh":
             schedule(draftId, 0)
             return Response.json({ ok: true })
+          case "disconnect": {
+            // Someone's access changed (or the draft is gone): their connections end, and the "state" notice makes the
+            // dashboard ask for a new ticket, which carries the new role or is refused. No `users`: everyone's.
+            const body = (await req.json()) as { users?: string[] }
+            const users = Array.isArray(body.users) ? new Set(body.users) : null
+            let closed = 0
+            for (const connection of server.hocuspocus.documents.get(draftId)?.getConnections() ?? []) {
+              const user = (connection.context as CollabContext).user
+              if (users && !(user && users.has(user.id))) continue
+              connection.readOnly = true
+              connection.sendStateless(JSON.stringify({ type: "state", state: draft.state }))
+              connection.close()
+              closed++
+            }
+            return Response.json({ closed })
+          }
         }
         return Response.json({ error: "not found" }, { status: 404 })
       } catch (err) {
