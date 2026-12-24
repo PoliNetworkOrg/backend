@@ -1,6 +1,17 @@
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm"
-import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
+import {
+  associationCreditEntry,
+  associationCreditPeriod,
+  associationCreditRules,
+  associationCreditSanction,
+  associationEvent,
+  associationMail,
+  associationPromotion,
+  associationPromotionTransition,
+  associationRegistry,
+} from "@/db/schema/web/association-portal"
 import type { RegulationsTx } from "@/regulations/db"
+import { settleHandover } from "./handover"
 import { closePendingRepresentation, type Record } from "./service"
 
 /**
@@ -47,6 +58,11 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     q.by = swap(q.by)
     q.targetSub = swap(q.targetSub)
   }
+  // A record saved before contacts existed has none.
+  for (const profile of [r.profile, r.published, ...r.requests.map((q) => q.profile)])
+    for (const contact of profile?.contacts ?? []) contact.linkedSub = swap(contact.linkedSub)
+  for (const contact of r.contacts ?? []) contact.linkedSub = swap(contact.linkedSub)
+  if (r.handover) r.handover.outgoingSub = swap(r.handover.outgoingSub)
   for (const accepted of r.acceptedInvitations ?? []) accepted.sub = swap(accepted.sub)
   const receipts = new Map<string, Record["commands"][number]>()
   for (const entry of r.commands) {
@@ -100,6 +116,7 @@ export function mergeAccountInto(r: Record, merge: { from: string; into: string 
     kept = true
     return false
   })
+  settleHandover(r, "PoliNetwork")
   return changed
 }
 
@@ -124,7 +141,27 @@ export async function applyAssociationMerge(tx: RegulationsTx, merge: { from: st
   // Calendar events: the surviving account keeps authoring them and hears PoliNetwork's decisions.
   await tx.update(associationEvent).set({ createdBy: merge.into }).where(eq(associationEvent.createdBy, merge.from))
   await tx.update(associationEvent).set({ submittedBy: merge.into }).where(eq(associationEvent.submittedBy, merge.from))
-  // Unsent event mail and access confirmations name their recipient by account, checked (and, for an invitation,
+  // Promotions likewise, with their history: what the account did there is the surviving account's.
+  await tx
+    .update(associationPromotion)
+    .set({ authorSub: merge.into })
+    .where(eq(associationPromotion.authorSub, merge.from))
+  await tx
+    .update(associationPromotion)
+    .set({ submittedBySub: merge.into })
+    .where(eq(associationPromotion.submittedBySub, merge.from))
+  await tx
+    .update(associationPromotionTransition)
+    .set({ actorSub: merge.into })
+    .where(eq(associationPromotionTransition.actorSub, merge.from))
+  // The credits' movements, sanctions and rules, and who opened each semester.
+  for (const table of [associationCreditEntry, associationCreditSanction, associationCreditRules])
+    await tx.update(table).set({ actorSub: merge.into }).where(eq(table.actorSub, merge.from))
+  await tx
+    .update(associationCreditPeriod)
+    .set({ openedBy: merge.into })
+    .where(eq(associationCreditPeriod.openedBy, merge.from))
+  // Unsent event, promotion and sanction mail and access confirmations name their recipient by account, checked (and, for an invitation,
   // resolved) when it is sent. Moving `next_attempt` also ends a claim taken before the merge: the worker holding it would
   // check the old account and cancel the mail, but can no longer close it, and the mail is claimed again for the
   // surviving account. Due by the database's clock and by this replica's, whichever outbox claims it. A mail already

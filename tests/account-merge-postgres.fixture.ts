@@ -160,17 +160,38 @@ try {
       courses: [],
       crossProgramme: false,
       campuses: [],
+      contacts: [],
     },
     published: null,
     members: [{ sub: B.id, name: B.name, role: "responsible" as const, active: true }],
     requests: [],
     events: [],
     invitations: [],
+    contacts: [
+      {
+        id: "00000000-0000-4000-8000-0000000000c1",
+        function: "presidency" as const,
+        label: "Presidenza",
+        email: "presidenza@example.org",
+        name: "",
+        phone: "",
+        visibility: "associations" as const,
+        linkedSub: B.id,
+      },
+    ],
+    collaboration: { open: false, contactId: null, updatedAt: null },
+    handover: {
+      id: "00000000-0000-4000-8000-0000000000d1",
+      outgoingSub: B.id,
+      startedAt: "2026-07-20T10:00:00.000Z",
+      contactsConfirmedAt: null,
+      openItemsReviewedAt: null,
+    },
     notes: "",
     commands: [`${B.id}:command-1`],
   }
-  // Saved before profiles had courses: its fingerprint covers the profile without them.
-  const { courses: _, crossProgramme: __, campuses: ___, ...savedProfile } = association.profile
+  // Saved before profiles had courses and contacts: its fingerprint covers the profile without them.
+  const { courses: _, crossProgramme: __, campuses: ___, contacts: ____, ...savedProfile } = association.profile
   await DB.insert(associationRegistry).values({
     id: associationId,
     state: {
@@ -342,6 +363,11 @@ try {
     [club?.state.creator, club?.state.members.map((m) => m.sub), club?.state.commands, club?.state.revision],
     [A.id, [A.id], [`${A.id}:command-1`], 4]
   )
+  assert.deepEqual(
+    club?.state.contacts.map((c) => c.linkedSub),
+    [A.id]
+  )
+  assert.equal(club?.state.handover?.outgoingSub, A.id)
   const oldViewer = { sub: B.id, name: B.name, operator: false }
   const associationService = createAssociationService(createAssociationStore(DB), "https://admin.example.org")
   await assert.rejects(

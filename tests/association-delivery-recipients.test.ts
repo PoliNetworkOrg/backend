@@ -99,6 +99,68 @@ describe("the checks before dispatch", () => {
     expect(await decided({ store: h.store }, notice("someone-else"))).toEqual({ _tag: "Skip", reason: "recipient" })
   })
 
+  it("reads the address of a promotion's notice when it sends it, and retries without one", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const mail = (sub: string): Mail => ({
+      id: crypto.randomUUID(),
+      to: "",
+      subject: "Promozione",
+      text: "",
+      recipient: { associationId: id, sub },
+      promotion: {
+        status: "approved",
+        recipientName: "Owner",
+        associationName: "A",
+        title: "Serata",
+        note: "",
+        url: "https://admin.example.org/dashboard/associations/promotions/1",
+      },
+    })
+    const sources = (to: string | undefined) => ({ store: h.store, address: async () => to })
+    const notice = mail(owner.sub)
+    expect(await decided(sources("now@example.org"), notice)).toEqual({
+      _tag: "Deliver",
+      mail: { ...notice, to: "now@example.org" },
+    })
+    expect(await check(sources(undefined), notice)).toMatchObject({ _tag: "Failure", failure: { check: "recipient" } })
+    expect(await decided(sources("now@example.org"), mail("someone-else"))).toEqual({
+      _tag: "Skip",
+      reason: "recipient",
+    })
+  })
+
+  it("tells of a sanction only who still represents the association, at their address of the moment", async () => {
+    const h = harness()
+    const id = await h.registered()
+    const mail = (sub: string): Mail => ({
+      id: crypto.randomUUID(),
+      to: "",
+      subject: "Crediti azzerati",
+      text: "",
+      recipient: { associationId: id, sub },
+      credits: {
+        recipientName: "Owner",
+        associationName: "A",
+        reason: "Violazione",
+        semesters: 2,
+        fromPeriod: "2027-02-01",
+        url: "https://admin.example.org/dashboard/associations/1?tab=crediti",
+      },
+    })
+    const sources = (to: string | undefined) => ({ store: h.store, address: async () => to })
+    const notice = mail(owner.sub)
+    expect(await decided(sources("now@example.org"), notice)).toEqual({
+      _tag: "Deliver",
+      mail: { ...notice, to: "now@example.org" },
+    })
+    expect(await check(sources(undefined), notice)).toMatchObject({ _tag: "Failure", failure: { check: "recipient" } })
+    expect(await decided(sources("now@example.org"), mail("someone-else"))).toEqual({
+      _tag: "Skip",
+      reason: "recipient",
+    })
+  })
+
   it("resolves a calendar invitation's address afresh: paused, withdrawn or sent", async () => {
     const h = harness()
     const mail: Mail = {

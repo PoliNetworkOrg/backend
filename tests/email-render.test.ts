@@ -3,7 +3,11 @@ import { createElement } from "react"
 import { describe, expect, it } from "vitest"
 import { FEE_PREVIEW } from "@/emails/components/fee-payment"
 import { renderEmail } from "@/emails/render"
+import AssociationCreditSanction, {
+  associationCreditSanctionSubject,
+} from "@/emails/templates/association-credit-sanction"
 import AssociationEvent, { associationEventSubject } from "@/emails/templates/association-event"
+import AssociationPromotion, { associationPromotionSubject } from "@/emails/templates/association-promotion"
 import AssociationUpdate from "@/emails/templates/association-update"
 import FeeOpening from "@/emails/templates/fee-opening"
 import PeopleInvite from "@/emails/templates/people-invite"
@@ -119,6 +123,58 @@ describe("production email rendering", () => {
     expect(inlineImages.map(({ cid }) => cid)).toEqual([
       "polinetwork-header-association-request-update@polinetwork.org",
     ])
+  })
+
+  it("tells a representative what PoliNetwork decided on a promotion, with its reason and a link", async () => {
+    const url = "https://admin.example.org/dashboard/associations/promotions/456"
+    const notice = {
+      status: "changes_requested",
+      recipientName: "Ada",
+      associationName: "Alfa",
+      title: "Serata <giochi>",
+      note: "Aggiungi il link\nper iscriversi",
+      url,
+    } as const
+    expect(associationPromotionSubject(notice)).toBe("Integrazioni richieste sulla promozione: Serata <giochi>")
+    expect(associationPromotionSubject({ ...notice, status: null })).toBe(
+      "Nuovo commento sulla promozione: Serata <giochi>"
+    )
+    const { html, text } = await renderEmail(createElement(AssociationPromotion, notice))
+    const link = parse(html)
+      .querySelectorAll("a")
+      .find((a) => a.text === "Apri la promozione")
+    expect(link?.getAttribute("href")).toBe(url)
+    expect(html).toContain("Serata &lt;giochi&gt;")
+    expect(text).toContain("per iscriversi")
+  })
+
+  it("tells the responsibles their association lost its credits, why and for how long", async () => {
+    const url = "https://admin.example.org/dashboard/associations/123?tab=crediti"
+    const notice = {
+      recipientName: "Ada",
+      associationName: "Alfa <3",
+      reason: "Messaggi senza richiesta",
+      semesters: 2,
+      fromPeriod: "2027-02-01",
+      url,
+    }
+    expect(associationCreditSanctionSubject(notice)).toBe("Crediti azzerati: Alfa <3")
+    const { html, text, inlineImages } = await renderEmail(createElement(AssociationCreditSanction, notice))
+    const link = parse(html)
+      .querySelectorAll("a")
+      .find((a) => a.text === "Apri i crediti")
+    expect(link?.getAttribute("href")).toBe(url)
+    expect(html).toContain("Alfa &lt;3")
+    expect(text).toContain("Messaggi senza richiesta")
+    expect(text.replace(/\s+/g, " ")).toContain(
+      "i crediti di 2 semestri, a partire da quello che inizia il 1º febbraio 2027"
+    )
+    expect(inlineImages.map((image) => image.cid)).toEqual([
+      "polinetwork-header-association-credit-sanction@polinetwork.org",
+    ])
+    // Rules without skipped semesters only take what the association had.
+    const now = await renderEmail(createElement(AssociationCreditSanction, { ...notice, semesters: 0 }))
+    expect(now.text).not.toContain("semestr")
   })
 
   it("asks the organizer of a Direttivo's event to confirm it, and names PoliNetwork as the inviter", async () => {

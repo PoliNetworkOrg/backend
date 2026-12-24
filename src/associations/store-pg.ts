@@ -1,24 +1,23 @@
+import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
 import { and, count, eq, inArray, notInArray, or, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { mergedSubjects } from "@/db/schema/common/account-merges"
 import { associationEvent, associationMail, associationRegistry } from "@/db/schema/web/association-portal"
 import { associations } from "@/db/schema/web/associations"
-import { lockAccountMerge } from "@/idp/account-merge-lock"
 import { httpUrl, linkSchema, type Profile, profileSchema } from "./contract"
+import { getsCredits } from "./credits"
+import { beforeRegisteredInsert, settleCredits } from "./credits-pg"
 import { moveEventAndInvitation } from "./events"
+import { requireLiveAssociationActor } from "./live-actor"
 import { sealInvitation } from "./mail-secret"
+import { movePromotions, withdrawPromotions } from "./promotions-pg"
 import type { ChangeEffects, MovedEvent, Record, Store } from "./service"
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 
-/** A retired account's permissions belong to its old session. Keep the subject live until the write commits. */
-export async function requireLiveAssociationActor(tx: Tx, sub: string) {
-  await lockAccountMerge(tx, "shared")
-  const [alias] = await tx.select({ sub: mergedSubjects.sub }).from(mergedSubjects).where(eq(mergedSubjects.sub, sub))
-  if (alias)
-    throw new TRPCError({ code: "CONFLICT", message: "Your account was merged. Sign in again before continuing." })
-}
+/** Archived or deleted, an association can no longer be represented: its open promotions are withdrawn. */
+const ended = (r: Record) => r.status === "archived" || !!r.deletedAt
 /** PostgreSQL counts Unicode characters while the portal contract limits UTF-16 code units. */
 const legacyText = (value: string, limit: number) =>
   value
@@ -26,13 +25,14 @@ const legacyText = (value: string, limit: number) =>
     .slice(0, limit)
     .replace(/[\uD800-\uDBFF]$/, "")
 
-/** A profile saved before courses and campuses existed lists none. */
-function withCourseDefaults(value: Profile): Profile {
+/** A profile saved before courses, campuses and contacts existed lists none. */
+function withDefaults(value: Profile): Profile {
   return {
     ...value,
     courses: value.courses ?? [],
     crossProgramme: value.crossProgramme ?? false,
     campuses: value.campuses ?? [],
+    contacts: value.contacts ?? [],
   }
 }
 
@@ -40,7 +40,7 @@ function withCourseDefaults(value: Profile): Profile {
 export function readRecord(record: Record) {
   function profile(value: Profile) {
     return {
-      ...withCourseDefaults(value),
+      ...withDefaults(value),
       name: legacyText(value.name, 200) || "Association",
       descriptionIt: legacyText(value.descriptionIt, 20_000),
       descriptionEn: legacyText(value.descriptionEn, 20_000),
@@ -51,7 +51,10 @@ export function readRecord(record: Record) {
   }
   record.profile = profile(record.profile)
   if (record.published) record.published = profile(record.published)
-  for (const q of record.requests) if (q.profile) q.profile = withCourseDefaults(q.profile)
+  for (const q of record.requests) if (q.profile) q.profile = withDefaults(q.profile)
+  record.contacts ??= []
+  record.collaboration ??= { open: false, contactId: null, updatedAt: null }
+  record.handover ??= null
   return record
 }
 
@@ -215,7 +218,9 @@ export function createAssociationStore(db: typeof DB): Store {
             code: "TOO_MANY_REQUESTS",
             message: "You already have ten registration drafts or requests. Contact PoliNetwork.",
           })
+        if (state.registered) await beforeRegisteredInsert(tx)
         await tx.insert(associationRegistry).values({ id: state.id, state, creationKey })
+        if (state.registered) await settleCredits(tx, state, actor)
         return { id: state.id, replayed: false }
       })
     },
@@ -288,6 +293,7 @@ export function createAssociationStore(db: typeof DB): Store {
             })
             .where(eq(associationEvent.id, e.id))
         }
+        if (moveEvents) await movePromotions(tx, from, to)
         moveEvents?.(moved)
         return result
       })
@@ -331,11 +337,17 @@ export function createAssociationStore(db: typeof DB): Store {
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Association not found" })
         const state = readRecord(row.state)
         const previouslyPublished = state.published
+        const wasEnded = ended(state)
+        const gotCredits = getsCredits(state)
         const effects: ChangeEffects = { mail: [], recentRequests, recentInvitation }
         const result = operation(state, effects)
         const { mail } = effects
         await syncCatalog(tx, state, previouslyPublished)
         await tx.update(associationRegistry).set({ state }).where(eq(associationRegistry.id, id))
+        if (!gotCredits || !isDeepStrictEqual(previouslyPublished?.courses, state.published?.courses))
+          await settleCredits(tx, state, options.actor ?? "system")
+        if (!wasEnded && ended(state))
+          await withdrawPromotions(tx, id, state.deletedAt ? "Associazione eliminata" : "Associazione archiviata")
         if (mail.length) {
           try {
             await tx.insert(associationMail).values(mail.map((m) => ({ id: m.id, mail: sealInvitation(m) })))

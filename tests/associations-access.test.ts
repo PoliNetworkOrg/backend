@@ -120,7 +120,7 @@ describe("The directory", () => {
     const h = harness()
     const id = await h.registered()
     const name = h.rows.get(id)!.profile.name
-    expect(await h.service.directory()).toMatchObject([{ id, name, logo: null, canAskResponsible: true }])
+    expect(await h.service.directory(owner)).toMatchObject([{ id, name, logo: null, canAskResponsible: true }])
     expect(await h.service.lookup(id)).toEqual({ id, name, revision: h.rows.get(id)!.revision })
     // A stranger finds it and asks to represent it.
     await h.command(stranger, id, { action: "access", explanation: "I am the new president" })
@@ -129,17 +129,17 @@ describe("The directory", () => {
   it("leaves out an application not yet approved", async () => {
     const h = harness()
     await h.service.create(owner, { profile, explanation: "Mine", submit: true, commandId: randomUUID() })
-    expect(await h.service.directory()).toEqual([])
+    expect(await h.service.directory(owner)).toEqual([])
   })
   it("offers a responsible's confirmation, and leaves out a suspended association", async () => {
     const h = harness()
     const id = await h.registered()
     await h.command(staff, id, { action: "publish", profile, note: "" })
-    expect(await h.service.directory()).toMatchObject([{ id, canAskResponsible: true }])
+    expect(await h.service.directory(owner)).toMatchObject([{ id, canAskResponsible: true }])
     expect(await h.service.lookup(id)).toEqual({ id, name: profile.name, revision: h.rows.get(id)!.revision })
     await h.command(staff, id, { action: "status", status: "suspended", hide: false, reason: "Check" })
     // A suspended association leaves the directory, and the lookup with it.
-    expect(await h.service.directory()).toEqual([])
+    expect(await h.service.directory(owner)).toEqual([])
     expect(await h.service.lookup(id)).toBeNull()
   })
 })
@@ -263,9 +263,9 @@ describe("Asking a responsible", () => {
     const id = await h.registered()
     const r = h.rows.get(id)!
     r.published = r.profile
-    expect(await h.service.directory()).toMatchObject([{ id, canAskResponsible: true }])
+    expect(await h.service.directory(owner)).toMatchObject([{ id, canAskResponsible: true }])
     await h.command(staff, id, { action: "revoke", sub: owner.sub, reason: "Removed" })
-    expect((await h.service.directory())[0]).not.toHaveProperty("canAskResponsible")
+    expect((await h.service.directory(owner))[0]).not.toHaveProperty("canAskResponsible")
   })
 })
 

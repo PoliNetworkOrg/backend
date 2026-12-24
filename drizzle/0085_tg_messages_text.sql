@@ -1,0 +1,1 @@
+ALTER TABLE "tg_messages" ALTER COLUMN "message" SET DATA TYPE text;

@@ -28,7 +28,7 @@ describe("The Direttivo's direct changes to an association", () => {
     await h.command(staff, id, { action: "publish", profile: next, note: "Nome aggiornato" })
     const r = await h.service.get(staff, id)
     expect([r.profile.name, r.publishedProfile?.name]).toEqual(["Nuovo nome", "Nuovo nome"])
-    expect((await h.service.directory()).map((a) => a.name)).toEqual(["Nuovo nome"])
+    expect((await h.service.directory(owner)).map((a) => a.name)).toEqual(["Nuovo nome"])
     expect(r.events.at(-1)).toMatchObject({ action: "Profile published by PoliNetwork", detail: "Nome aggiornato" })
   })
 
@@ -191,7 +191,7 @@ describe("The Direttivo's direct changes to an association", () => {
     const r = h.rows.get(id)!
     expect([r.status, r.published, r.members.some((m) => m.active)]).toEqual(["archived", null, false])
     expect(r.requests.every((q) => !["draft", "submitted", "changes"].includes(q.status))).toBe(true)
-    expect(await h.service.directory()).toEqual([])
+    expect(await h.service.directory(owner)).toEqual([])
     // Gone for everyone but the approvers, who see it as deleted and can change nothing but the note.
     await expect(h.service.get(owner, id)).rejects.toMatchObject({ code: "NOT_FOUND" })
     expect((await h.service.list(owner)).associations).toEqual([])

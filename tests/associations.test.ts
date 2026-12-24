@@ -47,12 +47,12 @@ describe("Association registry and scoped review", () => {
       h.command(staff, id, { action: "review", requestId: content.id, decision: "approve", reason: "Ok" })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" })
 
-    expect(await h.service.directory()).toEqual([])
+    expect(await h.service.directory(owner)).toEqual([])
     await h.command(staff, id, { action: "review", requestId: registrationId, decision: "approve", reason: "Verified" })
     // Not on the website yet, but in the directory: applicants can find it and ask to represent it.
-    expect(await h.service.directory()).toMatchObject([{ id, name: registrationProfile.name, logo: null }])
+    expect(await h.service.directory(owner)).toMatchObject([{ id, name: registrationProfile.name, logo: null }])
     await h.command(staff, id, { action: "review", requestId: content.id, decision: "approve", reason: "Ok" })
-    expect(await h.service.directory()).toMatchObject([{ id, name: profile.name }])
+    expect(await h.service.directory(owner)).toMatchObject([{ id, name: profile.name }])
     expect(await h.service.get(owner, id)).toMatchObject({ publishedProfile: profile, role: "responsible" })
   })
   it("closes the public profile sent with a registration that is not approved", async () => {
@@ -91,10 +91,10 @@ describe("Association registry and scoped review", () => {
     row.profile = { ...row.profile, logo: uploadedUrl("draft.png") }
     const listed = async () => (await h.service.list(owner)).associations.find((a) => a.id === id)
     expect((await listed())?.logo).toBeNull()
-    expect((await h.service.directory()).find((a) => a.id === id)?.logo).toBeNull()
+    expect((await h.service.directory(owner)).find((a) => a.id === id)?.logo).toBeNull()
     row.published = { ...row.profile, logo: uploadedUrl("published.png") }
     expect((await listed())?.logo).toBe(uploadedUrl("published.png"))
-    expect((await h.service.directory()).find((a) => a.id === id)?.logo).toBe(uploadedUrl("published.png"))
+    expect((await h.service.directory(owner)).find((a) => a.id === id)?.logo).toBe(uploadedUrl("published.png"))
   })
   it("registers an operator-created association without making the operator a representative", async () => {
     const h = harness()
@@ -266,7 +266,7 @@ describe("Association registry and scoped review", () => {
     ).rejects.toMatchObject({ code: "FORBIDDEN" })
     await h.command(staff, id, { action: "status", status: "archived", hide: true, reason: "Closed" })
     expect((await h.service.get(staff, id)).events.length).toBeGreaterThan(2)
-    expect(await h.service.directory()).toEqual([])
+    expect(await h.service.directory(owner)).toEqual([])
   })
   it("rejects stale writes and makes retried commands idempotent", async () => {
     const h = harness()

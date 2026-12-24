@@ -188,7 +188,7 @@ describe("Courses and campuses on an association's profile", () => {
 
   it("carries the published courses in the directory", async () => {
     const { h } = await setup({ courses: [358], campuses: ["Milano Leonardo"] })
-    expect(await h.service.directory()).toMatchObject([
+    expect(await h.service.directory(owner)).toMatchObject([
       { courses: [358], crossProgramme: false, campuses: ["Milano Leonardo"] },
     ])
   })
@@ -363,10 +363,10 @@ describe("Courses and campuses on an association's profile", () => {
     expect(await h.service.command(staff, approve)).toEqual({ ...approved, replayed: true })
   })
 
-  it("matches the receipts of writes saved before courses existed", async () => {
+  it("matches the receipts of writes saved before courses and contacts existed", async () => {
     const h = harness({ catalogue })
-    // As fingerprinted before the course fields: the profile without them.
-    const { courses: _, crossProgramme: __, campuses: ___, ...old } = profile
+    // As fingerprinted before the course fields and the contacts: the profile without them.
+    const { courses: _, crossProgramme: __, campuses: ___, contacts: _______, ...old } = profile
     const registration = { profile, explanation: "Rappresento l'associazione", submit: false, commandId: randomUUID() }
     const { id } = await h.service.create(owner, registration)
     const { commandId: ____, ...created } = registration
@@ -500,6 +500,9 @@ function harnessRecord(): AssociationRecord {
     ],
     events: [],
     invitations: [],
+    contacts: [],
+    collaboration: { open: false, contactId: null, updatedAt: null },
+    handover: null,
     notes: "",
     commands: [],
   }

@@ -18,13 +18,22 @@ export function sortCatalogue(list: CatalogueCourse[]) {
   )
 }
 
+/** Polimi lists a degree once per regulation, with different codes: same name, level and school are one degree. */
+const degreeKey = (course: CatalogueCourse) => JSON.stringify([course.school, course.level, course.name])
+/** These course codes with the other codes of the same degrees. */
+export function degreeCodes(codes: readonly number[], catalogue: readonly CatalogueCourse[]) {
+  const listed = new Set(codes)
+  const degrees = new Set(catalogue.filter((course) => listed.has(course.code)).map(degreeKey))
+  return new Set([...codes, ...catalogue.filter((c) => degrees.has(degreeKey(c))).map((c) => c.code)])
+}
+
 /** The campuses a profile may name: those of the courses still offered. */
 export function campusesOf(list: CatalogueCourse[]) {
   return [...new Set(list.filter((c) => c.active).flatMap((c) => c.campuses))].sort((a, b) => a.localeCompare(b, "it"))
 }
 
 /** Reads the courses from PostgreSQL, the same table People reads them from. */
-export function pgCourseCatalogue(db: typeof DB): CourseCatalogue {
+export function pgCourseCatalogue(db: Pick<typeof DB, "select">): CourseCatalogue {
   return async () =>
     (
       await db
