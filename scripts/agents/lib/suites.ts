@@ -146,8 +146,13 @@ export const AREAS: readonly Area[] = [
   { name: "public routes", paths: ["src/public/**"], tests: ["tests/public-*.test.ts"] },
   {
     name: "audit and me routers",
-    paths: ["src/routers/audit.ts", "src/routers/me.ts"],
-    tests: ["tests/audit-*.test.ts", "tests/idp-router.test.ts"],
+    paths: ["src/routers/audit.ts", "src/routers/me.ts", "src/favorites/**"],
+    tests: [
+      "tests/audit-*.test.ts",
+      "tests/idp-router.test.ts",
+      "tests/favorites-*.test.ts",
+      "tests/account-merge*.test.ts",
+    ],
     contract: true,
   },
   { name: "cron", paths: ["src/cron.ts"], tests: ["tests/cron-*.test.ts"] },

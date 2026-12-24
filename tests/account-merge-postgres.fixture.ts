@@ -284,6 +284,13 @@ try {
     })
     .returning()
 
+  // Favorites: B starred two sections of the dashboard, one of which A did too.
+  await DB.insert(schema.dashboardFavorites).values([
+    { sub: B.id, section: "telegram/users" },
+    { sub: B.id, section: "people/soci" },
+    { sub: A.id, section: "people/soci" },
+  ])
+
   // The event, its retry arriving while it still runs, and a later replay.
   const merge = { jti: "account-merged-1", from: B.id, into: A.id }
   const results = await Promise.all([
@@ -297,6 +304,7 @@ try {
     esign: { profile: "copied", signers: 1, jobs: 0 },
     associations: 1,
     projects: { owners: 2, requests: 3, closedClaims: 3 },
+    favorites: 2,
   })
   assert.equal(await applyAccountMerge(merge, { now: () => now }), null)
   assert.equal((await DB.select().from(C.merges)).length, 1)
@@ -434,6 +442,13 @@ try {
   ])
   checked.push("eSign moves pending signatures and copies the bound identity, keeping signed ones")
 
+  const favorites = await DB.select().from(schema.dashboardFavorites)
+  assert.deepEqual(favorites.map((f) => [f.sub, f.section]).sort(), [
+    [A.id, "people/soci"],
+    [A.id, "telegram/users"],
+  ])
+  checked.push("the dashboard's favorites move, once each")
+
   assert.equal(await resolveSubject(B.id), A.id)
   assert.deepEqual(await formerSubjects(A.id), [B.id])
   const names = await userNames([B.id, A.id, "segretario"])
@@ -455,6 +470,7 @@ try {
     esign: { profile: "none", signers: 0, jobs: 0 },
     associations: 0,
     projects: { owners: 0, requests: 0, closedClaims: 0 },
+    favorites: 0,
   })
   checked.push("a chain of merges resolves to the last user, and the same merge twice is harmless")
 

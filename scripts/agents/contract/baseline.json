@@ -1190,6 +1190,33 @@
       },
       "type": "query"
     },
+    "me.favorites.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "me.favorites.set": {
+      "audit": {
+        "capture": "none",
+        "why": "The account's own sidebar shortcuts: nobody else sees them, and they open nothing"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "people.admins.assign": {
       "audit": {
         "capture": "minimal",

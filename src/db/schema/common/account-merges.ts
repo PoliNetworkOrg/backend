@@ -12,6 +12,8 @@ export type AccountMergeSummary = {
   associations?: number
   /** Projects `from` managed and requests it sent; absent on merges applied before the Progetti portal. */
   projects?: { owners: number; requests: number; closedClaims: number }
+  /** Dashboard sections `from` had starred; absent on merges applied before favorites. */
+  favorites?: number
 }
 
 /**
