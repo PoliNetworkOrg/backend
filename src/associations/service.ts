@@ -6,6 +6,7 @@ import {
   allContacts,
   awaitingPublication,
   contactCounts,
+  countStoredContacts,
   describeContactChanges,
   dropRemovedCollaborationContact,
   dropReplacedContacts,
@@ -805,7 +806,7 @@ export function createAssociationService(
       const [source, destination] = await Promise.all([store.get(id), store.get(destinationId)])
       if (!source || !destination) return fail("NOT_FOUND", "Association not found")
       checkMerge(source, destination)
-      const droppedContacts = knownContacts(source).length
+      const droppedContacts = countStoredContacts(source)
       const { moved, excluded } = moveRepresentatives(source, destination)
       return { representatives: moved.size, excludedRepresentatives: excluded, droppedContacts }
     },
@@ -910,7 +911,7 @@ export function createAssociationService(
             if (source.revision !== c.revision) fail("CONFLICT", "The association changed. Reload before continuing.")
             checkMerge(source, destination)
             // The destination keeps its own contacts, as its profile: the source's are erased.
-            const droppedContacts = knownContacts(source).length
+            const droppedContacts = countStoredContacts(source)
             const { moved, excluded } = moveRepresentatives(source, destination)
             retire(source, `Associazione unita a ${destination.profile.name}`, c.reason, destination.id)
             eraseContacts(source)
