@@ -16,6 +16,7 @@ export const EMAIL_HEADERS = {
   "association-request-approved": "Richiesta approvata",
   "association-request-changes": "Integrazioni richieste",
   "association-request-rejected": "Richiesta respinta",
+  "association-credit-sanction": "Crediti azzerati",
   "association-event-approved": "Evento approvato",
   "association-event-changes": "Modifiche richieste",
   "association-event-rejected": "Evento respinto",

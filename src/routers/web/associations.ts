@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server"
 import z from "zod"
 import { associationEvents, associationStore, courseCatalogue } from "@/associations"
-import { httpUrl, linkSchema } from "@/associations/contract"
+import { httpUrl, linkSchema, publicContactSchema } from "@/associations/contract"
 import { catalogueWithin } from "@/associations/courses"
 import { audit } from "@/audit/option"
 import { dashboard, publicData } from "@/idp/policies"
@@ -45,6 +45,10 @@ const associationSchema = z.object({
   /** The association refers to every course ("trasversale"). */
   crossProgramme: z.boolean().optional(),
   campuses: z.array(z.string()).optional(),
+  /** The published profile's public contacts, by function. */
+  contacts: z
+    .array(publicContactSchema.pick({ function: true, label: true, email: true, name: true, phone: true }))
+    .optional(),
 })
 
 const publicAssociation = z.object({ id: z.number(), name: z.string() })
@@ -139,6 +143,20 @@ export default createTRPCRouter({
                   }),
             crossProgramme: p.crossProgramme,
             campuses: p.campuses,
+            contacts: p.contacts.flatMap((stored) => {
+              const { data } = publicContactSchema.safeParse(stored)
+              return data
+                ? [
+                    {
+                      function: data.function,
+                      label: data.label,
+                      email: data.email,
+                      name: data.name,
+                      phone: data.phone,
+                    },
+                  ]
+                : []
+            }),
           }
         })
     }),

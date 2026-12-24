@@ -7,7 +7,7 @@ import { withMigrationDatabase } from "./fixtures/migration-postgres"
 // one message the backend cannot store would stop the storage of all of them: any text Telegram accepts, and a batch
 // of any size, must be stored.
 
-const MIGRATION = "0083_tg_messages_text"
+const MIGRATION = "0085_tg_messages_text"
 const CHAT = -1001234567890
 const checked: string[] = []
 

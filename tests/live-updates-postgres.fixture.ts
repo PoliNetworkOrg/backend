@@ -149,6 +149,8 @@ try {
   seen = []
   count = async () => (await user.reports.pendingCount()).count
   assert.deepEqual(await after(website.create(missing)), ["web.reports"])
+  // Each count reads on its own: let the first one finish, or it may already see the second report.
+  assert.deepEqual(await Promise.all(seen), [1])
   assert.deepEqual(await after(website.create(missing)), ["web.reports"])
   assert.deepEqual(await Promise.all(seen), [1, 2])
   const [first, second] = await user.reports.list({})

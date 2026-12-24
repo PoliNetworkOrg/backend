@@ -4,6 +4,7 @@ const directory = vi.hoisted(() => vi.fn())
 const aliases = vi.hoisted(() => vi.fn())
 const service = vi.hoisted(() => vi.fn())
 vi.mock("@/idp", () => ({ idp: { directory } }))
+vi.mock("@/groups/search", () => ({ searchGroups: vi.fn() }))
 vi.mock("@/db", () => ({
   DB: { select: () => ({ from: aliases }) },
   SCHEMA: { COMMON: { mergedSubjects: {} } },

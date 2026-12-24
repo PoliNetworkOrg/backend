@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server"
-import { associationAccount, associationIdentity, reserveLogoUpload } from "@/associations"
+import { associationAccount, associationFreshAddress, associationIdentity, reserveLogoUpload } from "@/associations"
 import { uploadedImages } from "@/associations/uploads"
 import { deleteBlob, uploadBlob } from "@/azure/blob"
 import { DB } from "@/db"
@@ -33,6 +33,7 @@ export const projectPortal = createProjectPortalService({
     return identity.name === current ? { ...identity, name: UNNAMED } : identity
   },
   address: async (sub) => (await associationIdentity(await resolveSubject(sub))).email,
+  freshAddress: async (sub) => associationFreshAddress(await resolveSubject(sub)),
   findAccount: (email) =>
     associationAccount(email).catch((error: unknown) => {
       // The associations' refusals carry no reason, and their messages are about associations.

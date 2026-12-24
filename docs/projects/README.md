@@ -106,19 +106,24 @@ an acceptance opened (`request_id`) and when it was revoked. Deleting the projec
 - `invites.create({ projectId, email })`: any owner of the project, or the IT Lead (`NOT_OWNER` for anyone else).
   Valid for 14 days and once. Refused for an owner's own address (`ALREADY_OWNER`, by the addresses Auth's directory
   knows for the owners), for an address with an open invitation to the project (`INVITE_OPEN`; an expired one is
-  deleted and gives way), for an address invited to the project in the last day, even if since revoked, and once the
+  deleted and gives way), for an address invited to the project in the last day, even if since revoked by hand
+  (not if closed by an owner's removal, below), and once the
   account sent 20 invitations in a day across projects (`INVITE_LIMIT`, tRPC `TOO_MANY_REQUESTS`), so that revoking
   and inviting again sends no stream of emails; and when owners and open invitations already make 10 (`OWNER_LIMIT`).
   Returns the invitation as `invites.list` does.
 - `invites.list({ projectId })`: the project's open invitations, oldest first, with their full address and who sent
   them, for its owners and the IT Lead (the admin's project page and the IT Lead's Owner card).
 - `invites.revoke({ id })`: any owner of the project or the IT Lead revokes an open invitation (`INVITE_NOT_FOUND` once
-  it is accepted, revoked or expired). An invitation stays valid if its sender leaves the project. When the IT Lead
-  removes an owner, the project's open invitations that owner sent, and those sent to their address, are revoked;
-  without a readable directory, the address is the one last known, and the removal goes through anyway.
+  it is accepted, revoked or expired). An invitation stays valid if its sender leaves the project.
+- When the IT Lead removes an owner (`owners.remove`), all of the project's open invitations close, whoever sent them
+  and to whichever address: they were sent for the owners the project had then. They are revoked and expire at
+  once (`expires_at` = `revoked_at`), so whoever is still wanted can be invited again the same day; they still count
+  among the 20 their sender sent that day. The audit log keeps how many there were (`revokedInvites`).
 - Whoever becomes an owner another way (`owners.add`, a claim approved) has the open invitations to their address on
   that project revoked in the same transaction, before the owner limit is counted: they take the place that was held for
-  them.
+  them. On a claim the address is both the one last known and the one read fresh from Auth's directory, so that an
+  account that has just changed address keeps no invitation, to the old one or to the new; without a readable directory
+  it is the one last known.
 - `invitation({ token })` (signed in): what the landing page shows of an open invitation: the project (id, title, slug,
   logo), who invited (name), the address masked (`u•••@example.org`), when it expires, whether the viewer's account is
   the only one Auth's directory finds for the invited address (`addressMatches`, what `invites.accept` would find; from
@@ -233,5 +238,5 @@ and only then, retried after a provider error, canceled, expired, and never an a
 the logs. `tests/project-mail.test.ts` checks the recipients, the template and the provider call without a database.
 `tests/project-invites-postgres.test.ts` takes invitations through PostgreSQL: accepted by the invited address (an
 owner at once) and by another account (a claim), expired, revoked, reused, over the owner limit and the daily limits,
-by a non-owner, after the sender left, their emails sent or canceled, and never an invited address or a token in the
+by a non-owner, after the sender left, after an owner was removed, their emails sent or canceled, and never an invited address or a token in the
 outbox, the audit log or the logs.
