@@ -162,6 +162,31 @@ async function seedModeration() {
       [row.reason, row.targetId, row.groupId, row.type, row.until, row.createdAt]
     )
 }
+/** Runs `statement` in a transaction that stays open, with its locks, until the returned function commits it. */
+async function hold(statement: string) {
+  const locked = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const transaction = client.begin(async (tx) => {
+    await tx.unsafe(statement)
+    locked.resolve()
+    await release.promise
+  })
+  await Promise.race([locked.promise, transaction])
+  return async () => {
+    release.resolve()
+    await transaction
+  }
+}
+/** Resolves once `count` of this database's statements wait for a lock. */
+async function waitingForLock(count: number) {
+  for (;;) {
+    const [{ waiting }] = (await client.unsafe(
+      "select count(*)::int as waiting from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
+    )) as { waiting: number }[]
+    if (waiting >= count) return
+    await Bun.sleep(20)
+  }
+}
 const reasons = async () =>
   ((await client.unsafe("select reason from tg_audit_log order by reason")) as { reason: string }[]).map(
     (r) => r.reason
@@ -290,6 +315,244 @@ try {
     /statement timeout/
   )
   checked.push("an aborted statement is cancelled on the server and rolls back; the transaction deadline applies")
+
+  {
+    // Regulations preview compiles: what goes after 30 days unused, and what must stay.
+    const { cleanRegulationsCompiles } = await import("@/retention")
+    const { env } = await import("@/env")
+    const { schema } = await import("@/db/schema")
+    const r = await import("@/db/schema/regulations")
+    const { createCompileStore } = await import("@/regulations/compile/store-pg")
+    const { storedAgain } = await import("@/regulations/db")
+    const db = drizzle({ client, schema })
+    const OLD = new Date(NOW.getTime() - 60 * DAY)
+    const RECENT = new Date(NOW.getTime() - DAY)
+    const pdf = (name: string) => new TextEncoder().encode(`%PDF-${name}`)
+    await db.insert(r.documents).values({
+      key: "doc",
+      title: "Documento",
+      dir: "doc",
+      entry: "main.tex",
+      sources: ["main.tex"],
+      outputs: { pdf: "doc.pdf" },
+      tagPrefix: "doc-",
+      procedure: "rri",
+    })
+    const blob = (hash: string, createdAt: Date, contentType = "application/pdf") =>
+      db.insert(r.blobs).values({ hash, contentType, content: pdf(hash), createdAt })
+    await blob("assets", OLD, "application/json")
+    await blob("pdf-version", OLD)
+    await blob("pdf-diff", OLD)
+    await blob("orphan", OLD)
+    await db.insert(r.versions).values({
+      id: "v1",
+      documentKey: "doc",
+      tag: null,
+      label: "import",
+      files: { "main.tex": "x" },
+      sourceHash: "x",
+      publishedAt: OLD,
+      assetsBlob: "assets",
+      pdfBlob: "pdf-version",
+    })
+    const draft = (id: string) => ({
+      id,
+      documentKey: "doc",
+      title: id,
+      kind: "modifica" as const,
+      state: "bozza" as const,
+      baseVersionId: "v1",
+      baseFiles: { "main.tex": "x" },
+      createdBy: { id: "anna", name: "Anna", email: null },
+      createdAt: OLD,
+      updatedAt: OLD,
+      stateChangedAt: OLD,
+    })
+    await db.insert(r.drafts).values([draft("d1"), draft("d2")])
+    await db.insert(r.diffs).values({
+      id: "diff1",
+      draftId: "d1",
+      generation: 1,
+      status: "ready",
+      baseLabel: "v1",
+      articles: [],
+      otherChanges: [],
+      pdfBlob: "pdf-diff",
+      createdAt: OLD,
+    })
+    // name, when compiled, its PDF (stored then), when the draft referred to it.
+    const seeded: [hash: string, compiledAt: Date, pdf: string | null, refAt: Date | null][] = [
+      ["unused", OLD, "pdf-unused", OLD],
+      ["unused-failed", OLD, null, OLD],
+      ["no-ref", OLD, "pdf-no-ref", null],
+      ["current", OLD, "pdf-current", OLD],
+      ["last-good", OLD, "pdf-last-good", OLD],
+      ["recent", RECENT, "pdf-recent", RECENT],
+      ["recent-ref", OLD, "pdf-recent-ref", RECENT],
+      ["same-pdf-as-version", OLD, "pdf-version", OLD],
+      ["same-pdf-as-diff", OLD, "pdf-diff", OLD],
+      ["shares-pdf", OLD, "pdf-shared", OLD],
+      ["shares-pdf-recent", RECENT, "pdf-shared", RECENT],
+      ["reused", OLD, "pdf-reused", OLD],
+      ["referred-again", OLD, "pdf-referred-again", OLD],
+      ["pdf-stored-again", OLD, "pdf-again", OLD],
+      ["in-use", OLD, "pdf-in-use", OLD],
+      ["pdf-being-stored", OLD, "pdf-being-stored", OLD],
+    ]
+    for (const [hash, compiledAt, pdfBlob, refAt] of seeded) {
+      if (pdfBlob && !["pdf-version", "pdf-diff"].includes(pdfBlob))
+        await db
+          .insert(r.blobs)
+          .values({ hash: pdfBlob, contentType: "application/pdf", content: pdf(pdfBlob), createdAt: compiledAt })
+          .onConflictDoNothing()
+      await db
+        .insert(r.compiles)
+        .values({ hash, ok: !!pdfBlob, pdfBlob, errors: [], log: "", durationMs: 1, createdAt: compiledAt })
+      if (refAt) await db.insert(r.compileRefs).values({ draftId: "d1", hash, createdAt: refAt })
+    }
+    // d1 shows `current`; d2 shows a text that failed and keeps `last-good` as its last good PDF.
+    await db.insert(r.draftCompiles).values([
+      { draftId: "d1", state: "ok", hash: "current", lastGoodHash: "current", updatedAt: OLD },
+      { draftId: "d2", state: "error", hash: "unknown", lastGoodHash: "last-good", updatedAt: OLD },
+    ])
+    // Used today, after weeks: a cache hit, a draft compiling a text again, the same PDF stored for something else.
+    const store = createCompileStore(db)
+    assert.ok(await store.findCompile("reused"))
+    await store.addRef("d2", "referred-again")
+    await db
+      .insert(r.blobs)
+      .values({ hash: "pdf-again", contentType: "application/pdf", content: pdf("pdf-again") })
+      .onConflictDoUpdate(storedAgain)
+    const rows = async (query: string) => ((await client.unsafe(query)) as { hash: string }[]).map((row) => row.hash)
+    // Off unless the deployment turns it on: nothing goes.
+    assert.equal(env.REGULATIONS_COMPILE_CLEANUP, "off")
+    assert.equal(await cleanRegulationsCompiles({ client, signal: live(), now: NOW }), null)
+    assert.equal((await rows("select hash from regulations_compiles")).length, seeded.length)
+    Object.assign(env, { REGULATIONS_COMPILE_CLEANUP: "on" })
+    // Writers busy while the cleanup runs: one holds a compile it is reusing, one is storing a PDF the cleanup wants and
+    // commits once the cleanup waits for it.
+    const reused = await hold("update regulations_compiles set created_at = now() where hash = 'in-use'")
+    const stored = await hold(
+      "insert into regulations_blobs (hash, content_type, content) values ('pdf-being-stored', 'application/pdf', '\\x00') on conflict (hash) do update set created_at = now()"
+    )
+    const running = cleanRegulationsCompiles({ client, signal: live(), now: NOW, batchSize: 2 })
+    await waitingForLock(1)
+    await stored()
+    const run = await running
+    await reused()
+    assert.deepEqual(await rows("select hash from regulations_compiles order by hash"), [
+      "current",
+      "in-use",
+      "last-good",
+      "recent",
+      "recent-ref",
+      "referred-again",
+      "reused",
+      "shares-pdf-recent",
+    ])
+    // A compile kept for its own use loses the references nobody renewed; `referred-again` keeps only d2's.
+    assert.deepEqual(await rows("select hash from regulations_compile_refs order by hash, draft_id"), [
+      "current",
+      "last-good",
+      "recent",
+      "recent-ref",
+      "referred-again",
+      "shares-pdf-recent",
+    ])
+    assert.deepEqual(await rows("select hash from regulations_blobs order by hash"), [
+      "assets",
+      "orphan",
+      "pdf-again",
+      "pdf-being-stored",
+      "pdf-current",
+      "pdf-diff",
+      "pdf-in-use",
+      "pdf-last-good",
+      "pdf-recent",
+      "pdf-recent-ref",
+      "pdf-referred-again",
+      "pdf-reused",
+      "pdf-shared",
+      "pdf-version",
+    ])
+    assert.deepEqual(run?.refs, { deleted: 10, batches: 6, complete: true })
+    assert.deepEqual(run?.compiles?.complete, true)
+    assert.equal(run?.compiles?.deleted, 8)
+    const again = await cleanRegulationsCompiles({ client, signal: live(), now: NOW, batchSize: 2 })
+    assert.deepEqual([again?.refs?.deleted, again?.compiles?.deleted], [0, 0])
+    checked.push(
+      "preview compiles unused for 30 days go with their PDFs; a draft's current and last good, and anything used, stay"
+    )
+  }
+
+  {
+    // The compile step runs oldest first in small batches: a batch that fails (here it waits on a writer's lock past the
+    // 5 s lock timeout) loses only itself, and the batches before it stay done.
+    const { cleanRegulationsCompiles } = await import("@/retention")
+    const OLD = new Date(NOW.getTime() - 60 * DAY)
+    const left = async (prefix: string) =>
+      (
+        (await client.unsafe(
+          `select hash from regulations_compiles where hash like '${prefix}%' union all
+           select hash from regulations_blobs where hash like 'pdf-${prefix}%' order by hash`
+        )) as { hash: string }[]
+      ).map((row) => row.hash)
+    await client.unsafe(
+      `insert into regulations_blobs (hash, content_type, content, created_at)
+       select 'pdf-batch-' || n, 'application/pdf', '\\x00', $1::timestamptz from generate_series(1, 5) n`,
+      [OLD]
+    )
+    await client.unsafe(
+      `insert into regulations_compiles (hash, ok, pdf_blob, errors, log, duration_ms, created_at)
+       select 'batch-' || n, true, 'pdf-batch-' || n, '[]', '', 1, $1::timestamptz + n * interval '1 minute'
+       from generate_series(1, 5) n`,
+      [OLD]
+    )
+    const written = await hold("select 1 from regulations_blobs where hash = 'pdf-batch-4' for update")
+    const failed = await cleanRegulationsCompiles({ client, signal: live(), now: NOW, batchSize: 1 })
+    await written()
+    assert.equal(failed?.compiles, null, "the fourth batch timed out waiting for the lock")
+    assert.deepEqual(await left("batch-"), ["batch-4", "batch-5", "pdf-batch-4", "pdf-batch-5"])
+    const next = await cleanRegulationsCompiles({ client, signal: live(), now: NOW, batchSize: 1 })
+    assert.equal(next?.compiles?.deleted, 2)
+    assert.deepEqual(await left("batch-"), [])
+
+    // Without a batch size of its own, the compile step takes 200 compiles per statement, not the default 5,000.
+    await client.unsafe(
+      `insert into regulations_compiles (hash, ok, pdf_blob, errors, log, duration_ms, created_at)
+       select 'many-' || n, false, null, '[]', '', 1, $1::timestamptz from generate_series(1, 250) n`,
+      [OLD]
+    )
+    const first = await cleanRegulationsCompiles({ client, signal: live(), now: NOW, maxBatches: 1 })
+    assert.deepEqual(first?.compiles, { deleted: 200, batches: 1, complete: false })
+    const rest = await cleanRegulationsCompiles({ client, signal: live(), now: NOW })
+    assert.deepEqual(rest?.compiles, { deleted: 50, batches: 1, complete: true })
+    checked.push("old compiles go oldest first in batches of 200; a failed batch keeps the ones before it done")
+
+    // Two processes clean at once (a rolling deploy): the first is held up in the batch with `twice-1`, the second takes
+    // `twice-3`, which has the same PDF. Whichever ends last must see that the other compile is gone and delete the PDF.
+    await client.unsafe(
+      `insert into regulations_blobs (hash, content_type, content, created_at)
+       select 'pdf-twice-' || n, 'application/pdf', '\\x00', $1::timestamptz from generate_series(1, 2) n`,
+      [OLD]
+    )
+    await client.unsafe(
+      `insert into regulations_compiles (hash, ok, pdf_blob, errors, log, duration_ms, created_at)
+       select 'twice-' || n, true, 'pdf-twice-' || case n when 2 then 2 else 1 end, '[]', '', 1,
+         $1::timestamptz + n * interval '1 minute' from generate_series(1, 3) n`,
+      [OLD]
+    )
+    const busy = await hold("select 1 from regulations_blobs where hash = 'pdf-twice-2' for update")
+    const both = [cleanRegulationsCompiles({ client, signal: live(), now: NOW, batchSize: 2 })]
+    await waitingForLock(1)
+    both.push(cleanRegulationsCompiles({ client, signal: live(), now: NOW, batchSize: 2 }))
+    await Promise.race([both[1], waitingForLock(2)])
+    await busy()
+    const deleted = (await Promise.all(both)).map((result) => result?.compiles?.deleted ?? 0)
+    assert.equal(deleted[0] + deleted[1], 3)
+    assert.deepEqual(await left("twice-"), [])
+    checked.push("two cleanups at once leave no PDF behind when each deletes one of the compiles that share it")
+  }
 
   console.log(JSON.stringify({ checked }))
 } finally {

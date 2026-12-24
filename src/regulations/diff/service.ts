@@ -4,7 +4,7 @@ import { blobs, diffs, documents, versions } from "@/db/schema/regulations"
 import type { AssetBundle } from "../compile/protocol"
 import type * as C from "../contract"
 import { REGULATION_PERMISSIONS as P } from "../contract"
-import { type RegulationsDb, sha256 } from "../db"
+import { type RegulationsDb, sha256, storedAgain } from "../db"
 import { diffDocuments } from "../latex"
 import { fail, type RegulationsService, type Viewer } from "../service"
 import { renderDifferencesPdf } from "./pdf"
@@ -89,7 +89,7 @@ export function createDiffService(deps: {
       fonts: await fontsOf(base?.assetsBlob ?? null),
     })
     const hash = sha256(content)
-    await db.insert(blobs).values({ hash, contentType: "application/pdf", content }).onConflictDoNothing()
+    await db.insert(blobs).values({ hash, contentType: "application/pdf", content }).onConflictDoUpdate(storedAgain)
     await db.update(diffs).set({ pdfBlob: hash }).where(eq(diffs.id, row.id))
     return content
   }

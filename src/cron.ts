@@ -8,6 +8,7 @@ import {
   cleanMessages,
   cleanModerationItems,
   cleanProjectVerifications,
+  cleanRegulationsCompiles,
   countMessageDays,
 } from "./retention"
 import type { OpenWork, WorkTracker } from "./runtime/work"
@@ -87,6 +88,7 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
         await cleanModerationItems(options)
         await cleanAuditEvents(options)
         await cleanProjectVerifications(options)
+        await cleanRegulationsCompiles(options)
         logger.info("[CRON] end")
       },
     },

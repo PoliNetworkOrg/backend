@@ -13,7 +13,7 @@ import { createCollabControl } from "./collab/internal-client"
 import { createWorkerClient } from "./compile/client"
 import { type AssetBundle, sourceHash } from "./compile/protocol"
 import { regulationsConfig as config } from "./config"
-import { sha256 } from "./db"
+import { sha256, storedAgain } from "./db"
 import { createDiffService } from "./diff/service"
 import { anthropicSummarizer, type DiffSummarizer, fakeSummarizer } from "./diff/summarizer"
 import { createDirectory } from "./directory"
@@ -159,7 +159,9 @@ export const regulations = createRegulationsService({
         if (response.status !== "done" || !response.ok || !response.pdf) return null
         const content = new Uint8Array(Buffer.from(response.pdf, "base64"))
         const blobHash = sha256(content)
-        await DB.insert(blobs).values({ hash: blobHash, contentType: "application/pdf", content }).onConflictDoNothing()
+        await DB.insert(blobs)
+          .values({ hash: blobHash, contentType: "application/pdf", content })
+          .onConflictDoUpdate(storedAgain)
         await DB.update(versions).set({ pdfBlob: blobHash }).where(eq(versions.id, version.id))
         return content
       }
