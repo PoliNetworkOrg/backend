@@ -25,7 +25,7 @@ describe("live updates", () => {
         env: { PATH: process.env.PATH, SEED_TEST_DB_PORT: process.env.SEED_TEST_DB_PORT },
         timeout: 60_000,
       })
-      expect(checkedIn(stdout)).toHaveLength(6)
+      expect(checkedIn(stdout)).toHaveLength(7)
     },
     65_000
   )

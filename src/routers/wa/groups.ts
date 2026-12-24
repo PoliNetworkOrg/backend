@@ -1,12 +1,55 @@
-import { eq } from "drizzle-orm"
+import { and, eq, inArray } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
 import { dashboard } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import { countVisibility, VisibilitySchema } from "@/utils/count"
+import { announce } from "@/websocket/live"
 
 const GROUPS = SCHEMA.WA.waGroups
+const REPORTS = SCHEMA.WEB.groupLinkReports
+
+type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
+
+/** Whether two links open the same group: the invite code, whatever the query or a trailing slash. */
+function isSameInvite(a: string | null, b: string | null) {
+  const [first, second] = [a, b].map((link) => {
+    if (!link || !URL.canParse(link)) return link
+    const { hostname, pathname } = new URL(link)
+    return `${hostname}${pathname.replace(/\/$/, "")}`
+  })
+  return first === second
+}
+
+/** Resolves the open reports of a group's broken link, now replaced by `link`; one about `link` itself stays open. */
+async function resolveBrokenLinkReports(tx: Tx, groupId: number, link: string | null) {
+  const open = await tx
+    .select({ id: REPORTS.id, reportedLink: REPORTS.reportedLink })
+    .from(REPORTS)
+    .where(
+      and(
+        eq(REPORTS.type, "wa"),
+        eq(REPORTS.groupId, groupId),
+        eq(REPORTS.reportType, "broken_link"),
+        eq(REPORTS.status, "pending")
+      )
+    )
+    .orderBy(REPORTS.id)
+    .for("update")
+  const fixed = open.filter((report) => !isSameInvite(report.reportedLink, link))
+  if (fixed.length > 0)
+    await tx
+      .update(REPORTS)
+      .set({ status: "resolved" })
+      .where(
+        inArray(
+          REPORTS.id,
+          fixed.map((report) => report.id)
+        )
+      )
+  return fixed
+}
 
 export default createTRPCRouter({
   getAll: policy(dashboard("admin:access")).query(async () => {
@@ -66,6 +109,7 @@ export default createTRPCRouter({
       return created
     }),
 
+  /** A new link also resolves the group's open reports of the broken one (README.md, "Groups"). */
   modify: policy(dashboard("wa:groups:manage"))
     .meta(audit.full())
     .input(
@@ -77,8 +121,13 @@ export default createTRPCRouter({
     )
     .mutation(async ({ input, ctx }) => {
       const { id, ...values } = input
-      const [before] = await DB.select().from(GROUPS).where(eq(GROUPS.id, id)).limit(1)
-      const [updated] = await DB.update(GROUPS).set(values).where(eq(GROUPS.id, id)).returning()
+      const { before, updated, resolved } = await DB.transaction(async (tx) => {
+        const [before] = await tx.select().from(GROUPS).where(eq(GROUPS.id, id)).for("update")
+        const [updated] = await tx.update(GROUPS).set(values).where(eq(GROUPS.id, id)).returning()
+        const replaced = before && updated && !isSameInvite(before.link, updated.link)
+        const resolved = replaced ? await resolveBrokenLinkReports(tx, id, updated.link) : []
+        return { before, updated, resolved }
+      })
       // An unknown group changed nothing.
       if (!updated) ctx.audit.skip()
       ctx.audit.set({
@@ -86,6 +135,12 @@ export default createTRPCRouter({
         before,
         after: updated,
       })
+      for (const report of resolved)
+        ctx.audit.add({
+          action: "web.reports.resolve",
+          target: { type: "web.report", id: report.id, label: report.reportedLink },
+        })
+      if (resolved.length > 0) announce("web.reports")
       return updated
     }),
 

@@ -54,7 +54,8 @@ try {
   const { createTRPCRouter } = await import("@/trpc")
   const { tgRouter } = await import("@/routers/tg")
   const { reports } = await import("@/routers/web/reports")
-  const router = createTRPCRouter({ tg: tgRouter, reports })
+  const { waRouter } = await import("@/routers/wa")
+  const router = createTRPCRouter({ tg: tgRouter, wa: waRouter, web: createTRPCRouter({ reports }) })
 
   const service = (scope: string) =>
     router.createCaller({
@@ -63,7 +64,7 @@ try {
   const ingest = service(SCOPE.tgIngest).tg
   const audit = service(SCOPE.tgAudit).tg
   const sync = service(SCOPE.tgGroupsSync).tg
-  const website = service(SCOPE.publicRead).reports
+  const website = service(SCOPE.publicRead).web.reports
   const user = router.createCaller({
     auth: {
       kind: "token",
@@ -147,17 +148,54 @@ try {
 
   const missing = { reportType: "missing" as const, label: "Geometria", details: "not listed" }
   seen = []
-  count = async () => (await user.reports.pendingCount()).count
+  count = async () => (await user.web.reports.pendingCount()).count
   assert.deepEqual(await after(website.create(missing)), ["web.reports"])
   // Each count reads on its own: let the first one finish, or it may already see the second report.
   assert.deepEqual(await Promise.all(seen), [1])
   assert.deepEqual(await after(website.create(missing)), ["web.reports"])
   assert.deepEqual(await Promise.all(seen), [1, 2])
-  const [first, second] = await user.reports.list({})
-  assert.deepEqual(await after(user.reports.resolve({ ids: [first?.id ?? 0] })), ["web.reports"])
-  assert.deepEqual(await after(user.reports.dismiss({ ids: [second?.id ?? 0] })), ["web.reports"])
-  assert.deepEqual(await after(user.reports.dismiss({ ids: [999] })), [])
+  const [first, second] = await user.web.reports.list({})
+  assert.deepEqual(await after(user.web.reports.resolve({ ids: [first?.id ?? 0] })), ["web.reports"])
+  assert.deepEqual(await after(user.web.reports.dismiss({ ids: [second?.id ?? 0] })), ["web.reports"])
+  assert.deepEqual(await after(user.web.reports.dismiss({ ids: [999] })), [])
   checked.push("a report from the website is announced when sent and when settled")
+
+  const wa = (code: string) => `https://chat.whatsapp.com/${code}`
+  const design = await user.wa.groups.add({ title: "Design", link: wa("Old") })
+  const other = await user.wa.groups.add({ title: "Fisica", link: wa("Other") })
+  // A Telegram group with the same id: groups are named by platform and id.
+  await sync.groups.create([{ telegramId: design.id, title: "Omonimo", link: "https://t.me/+same" }])
+  const broken = (groupId: number, code: string, type: "wa" | "tg" = "wa") =>
+    after(website.create({ reportType: "broken_link", groupId, type, reportedLink: wa(code) }))
+  await broken(design.id, "Old")
+  await broken(design.id, "Old/?mode=copy")
+  await broken(design.id, "New")
+  await broken(other.id, "Other")
+  await broken(design.id, "Old", "tg")
+  const statuses = async () => {
+    const rows = await user.web.reports.list({ statuses: ["pending", "resolved", "dismissed"] })
+    return rows
+      .filter((row) => row.reportType === "broken_link")
+      .toSorted((a, b) => a.id - b.id)
+      .map((row) => row.status)
+  }
+  const modify = (code: string, title = "Design") => user.wa.groups.modify({ id: design.id, title, link: wa(code) })
+  assert.deepEqual(await after(modify("Old/?mode=copy", "Design 2")), [])
+  assert.deepEqual(await statuses(), ["pending", "pending", "pending", "pending", "pending"])
+  const events = () =>
+    DB.select()
+      .from(SCHEMA.COMMON.auditEvents)
+      .then((rows) => rows.filter((row) => row.action === "web.reports.resolve").length)
+  const recorded = await events()
+  assert.deepEqual(await after(modify("New")), ["web.reports"])
+  assert.deepEqual(await statuses(), ["resolved", "resolved", "pending", "pending", "pending"])
+  const closed = await user.web.reports.list({ statuses: ["resolved"] })
+  const ids = closed.filter((row) => row.type === "wa").map((row) => row.id)
+  assert.deepEqual(await after(user.web.reports.resolve({ ids })), [])
+  assert.equal((await user.web.reports.resolve({ ids })).length, 2)
+  assert.equal((await events()) - recorded, 2)
+  assert.equal(await user.wa.groups.modify({ id: 999, title: "None", link: wa("None") }), undefined)
+  checked.push("a new WhatsApp link resolves the group's reports of the old one, once")
 
   assert.deepEqual(await after(ingest.users.add({ users: [{ id: 7, firstName: "Ada", isBot: false }] })), [])
   assert.deepEqual(
