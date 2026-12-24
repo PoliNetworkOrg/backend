@@ -1,5 +1,5 @@
 import { createCipheriv } from "node:crypto"
-import { PgVarchar } from "drizzle-orm/pg-core"
+import { PgText, PgVarchar } from "drizzle-orm/pg-core"
 import { beforeAll, beforeEach, describe, expect, it } from "vitest"
 
 type CipherModule = typeof import("@/utils/cipher")
@@ -160,7 +160,9 @@ describe("FieldCipher v2 format", () => {
     expect(username.length).toBe(86)
     expect(length(users.username)).toBeGreaterThanOrEqual(username.length)
 
-    expect(length(messages.message)).toBeGreaterThanOrEqual(cipher.seal("é".repeat(3000), userContext).length)
+    // A message has no width to fit: Telegram accepts 4,096 characters of any script, and 4,096 emoji grow to 21,889.
+    expect(cipher.seal("😀".repeat(4096), userContext).length).toBe(21_889)
+    expect(messages.message).toBeInstanceOf(PgText)
   })
 })
 

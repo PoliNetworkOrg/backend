@@ -26,6 +26,9 @@ const message = z.object({
 })
 type Message = z.infer<typeof message>
 
+/** Rows per insert in `add`: 5 parameters each, far below PostgreSQL's limit of 65,535 per statement. */
+const ADD_CHUNK_ROWS = 1000
+
 function padChatId(chatId: number): number {
   if (chatId < 0) return chatId
 
@@ -99,19 +102,26 @@ export default createTRPCRouter({
     .input(z.object({ messages: z.array(message) }))
     .output(z.object({ error: z.union([z.null(), z.enum(["ENCRYPT_ERROR"])]) }))
     .mutation(async ({ input }) => {
+      let rows: (typeof s.messages.$inferInsert)[]
       try {
-        const messages = input.messages.map(async (m) => ({
-          ...m,
-          message: tgMessagesCipher.encrypt(m.message, messageContext(m)),
-        }))
-        const awaitedMessages = await Promise.all(messages)
-        await DB.insert(s.messages).values(awaitedMessages).onConflictDoNothing()
+        rows = input.messages.map((m) => ({ ...m, message: tgMessagesCipher.encrypt(m.message, messageContext(m)) }))
+      } catch (err) {
+        logger.error(err, "error while encrypting telegram messages")
+        return { error: "ENCRYPT_ERROR" }
+      }
+
+      // The bot sends again every message of a failed batch, with the newer ones: stored chunk by chunk, a batch of any
+      // size stays under PostgreSQL's 65,535 parameters per statement. A resent row is skipped by the primary key, so a
+      // chunk stored before a failure needs no transaction. The output keeps its one error: the bot retries on any.
+      try {
+        for (let at = 0; at < rows.length; at += ADD_CHUNK_ROWS) {
+          await DB.insert(s.messages)
+            .values(rows.slice(at, at + ADD_CHUNK_ROWS))
+            .onConflictDoNothing()
+        }
         return { error: null }
       } catch (err) {
-        logger.error(
-          err,
-          `error while encrypting ${input.messages.length > 1 ? "some telegram messages" : "a telegam message"}`
-        )
+        logger.error(err, `error while storing ${rows.length} telegram messages`)
         return { error: "ENCRYPT_ERROR" }
       }
     }),
