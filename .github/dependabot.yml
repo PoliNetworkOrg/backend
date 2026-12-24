@@ -1,0 +1,26 @@
+# Dependabot configuration.
+# Docs: https://docs.github.com/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+#
+# Dependabot has no security updates for Bun: it raises the alerts, but its automatic fix runs as npm and fails on
+# bun.lock. These weekly version updates keep the dependencies close to the fixed releases instead. An urgent alert
+# still needs an update by hand.
+version: 2
+
+updates:
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Rome
+    # Wait a week before proposing a new release, so a hijacked one has time to be noticed and pulled.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    # One PR for everything minor or patch; each major gets its own.
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch

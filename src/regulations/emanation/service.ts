@@ -108,7 +108,7 @@ const BODY_LABEL: Record<C.DeliberaBody, string> = {
   assemblea: "Assemblea dei Soci",
 }
 const italianDate = (iso: string) => iso.split("-").reverse().join("/")
-/** Bun's driver returns `date` columns as a Date at UTC midnight, whatever the column's mode. */
+/** Bun's driver reads a `date` as a Date at UTC midnight. Drizzle turns its columns into text, raw SQL does not. */
 const dateOf = (d: { date: string | Date }) =>
   (d.date as unknown) instanceof Date
     ? (d.date as unknown as Date).toISOString().slice(0, 10)
