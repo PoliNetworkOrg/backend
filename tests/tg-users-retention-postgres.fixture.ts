@@ -151,8 +151,22 @@ try {
 
   // Two processes clean at once (a rolling deploy): each profile is deleted and counted once.
   for (let id = 100; id < 160; id++) await store(id, ago(600 + (id % 3)), ago(500))
-  const runs = await Promise.all([clean(7), clean(7)])
-  assert.ok(runs.every(Boolean))
+  // Holding the counts of those days makes them overlap: each waits there, with its own batch already deleted.
+  const runs = await connection.begin(async (tx) => {
+    for (let day = 600; day < 603; day++)
+      await tx`insert into tg_removed_user_days values ((${ago(day)}::timestamptz at time zone 'Europe/Rome')::date, 0)`
+    const both = Promise.all([clean(7), clean(7)])
+    let waiting = 0
+    for (let tries = 0; waiting < 2 && tries < 100; tries++) {
+      await Bun.sleep(20)
+      const [row] = await connection`select count(*)::int as waiting from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`
+      waiting = row.waiting
+    }
+    assert.equal(waiting, 2)
+    return { both }
+  })
+  assert.ok((await runs.both).every(Boolean))
   await clean()
   assert.ok((await stored()).every((id) => id < 100))
   assert.equal(await total(), rows.length + 1 + 60)
