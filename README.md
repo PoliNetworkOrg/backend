@@ -790,6 +790,25 @@ Junk is **hidden**, not labelled `no-reco`: test groups and closed, duplicated o
 (`TEST …`, `[Gruppo chiuso] …`, `… (duplicated)`, `[use the other group]`). Hiding a group needs `tg:groups:manage`
 or `wa:groups:manage`.
 
+### Exam catalogue
+
+`polimi_exams` and the tables around it (`src/db/schema/polimi/index.ts`) hold the exams of each Politecnico course,
+from the public manifesti: Italian and English names, tracks, study year or elective group, campus, period, CFU and
+languages. Two academic years are loaded: 2026/27, and 2024/25 for the last full catalogue of the old `270` courses,
+whose names groups made years ago still use. Association promotions read them to target exam groups
+(`src/associations/promotion-sources.ts`).
+
+The import is run by hand once a year. Its runbook is
+["Yearly exam update"](scripts/polimi-courses/README.md#yearly-exam-update):
+
+- **When:** after Polimi publishes the next year's manifesti, in spring, and after the course list's own yearly update.
+  Course pages need the new year by September.
+- **Run time:** about 1.5 hours for a year, one page every 5 seconds or so. A cache lets a stopped run continue.
+- **Review:** the run prints what to check and the exams added, removed and renamed. It compares with the year's own
+  file when it replaces one, or else with the newest earlier year that covers mostly the same courses; a first run may
+  have none to compare with. The year's file and the migration that loads it go in one pull request. Only that academic
+  year's rows are replaced.
+
 ## Acknowledgements
 
 `web.acknowledgements` is the website's `/ringraziamenti` page: projects (a name, an optional link to a page of the
