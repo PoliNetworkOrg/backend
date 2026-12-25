@@ -6,6 +6,8 @@ import { dashboard, publicData, seesHiddenGroups } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 
 const GROUPS = VIEWS.GROUPS.groupsView
+/** What the reads of one group return: not its join code, which no procedure returns yet (README.md, "Join codes"). */
+const GROUP = { id: GROUPS.id, title: GROUPS.title, link: GROUPS.link, hide: GROUPS.hide, type: GROUPS.type }
 const LABELS = SCHEMA.COMMON.groupLabels
 const LABEL_RELATIONS = VIEWS.GROUPS.labelsRelationsView
 const samePlatform = sql`${LABEL_RELATIONS}.type = ${GROUPS}.type`
@@ -82,7 +84,7 @@ export const search = createTRPCRouter({
       })
     )
     .query(async ({ input }) => {
-      const res = await DB.select()
+      const res = await DB.select(GROUP)
         .from(GROUPS)
         .limit(1)
         .where((t) => eq(t.id, input.telegramId))
@@ -98,7 +100,7 @@ export const search = createTRPCRouter({
       })
     )
     .query(async ({ input }) => {
-      const res = await DB.select()
+      const res = await DB.select(GROUP)
         .from(GROUPS)
         .limit(1)
         .where((t) => eq(t.link, input.inviteLink))

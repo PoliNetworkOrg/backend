@@ -23,7 +23,9 @@ type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 /**
  * Moves what hangs off the groups `fromIds` to the group `toId`, when their chat migrated to a supergroup. Called
  * before the old rows are deleted, which cascades: it reads their labels, and `write` puts them on `toId` once that
- * row exists. Associations' promotions, which name groups without a reference to their row, move at once. Later per-group tables (exam links, suggestions, signals, join codes from #208, #212, #147) extend it.
+ * row exists. Associations' promotions, which name groups without a reference to their row, move at once. The join code
+ * moves by itself: the triggers of `common_group_join_links` find it by the link. Later per-group tables (exam links,
+ * suggestions, signals from #208, #212) extend it.
  */
 async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
   const labels = await tx
