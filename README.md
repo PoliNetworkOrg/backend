@@ -224,7 +224,7 @@ version or a diff uses.
 
 With `TG_USERS_CLEANUP=on` (default `off`) it also deletes the profiles in `tg_users` (ID, name, username, language) of the
 Telegram users the bot has not seen for 365 days (`TG_USERS_RETENTION_DAYS`). The bot saves a profile again when its owner
-joins a group or writes a message with text or a caption in one, and that starts the 365 days over; reading, reactions and
+writes a message with text or a caption in a group, and that starts the 365 days over; joining, reading, reactions and
 stickers don't. A profile stays while a moderation record names its owner, as the target or the moderator, and while a
 grant of theirs is active or scheduled. After that the dashboard and the bot show the ID, until the person writes again.
 

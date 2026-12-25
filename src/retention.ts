@@ -224,11 +224,13 @@ export async function cleanModerationItems(options: CleanOptions) {
 
 /**
  * The stored profiles (`tg_users`) of people the bot has not seen for {@link TG_USERS_RETENTION_DAYS} days. The bot saves a
- * profile again whenever its owner writes or joins, which renews `updated_at`: that is when it last saw them. Someone who
- * comes back later is stored again, as new.
+ * profile again whenever its owner writes a message with text or a caption in a group, which renews `updated_at`: that is
+ * when it last saw them. Joining a group doesn't. Someone who writes again later is stored again, as new.
  *
  * A profile stays, however old, while a moderation record names its owner, as the target or the moderator, and while a
- * grant of theirs is active or scheduled. Everything else that shows a Telegram name does without: it shows the ID.
+ * grant of theirs is active or scheduled. Everything else that shows a Telegram name does without: it shows the ID. A
+ * record or grant committed while a batch runs doesn't keep the profile, like one made just after it: only the name is
+ * lost, until its owner writes again.
  *
  * The same statement adds the deleted profiles to `tg_removed_user_days` by the day they were first stored, so new users
  * by day (`tg.users.getCreationHistory`) stay as they were. A profile saved while this runs stays: its row is locked, or
