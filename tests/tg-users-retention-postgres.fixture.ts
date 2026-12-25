@@ -115,9 +115,13 @@ try {
     await release.promise
   })
   await Promise.race([locked.promise, saving])
-  assert.deepEqual(await clean(2), { deleted: 5, batches: 3, complete: true })
-  release.resolve()
-  await saving
+  try {
+    assert.deepEqual(await clean(2), { deleted: 5, batches: 3, complete: true })
+  } finally {
+    // Also when the check fails: closing the connection waits for this transaction.
+    release.resolve()
+    await saving
+  }
   const kept = rows.filter(([, , , keep]) => keep).map(([id]) => id)
   assert.deepEqual(await stored(), kept)
   assert.deepEqual(await clean(), { deleted: 0, batches: 1, complete: true })
