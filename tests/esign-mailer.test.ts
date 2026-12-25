@@ -154,3 +154,25 @@ describe("automatic fee mailer", () => {
     expect(mime()).toMatch(/^Message-ID: <soci-[^>]+@polinetwork\.org>\r?$/m)
   })
 })
+
+describe("season's greetings mailer", () => {
+  it("writes to the Soci group from the default sender", async () => {
+    const { sendSociEmail } = await mailer("test")
+    await sendSociEmail({
+      id: "greetings:2099",
+      memberId: null,
+      status: "pending",
+      createdAt: "2099-12-24T08:00:00.000Z",
+      attemptedAt: null,
+      error: null,
+      to: "soci@polinetwork.org",
+      kind: "greetings",
+      data: {},
+    })
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(mime()).toMatch(/^From: .*noreply@polinetwork\.org>?\r?$/m)
+    expect(mime()).toMatch(/^To: soci@polinetwork\.org\r?$/m)
+    expect(mime()).toMatch(/^Subject: Buone Feste da PoliNetwork\r?$/m)
+    expect(mime()).toMatch(/^Content-ID: <polinetwork-header-season-greetings@polinetwork\.org>\r?$/m)
+  })
+})

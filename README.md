@@ -579,7 +579,9 @@ MB, judged by content, never expired).
   without one), whatever the bank details.
 - **Season's greetings:** with `SOCI_GREETINGS=on`, one email from the Direttivo and the Probiviri goes to
   `soci@polinetwork.org` between 24 December and 6 January. The outbox keeps `greetings:<year>`, so each season sends it
-  once.
+  once. No socio's activity shows it: its row in `soci_mail` says whether it was sent or failed. A failed one is not
+  retried; check the Soci group didn't get it, then delete the row to queue it again. Turn it on only once a release that
+  has it is running: an older process can't send it, and it holds up the emails queued behind it.
 - **Emails** (Italian React Email templates, `bun run email` to preview) go to the socio's PoliNetwork mailbox through
   the `soci_mail` outbox, drained every minute. Each email's id is its idempotency key, e.g. `reminder:2026:dec-1:12`,
   so a job that runs twice never sends twice.
