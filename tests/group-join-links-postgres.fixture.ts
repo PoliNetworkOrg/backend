@@ -66,7 +66,8 @@ await withMigrationDatabase("group_join_links", async (db) => {
     const { createTRPCRouter } = await import("@/trpc")
     const { tgRouter } = await import("@/routers/tg")
     const { waRouter } = await import("@/routers/wa")
-    const router = createTRPCRouter({ tg: tgRouter, wa: waRouter })
+    const { search } = await import("@/routers/groups/search")
+    const router = createTRPCRouter({ tg: tgRouter, wa: waRouter, search })
     const bot = router.createCaller({
       auth: { kind: "token", actor: { kind: "service", client: "bot" }, scopes: new Set([SCOPE.tgGroupsSync]) },
     } satisfies Context).tg.groups
@@ -125,7 +126,7 @@ await withMigrationDatabase("group_join_links", async (db) => {
 
     assert.equal(await bot.delete({ telegramId: -1001 }), true)
     const deleted = (await rows()).find((row) => row.code === analisi)
-    assert.deepEqual([deleted?.id, deleted?.removed, deleted?.link], [-1001, true, "https://t.me/+a2"])
+    assert.deepEqual([deleted?.id, deleted?.removed, deleted?.link], [-1001, true, "t.me/+a2"])
     await bot.create([{ telegramId: -1001, title: "Analisi 1", link: "https://t.me/+a3" }])
     assert.equal(await codeInView("tg", -1001), analisi)
     assert.deepEqual(await user.tg.groups.leaveChat({ chatId: -1001 }), { error: null })
@@ -141,8 +142,44 @@ await withMigrationDatabase("group_join_links", async (db) => {
     const back = await user.wa.groups.add({ title: "Fisica", link: "https://chat.whatsapp.com/f2" })
     assert.notEqual(back.id, added.id)
     assert.equal(await codeInView("wa", back.id), fisica)
+    // The same invite, written in the other ways that WhatsApp and people share it; the invite code itself is exact.
+    let last = back.id
+    for (const link of [
+      "https://chat.whatsapp.com/f2?mode=ems_copy_t",
+      "https://chat.whatsapp.com/f2/#x",
+      "http://Chat.WhatsApp.com/f2",
+    ]) {
+      await user.wa.groups.delete({ id: last })
+      last = (await user.wa.groups.add({ title: "Fisica", link })).id
+      assert.equal(await codeInView("wa", last), fisica)
+    }
+    await user.wa.groups.delete({ id: last })
+    const cased = await user.wa.groups.add({ title: "Fisica", link: "https://chat.whatsapp.com/F2" })
+    assert.notEqual(await codeInView("wa", cased.id), fisica)
+
+    // Two groups added at the same time with that invite: one takes the code, the other waits and gets a new one.
+    let second: Promise<unknown> = Promise.resolve()
+    await sql.begin(async (tx) => {
+      await tx`INSERT INTO wa_groups (title, link) VALUES ('Uno', 'https://chat.whatsapp.com/f2')`
+      second = sql`INSERT INTO wa_groups (title, link) VALUES ('Due', 'https://chat.whatsapp.com/f2?x')`.execute()
+      for (let waiting = 0; waiting === 0; ) {
+        await Bun.sleep(20)
+        const [found] = await sql`SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`
+        waiting = found.n
+      }
+    })
+    await second
+    const [uno] = await sql`SELECT code FROM groups_view WHERE title = 'Uno'`
+    assert.equal(uno.code, fisica)
     await assertComplete()
     checked.push("a WhatsApp group added again with its link has the code it had, one with another link does not")
+
+    // The dashboard's reads of the view return what they did before it had the code.
+    const byId = await user.search.getById({ telegramId: -1001 })
+    assert.deepEqual(byId, { id: -1001, title: "Analisi 1", link: "https://t.me/+a4", hide: false, type: "tg" })
+    assert.deepEqual(await user.search.getByInviteLink({ inviteLink: "https://t.me/+a4" }), byId)
+    checked.push("no read returns the code")
 
     // The short URL's state follows the code, so the next sync pushes the new link, or removes the short URL.
     await sql`UPDATE common_group_join_links SET synced_target = 'https://t.me/+a4', synced_at = now() WHERE code = ${analisi}`

@@ -22,7 +22,10 @@ export const groupJoinLinks = createTable.common(
     syncedAt: timestamp("synced_at", { withTimezone: true }),
     /** When the group was deleted; null while it exists. */
     removedAt: timestamp("removed_at", { withTimezone: true }),
-    /** The invite link the group had when it was deleted: a group added with it is the same one, under another id. */
+    /**
+     * The invite the group had when it was deleted, without the scheme, query and trailing slash: a group added with it
+     * is the same one, under another id.
+     */
     removedLink: varchar("removed_link", { length: 128 }),
 
     ...timeColumns,
