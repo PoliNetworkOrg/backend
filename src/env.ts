@@ -108,6 +108,9 @@ export const env = createEnv({
     /** On, the nightly retention job deletes the regulations editor's preview compiles unused for 30 days, with their PDFs. */
     REGULATIONS_COMPILE_CLEANUP: z.enum(["on", "off"]).default("off"),
 
+    /** On, the nightly retention job deletes the stored profiles of Telegram users the bot has not seen for 365 days. */
+    TG_USERS_CLEANUP: z.enum(["on", "off"]).default("off"),
+
     // PoliNetwork IdP (RFC v3 §6, §12). Token authentication is enabled when IDP_PUBLIC_URL and
     // OAUTH_BACKEND_RESOURCE_URI are set; snapshot pulls also need the internal resource and the
     // backend client's credentials. Without them every permission check denies.

@@ -610,6 +610,13 @@
       "when": 1798130954335,
       "tag": "0086_dashboard_favorites",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1798216191147,
+      "tag": "0087_tg_removed_user_days",
+      "breakpoints": true
     }
   ]
 }
