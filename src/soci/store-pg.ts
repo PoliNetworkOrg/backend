@@ -95,7 +95,7 @@ const loadMail = (r: typeof mail.$inferSelect) =>
     attemptedAt: r.attemptedAt?.toISOString() ?? null,
   }) as SociMail
 
-const mailRow = (memberId: number, m: NewMail, at: string) => ({
+const mailRow = (memberId: number | null, m: NewMail, at: string) => ({
   ...m,
   memberId,
   status: "pending" as const,
@@ -301,7 +301,7 @@ export function createSociPgStore(db: Database): SociStore {
             and(eq(mail.id, sent.id), eq(mail.status, "sending"), eq(mail.attemptedAt, new Date(sent.attemptedAt ?? 0)))
           )
           .returning({ id: mail.id })
-        if (changed.length)
+        if (changed.length && sent.memberId !== null)
           await tx.insert(activity).values(
             entryRow(sent.memberId, {
               actor: "system",

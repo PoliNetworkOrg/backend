@@ -19,6 +19,7 @@ import {
   renewalDeadline,
   romeDay,
 } from "./fees"
+import { greetingsSeason, SOCI_GROUP_MAILBOX } from "./greetings"
 import { receiptType } from "./receipt"
 import type {
   ActivityEntry,
@@ -1115,6 +1116,19 @@ export function createSociService(options: SociOptions) {
         if (await store.enqueue(s.id, email, now().toISOString())) queued++
       }
       if (queued) logger.info({ day, queued }, "[soci] birthday emails queued")
+      return queued
+    },
+
+    /**
+     * Queues the season's greetings to the Soci group between 24 December and 6 January. Idempotent per season: the
+     * outbox keeps its id, so later runs, restarts and overlapping processes queue nothing. Returns whether it did.
+     */
+    async sendGreetings(): Promise<boolean> {
+      const season = greetingsSeason(today())
+      if (season === null) return false
+      const email: NewMail = { id: `greetings:${season}`, to: SOCI_GROUP_MAILBOX, kind: "greetings", data: {} }
+      const queued = await store.enqueue(null, email, now().toISOString())
+      if (queued) logger.info({ season }, "[soci] season's greetings queued")
       return queued
     },
 

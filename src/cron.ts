@@ -198,6 +198,22 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
       },
     },
     {
+      // Season's greetings to the Soci group. Every 10 minutes in the daytime, so a deploy in the season doesn't wait a day.
+      name: "soci-greetings",
+      pattern: "0 */10 9-20 * 12,1 *",
+      options: { timezone: "Europe/Rome" },
+      run: async () => {
+        try {
+          const { env } = await import("./env")
+          if (env.SOCI_GREETINGS !== "on") return
+          const { soci } = await import("./soci")
+          await soci.sendGreetings()
+        } catch (err) {
+          logger.error(err, "[CRON] Soci season's greetings")
+        }
+      },
+    },
+    {
       // Rebuilds the prepared group search text once writes have invalidated it (README.md, "Prepared search"). The
       // refresher never throws or overlaps itself, refreshes at most every 5 s and backs off after failures; processes
       // share the work through a try-lock.

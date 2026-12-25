@@ -174,6 +174,7 @@ describe("cron", () => {
       "people-mail",
       "soci-mail",
       "soci-daily",
+      "soci-greetings",
       "group-search-refresh",
     ])
     expect(jobs.map((job) => [job.pattern, job.options])).toEqual([
@@ -186,6 +187,7 @@ describe("cron", () => {
       ["0 * * * * *", { protect: true }],
       ["0 * * * * *", {}],
       ["0 0 8 * * *", { timezone: "Europe/Rome" }],
+      ["0 */10 9-20 * 12,1 *", { timezone: "Europe/Rome" }],
       ["*/2 * * * * *", { protect: true }],
     ])
 
@@ -217,7 +219,7 @@ describe("wiring other lanes' jobs", () => {
   it("ticks the group search refresher every 2 s without overlap, in every server process", async () => {
     const { jobs, scheduler } = fakeScheduler()
     const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
-    expect(handle.jobs).toHaveLength(10)
+    expect(handle.jobs).toHaveLength(11)
     expect(handle.jobs.at(-1)).toBe("group-search-refresh")
     const refresh = jobs.at(-1)
     expect([refresh?.pattern, refresh?.options]).toEqual(["*/2 * * * * *", { protect: true }])

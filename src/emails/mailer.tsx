@@ -28,6 +28,7 @@ import ProjectUpdateEmail from "./templates/project-update"
 import RegulationDelegaEmail, { delegaSubject, type RegulationDelegaProps } from "./templates/regulation-delega"
 import RegulationEmanatedEmail, { type RegulationEmanatedProps } from "./templates/regulation-emanated"
 import RequestUpdateEmail, { requestUpdateSubject } from "./templates/request-update"
+import SeasonGreetingsEmail, { seasonGreetingsSubject } from "./templates/season-greetings"
 import SecretSantaEmail, { secretSantaSubject } from "./templates/secret-santa"
 import SecretSantaConfirmationEmail, { secretSantaConfirmationSubject } from "./templates/secret-santa-confirmation"
 import SecretSantaReassignedEmail, { secretSantaReassignedSubject } from "./templates/secret-santa-reassigned"
@@ -214,6 +215,9 @@ export async function sendSociEmail(mail: SociMail) {
   if (mail.kind === "birthday") {
     subject = birthdaySubject(mail.data)
     component = <BirthdayEmail {...mail.data} />
+  } else if (mail.kind === "greetings") {
+    subject = seasonGreetingsSubject
+    component = <SeasonGreetingsEmail />
   } else {
     const { subject: subjectOf, Template } = FEE_EMAILS[mail.kind]
     subject = subjectOf(mail.data)
