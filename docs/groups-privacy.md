@@ -22,7 +22,7 @@ Within these rules the maintainers decide, one feature at a time. Changing rule 
 | Polimi's public catalogue (courses, exams) | Yes | No personal data |
 | Titles, tags, links and labels of the groups we list | Yes | What the directory already stores to work |
 | Clicks on `polinet.cc/g/<code>` | Yes, as a daily total per group | See [Clicks](#clicks-on-polinetcc) |
-| Use of the website | Yes, as anonymous counts | What to count is still open; see [Website](#website-usage) |
+| Use of the website | Yes, as anonymous counts | Counts approved, how to collect them still open; see [Website](#website-usage) |
 | The course a student picks on the website | Yes, in their browser | See [Remembered course](#remembered-course) |
 | Telegram member counts, joins, leaves, messages, active authors | **No** | Not even as daily totals per group |
 | Who is in which group, or groups with members in common | **No** | |
@@ -74,25 +74,25 @@ Something that does not fit, such as unique visitors, is not an anonymous count:
 
 ### Clicks on polinet.cc
 
-polinet.cc already keeps a running total per link (`click_count`) and the time of the last click. The backend reads the
-totals of the `g` namespace once a night and stores the difference per group and day (PoliNetworkOrg/backend#214). It does
-not read the time of the last click, which can be matched with the technical logs while they last. Clicks cover WhatsApp groups too, and they are not joins: nobody can tell whether the
-person entered the group.
+With PoliNetworkOrg/polinet.cc#61, polinet.cc keeps one total per link and day, and only the day of the last click. The
+backend reads the previous day's totals of the `g` namespace once a night (PoliNetworkOrg/backend#214). Clicks cover
+WhatsApp groups too, and they are not joins: nobody can tell whether the person entered the group.
 
 A link may carry a tag from a fixed list saying which part of the **website** showed it (`web-search`, `web-course`,
 `web-popular`), never the course or anything about the visitor. Links the bot hands out carry no tag.
 
 Telegram and WhatsApp stay reachable directly where that is better for people: links are never rerouted just to count them.
 
-PoliNetworkOrg/polinet.cc#29 proposes more: hourly and country counts, and a unique-visitor estimate from a hash of IP
-address and user agent kept 24–48 hours. As it stands it does not meet the rules above.
+An earlier proposal, PoliNetworkOrg/polinet.cc#29, was closed because it did not meet the rules above: it had hourly and
+country counts, and a unique-visitor estimate from a hash of IP address and user agent kept 24–48 hours.
 
 ### Website usage
 
 Nothing is measured today. Before adding a count, answer four questions: which decision would it change, what is the
 coarsest number that still answers it, could it single someone out, and do we already have it?
 
-**Proposed, not approved yet:**
+**Approved in December 2026,** not built yet. PoliNetworkOrg/web#349 plans how to collect them, with an existing tool or a
+counter of our own:
 
 | Count, per day | Question it answers |
 | --- | --- |
@@ -143,16 +143,17 @@ features need:
 | `cookies.technical`: only cookies "needed to sign in" | Add Cloudflare's security cookie (`cf_clearance`), set after its check on `/g/*` | PoliNetworkOrg/polinetwork-cd#41 |
 | `cookies.preferences`: theme, language, favourite classrooms | Add the chosen course, sent to build the page and not stored on our servers | PoliNetworkOrg/web#332 |
 | `retention.items` | Say that anonymous totals are kept without a time limit | PoliNetworkOrg/backend#214 |
+| `retention.items`: no period for Telegram profiles | Say that they are deleted 365 days after the bot last saw the person | Turning on the cleanup of PoliNetworkOrg/backend#297 |
 
 `purposes.noMarketing` ("not used for marketing or profiling") and `automated.rules` stay true and stay as they are.
 
 ## Still to decide
 
-- **Telegram counts in the dashboard.** `tg_message_days` (messages per day in all groups, PoliNetworkOrg/backend#283) and the
-  chart of new Telegram users (`tg.users.getCreationHistory`) are aggregates of Telegram data. Rule 1 applied to the letter
-  removes both. Keeping them means going back to the Direttivo and adding statistics to the policy as a purpose.
-- **The website counts** proposed above.
-- **PoliNetworkOrg/polinet.cc#29.** Proposed: replace it with a small change that keeps one total per link and day.
+- **Telegram counts in the dashboard.** Messages per day in all groups (`tg_message_days`) and new Telegram users per day
+  (`tg.users.getCreationHistory`) stay for now: they show how much there is to moderate, which is part of running the
+  moderation service, and they never rank or compare groups. Whether they stay for good is discussed in
+  PoliNetworkOrg/backend#298.
+- **How to collect the website counts:** PoliNetworkOrg/web#349.
 
 ## References
 
