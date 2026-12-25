@@ -1,5 +1,5 @@
 {
-  "id": "c106a89c-307f-45f7-8ac8-828e573b3399",
+  "id": "ad4f9dfb-b9eb-4a27-8d8f-b36b054bad97",
   "prevId": "0514eaac-a872-4813-b7a1-5a27e1eaefee",
   "version": "7",
   "dialect": "postgresql",
@@ -356,6 +356,115 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.common_group_join_links": {
+      "name": "common_group_join_links",
+      "schema": "",
+      "columns": {
+        "code": {
+          "name": "code",
+          "type": "varchar(6)",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "platform": {
+          "name": "platform",
+          "type": "varchar(2)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "group_id": {
+          "name": "group_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "synced_target": {
+          "name": "synced_target",
+          "type": "varchar(128)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "synced_at": {
+          "name": "synced_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "removed_at": {
+          "name": "removed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "removed_link": {
+          "name": "removed_link",
+          "type": "varchar(128)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp (0) with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp (0) with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "common_group_join_links_removed_link_idx": {
+          "name": "common_group_join_links_removed_link_idx",
+          "columns": [
+            {
+              "expression": "platform",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "removed_link",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"common_group_join_links\".\"removed_link\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "common_group_join_links_group_unique": {
+          "name": "common_group_join_links_group_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "platform",
+            "group_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "common_group_join_links_code_check": {
+          "name": "common_group_join_links_code_check",
+          "value": "\"common_group_join_links\".\"code\" ~ '^[2-9A-HJKMNP-Z]{6}$'"
+        },
+        "common_group_join_links_platform_check": {
+          "name": "common_group_join_links_platform_check",
+          "value": "\"common_group_join_links\".\"platform\" IN ('tg', 'wa')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.common_group_labels": {
@@ -6811,31 +6920,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.tg_removed_user_days": {
-      "name": "tg_removed_user_days",
-      "schema": "",
-      "columns": {
-        "day": {
-          "name": "day",
-          "type": "date",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "users": {
-          "name": "users",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.tg_test": {
       "name": "tg_test",
       "schema": "",
@@ -11274,9 +11358,15 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "code": {
+          "name": "code",
+          "type": "varchar(6)",
+          "primaryKey": true,
+          "notNull": true
         }
       },
-      "definition": "(select \"telegram_id\", \"title\", \"link\", \"hide\", 'tg' as \"type\" from \"tg_groups\") union all (select \"group_id\", \"title\", \"link\", \"hide\", 'wa' as \"type\" from \"wa_groups\")",
+      "definition": "(select \"tg_groups\".\"telegram_id\", \"tg_groups\".\"title\", \"tg_groups\".\"link\", \"tg_groups\".\"hide\", 'tg' as \"type\", \"common_group_join_links\".\"code\" from \"tg_groups\" left join \"common_group_join_links\" on (\"common_group_join_links\".\"platform\" = 'tg' and \"common_group_join_links\".\"group_id\" = \"tg_groups\".\"telegram_id\")) union all (select \"wa_groups\".\"group_id\", \"wa_groups\".\"title\", \"wa_groups\".\"link\", \"wa_groups\".\"hide\", 'wa' as \"type\", \"common_group_join_links\".\"code\" from \"wa_groups\" left join \"common_group_join_links\" on (\"common_group_join_links\".\"platform\" = 'wa' and \"common_group_join_links\".\"group_id\" = \"wa_groups\".\"group_id\"))",
       "name": "groups_view",
       "schema": "public",
       "isExisting": false,

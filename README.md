@@ -659,6 +659,29 @@ Giving a WhatsApp group another invite link (`wa.groups.modify`) also resolves t
 same transaction, each recorded in the audit log as `web.reports.resolve`. A link with the same invite code is not a new
 one, and a report about the new link itself stays open.
 
+### Join codes
+
+Every group of both platforms has a permanent code, such as `K7MX3P`, in `common_group_join_links`. It will be the last
+part of the group's public URL (`polinet.cc/g/K7MX3P`), so it never changes when the invite link does. No procedure
+returns it yet; `groups_view` has it as `code`.
+
+- **Format.** Six random characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, which leaves out 0, O, 1, I and L. Stored in
+  upper case. With 2,000 groups, a random guess finds one about every 440,000 tries.
+- **Unique across platforms**, and never given to another group: the row stays when its group is deleted, with
+  `removed_at` and the invite the group had.
+- **Assigned by triggers** on `tg_groups` and `wa_groups` (migration `0087_group_join_links`), whoever writes the group.
+  A Telegram group that comes back has its old code. So does a group added under a new id with the invite link of a
+  deleted one: a chat that migrated to a supergroup, or a WhatsApp group added again. The query and a trailing slash
+  don't count, as in `wa.groups.modify`. There is no time limit.
+- **One code per group.** If a group that already has a code takes the link of another one, it keeps its own, and the
+  other code is marked as removed.
+- **Backfill.** The migration gives a code to every existing group. `SELECT common_group_join_links_backfill()` does it
+  again for any group without one and returns how many it assigned, so 0 means that none was missing.
+- **Shortener.** `synced_target` and `synced_at` are for the sync with polinet.cc (issue #148): the link last pushed.
+  Nothing writes them yet.
+
+`tests/group-join-links-postgres.fixture.ts` checks this in PostgreSQL, from the previous release's schema on.
+
 ### Search
 
 The website's `groups.search.search` (both platforms, with labels, at most 20 results) and the bot's
@@ -777,6 +800,25 @@ as `variant="prepared"`, about 1 % as `compare`, and the others as `live`. `scri
 Junk is **hidden**, not labelled `no-reco`: test groups and closed, duplicated or superseded groups
 (`TEST …`, `[Gruppo chiuso] …`, `… (duplicated)`, `[use the other group]`). Hiding a group needs `tg:groups:manage`
 or `wa:groups:manage`.
+
+### Exam catalogue
+
+`polimi_exams` and the tables around it (`src/db/schema/polimi/index.ts`) hold the exams of each Politecnico course,
+from the public manifesti: Italian and English names, tracks, study year or elective group, campus, period, CFU and
+languages. Two academic years are loaded: 2026/27, and 2024/25 for the last full catalogue of the old `270` courses,
+whose names groups made years ago still use. Association promotions read them to target exam groups
+(`src/associations/promotion-sources.ts`).
+
+The import is run by hand once a year. Its runbook is
+["Yearly exam update"](scripts/polimi-courses/README.md#yearly-exam-update):
+
+- **When:** after Polimi publishes the next year's manifesti, in spring, and after the course list's own yearly update.
+  Course pages need the new year by September.
+- **Run time:** about 1.5 hours for a year, one page every 5 seconds or so. A cache lets a stopped run continue.
+- **Review:** the run prints what to check and the exams added, removed and renamed. It compares with the year's own
+  file when it replaces one, or else with the newest earlier year that covers mostly the same courses; a first run may
+  have none to compare with. The year's file and the migration that loads it go in one pull request. Only that academic
+  year's rows are replaced.
 
 ## Acknowledgements
 

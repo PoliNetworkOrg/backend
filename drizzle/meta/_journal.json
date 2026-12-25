@@ -614,8 +614,15 @@
     {
       "idx": 87,
       "version": "7",
-      "when": 1798216191147,
-      "tag": "0087_tg_removed_user_days",
+      "when": 1798221042940,
+      "tag": "0087_group_join_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1798225525579,
+      "tag": "0088_tg_removed_user_days",
       "breakpoints": true
     }
   ]

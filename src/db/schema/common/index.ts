@@ -1,6 +1,7 @@
 import * as accountMerges from "./account-merges"
 import * as auditEvents from "./audit-events"
 import * as dashboardFavorites from "./dashboard-favorites"
+import * as groupJoinLinks from "./group-join-links"
 import * as groupLabels from "./group-labels"
 import * as groupSearch from "./group-search"
 import * as idpState from "./idp-state"
@@ -10,6 +11,7 @@ export const schema = {
   ...accountMerges,
   ...auditEvents,
   ...dashboardFavorites,
+  ...groupJoinLinks,
   ...groupLabels,
   ...groupSearch,
   ...idpState,
