@@ -161,6 +161,10 @@ export interface SociStore {
 
   /** Queues an email unless one with the same id exists. Returns whether it was queued. */
   enqueue(memberId: number | null, mail: NewMail, at: string): Promise<boolean>
+  /** Where a queued email is, or `null` when none has this id. */
+  mailState(id: string): Promise<Pick<SociMail, "status" | "error"> | null>
+  /** Queues a failed email again, keeping its id. Returns false when it isn't failed (any more). */
+  requeueFailed(id: string): Promise<boolean>
   /**
    * Marks emails stuck in `sending` since before `staleBefore` as failed, then claims up to `limit` pending emails
    * by marking them `sending` at `at`.

@@ -1,6 +1,9 @@
 /** The Microsoft 365 group every socio is in. The regulations' notices go there too. */
 export const SOCI_GROUP_MAILBOX = "soci@polinetwork.org"
 
+/** The email's id in the outbox, which lets a season send it once. */
+export const greetingsId = (season: number) => `greetings:${season}`
+
 /**
  * The December of the holiday season `day` (`YYYY-MM-DD`) falls in, or `null` outside it: 24 December to 6 January, so
  * 3 January 2027 is still the season of 2026.

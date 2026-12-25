@@ -131,6 +131,16 @@ export function memoryStore() {
     async enqueue(memberId, m, at) {
       return queue(memberId, m, at)
     },
+    async mailState(id) {
+      const m = outbox.get(id)
+      return m ? { status: m.status, error: m.error } : null
+    },
+    async requeueFailed(id) {
+      const m = outbox.get(id)
+      if (m?.status !== "failed") return false
+      Object.assign(m, { status: "pending", attemptedAt: null, error: null })
+      return true
+    },
     async claimMail(at, staleBefore, limit) {
       for (const m of outbox.values())
         if (m.status === "sending" && m.attemptedAt && m.attemptedAt < staleBefore) {

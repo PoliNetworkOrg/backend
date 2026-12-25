@@ -19,7 +19,7 @@ import {
   renewalDeadline,
   romeDay,
 } from "./fees"
-import { greetingsSeason, SOCI_GROUP_MAILBOX } from "./greetings"
+import { greetingsId, greetingsSeason, SOCI_GROUP_MAILBOX } from "./greetings"
 import { receiptType } from "./receipt"
 import type {
   ActivityEntry,
@@ -1119,17 +1119,36 @@ export function createSociService(options: SociOptions) {
       return queued
     },
 
-    /**
-     * Queues the season's greetings to the Soci group between 24 December and 6 January. Idempotent per season: the
-     * outbox keeps its id, so later runs, restarts and overlapping processes queue nothing. Returns whether it did.
-     */
-    async sendGreetings(): Promise<boolean> {
+    /** Where this season's greetings to the Soci group are, or `null` outside 24 December to 6 January. */
+    async greetings(): Promise<C.SeasonGreetings | null> {
       const season = greetingsSeason(today())
-      if (season === null) return false
-      const email: NewMail = { id: `greetings:${season}`, to: SOCI_GROUP_MAILBOX, kind: "greetings", data: {} }
-      const queued = await store.enqueue(null, email, now().toISOString())
-      if (queued) logger.info({ season }, "[soci] season's greetings queued")
-      return queued
+      if (season === null) return null
+      const mail = await store.mailState(greetingsId(season))
+      if (!mail) return { season, status: "unsent", error: null }
+      const status = mail.status === "sent" || mail.status === "failed" ? mail.status : "queued"
+      return { season, status, error: status === "failed" ? mail.error : null }
+    },
+
+    /**
+     * Queues the season's greetings to the Soci group. Once per season: the outbox keeps their id, so a second click or
+     * two people at once queue one email. `retry` queues a failed one again.
+     */
+    async sendGreetings(input: C.SendGreetingsInput): Promise<C.SeasonGreetings> {
+      const season = greetingsSeason(today())
+      if (season === null) fail("PRECONDITION_FAILED", "The greetings can be sent from 24 December to 6 January.")
+      const id = greetingsId(season)
+      const queued = input.retry
+        ? await store.requeueFailed(id)
+        : await store.enqueue(null, { id, to: SOCI_GROUP_MAILBOX, kind: "greetings", data: {} }, now().toISOString())
+      if (!queued)
+        fail(
+          "CONFLICT",
+          input.retry
+            ? "There is no failed email to send again."
+            : "This season's greetings were already sent or queued."
+        )
+      logger.info({ season, retry: input.retry }, "[soci] season's greetings queued")
+      return { season, status: "queued", error: null }
     },
 
     /** Sends queued emails; the cron calls it every minute. */

@@ -3698,6 +3698,36 @@
       },
       "type": "query"
     },
+    "soci.greetings.get": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.greetings.send": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "soci.me.completeDetails": {
       "audit": {
         "capture": "minimal",

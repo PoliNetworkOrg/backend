@@ -15,15 +15,11 @@ const state = vi.hoisted(() => ({
     oldestMailMs: null as number | null,
   },
   ticks: 0,
-  env: { SOCI_GREETINGS: "off" },
-  sendGreetings: vi.fn(async () => true),
 }))
 
 vi.mock("@/db", () => ({ DB: { $client: state.client } }))
 vi.mock("@/logger", () => ({ logger: state.logger }))
 vi.mock("@/regulations/config", () => ({ regulationsConfig: { REGULATIONS_RECONCILE_SECONDS: 60 } }))
-vi.mock("@/env", () => ({ env: state.env }))
-vi.mock("@/soci", () => ({ soci: { sendGreetings: state.sendGreetings } }))
 vi.mock("@/people", () => ({ people: { deliverPending: async () => state.outbox } }))
 vi.mock("@/groups/search-refresh", () => ({
   groupSearchRefresher: {
@@ -178,7 +174,6 @@ describe("cron", () => {
       "people-mail",
       "soci-mail",
       "soci-daily",
-      "soci-greetings",
       "group-search-refresh",
     ])
     expect(jobs.map((job) => [job.pattern, job.options])).toEqual([
@@ -191,7 +186,6 @@ describe("cron", () => {
       ["0 * * * * *", { protect: true }],
       ["0 * * * * *", {}],
       ["0 0 8 * * *", { timezone: "Europe/Rome" }],
-      ["0 */10 9-20 * 12,1 *", { timezone: "Europe/Rome" }],
       ["*/2 * * * * *", { protect: true }],
     ])
 
@@ -223,30 +217,13 @@ describe("wiring other lanes' jobs", () => {
   it("ticks the group search refresher every 2 s without overlap, in every server process", async () => {
     const { jobs, scheduler } = fakeScheduler()
     const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
-    expect(handle.jobs).toHaveLength(11)
+    expect(handle.jobs).toHaveLength(10)
     expect(handle.jobs.at(-1)).toBe("group-search-refresh")
     const refresh = jobs.at(-1)
     expect([refresh?.pattern, refresh?.options]).toEqual(["*/2 * * * * *", { protect: true }])
     await refresh?.run()
     expect(state.ticks).toBe(1)
     handle.stop()
-  })
-
-  it("queues the season's greetings only with SOCI_GREETINGS on", async () => {
-    const { jobs, scheduler } = fakeScheduler()
-    const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
-    const greetings = jobs[handle.jobs.indexOf("soci-greetings")]
-    try {
-      await greetings.run()
-      expect(state.sendGreetings).not.toHaveBeenCalled()
-      state.env.SOCI_GREETINGS = "on"
-      await greetings.run()
-      expect(state.sendGreetings).toHaveBeenCalledTimes(1)
-      expect(state.logger.error).not.toHaveBeenCalled()
-    } finally {
-      state.env.SOCI_GREETINGS = "off"
-      handle.stop()
-    }
   })
 
   it("exports how long the People outbox's oldest work waited", async () => {

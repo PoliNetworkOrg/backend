@@ -577,11 +577,10 @@ MB, judged by content, never expired).
   opens a fee the year hasn't opened yet.
 - **Birthdays:** at 08:00 `sendBirthdays` greets every active socio born that day (29 February: the 28th in years
   without one), whatever the bank details.
-- **Season's greetings:** with `SOCI_GREETINGS=on`, one email from the Direttivo and the Probiviri goes to
-  `soci@polinetwork.org` between 24 December and 6 January. The outbox keeps `greetings:<year>`, so each season sends it
-  once. No socio's activity shows it: its row in `soci_mail` says whether it was sent or failed. A failed one is not
-  retried; check the Soci group didn't get it, then delete the row to queue it again. Turn it on only once a release that
-  has it is running: an older process can't send it, and it holds up the emails queued behind it.
+- **Season's greetings:** from 24 December to 6 January the Direttivo (`soci:write`) can send one email to
+  `soci@polinetwork.org` with `greetings.send`; nothing sends it by itself. The outbox keeps `greetings:<year>`, so each
+  season sends it once. `greetings.get` says whether it was sent. After a failure, `send` with `retry` queues it again:
+  check first that the soci didn't get it.
 - **Emails** (Italian React Email templates, `bun run email` to preview) go to the socio's PoliNetwork mailbox through
   the `soci_mail` outbox, drained every minute. Each email's id is its idempotency key, e.g. `reminder:2026:dec-1:12`,
   so a job that runs twice never sends twice.
@@ -590,7 +589,6 @@ MB, judged by content, never expired).
 | ------------------ | -------------------------------------------------------------------- |
 | `SOCI_IBAN`        | The IBAN soci pay the fee to. Until it and the beneficiary are set, no fee year is opened. |
 | `SOCI_BENEFICIARI` | The account holder shown with the IBAN, e.g. `PoliNetwork APS`.     |
-| `SOCI_GREETINGS`   | `on` sends the season's greetings to the Soci group (default `off`). |
 
 ## E-signing with the CIE
 
