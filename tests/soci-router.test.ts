@@ -73,7 +73,10 @@ describe("Soci tRPC contract", () => {
     const procedures = (r as unknown as { _def: { procedures: Record<string, Def> } })._def.procedures
     const mutations = Object.values(procedures).filter((p) => p._def.type === "mutation")
     expect(mutations).toHaveLength(11)
-    for (const p of mutations) expect(p._def.meta.audit.capture).toBe("minimal")
+    const send = procedures["greetings.send"]
+    for (const p of mutations) if (p !== send) expect(p._def.meta.audit.capture).toBe("minimal")
+    // It has no register entry to keep its history, and a second send must be told from the first.
+    expect(send._def.meta.audit).toMatchObject({ capture: "full", fields: ["retry"] })
     const target = procedures["members.update"]._def.meta.audit.target
     expect(target({ input: { number: 12, details: {} }, data: undefined })).toEqual({ type: "soci.member", id: 12 })
     expect(target({ input: { account: {} }, data: { number: 13 } })).toEqual({ type: "soci.member", id: 13 })

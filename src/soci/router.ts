@@ -146,7 +146,7 @@ export function createSociRouter(soci: SociService, people?: SociPeopleLink) {
       /** `null` outside the season, from 24 December to 6 January. */
       get: read.output(C.greetingsSchema.nullable()).query(() => soci.greetings()),
       send: write
-        .meta(audit.minimal({ target: greetingsTarget }))
+        .meta(audit.full({ fields: ["retry"], target: greetingsTarget }))
         .input(C.sendGreetingsInputSchema)
         .output(C.greetingsSchema)
         .mutation(({ input }) => soci.sendGreetings(input)),

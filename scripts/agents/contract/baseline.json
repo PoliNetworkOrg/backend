@@ -3715,7 +3715,8 @@
     },
     "soci.greetings.send": {
       "audit": {
-        "capture": "minimal",
+        "capture": "full",
+        "fields": ["retry"],
         "target": true
       },
       "input": null,

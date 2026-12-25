@@ -208,6 +208,8 @@ const FEE_EMAILS = {
   rejected: { subject: feeRejectedSubject, Template: FeeRejectedEmail },
 } satisfies Record<FeeMailKind, unknown>
 
+const GREETINGS_TIMEOUT_MS = 60_000
+
 /** Soci's outbox: throws on failure, and gives each email a stable Message-ID from its idempotency key. */
 export async function sendSociEmail(mail: SociMail) {
   let subject: string
@@ -229,6 +231,8 @@ export async function sendSociEmail(mail: SociMail) {
     await azureSendEmail(mail.to, makeSubject(subject), component, [], {
       throwOnError: true,
       messageId: `<soci-${Buffer.from(mail.id).toString("base64url")}@polinetwork.org>`,
+      // The greetings reach every socio: one request only, given up well before the outbox calls it interrupted.
+      ...(mail.kind === "greetings" && { noRetry: true, signal: AbortSignal.timeout(GREETINGS_TIMEOUT_MS) }),
     })
   }
 }

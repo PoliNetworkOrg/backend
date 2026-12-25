@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { SignedDocumentProps } from "@/emails/templates/signed-document"
 
-const { env, post, sendMail, createTestAccount } = vi.hoisted(() => ({
+const { env, post, option, middlewareOptions, sendMail, createTestAccount } = vi.hoisted(() => ({
   env: { AZURE_EMAIL_SENDER: "noreply@polinetwork.org", NODE_ENV: "test", USE_DEV_MAILER: true },
   post: vi.fn(),
+  option: vi.fn(),
+  middlewareOptions: vi.fn(),
   createTestAccount: vi.fn(async () => ({
     user: "u",
     pass: "p",
@@ -13,7 +15,9 @@ const { env, post, sendMail, createTestAccount } = vi.hoisted(() => ({
 }))
 vi.mock("@/env", () => ({ env }))
 vi.mock("@/logger", () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
-vi.mock("@/azure/client", () => ({ getAzureClient: () => ({ api: () => ({ header: () => ({ post }) }) }) }))
+vi.mock("@/azure/client", () => ({
+  getAzureClient: () => ({ api: () => ({ header: () => ({ post, option, middlewareOptions }) }) }),
+}))
 // Mock the development inbox without contacting Ethereal.
 vi.mock("nodemailer", () => ({
   createTestAccount,
@@ -43,6 +47,8 @@ const mime = (n = 0) => Buffer.from(String(post.mock.calls[n]?.[0]), "base64").t
 beforeEach(() => {
   createTestAccount.mockClear()
   post.mockReset()
+  option.mockReset()
+  middlewareOptions.mockReset()
   sendMail.mockReset().mockResolvedValue({})
 })
 afterEach(() => {
@@ -174,5 +180,8 @@ describe("season's greetings mailer", () => {
     expect(mime()).toMatch(/^To: soci@polinetwork\.org\r?$/m)
     expect(mime()).toMatch(/^Subject: Buone Feste da PoliNetwork\r?$/m)
     expect(mime()).toMatch(/^Content-ID: <polinetwork-header-season-greetings@polinetwork\.org>\r?$/m)
+    // Every socio gets it: a slow or refused request must not post it twice.
+    expect(middlewareOptions).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ maxRetries: 0 })])
+    expect(option).toHaveBeenCalledExactlyOnceWith("signal", expect.any(AbortSignal))
   })
 })

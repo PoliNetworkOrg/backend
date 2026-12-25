@@ -579,8 +579,10 @@ MB, judged by content, never expired).
   without one), whatever the bank details.
 - **Season's greetings:** from 24 December to 6 January the Direttivo (`soci:write`) can send one email to
   `soci@polinetwork.org` with `greetings.send`; nothing sends it by itself. The outbox keeps `greetings:<year>`, so each
-  season sends it once. `greetings.get` says whether it was sent. After a failure, `send` with `retry` queues it again:
-  check first that the soci didn't get it.
+  season sends it once. `greetings.get` says whether it was sent. It is one Graph request with
+  a one-minute limit and no automatic retry. A failure can still mean that Microsoft accepted it, so before `send` with
+  `retry` (until 6 January) check noreply's Sent Items or the message trace: an empty Soci inbox is no proof. Don't
+  roll back to a version without this email while it is queued: the old worker can't finish the batch it is in.
 - **Emails** (Italian React Email templates, `bun run email` to preview) go to the socio's PoliNetwork mailbox through
   the `soci_mail` outbox, drained every minute. Each email's id is its idempotency key, e.g. `reminder:2026:dec-1:12`,
   so a job that runs twice never sends twice.
