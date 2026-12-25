@@ -34,11 +34,25 @@ telemetry what people search for or choose, and must not message people to recom
 
 ### Why not Telegram, even in aggregate
 
-The [Bot Platform developer terms](https://telegram.org/tos/bot-developers), section 4.3, forbid using a bot to "collect,
-store, aggregate or process data beyond what is essential for the operation of your services". Our bots need group data
-to moderate, which is also the only purpose the privacy policy gives for it. A ranking of groups is not essential to
-that, so an aggregate without personal data can still break the terms. The Direttivo chose to stay well clear of the
-line.
+**The GDPR would allow it.** A total that singles nobody out is anonymous and outside the regulation (Recital 26). Making
+it from personal data is still processing, but statistics are presumed compatible with the original purpose (Art. 5(1)(b)
+and 89(1), Recitals 50 and 162). People must be told first (Art. 13(3)), and today the policy gives moderation as the only
+purpose for Telegram data.
+
+**Telegram's terms are the problem,** because they limit "data", not only personal data:
+
+- [Bot developer terms](https://telegram.org/tos/bot-developers), section 4.3: no use of a bot to "collect, store, aggregate
+  or process data beyond what is essential for the operation of your services".
+- The same terms, section 5.2: a bot can't use its privileges for "actions that diverge from the purposes under which the
+  privileges were originally obtained". Ours are given to moderate.
+- [Content licensing terms](https://telegram.org/tos/content-licensing): data is licensed "solely to the extent strictly
+  required to operate the relevant service".
+
+It is a grey area rather than a clear ban. Telegram's [standard bot policy](https://telegram.org/privacy-tpa), section 4.4,
+lets bots collect "anonymized diagnostics or usage statistics", but it doesn't apply to bots with a policy of their own, and
+the developer terms prevail over any policy. A count that helps run the bot is easier to defend than one that ranks groups
+on a website, and no policy text makes a ranking "essential". The worst case is Telegram
+closing the bots that moderate every group. The Direttivo chose to stay well clear of the line.
 
 ## Rules for anonymous counts
 
@@ -51,6 +65,8 @@ A count is anonymous when nobody can be singled out from it, by us included (GDP
 - sets no cookie, and stores or reads nothing on the device to count. Doing so falls under Art. 122 of the Italian Privacy
   Code whether or not the data is personal. Counting on the server avoids the question;
 - runs on our own servers, without third-party analytics;
+- has no expiry, because the GDPR limits only data that identifies people (Art. 5(1)(e)). Once a year, check that it still
+  can't single anyone out;
 - is used for ranking and for internal reports. Public pages show only coarse labels ("popular"), given from 10 clicks up,
   and never the number.
 
@@ -60,7 +76,7 @@ Something that does not fit, such as unique visitors, is not an anonymous count:
 
 polinet.cc already keeps a running total per link (`click_count`) and the time of the last click. The backend reads the
 totals of the `g` namespace once a night and stores the difference per group and day (PoliNetworkOrg/backend#214). It does
-not read the time of the last click. Clicks cover WhatsApp groups too, and they are not joins: nobody can tell whether the
+not read the time of the last click, which can be matched with the technical logs while they last. Clicks cover WhatsApp groups too, and they are not joins: nobody can tell whether the
 person entered the group.
 
 A link may carry a tag from a fixed list saying which part of the **website** showed it (`web-search`, `web-course`,
@@ -73,8 +89,32 @@ address and user agent kept 24–48 hours. As it stands it does not meet the rul
 
 ### Website usage
 
-Nothing is measured today. Each thing worth counting needs a question it answers, a row in the table above and a line in
-the policy.
+Nothing is measured today. Before adding a count, answer four questions: which decision would it change, what is the
+coarsest number that still answers it, could it single someone out, and do we already have it?
+
+**Proposed, not approved yet:**
+
+| Count, per day | Question it answers |
+| --- | --- |
+| Searches, and searches without results | Does search work? With clicks from `web-search`, how often it leads somewhere |
+| Searches that match an exam or course in Polimi's catalogue but no group | Which groups are missing |
+| Views of each kind of page, in Italian and in English | Which sections and translations deserve work |
+| Yes or no to "Hai trovato quello che cercavi?", if the person answers | Is the site useful |
+
+- **Never store the text of a search.** People type anything, names included. Only a match with the public catalogue is
+  counted, under the catalogue's code; the rest goes into one "other" total.
+- **Count on the server,** in the requests the site already receives. A script that makes the browser report usage falls
+  under the same rule as cookies (EDPB Guidelines 2/2023, paragraph 33). Moves between pages that need no data from the
+  server aren't seen, so page views are an underestimate, good for comparisons.
+
+**Not worth it:**
+
+| Data | Why not |
+| --- | --- |
+| Unique or returning visitors, paths through the site | Need an identifier, so personal data or consent, and change no decision of ours |
+| Country, device, browser, hour | Split small numbers into identifiable ones; the audience and the design don't depend on them |
+| Where visitors come from | A separate polinet.cc link per poster or post answers it better |
+| Which courses students remember | Close to profiling, and clicks per group already show demand |
 
 ### Remembered course
 
@@ -102,22 +142,25 @@ features need:
 | `cookies.technical`: "no analytics or tracking tools" | Say that we count clicks on polinet.cc links and, once it exists, use of the website, anonymously and without cookies | Any new count. polinet.cc's running totals make it inaccurate already |
 | `cookies.technical`: only cookies "needed to sign in" | Add Cloudflare's security cookie (`cf_clearance`), set after its check on `/g/*` | PoliNetworkOrg/polinetwork-cd#41 |
 | `cookies.preferences`: theme, language, favourite classrooms | Add the chosen course, sent to build the page and not stored on our servers | PoliNetworkOrg/web#332 |
-| `retention.items` | Add how long daily click totals are kept | PoliNetworkOrg/backend#214 |
+| `retention.items` | Say that anonymous totals are kept without a time limit | PoliNetworkOrg/backend#214 |
 
 `purposes.noMarketing` ("not used for marketing or profiling") and `automated.rules` stay true and stay as they are.
 
 ## Still to decide
 
-- How long daily click totals are kept. Proposed: 400 days, so that one September can be compared with the next.
-- What to count on the website, if anything.
-- What to change in polinet.cc#29.
-- Whether to keep `tg_message_days`, the number of messages per day in all groups together, shown in the dashboard's
-  Overview since PoliNetworkOrg/backend#283. It is an aggregate of Telegram data, though it ranks and recommends nothing and
-  names no group or person.
+- **Telegram counts in the dashboard.** `tg_message_days` (messages per day in all groups, PoliNetworkOrg/backend#283) and the
+  chart of new Telegram users (`tg.users.getCreationHistory`) are aggregates of Telegram data. Rule 1 applied to the letter
+  removes both. Keeping them means going back to the Direttivo and adding statistics to the policy as a purpose.
+- **The website counts** proposed above.
+- **PoliNetworkOrg/polinet.cc#29.** Proposed: replace it with a small change that keeps one total per link and day.
 
 ## References
 
-- GDPR: Art. 6, 7 and 35, Recital 26. Italian Privacy Code (D.Lgs. 196/2003): Art. 122.
+- GDPR: Art. 5, 6, 7, 13, 35 and 89, Recitals 26, 50 and 162. Italian Privacy Code (D.Lgs. 196/2003): Art. 122.
 - [Garante, guidelines on cookies and other tracking tools](https://www.garanteprivacy.it/home/docweb/-/docweb-display/docweb/9677876),
   10 June 2021, section 7.2: analytics count as technical only for aggregate statistics that single nobody out.
-- [Telegram Bot Platform developer terms](https://telegram.org/tos/bot-developers), sections 4 and 4.3.
+- [EDPB Guidelines 02/2026 on anonymisation](https://www.edpb.europa.eu/public-consultations/guidelines-022026-on-anonymisation_en)
+  (draft for consultation, July 2026): paragraphs 38 (making data anonymous needs a legal basis), 58 and 81 (aggregates).
+- EDPB Guidelines 2/2023 on Art. 5(3) of the ePrivacy Directive.
+- Telegram: [bot developer terms](https://telegram.org/tos/bot-developers), sections 4, 4.3 and 5.2;
+  [content licensing](https://telegram.org/tos/content-licensing); [standard bot policy](https://telegram.org/privacy-tpa).
