@@ -142,7 +142,9 @@ replaces needs, and counts only what the caller would see in it. Days and months
   which keeps no chat, author or text, so the series starts six days before that table was added.
 - **Telegram users.** `tg.users.getCreationHistory` counts the users stored now, plus those the retention job deleted
   since, from `tg_removed_user_days`: a count for each day, without IDs or names. Someone deleted who comes back counts
-  again, as new. `tg.users.storedCount` counts only the users stored now.
+  again, as new. `tg.users.storedCount` counts only the users stored now. A backend from before that table leaves the
+  deleted users out of the past days, so turn `TG_USERS_CLEANUP` on only once every instance reads it; after a rollback
+  the counts are still in the table, and the chart is whole again with the next version that reads them.
 - **Volunteers.** The history comes from the dates of the roles. A role in a team that no longer exists counts in no month,
   as it does not count today. The register is read as last saved, without its lock and without asking Auth.
 
