@@ -617,6 +617,13 @@
       "when": 1798221042940,
       "tag": "0087_group_join_links",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1798228274691,
+      "tag": "0088_soci_mail_group",
+      "breakpoints": true
     }
   ]
 }

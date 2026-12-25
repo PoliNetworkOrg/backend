@@ -156,14 +156,13 @@ export const fees = createTable.soci(
   ]
 )
 
-/** The outbox of fee and birthday emails, drained every minute. The id is the idempotency key, e.g. `reminder:2026:dec-1:12`. */
+/** The outbox of fee, birthday and season's greetings emails, drained every minute. The id is the idempotency key, e.g. `reminder:2026:dec-1:12`. */
 export const mail = createTable.soci(
   "mail",
   {
     id: text().primaryKey(),
-    memberId: integer("member_id")
-      .notNull()
-      .references(() => members.id),
+    /** The socio it is for; null for the season's greetings, sent once to the whole Soci group. */
+    memberId: integer("member_id").references(() => members.id),
     to: text().notNull(),
     kind: text().$type<MailKind>().notNull(),
     data: jsonb().$type<MailContent["data"]>().notNull(),

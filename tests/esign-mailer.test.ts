@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { SignedDocumentProps } from "@/emails/templates/signed-document"
 
-const { env, post, sendMail, createTestAccount } = vi.hoisted(() => ({
+const { env, post, option, middlewareOptions, sendMail, createTestAccount } = vi.hoisted(() => ({
   env: { AZURE_EMAIL_SENDER: "noreply@polinetwork.org", NODE_ENV: "test", USE_DEV_MAILER: true },
   post: vi.fn(),
+  option: vi.fn(),
+  middlewareOptions: vi.fn(),
   createTestAccount: vi.fn(async () => ({
     user: "u",
     pass: "p",
@@ -13,7 +15,9 @@ const { env, post, sendMail, createTestAccount } = vi.hoisted(() => ({
 }))
 vi.mock("@/env", () => ({ env }))
 vi.mock("@/logger", () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
-vi.mock("@/azure/client", () => ({ getAzureClient: () => ({ api: () => ({ header: () => ({ post }) }) }) }))
+vi.mock("@/azure/client", () => ({
+  getAzureClient: () => ({ api: () => ({ header: () => ({ post, option, middlewareOptions }) }) }),
+}))
 // Mock the development inbox without contacting Ethereal.
 vi.mock("nodemailer", () => ({
   createTestAccount,
@@ -43,6 +47,8 @@ const mime = (n = 0) => Buffer.from(String(post.mock.calls[n]?.[0]), "base64").t
 beforeEach(() => {
   createTestAccount.mockClear()
   post.mockReset()
+  option.mockReset()
+  middlewareOptions.mockReset()
   sendMail.mockReset().mockResolvedValue({})
 })
 afterEach(() => {
@@ -152,5 +158,30 @@ describe("automatic fee mailer", () => {
     expect(mime()).toContain('class=3D"email-card"')
     expect(mime()).toMatch(/^To: ada@example\.org\r?$/m)
     expect(mime()).toMatch(/^Message-ID: <soci-[^>]+@polinetwork\.org>\r?$/m)
+  })
+})
+
+describe("season's greetings mailer", () => {
+  it("writes to the Soci group from the default sender", async () => {
+    const { sendSociEmail } = await mailer("test")
+    await sendSociEmail({
+      id: "greetings:2099",
+      memberId: null,
+      status: "pending",
+      createdAt: "2099-12-24T08:00:00.000Z",
+      attemptedAt: null,
+      error: null,
+      to: "soci@polinetwork.org",
+      kind: "greetings",
+      data: {},
+    })
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(mime()).toMatch(/^From: .*noreply@polinetwork\.org>?\r?$/m)
+    expect(mime()).toMatch(/^To: soci@polinetwork\.org\r?$/m)
+    expect(mime()).toMatch(/^Subject: Buone Feste da PoliNetwork\r?$/m)
+    expect(mime()).toMatch(/^Content-ID: <polinetwork-header-season-greetings@polinetwork\.org>\r?$/m)
+    // Every socio gets it: a slow or refused request must not post it twice.
+    expect(middlewareOptions).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ maxRetries: 0 })])
+    expect(option).toHaveBeenCalledExactlyOnceWith("signal", expect.any(AbortSignal))
   })
 })

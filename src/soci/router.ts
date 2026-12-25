@@ -20,6 +20,12 @@ const socioTarget: AuditTargetOf = ({ input, data }) => {
   return { type: "soci.member", id: number.success ? number.data : null }
 }
 
+/** The season whose greetings were sent; unknown when the call failed. */
+const greetingsTarget: AuditTargetOf = ({ data }) => {
+  const sent = C.greetingsSchema.safeParse(data)
+  return { type: "soci.greetings", id: sent.success ? sent.data.season : null }
+}
+
 /**
  * `members.get`: a register entry and, for viewers with `people:read`, the socio's People record (see
  * {@link volunteerSchema}), `null` when none is linked to their account. Absent without `people:read`.
@@ -34,10 +40,10 @@ export type SociPeopleLink = {
 }
 
 /**
- * The Libro Soci. Every `members.*` and `fees.*` procedure needs `admin:access` and a `soci:*` permission; the policy
- * carries the `soci:*` one, so the router walk shows it. `me.*` needs `people:self` and finds the socio by the signed-in
- * account's Microsoft 365 object ID, from Auth's access snapshot. Factory keeps policy and shape tests independent of
- * databases and Microsoft 365. Without `people`, `members.get` leaves out the socio's People record.
+ * The Libro Soci. Every `members.*`, `fees.*` and `greetings.*` procedure needs `admin:access` and a `soci:*`
+ * permission; the policy carries the `soci:*` one, so the router walk shows it. `me.*` needs `people:self` and finds the
+ * socio by the signed-in account's Microsoft 365 object ID, from Auth's access snapshot. Factory keeps policy and shape
+ * tests independent of databases and Microsoft 365. Without `people`, `members.get` leaves out the socio's People record.
  */
 export function createSociRouter(soci: SociService, people?: SociPeopleLink) {
   // The Libro Soci keeps each record's history in `soci_activity`, and its inputs carry personal data: the audit log
@@ -134,6 +140,16 @@ export function createSociRouter(soci: SociService, people?: SociPeopleLink) {
       confirm: write.input(C.reviewInputSchema).mutation(({ ctx, input }) => soci.confirmFee(ctx.sub, input)),
       reject: write.input(C.rejectInputSchema).mutation(({ ctx, input }) => soci.rejectFee(ctx.sub, input)),
       markPaid: write.input(C.markPaidInputSchema).mutation(({ ctx, input }) => soci.markPaid(ctx.sub, input)),
+    }),
+    /** The season's greetings: the Direttivo sends them by hand, once a season, to the whole Soci group. */
+    greetings: createTRPCRouter({
+      /** `null` outside the season, from 24 December to 6 January. */
+      get: read.output(C.greetingsSchema.nullable()).query(() => soci.greetings()),
+      send: write
+        .meta(audit.full({ fields: ["retry"], target: greetingsTarget }))
+        .input(C.sendGreetingsInputSchema)
+        .output(C.greetingsSchema)
+        .mutation(({ input }) => soci.sendGreetings(input)),
     }),
     me: createTRPCRouter({
       get: me.output(C.meSchema).query(({ ctx }) => soci.me(ctx.entraObjectId)),

@@ -28,6 +28,7 @@ import ProjectUpdateEmail from "./templates/project-update"
 import RegulationDelegaEmail, { delegaSubject, type RegulationDelegaProps } from "./templates/regulation-delega"
 import RegulationEmanatedEmail, { type RegulationEmanatedProps } from "./templates/regulation-emanated"
 import RequestUpdateEmail, { requestUpdateSubject } from "./templates/request-update"
+import SeasonGreetingsEmail, { seasonGreetingsSubject } from "./templates/season-greetings"
 import SecretSantaEmail, { secretSantaSubject } from "./templates/secret-santa"
 import SecretSantaConfirmationEmail, { secretSantaConfirmationSubject } from "./templates/secret-santa-confirmation"
 import SecretSantaReassignedEmail, { secretSantaReassignedSubject } from "./templates/secret-santa-reassigned"
@@ -207,6 +208,8 @@ const FEE_EMAILS = {
   rejected: { subject: feeRejectedSubject, Template: FeeRejectedEmail },
 } satisfies Record<FeeMailKind, unknown>
 
+const GREETINGS_TIMEOUT_MS = 60_000
+
 /** Soci's outbox: throws on failure, and gives each email a stable Message-ID from its idempotency key. */
 export async function sendSociEmail(mail: SociMail) {
   let subject: string
@@ -214,6 +217,9 @@ export async function sendSociEmail(mail: SociMail) {
   if (mail.kind === "birthday") {
     subject = birthdaySubject(mail.data)
     component = <BirthdayEmail {...mail.data} />
+  } else if (mail.kind === "greetings") {
+    subject = seasonGreetingsSubject
+    component = <SeasonGreetingsEmail />
   } else {
     const { subject: subjectOf, Template } = FEE_EMAILS[mail.kind]
     subject = subjectOf(mail.data)
@@ -225,6 +231,8 @@ export async function sendSociEmail(mail: SociMail) {
     await azureSendEmail(mail.to, makeSubject(subject), component, [], {
       throwOnError: true,
       messageId: `<soci-${Buffer.from(mail.id).toString("base64url")}@polinetwork.org>`,
+      // The greetings reach every socio: one request only, given up well before the outbox calls it interrupted.
+      ...(mail.kind === "greetings" && { noRetry: true, signal: AbortSignal.timeout(GREETINGS_TIMEOUT_MS) }),
     })
   }
 }

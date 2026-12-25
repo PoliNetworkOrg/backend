@@ -59,6 +59,8 @@ describe("Soci tRPC contract", () => {
       "fees.confirm": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
       "fees.reject": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
       "fees.markPaid": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
+      "greetings.get": { policy: { user: { scope: "backend:admin", permission: "soci:read" } } },
+      "greetings.send": { policy: { user: { scope: "backend:admin", permission: "soci:write" } } },
       "me.get": { policy: { user: { scope: "backend:admin", permission: "people:self" } } },
       "me.uploadReceipt": { policy: { user: { scope: "backend:admin", permission: "people:self" } } },
       "me.completeDetails": { policy: { user: { scope: "backend:admin", permission: "people:self" } } },
@@ -70,8 +72,11 @@ describe("Soci tRPC contract", () => {
     type Def = { _def: { type: string; meta: { audit: { capture: string; target: AuditTargetOf } } } }
     const procedures = (r as unknown as { _def: { procedures: Record<string, Def> } })._def.procedures
     const mutations = Object.values(procedures).filter((p) => p._def.type === "mutation")
-    expect(mutations).toHaveLength(10)
-    for (const p of mutations) expect(p._def.meta.audit.capture).toBe("minimal")
+    expect(mutations).toHaveLength(11)
+    const send = procedures["greetings.send"]
+    for (const p of mutations) if (p !== send) expect(p._def.meta.audit.capture).toBe("minimal")
+    // It has no register entry to keep its history, and a second send must be told from the first.
+    expect(send._def.meta.audit).toMatchObject({ capture: "full", fields: ["retry"] })
     const target = procedures["members.update"]._def.meta.audit.target
     expect(target({ input: { number: 12, details: {} }, data: undefined })).toEqual({ type: "soci.member", id: 12 })
     expect(target({ input: { account: {} }, data: { number: 13 } })).toEqual({ type: "soci.member", id: 13 })
@@ -79,6 +84,24 @@ describe("Soci tRPC contract", () => {
       type: "soci.member",
       id: null,
     })
+    const greetings = procedures["greetings.send"]._def.meta.audit.target
+    expect(greetings({ input: {}, data: { season: 2026, status: "queued", error: null } })).toEqual({
+      type: "soci.greetings",
+      id: 2026,
+    })
+    expect(greetings({ input: {}, data: undefined })).toEqual({ type: "soci.greetings", id: null })
+  })
+
+  it("lets only the Direttivo send the season's greetings", async () => {
+    const h = harness()
+    h.setNow("2026-12-27")
+    const r = makeRouter(h.service)
+    const reader = r.createCaller(context(["admin:access", "soci:read"]))
+    expect(await reader.greetings.get()).toEqual({ season: 2026, status: "unsent", error: null })
+    await expect(reader.greetings.send({})).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(h.outbox.size).toBe(0)
+    await r.createCaller(context()).greetings.send({})
+    expect((await reader.greetings.get())?.status).toBe("queued")
   })
 
   it("needs admin:access as well as the soci permission", async () => {
