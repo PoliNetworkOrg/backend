@@ -781,8 +781,10 @@ The import is run by hand once a year. Its runbook is
 - **When:** after Polimi publishes the next year's manifesti, in spring, and after the course list's own yearly update.
   Course pages need the new year by September.
 - **Run time:** about 1.5 hours for a year, one page every 5 seconds or so. A cache lets a stopped run continue.
-- **Review:** the run prints what to check and the exams added, removed and renamed since the previous year. The year's
-  file and the migration that loads it go in one pull request. Only that academic year's rows are replaced.
+- **Review:** the run prints what to check and the exams added, removed and renamed. It compares with the year's own
+  file when it replaces one, or else with the newest earlier year that covers mostly the same courses; a first run may
+  have none to compare with. The year's file and the migration that loads it go in one pull request. Only that academic
+  year's rows are replaced.
 
 ## Acknowledgements
 
