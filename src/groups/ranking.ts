@@ -26,8 +26,8 @@ export type RankableGroup = {
 }
 
 /**
- * Optional per-group features, from future data sources (member counts, activity, link clicks). Each is neutral when
- * missing, so ranking works without any and improves as each is added.
+ * Optional per-group features. Each is neutral when missing, so ranking works without any. Only `clicks` will get a
+ * source: `members` and `activity` would come from Telegram, which docs/groups-privacy.md rules out.
  */
 export type GroupFeatures = {
   members?: number

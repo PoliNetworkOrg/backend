@@ -717,8 +717,9 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
   - `context`: the course label or a prefix of it +20, the campus label +6, the language (`it`/`en`, from the labels
     `ita`/`eng` or the title) +4. The context comes from the caller (the website reads it from the browser), only
     reorders results, and is neither stored nor logged;
-  - signals: `GroupSignals` gives optional per-group features (members, activity, clicks), up to +5 each on a log
-    scale. A missing feature counts 0, so ranking works without any. None is connected yet (`noSignals`).
+  - signals: `GroupSignals` gives optional per-group features, up to +5 each on a log scale. A missing feature counts 0,
+    so ranking works without any. None is connected yet (`noSignals`). Only `clicks` (on polinet.cc links) will be:
+    `members` and `activity` would come from Telegram, which [docs/groups-privacy.md](docs/groups-privacy.md) rules out.
 - **Order.** Best first; ties by title, platform and id. Groups of one family are listed together where the best of
   them is: duplicates (equal normalised titles) and sections of one exam ("Basi di Dati - Sez. A-L", "… (Sezione
   Cremona)", "Informatica B"). The cohort year used for ranking also identifies the family. It can come from the title
