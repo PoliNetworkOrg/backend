@@ -74,7 +74,7 @@ export type StoredFile = {
 
 export const FEE_MAIL_KINDS = ["opening", "reminder", "confirmed", "rejected"] as const
 export type FeeMailKind = (typeof FEE_MAIL_KINDS)[number]
-export type MailKind = FeeMailKind | "birthday"
+export type MailKind = FeeMailKind | "birthday" | "greetings"
 /** What every fee email shows; `reason` only on a rejection, `paidOn` only on a confirmation. */
 export type FeeMailData = {
   name: string
@@ -93,12 +93,16 @@ export type FeeMailData = {
 export type BirthdayMailData = { name: string; number: number; since: number }
 
 /** What an email says: its template and that template's data. */
-export type MailContent = { kind: FeeMailKind; data: FeeMailData } | { kind: "birthday"; data: BirthdayMailData }
+export type MailContent =
+  | { kind: FeeMailKind; data: FeeMailData }
+  | { kind: "birthday"; data: BirthdayMailData }
+  | { kind: "greetings"; data: Record<string, never> }
 
 /** An email in the outbox (`soci_mail`). The id is its idempotency key, e.g. `reminder:2026:dec-1:12`. */
 export type SociMail = MailContent & {
   id: string
-  memberId: number
+  /** `null` for the season's greetings, which go to the Soci group. */
+  memberId: number | null
   to: string
   status: "pending" | "sending" | "sent" | "failed"
   createdAt: string
@@ -156,7 +160,11 @@ export interface SociStore {
   fileNames(ids: string[]): Promise<Map<string, { fileName: string; contentType: string }>>
 
   /** Queues an email unless one with the same id exists. Returns whether it was queued. */
-  enqueue(memberId: number, mail: NewMail, at: string): Promise<boolean>
+  enqueue(memberId: number | null, mail: NewMail, at: string): Promise<boolean>
+  /** Where a queued email is, or `null` when none has this id. */
+  mailState(id: string): Promise<Pick<SociMail, "status" | "error"> | null>
+  /** Queues a failed email again, keeping its id. Returns false when it isn't failed (any more). */
+  requeueFailed(id: string): Promise<boolean>
   /**
    * Marks emails stuck in `sending` since before `staleBefore` as failed, then claims up to `limit` pending emails
    * by marking them `sending` at `at`.

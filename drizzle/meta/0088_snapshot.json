@@ -1,5 +1,5 @@
 {
-  "id": "1d506e5b-aa39-4ba0-a7b7-01345a1b1ca2",
+  "id": "f3597f84-dcff-4950-b169-681fa3c7cde6",
   "prevId": "ad4f9dfb-b9eb-4a27-8d8f-b36b054bad97",
   "version": "7",
   "dialect": "postgresql",
@@ -5743,7 +5743,7 @@
           "name": "member_id",
           "type": "integer",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "to": {
           "name": "to",
@@ -6915,31 +6915,6 @@
           ]
         }
       },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.tg_removed_user_days": {
-      "name": "tg_removed_user_days",
-      "schema": "",
-      "columns": {
-        "day": {
-          "name": "day",
-          "type": "date",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "users": {
-          "name": "users",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},

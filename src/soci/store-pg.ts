@@ -95,7 +95,7 @@ const loadMail = (r: typeof mail.$inferSelect) =>
     attemptedAt: r.attemptedAt?.toISOString() ?? null,
   }) as SociMail
 
-const mailRow = (memberId: number, m: NewMail, at: string) => ({
+const mailRow = (memberId: number | null, m: NewMail, at: string) => ({
   ...m,
   memberId,
   status: "pending" as const,
@@ -263,6 +263,18 @@ export function createSociPgStore(db: Database): SociStore {
         .returning({ id: mail.id })
       return rows.length > 0
     },
+    async mailState(id) {
+      const [row] = await db.select({ status: mail.status, error: mail.error }).from(mail).where(eq(mail.id, id))
+      return row ?? null
+    },
+    async requeueFailed(id) {
+      const rows = await db
+        .update(mail)
+        .set({ status: "pending", attemptedAt: null, error: null })
+        .where(and(eq(mail.id, id), eq(mail.status, "failed")))
+        .returning({ id: mail.id })
+      return rows.length > 0
+    },
     claimMail: (at, staleBefore, limit) =>
       db.transaction(async (tx) => {
         await tx
@@ -301,7 +313,7 @@ export function createSociPgStore(db: Database): SociStore {
             and(eq(mail.id, sent.id), eq(mail.status, "sending"), eq(mail.attemptedAt, new Date(sent.attemptedAt ?? 0)))
           )
           .returning({ id: mail.id })
-        if (changed.length)
+        if (changed.length && sent.memberId !== null)
           await tx.insert(activity).values(
             entryRow(sent.memberId, {
               actor: "system",

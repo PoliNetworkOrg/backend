@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
 import { SQL } from "bun"
+import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import { schema } from "@/db/schema"
 import { mail, members } from "@/db/schema/soci"
 import { createSociPgStore } from "@/soci/store-pg"
-import type { NewSocio } from "@/soci/types"
+import type { NewMail, NewSocio } from "@/soci/types"
 
 const connection = {
   hostname: "127.0.0.1",
@@ -189,6 +190,26 @@ try {
     claimed[0].id === statuses[0].id ? ["sent", "failed"] : ["failed", "sent"]
   )
   checked.push("an email is queued once per key, claimed once, and fails when its outcome is unknown")
+
+  // The season's greetings belong to no socio.
+  const greetings: NewMail = { id: "greetings:2026", to: "soci@polinetwork.org", kind: "greetings", data: {} }
+  assert.equal(await store.enqueue(null, greetings, at), true)
+  assert.equal(await store.enqueue(null, greetings, at), false)
+  const [group] = await store.claimMail(at, at, 10)
+  assert.equal(group.id, "greetings:2026")
+  assert.equal(group.memberId, null)
+  assert.equal(await store.requeueFailed(group.id), false)
+  await store.finishMail(group, "Graph is down", at)
+  assert.deepEqual(await store.mailState(group.id), { status: "failed", error: "Graph is down" })
+  assert.equal(await store.requeueFailed(group.id), true)
+  assert.equal(await store.requeueFailed(group.id), false)
+  assert.deepEqual(await store.mailState(group.id), { status: "pending", error: null })
+  const [again] = await store.claimMail(at, at, 10)
+  await store.finishMail(again, null, at)
+  assert.equal(await store.mailState("greetings:1999"), null)
+  const [sent] = await db.select({ status: mail.status }).from(mail).where(eq(mail.id, "greetings:2026"))
+  assert.equal(sent.status, "sent")
+  checked.push("a group email is queued once, retried after a failure and sent without a socio")
 
   const all = await store.list()
   assert.equal(await store.activeCount(), all.filter((s) => s.endedOn === null).length)

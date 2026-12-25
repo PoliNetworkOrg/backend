@@ -14,7 +14,7 @@ export function memoryStore() {
   const fees: StoredFee[] = []
   const files = new Map<string, StoredFile>()
   const outbox = new Map<string, SociMail>()
-  const queue = (memberId: number, m: NewMail, at: string) => {
+  const queue = (memberId: number | null, m: NewMail, at: string) => {
     if (outbox.has(m.id)) return false
     outbox.set(m.id, {
       ...structuredClone(m),
@@ -131,6 +131,16 @@ export function memoryStore() {
     async enqueue(memberId, m, at) {
       return queue(memberId, m, at)
     },
+    async mailState(id) {
+      const m = outbox.get(id)
+      return m ? { status: m.status, error: m.error } : null
+    },
+    async requeueFailed(id) {
+      const m = outbox.get(id)
+      if (m?.status !== "failed") return false
+      Object.assign(m, { status: "pending", attemptedAt: null, error: null })
+      return true
+    },
     async claimMail(at, staleBefore, limit) {
       for (const m of outbox.values())
         if (m.status === "sending" && m.attemptedAt && m.attemptedAt < staleBefore) {
@@ -149,6 +159,7 @@ export function memoryStore() {
       if (!current || current.status !== "sending" || current.attemptedAt !== m.attemptedAt) return
       current.status = error ? "failed" : "sent"
       current.error = error
+      if (m.memberId === null) return
       log(m.memberId, {
         actor: "system",
         text: error ? `The ${m.kind} email failed: ${error}` : `Sent the ${m.kind} email`,
