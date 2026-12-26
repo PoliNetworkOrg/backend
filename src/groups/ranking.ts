@@ -26,15 +26,14 @@ export type RankableGroup = {
 }
 
 /**
- * Optional per-group features. Each is neutral when missing, so ranking works without any. Only `clicks` will get a
- * source: `members` and `activity` would come from Telegram, which docs/groups-privacy.md rules out.
+ * What is known of how much a group is used, from the clicks on its short link (`./clicks.ts`). Nothing comes from
+ * Telegram: docs/groups-privacy.md rules it out. Neutral when missing, so ranking works without it.
  */
 export type GroupFeatures = {
-  members?: number
-  /** Messages a day, averaged over a recent window. */
-  activity?: number
-  /** Link clicks in a recent window. */
+  /** Clicks a day, smoothed. Internal, like the score: never returned to a client. */
   clicks?: number
+  /** Enough clicks for the `popular` badge. */
+  popular?: boolean
 }
 
 export interface GroupSignals {
@@ -42,7 +41,7 @@ export interface GroupSignals {
   features(groups: readonly GroupKey[]): Promise<ReadonlyMap<GroupKey, GroupFeatures>>
 }
 
-/** No signals yet: every group is neutral. */
+/** No signals: every group is neutral. */
 export const noSignals: GroupSignals = {
   features: async () => new Map(),
 }
@@ -235,9 +234,12 @@ export const WEIGHTS = {
   contextCourse: 20,
   contextCampus: 6,
   contextLanguage: 4,
-  /** Each signal adds up to this, on a log scale up to `signalSaturation`. */
+  /**
+   * Clicks add up to this, on a log scale up to `signalSaturation` a day. Kept low: clicks aren't joins, and groups listed
+   * first get more of them.
+   */
   signal: 5,
-  signalSaturation: 10_000,
+  signalSaturation: 100,
 } as const
 
 export type ScoreOptions = {
@@ -322,7 +324,7 @@ const logShare = (value: number | undefined) =>
 
 export function signalsScore(features: GroupFeatures | undefined): number {
   if (!features) return 0
-  return WEIGHTS.signal * (logShare(features.members) + logShare(features.activity) + logShare(features.clicks))
+  return WEIGHTS.signal * logShare(features.clicks)
 }
 
 export function scoreGroup(group: RankableGroup, tokens: readonly QueryToken[], options: ScoreOptions): Score {
@@ -334,6 +336,17 @@ export function scoreGroup(group: RankableGroup, tokens: readonly QueryToken[], 
     signals: signalsScore(options.features),
   }
   return { ...score, total: score.text + score.year + score.curation + score.context + score.signals }
+}
+
+/** What a client may show next to a group: a coarse mark, never a number. */
+export type GroupBadge = "popular"
+
+/** The group's badges, or undefined without any. A `no-reco` group has none, since it is not to be recommended. */
+export function groupBadges(
+  group: Pick<RankableGroup, "labels">,
+  features: GroupFeatures | undefined
+): GroupBadge[] | undefined {
+  return features?.popular && isRecommendable(group) ? ["popular"] : undefined
 }
 
 // --- Order ---

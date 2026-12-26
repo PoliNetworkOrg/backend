@@ -150,6 +150,58 @@ try {
   assert.deepEqual(await held(both), { groups: [-1007], confirmed: [-1007, -1007] })
   checked.push("the promotions confirmed in a group that migrates follow it")
 
+  // The daily clicks follow it too: a day that both ids have is added up, and an equal WhatsApp id keeps its own.
+  await group(-9, "https://t.me/logica", [])
+  await connection`INSERT INTO common_group_signals_daily (platform, group_id, day, clicks) VALUES
+    ('tg', -9, '2026-10-01', 4), ('tg', -9, '2026-10-02', 7), ('tg', -1009, '2026-10-02', 3), ('tg', -1, '2026-10-01', 5),
+    ('wa', -9, '2026-10-01', 6)`
+  await connection`INSERT INTO common_group_signals_daily (platform, group_id, day, clicks)
+    SELECT 'tg', -9, '2010-01-01'::date + n, 1 FROM generate_series(1, 2500) n`
+  await bot.create([{ title: "Logica", telegramId: -1009, link: "https://t.me/logica" }])
+  const clicks =
+    await connection`SELECT platform, group_id::int AS id, day::text, clicks FROM common_group_signals_daily
+    WHERE day > '2026-01-01' ORDER BY platform, group_id, day`
+  assert.deepEqual(
+    clicks.map((row: Record<string, unknown>) => [row.platform, row.id, row.day, row.clicks]),
+    [
+      ["tg", -1009, "2026-10-01", 4],
+      ["tg", -1009, "2026-10-02", 10],
+      ["tg", -1, "2026-10-01", 5],
+      ["wa", -9, "2026-10-01", 6],
+    ]
+  )
+  const [years] = await connection`SELECT count(*)::int AS days FROM common_group_signals_daily
+    WHERE platform = 'tg' AND group_id = -1009 AND day < '2026-01-01'`
+  assert.equal(years.days, 2500)
+  checked.push("the daily clicks of a group that migrates move to its new id")
+
+  // It also keeps the date it was listed, even if the bot already knew the new id, and isn't counted as removed.
+  await group(-10, "https://t.me/statistica", [])
+  await group(-11, "https://t.me/ricerca", [])
+  await group(-1011, "https://t.me/ricerca-nuovo", [])
+  await connection`UPDATE tg_groups SET created_at = '2026-01-15T10:00:00Z' WHERE telegram_id IN (-10, -11)`
+  await connection`INSERT INTO tg_removed_groups (telegram_id, added_at, removed_at)
+    VALUES (-10, '2025-01-01T10:00:00Z', '2025-02-01T10:00:00Z')`
+  await bot.create([
+    { title: "Statistica", telegramId: -1010, link: "https://t.me/statistica" },
+    { title: "Ricerca", telegramId: -1011, link: "https://t.me/ricerca" },
+    { title: "Altro", telegramId: -1012, link: "https://t.me/altro" },
+  ])
+  const listed = await connection`SELECT telegram_id::int AS id, created_at < '2026-02-01' AS kept FROM tg_groups
+    WHERE telegram_id IN (-1010, -1011, -1012) ORDER BY telegram_id DESC`
+  assert.deepEqual(
+    listed.map((row: { id: number; kept: boolean }) => [row.id, row.kept]),
+    [
+      [-1010, true],
+      [-1011, true],
+      [-1012, false],
+    ]
+  )
+  const removals = await connection`SELECT telegram_id::int AS id, removed_at < '2025-03-01' AS earlier
+    FROM tg_removed_groups WHERE telegram_id IN (-10, -11)`
+  assert.deepEqual([...removals], [{ id: -10, earlier: true }])
+  checked.push("a group that migrates keeps the date it was listed, and isn't counted as removed")
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await closeBackend?.()

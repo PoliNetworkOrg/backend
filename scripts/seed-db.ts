@@ -6,6 +6,7 @@ import { runMigrations } from "@/db/migrations"
 import { ARRAY_AUDIT_TYPE, AUDIT_BASIS, AUDIT_REVIEW, AUDIT_TYPE } from "@/db/schema/tg/audit-log"
 import type { ProjectResourceKind } from "@/db/schema/web/projects"
 import { defaultFreshmanCards } from "@/routers/web/freshman/seed"
+import { addDays, romeDay } from "@/utils/calendar"
 import { messageContext, tgMessagesCipher } from "@/utils/messages"
 import { projectSlugFromTitle } from "@/utils/slug"
 import { encryptUser } from "@/utils/users"
@@ -450,6 +451,43 @@ console.log("SEED: course groups done", {
   tgGroups: tgCourseGroupRows.length,
   labels: categoryLabelNames.size + FACET_LABELS.length,
 })
+
+/**
+ * Made-up daily clicks on the groups' short links, for `GROUPS_CLICK_SIGNALS=on`: 90 days up to yesterday, where a few
+ * groups get most of the clicks, weekends are quieter, and now and then a link is shared widely for a day.
+ */
+const CLICK_DAYS = 90
+const [firstClicks] = await DB.select().from(SCHEMA.COMMON.groupSignalsDaily).limit(1)
+if (firstClicks && !force) console.log("SEED: common_group_signals_daily already contains data, skipping")
+else {
+  const yesterday = addDays(romeDay(new Date()), -1)
+  const clickedGroups = [
+    ...(await DB.select({ id: SCHEMA.TG.groups.telegramId }).from(SCHEMA.TG.groups)).map(({ id }) => ({
+      platform: "tg" as const,
+      groupId: id,
+    })),
+    ...(await DB.select({ id: SCHEMA.WA.waGroups.id }).from(SCHEMA.WA.waGroups)).map(({ id }) => ({
+      platform: "wa" as const,
+      groupId: id,
+    })),
+  ]
+  const clicks = clickedGroups.flatMap((group) => {
+    const daily = 0.05 / (1 - Math.random() * 0.995)
+    return Array.from({ length: CLICK_DAYS }, (_, age) => {
+      const day = addDays(yesterday, -age)
+      const weekend = [0, 6].includes(new Date(day).getUTCDay())
+      const spike = Math.random() < 0.001 ? 200 : 0
+      return {
+        ...group,
+        day,
+        clicks: Math.floor(daily * (weekend ? 0.5 : 1) * 2 * Math.random() + Math.random()) + spike,
+      }
+    }).filter((row) => row.clicks > 0) // No row means no clicks.
+  })
+  if (firstClicks) await DB.delete(SCHEMA.COMMON.groupSignalsDaily)
+  for (const batch of chunk(clicks, CHUNK_SIZE)) await DB.insert(SCHEMA.COMMON.groupSignalsDaily).values(batch)
+  console.log(`SEED: common_group_signals_daily → ${clicks.length} rows`)
+}
 
 /**
  * Inserts `rows` only into an empty table, so re-running the seed never duplicates content; with

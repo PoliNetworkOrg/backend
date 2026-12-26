@@ -121,7 +121,7 @@ try {
   // Deterministic signals for some groups, so their part of the score is compared too.
   const signals: GroupSignals = {
     features: async (keys) =>
-      new Map(keys.filter((key) => /[13]$/.test(key)).map((key) => [key, { members: 120, activity: 3, clicks: 40 }])),
+      new Map(keys.filter((key) => /[13]$/.test(key)).map((key) => [key, { clicks: 40, popular: true }])),
   }
   type Search = Parameters<typeof searchGroups>[0]
   type Mode = "live" | "compare" | "prepared"
