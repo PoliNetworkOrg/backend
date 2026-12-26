@@ -151,6 +151,10 @@ lead to an old invite. The `[groups] short links` log lines say why. `unavailabl
 back; `rejected` with 401 or 403 means that the token in `POLINETCC_API_TOKEN` was revoked or is of another namespace.
 Nothing is lost: the next run pushes everything pending.
 
+An error of the nightly run, "polinet.cc has many links that this database never had", means that the database lost
+groups, for example because it was restored from an old backup. Nothing was deleted. Restore the missing rows of
+`common_group_join_links` first. Only if the links are really nobody's, delete them on polinet.cc.
+
 ## After the incident
 
 Within two working days, write a short record: detection time (alert fired), time to mitigation, time to recovery

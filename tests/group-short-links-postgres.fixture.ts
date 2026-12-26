@@ -78,12 +78,12 @@ await withMigrationDatabase("group_short_links", async (db) => {
         assert.ok(Date.now() - start < 10_000, "the links are still pending")
     }
     const down = () => {
-      const { sync, remove } = shortener
+      const { sync, remove, list } = shortener
       const fail = async () => {
         throw new PolinetccError("unavailable", { operation: "test", status: 503, attempts: 3, detail: "down" })
       }
-      Object.assign(shortener, { sync: fail, remove: fail })
-      return () => Object.assign(shortener, { sync, remove })
+      Object.assign(shortener, { sync: fail, remove: fail, list: fail })
+      return () => Object.assign(shortener, { sync, remove, list })
     }
 
     assert.deepEqual(await user.groups.shortLinks.status(), { enabled: true, pending: 1250, lastSyncedAt: null })
@@ -137,9 +137,10 @@ await withMigrationDatabase("group_short_links", async (db) => {
     assert.equal(await user.wa.groups.delete({ id: offline.id }), true)
     const failed = await shortLinks.pushScheduled()
     assert.ok(failed?.error instanceof PolinetccError)
-    // The 1,200 of the regeneration, which put back the groups deleted above, and the one deleted now.
-    assert.equal(failed.pending, 1200)
-    assert.equal((await user.groups.shortLinks.status()).pending, 1200)
+    // The 1,200 of the regeneration, which put back the groups deleted above, and the one deleted now. The group added
+    // and deleted meanwhile counts too if a push had tried to send it.
+    assert.ok([1200, 1201].includes(failed.pending), `${failed.pending} pending`)
+    assert.equal((await user.groups.shortLinks.status()).pending, failed.pending)
     restore()
     const recovered = await shortLinks.pushScheduled()
     assert.deepEqual([recovered?.pending, recovered?.error], [0, null])
@@ -198,8 +199,13 @@ await withMigrationDatabase("group_short_links", async (db) => {
         },
       },
     }).pushPending()
-    await Bun.sleep(200)
-    assert.equal(overtook, false)
+    for (const start = Date.now(); ; await Bun.sleep(20)) {
+      assert.equal(overtook, false)
+      const [found] = await sql`SELECT count(*)::int AS n FROM pg_locks JOIN pg_stat_activity USING (pid)
+        WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted`
+      if (found.n > 0) break
+      assert.ok(Date.now() - start < 10_000, "the other process never waited for its turn")
+    }
     release()
     await other
     await pushed()
@@ -217,6 +223,59 @@ await withMigrationDatabase("group_short_links", async (db) => {
     await assertInStep()
     assert.deepEqual(await shortLinks.syncAll(), { pushed: 0, removed: 0, pending: 0, error: null })
     checked.push("the nightly run repairs the shortener and removes what is not a group's")
+
+    // The shortener takes a write, but the answer is lost: only the next run can tell what it has.
+    const lost = async (method: "sync" | "remove", change: () => Promise<unknown>, back: () => Promise<unknown>) => {
+      const original = shortener[method]
+      await change()
+      Object.assign(shortener, {
+        [method]: async (...input: Parameters<typeof original>) => {
+          await (original as (...input: unknown[]) => Promise<unknown>)(...input)
+          throw new PolinetccError("unavailable", { operation: "test", status: null, attempts: 3, detail: "timed out" })
+        },
+      })
+      assert.ok((await shortLinks.pushPending())?.error)
+      Object.assign(shortener, { [method]: original })
+      await back()
+      assert.notDeepEqual(await shortener.list(), await expected())
+      assert.equal((await shortLinks.pushPending())?.pending, 0)
+      await assertInStep()
+    }
+    const setLink = (link: string | null) => () => sql`UPDATE tg_groups SET link = ${link} WHERE telegram_id = -14`
+    const [{ link: before }] = await sql`SELECT link FROM tg_groups WHERE telegram_id = -14`
+    await lost("sync", setLink("https://t.me/+lost"), setLink(before))
+    await lost("remove", setLink(null), setLink(before))
+    checked.push("a link put back after a write whose answer was lost is pushed again")
+
+    // A database restored from an old backup lacks the newest groups: their links and clicks must survive the night.
+    const strangers = Array.from({ length: 11 }, (_, n) => ({
+      code: `NEWER${n}`,
+      url: `https://t.me/+newer${n}`,
+      tags: ["tg"],
+    }))
+    const wider: PolinetccClient = createMemoryPolinetcc({ links: [...(await shortener.list()), ...strangers] })
+    const refusals: unknown[] = []
+    const restored = createShortLinkSync({
+      client: wider,
+      logger: { info: () => {}, warn: () => {}, error: (fields: unknown) => refusals.push(fields) },
+    })
+    await sql`UPDATE tg_groups SET link = NULL WHERE telegram_id = -15`
+    await sql`UPDATE tg_groups SET link = 'https://t.me/+night' WHERE telegram_id = -16`
+    assert.deepEqual(await restored.syncAll(), { pushed: 1, removed: 1, pending: 0, error: null })
+    assert.equal(refusals.length, 1)
+    const isStranger = ({ code }: { code: string }) => code.startsWith("NEWER")
+    assert.equal((await wider.list()).filter(isStranger).length, 11)
+    assert.deepEqual(
+      (await wider.list()).filter((link) => !isStranger(link)),
+      await expected()
+    )
+    // Up to ten are what somebody added by hand.
+    await wider.remove(strangers[0].code)
+    assert.deepEqual(await restored.syncAll(), { pushed: 0, removed: 10, pending: 0, error: null })
+    assert.equal(refusals.length, 1)
+    await shortLinks.syncAll()
+    await assertInStep()
+    checked.push("the nightly run deletes no links when the shortener has many that the database never had")
 
     const errors: string[] = []
     let clock = 0
@@ -258,6 +317,12 @@ await withMigrationDatabase("group_short_links", async (db) => {
     // Without any group left, a full sync removes the codes it knows and empties nothing else.
     const namespace: PolinetccClient = createMemoryPolinetcc({ links: await shortener.list() })
     await namespace.upsert("STRANGER", "https://t.me/+stranger", [])
+    // The code of a group deleted long ago, put back by hand.
+    assert.equal(
+      (await sql`SELECT synced_target FROM common_group_join_links WHERE code = ${wa}`)[0].synced_target,
+      null
+    )
+    await namespace.upsert(wa, "https://t.me/+stranger", [])
     await sql`DELETE FROM tg_groups`
     await sql`DELETE FROM wa_groups`
     const emptied = await createShortLinkSync({ client: namespace }).syncAll()

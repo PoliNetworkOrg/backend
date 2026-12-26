@@ -7,20 +7,21 @@ export type ShortLink = ShortLinkInput
 
 /**
  * The groups' namespace on polinet.cc. Codes are case-insensitive, and every write can be repeated safely. Each method
- * rejects with a {@link PolinetccError}.
+ * rejects with a {@link PolinetccError}, or with the reason of `signal` once that is aborted: a write may then have
+ * arrived or not.
  */
 export type PolinetccClient = {
   /** Creates the link, or replaces its target and tags. Its clicks are kept. */
   upsert(code: string, url: string, tags: string[]): Promise<ShortLink>
   /** Deletes the link. One that doesn't exist is not an error. */
-  remove(code: string): Promise<void>
+  remove(code: string, options?: { signal?: AbortSignal }): Promise<void>
   /**
    * Upserts every entry, all or nothing, at most 5,000. With `prune` it also deletes **every other link** of the
    * namespace, so an empty list empties it.
    */
-  sync(entries: ShortLinkInput[], options: { prune: boolean }): Promise<SyncResult>
+  sync(entries: ShortLinkInput[], options: { prune: boolean; signal?: AbortSignal }): Promise<SyncResult>
   /** Every link of the namespace, by code. */
-  list(): Promise<ShortLink[]>
+  list(options?: { signal?: AbortSignal }): Promise<ShortLink[]>
   /** The public URL of a code. The only place that builds one; it doesn't check that the link exists. */
   joinUrl(code: string): string
 }

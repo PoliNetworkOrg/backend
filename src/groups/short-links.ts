@@ -4,7 +4,7 @@
  * What is left to do is never queued: a code is pending when the link its group should have there differs from
  * `synced_target`, the last one pushed. So whatever fails, or changes meanwhile, is found again by the next run.
  */
-import { and, eq, isNotNull, max, type SQL, sql } from "drizzle-orm"
+import { eq, max, type SQL, sql } from "drizzle-orm"
 import { DB, SCHEMA, VIEWS } from "@/db"
 import { logger as defaultLogger } from "@/logger"
 import { type PolinetccClient, PolinetccError, polinetcc } from "@/polinetcc"
@@ -17,6 +17,13 @@ const GROUPS = VIEWS.GROUPS.groupsView
 const BATCH = 500
 /** How long links may stay pending before it is worth an alert. */
 const ALERT_MS = 60 * 60 * 1000
+/**
+ * The most links with a code this database never gave that the nightly run deletes. Codes are never deleted here, so more
+ * of them than a person adds by hand mean that the database lost groups, such as after restoring an old backup.
+ */
+const MAX_STRANGERS = 10
+/** `synced_target` while nobody knows what the shortener has: a write was sent, its result not yet recorded. */
+const UNKNOWN = ""
 
 /**
  * The link a code should have on the shortener; null for none: the group was deleted, has no invite, or its column holds
@@ -26,8 +33,8 @@ const target = sql<string | null>`CASE WHEN ${GROUPS.link} ~* '^https?://(t[.]me
   THEN ${GROUPS.link} END`
 const isPending = sql`${JOIN_LINKS.syncedTarget} IS DISTINCT FROM ${target}`
 
-type Row = { code: string; platform: "tg" | "wa"; target: string | null }
-type Mark = { code: string; target: string | null }
+type Row = { code: string; platform: "tg" | "wa"; target: string | null; synced: string | null }
+type Mark = Pick<Row, "code" | "target">
 
 export type ShortLinkRun = {
   /** Links created or given another target. */
@@ -64,7 +71,7 @@ export function createShortLinkSync({ client, db = DB, logger = defaultLogger, n
 
   const read = (where?: SQL): Promise<Row[]> =>
     db
-      .select({ code: JOIN_LINKS.code, platform: JOIN_LINKS.platform, target })
+      .select({ code: JOIN_LINKS.code, platform: JOIN_LINKS.platform, target, synced: JOIN_LINKS.syncedTarget })
       .from(JOIN_LINKS)
       .leftJoin(GROUPS, eq(GROUPS.code, JOIN_LINKS.code))
       .where(where)
@@ -88,6 +95,16 @@ export function createShortLinkSync({ client, db = DB, logger = defaultLogger, n
   }
 
   /**
+   * Before each write to the shortener. If its answer or its mark is lost, the shortener may have the new link: the code
+   * must stay pending also when the group goes back to the link of before.
+   */
+  async function forget(rows: readonly Row[]) {
+    if (rows.length === 0) return
+    await db.execute(sql`UPDATE ${JOIN_LINKS} SET synced_target = ${UNKNOWN}
+      WHERE ${JOIN_LINKS.code} IN (SELECT jsonb_array_elements_text(${JSON.stringify(rows.map(({ code }) => code))}::text::jsonb))`)
+  }
+
+  /**
    * One run at a time, across processes too: two at once could reach the shortener in the wrong order and leave an old
    * link there, marked as the new one. The transaction only holds the lock. `work` writes outside it, so that no group's
    * code stays locked while the shortener is slow: deleting the group would wait for it.
@@ -106,45 +123,67 @@ export function createShortLinkSync({ client, db = DB, logger = defaultLogger, n
   const entry = ({ code, platform, target }: Row & { target: string }) => ({ code, url: target, tags: [platform] })
   const hasTarget = (row: Row): row is Row & { target: string } => row.target !== null
 
+  async function removeEach(client: PolinetccClient, rows: readonly Row[], done: ShortLinkRun, signal?: AbortSignal) {
+    for (const row of rows) {
+      signal?.throwIfAborted()
+      await forget([row])
+      await client.remove(row.code, { signal })
+      await mark([{ code: row.code, target: null }])
+      done.removed++
+    }
+  }
+
   async function push(client: PolinetccClient, done: ShortLinkRun, signal?: AbortSignal) {
     const rows = await read(isPending)
     const wanted = rows.filter(hasTarget)
     for (let start = 0; start < wanted.length; start += BATCH) {
       signal?.throwIfAborted()
       const batch = wanted.slice(start, start + BATCH)
-      await client.sync(batch.map(entry), { prune: false })
+      await forget(batch)
+      await client.sync(batch.map(entry), { prune: false, signal })
       await mark(batch)
       done.pushed += batch.length
     }
-    for (const { code } of rows.filter((row) => !hasTarget(row))) {
-      signal?.throwIfAborted()
-      await client.remove(code)
-      await mark([{ code, target: null }])
-      done.removed++
-    }
+    await removeEach(
+      client,
+      rows.filter((row) => !hasTarget(row)),
+      done,
+      signal
+    )
   }
 
   async function syncAll(client: PolinetccClient, done: ShortLinkRun, signal?: AbortSignal) {
     const rows = await read()
     const wanted = rows.filter(hasTarget)
-    // An empty list would empty the namespace, and the links' clicks with it: remove only the codes known to be there.
-    if (wanted.length === 0) return push(client, done, signal)
-    signal?.throwIfAborted()
-    const result = await client.sync(wanted.map(entry), { prune: true })
-    await mark(wanted)
-    await db
-      .update(JOIN_LINKS)
-      .set({ syncedTarget: null, syncedAt: sql`now()` })
-      .where(
-        and(
-          isNotNull(JOIN_LINKS.syncedTarget),
-          sql`${JOIN_LINKS.code} IN (SELECT jsonb_array_elements_text(${JSON.stringify(
-            rows.filter((row) => !hasTarget(row)).map((row) => row.code)
-          )}::text::jsonb))`
-        )
+    const unwanted = rows.filter((row) => !hasTarget(row))
+    const known = new Set(rows.map(({ code }) => code))
+    const present = new Set((await client.list({ signal })).map(({ code }) => code))
+    const strangers = [...present].filter((code) => !known.has(code)).length
+    if (strangers > MAX_STRANGERS)
+      logger.error(
+        { strangers, present: present.size, known: known.size },
+        "[groups] short links: polinet.cc has many links that this database never had, so none of them was deleted"
       )
-    done.pushed = result.created + result.updated
-    done.removed = result.deleted
+    // Deleting a link deletes its clicks too, for good. An empty list would delete them all.
+    const prune = wanted.length > 0 && strangers <= MAX_STRANGERS
+
+    if (wanted.length > 0) {
+      signal?.throwIfAborted()
+      await forget((prune ? rows : wanted).filter((row) => row.synced !== row.target))
+      const result = await client.sync(wanted.map(entry), { prune, signal })
+      await mark(wanted)
+      done.pushed = result.created + result.updated
+      done.removed = result.deleted
+    }
+    if (!prune)
+      await removeEach(
+        client,
+        unwanted.filter(({ code }) => present.has(code)),
+        done,
+        signal
+      )
+    // The others are gone, or never were there.
+    await mark(unwanted.filter((row) => row.synced !== null))
   }
 
   async function run(name: string, work: typeof push, signal?: AbortSignal): Promise<ShortLinkRun | null> {

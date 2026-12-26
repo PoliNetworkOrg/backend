@@ -120,6 +120,10 @@ The nightly run of the group matchers (`runMatchersNightly`, the `group-matchers
 `common_group_suggestions` without a `decided_by`. The same run started from the dashboard, `groups.suggestions.run`, is
 recorded with each link it made.
 
+The sync of the groups' short links (`src/groups/short-links.ts`, see [Short links](#short-links)) is not in the log
+either: it only passes on to polinet.cc the invite links that recorded mutations have changed, and notes in
+`common_group_join_links` what it pushed and when.
+
 ## Dashboard counts
 
 Admin's Overview shows totals and trends. Each one has a procedure that counts in PostgreSQL (or in Microsoft Graph) and
@@ -175,10 +179,6 @@ Telegram names, usernames and messages are encrypted field by field, in a format
 column, with a username blind index for lookups. [docs/telegram-encryption.md](docs/telegram-encryption.md) describes
 the format, the rollout of backend#136 that replaced the legacy zero-IV format, and what that means for restoring older
 backups.
-
-The sync of the groups' short links (`src/groups/short-links.ts`, see [Short links](#short-links)) is not in the log
-either: it only passes on to polinet.cc the invite links that recorded mutations have changed, and notes in
-`common_group_join_links` what it pushed and when.
 
 ## Process lifecycle
 
@@ -771,16 +771,22 @@ where every group with an invite link has a permanent short URL, `polinet.cc/g/<
   keeps its own, since `hide` only controls listing.
 - **What is pending** is never queued: it is every code whose group's link differs from `synced_target`. A failure or a
   change halfway is found again by the next run, and the first run after the shortener is configured pushes every group.
+  Each write first empties `synced_target`: if its result is lost, the code stays pending, whatever link the group has by
+  then.
 - **When.** Each group mutation starts a push in the background after it commits, and neither waits for it nor fails with
   it. The `group-short-links` job pushes what is still pending every 5 minutes, in requests of 500 links. At 04:47
   `group-short-links-full` sends the whole list with `prune`, which repairs what was changed on the shortener and
-  **deletes every link of the namespace that isn't a group's**. One request takes at most 5,000 links. With no group left
-  it removes only the codes it knows, so an empty database doesn't empty the namespace.
+  **deletes every link of the namespace that isn't a group's**. One request takes at most 5,000 links.
+- **What the nightly run never deletes.** A deleted link loses its clicks for good, and a database restored from an old
+  backup lacks the newest groups. Join codes are never deleted here, so when polinet.cc has more than 10 links whose code
+  this database never gave, the run leaves them all and logs an error. With no group left it removes only the codes it
+  knows, so an empty database doesn't empty the namespace.
 - **One run at a time**, across processes too (an advisory lock), so that an older link never overwrites a newer one.
 - **State.** `groups.shortLinks.status` (`admin:access`) gives the dashboard `enabled`, `pending` and `lastSyncedAt`: when
   the shortener last took a change or the nightly list. Each run that did something logs its counts. When links stay
   pending for more than an hour, the log has an error every hour, and `pn_job_oldest_age_seconds{queue="group_short_links"}`
-  has their age ([runbook](docs/operations/incident-runbook.md#job-age)).
+  has their age, both counted from when this process first saw them pending
+  ([runbook](docs/operations/incident-runbook.md#job-age)).
 - **Contract.** Requests and answers follow `@polinetwork/polinet.cc`, published by the shortener's repository. It needs
   the release candidate of `@ts-rest/core` 3.53, the first version with zod 4.
 
