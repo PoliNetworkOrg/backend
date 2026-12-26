@@ -51,8 +51,8 @@ purpose for Telegram data.
 It is a grey area rather than a clear ban. Telegram's [standard bot policy](https://telegram.org/privacy-tpa), section 4.4,
 lets bots collect "anonymized diagnostics or usage statistics", but it doesn't apply to bots with a policy of their own, and
 the developer terms prevail over any policy. A count that helps run the bot is easier to defend than one that ranks groups
-on a website, and no policy text makes a ranking "essential". The worst case is Telegram
-closing the bots that moderate every group. The Direttivo chose to stay well clear of the line.
+on a website, and no policy text makes a ranking "essential". The worst case is Telegram closing the bots that moderate
+every group. The Direttivo chose to stay well clear of the line.
 
 ## Rules for anonymous counts
 
@@ -74,12 +74,13 @@ Something that does not fit, such as unique visitors, is not an anonymous count:
 
 ### Clicks on polinet.cc
 
-With PoliNetworkOrg/polinet.cc#61, polinet.cc keeps one total per link and day, and only the day of the last click. The
-backend reads the previous day's totals of the `g` namespace once a night (PoliNetworkOrg/backend#214). Clicks cover
+Since PoliNetworkOrg/polinet.cc#61, polinet.cc keeps one total per link and day, and only the day of the last click. The
+backend will read the totals of the `g` namespace once a night (PoliNetworkOrg/backend#214, not built yet). Clicks cover
 WhatsApp groups too, and they are not joins: nobody can tell whether the person entered the group.
 
 A link may carry a tag from a fixed list saying which part of the **website** showed it (`web-search`, `web-course`,
-`web-popular`), never the course or anything about the visitor. Links the bot hands out carry no tag.
+`web-popular`), never the course or anything about the visitor. Links the bot hands out carry no tag. The published policy
+lists everything we store about clicks, and tags aren't in it: [change it](#still-to-publish) before counting them.
 
 Telegram and WhatsApp stay reachable directly where that is better for people: links are never rerouted just to count them.
 
@@ -102,7 +103,8 @@ counter of our own:
 | Yes or no to "Hai trovato quello che cercavi?", if the person answers | Is the site useful |
 
 - **Never store the text of a search.** People type anything, names included. Only a match with the public catalogue is
-  counted, under the catalogue's code; the rest goes into one "other" total.
+  counted, under the catalogue's code; the rest goes into one "other" total. Today the text is part of the request's URL,
+  which the reverse proxy logs for 30 days; PoliNetworkOrg/web#349 moves it out of there first.
 - **Count on the server,** in the requests the site already receives. A script that makes the browser report usage falls
   under the same rule as cookies (EDPB Guidelines 2/2023, paragraph 33). Moves between pages that need no data from the
   server aren't seen, so page views are an underestimate, good for comparisons.
@@ -134,20 +136,60 @@ There is no consent-based profiling, and no code should prepare for it. If it is
 
 ## Privacy policy
 
-The policy is in the web repository, `src/i18n/messages/{it,en}/privacy.json`; the Italian text prevails. Changes these
-features need:
-
-| Text today | Change | Before |
-| --- | --- | --- |
-| `cookies.technical`: "no analytics or tracking tools" | Say that we count clicks on polinet.cc links and, once it exists, use of the website, anonymously and without cookies | Any new count. polinet.cc's running totals make it inaccurate already |
-| `cookies.technical`: only cookies "needed to sign in" | Add Cloudflare's security cookie (`cf_clearance`), set after its check on `/g/*` | PoliNetworkOrg/polinetwork-cd#41 |
-| `cookies.preferences`: theme, language, favourite classrooms | Add the chosen course, sent to build the page and not stored on our servers | PoliNetworkOrg/web#332 |
-| `retention.items` | Say that anonymous totals are kept without a time limit | PoliNetworkOrg/backend#214 |
-| `retention.items`: no period for Telegram profiles | Say that they are deleted 365 days after the bot last saw the person | Turning on the cleanup of PoliNetworkOrg/backend#297 |
+The [policy](https://polinetwork.org/privacy) is in the web repository, `src/i18n/messages/{it,en}/privacy.json`; the
+Italian text prevails. Every change also updates `UPDATED` in `src/components/privacy/policy.tsx`.
 
 `purposes.noMarketing` ("not used for marketing or profiling") and `automated.rules` stay true and stay as they are.
 
+### Published
+
+On 26 December 2026, with PoliNetworkOrg/web#350:
+
+| Text | What it says | What it allows |
+| --- | --- | --- |
+| `cookies.clicks` | Clicks on polinet.cc links are counted anonymously and without cookies: the total, each day's and the day of the last | PoliNetworkOrg/polinet.cc#61, PoliNetworkOrg/backend#214 |
+| `retention.items.clicks` | The counts have no time limit | The same |
+| `retention.items.profiles` | Telegram profiles are kept for 365 days after the last activity the bots record | `TG_USERS_CLEANUP=on` (PoliNetworkOrg/backend#297), PoliNetworkOrg/telegram#202 |
+
+The profile period is a promise: it holds only once `TG_USERS_CLEANUP=on` is set in production.
+
+### Still to publish
+
+Each change is published with its feature or before it, never after:
+
+| Text | Change | Before |
+| --- | --- | --- |
+| `cookies.technical` | Add Cloudflare's security cookie, [text below](#cloudflares-cookie) | PoliNetworkOrg/polinetwork-cd#41 |
+| `cookies.preferences` | Add the chosen course, [text below](#chosen-course) | PoliNetworkOrg/web#332 |
+| `cookies.clicks` | Add which part of the website showed the link | Counting tags, if they are built (PoliNetworkOrg/backend#214) |
+| `cookies`, `retention.items` | Add the anonymous counts of the website. The text depends on how they are collected | PoliNetworkOrg/web#349 |
+| `data.telegram`, `purposes.items` | Add the anonymous daily totals for the moderation service, if they stay | The outcome of PoliNetworkOrg/backend#298 |
+
+#### Cloudflare's cookie
+
+Replaces the first sentence of `cookies.technical`. Check "a few hours" against the challenge passage set in Cloudflare.
+
+- IT: `I servizi usano solo cookie tecnici: quelli necessari per accedere all’account e mantenere attiva la sessione e, per
+  chi apre il link di un gruppo su polinet.cc, il cookie di sicurezza di Cloudflare (cf_clearance), che ricorda per alcune
+  ore che la verifica contro gli accessi automatici è stata superata.`
+- EN: `The services only use technical cookies: those needed to sign in to the account and keep the session active and, for
+  those who open a group’s link on polinet.cc, Cloudflare’s security cookie (cf_clearance), which remembers for a few hours
+  that the check against automated access was passed.`
+
+#### Chosen course
+
+Replaces the first sentence of `cookies.preferences`.
+
+- IT: `Alcune preferenze, come il tema, la lingua, le aule preferite e il corso di studi scelto, vengono salvate solo nel
+  browser dell’Interessato. Il corso scelto viene inviato ai server del Titolare solo per mostrare i gruppi corrispondenti,
+  e non viene conservato.`
+- EN: `Some preferences, such as the theme, the language, favourite classrooms and the chosen degree course, are stored only
+  in the Data Subject’s browser. The chosen course is sent to the Controller’s servers only to show the matching groups, and
+  is not kept.`
+
 ## Still to decide
+
+Each point has its own issue, and what is written here holds until it is decided:
 
 - **Telegram counts in the dashboard.** Messages per day in all groups (`tg_message_days`) and new Telegram users per day
   (`tg.users.getCreationHistory`) stay for now: they show how much there is to moderate, which is part of running the
