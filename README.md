@@ -253,7 +253,8 @@ exist. They are on or off for everyone. Settings that differ per deployment (URL
   stay. **`await switches.isOnNow(name)`** asks the database, for jobs that delete data: if it can't answer, the switch
   counts as off.
 - **`switches.list`** (`audit:read`) shows every switch with its last change. **`switches.set`** (`switches:manage`) changes
-  one: it needs a reason and the state the caller saw, and answers `CONFLICT` if someone changed it meanwhile. Turning on a
+  one: it needs a reason and the state the caller saw, on or off, and answers `CONFLICT` if it is in the other one by then
+  (not if it was changed and changed back). Turning on a
   switch with `deletes: true` also needs its name in `confirm`, and is refused when what it would delete can't be counted;
   **`switches.preview`** gives that count beforehand. `error.data.reason` says why a call was refused (`SwitchRefusal` in
   `src/switches/service.ts`).
@@ -261,7 +262,7 @@ exist. They are on or off for everyone. Settings that differ per deployment (URL
 
 **Environment values.** A switch that replaced a variable names it in `legacyEnv`. At startup, if the variable is `on` or
 `off`, its value is stored with a null `changed_by`, so the variable keeps deciding until a person changes the switch. From
-then on it is ignored, with a log line. Any other value is ignored with a warning.
+then on it is ignored, with a log line. Removing the variable keeps the last value copied from it, not the default. Any other value is ignored with a warning.
 
 **To add one:** add it to `SWITCHES`, with the value that is safe when nothing is stored as its default, and a `reviewBy`
 date unless it is `permanent`. Test both values. If turning it on starts deleting data, set `deletes: true`, add its count

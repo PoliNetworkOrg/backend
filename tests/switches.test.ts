@@ -12,7 +12,7 @@ const by = (changedBy: string | null, on: boolean, reason = "Before"): Omit<Stor
   changedAt: new Date("2026-12-01T00:00:00Z"),
 })
 
-function harness(options: { now?: Date; count?: () => Promise<number>; readLimitMs?: number } = {}) {
+function harness(options: { now?: Date; count?: () => Promise<number>; limitMs?: number } = {}) {
   const memory = memoryStore()
   const { lines, log } = recordingLog()
   const count = options.count ?? (async () => 12)
@@ -22,7 +22,7 @@ function harness(options: { now?: Date; count?: () => Promise<number>; readLimit
     store: memory.store,
     log,
     now: () => options.now ?? NOW,
-    readLimitMs: options.readLimitMs,
+    limitMs: options.limitMs,
   })
   const put = (name: string, value: Omit<StoredSwitch, "name">) => memory.rows.set(name, { name, ...value })
   return { ...memory, lines, switches, put }
@@ -90,12 +90,19 @@ describe("reading", () => {
   })
 
   it("counts a read that never answers as failed", async () => {
-    const { switches, store } = harness({ readLimitMs: 5 })
-    store.find = () => new Promise(() => {})
-    store.all = () => new Promise(() => {})
+    const { switches, store } = harness({ limitMs: 5 })
+    const signals: AbortSignal[] = []
+    const never = (signal: AbortSignal) => {
+      signals.push(signal)
+      return new Promise<never>(() => {})
+    }
+    store.find = (_, signal) => never(signal)
+    store.all = never
     expect(await switches.isOnNow("safe")).toBe(false)
     await switches.refresh()
     expect(switches.isOn("safe")).toBe(true)
+    // Told to stop, so that it doesn't hold a connection.
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true])
   })
 
   it("never lets a read that started before a change bring the old value back", async () => {
@@ -154,6 +161,14 @@ describe("environment values", () => {
     await running.stop()
     expect(rows.size).toBe(0)
     expect(lines).toEqual(["warn [SWITCHES] ignoring a variable that is neither on nor off"])
+  })
+})
+
+describe("a copy that never ends", () => {
+  it("fails the startup", async () => {
+    const { switches, store } = harness({ limitMs: 5 })
+    store.update = () => new Promise(() => {})
+    await expect(switches.start({ env: { SAFE_FEATURE: "off" } })).rejects.toThrow("no answer in 5 ms")
   })
 })
 

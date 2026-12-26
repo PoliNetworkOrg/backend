@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server"
 import { romeDay } from "@/utils/calendar"
 import { ReasonError } from "@/utils/reason"
+import { withinLimit } from "@/utils/wait"
 import type { CountDeletion, Deletion } from "./deletions"
 import type { SwitchDefinition, SwitchRegistry } from "./registry"
 
@@ -11,8 +12,9 @@ export type SwitchValue = { on: boolean; reason: string | null; changedBy: strin
 export type StoredSwitch = SwitchValue & { name: string }
 
 export type SwitchStore = {
-  all(): Promise<StoredSwitch[]>
-  find(name: string): Promise<StoredSwitch | null>
+  /** Reads stop on the database when `signal` aborts, so that they don't pile up on its connections. */
+  all(signal: AbortSignal): Promise<StoredSwitch[]>
+  find(name: string, signal: AbortSignal): Promise<StoredSwitch | null>
   /**
    * Changes one switch, one caller at a time: `decide` gets the stored value and answers the new one, or null to leave
    * it. Nothing is written when it throws. Returns what is stored afterwards.
@@ -25,7 +27,7 @@ export type SwitchRefusal = "unknown_switch" | "switch_changed" | "confirm_misma
 
 const REFUSALS: Record<SwitchRefusal, { code: TRPCError["code"]; message: string }> = {
   unknown_switch: { code: "NOT_FOUND", message: "This switch does not exist" },
-  switch_changed: { code: "CONFLICT", message: "Someone changed this switch meanwhile" },
+  switch_changed: { code: "CONFLICT", message: "This switch is no longer in the state you saw" },
   confirm_mismatch: { code: "BAD_REQUEST", message: "This switch deletes data: confirm with its name" },
   count_unavailable: { code: "SERVICE_UNAVAILABLE", message: "Cannot count what this switch would delete" },
 }
@@ -63,8 +65,8 @@ type Log = {
 
 /** How often each process reads the switches again. */
 export const REFRESH_MS = 5_000
-/** A read that takes longer has failed, so that a hanging connection never stops the next ones. */
-const READ_LIMIT_MS = 3_000
+/** A read, or a copy at startup, that takes longer has failed: a hanging connection holds up nothing for longer. */
+const LIMIT_MS = 3_000
 
 export function createSwitches<Registry extends SwitchRegistry>({
   registry,
@@ -72,7 +74,7 @@ export function createSwitches<Registry extends SwitchRegistry>({
   store,
   log,
   now,
-  readLimitMs = READ_LIMIT_MS,
+  limitMs = LIMIT_MS,
 }: {
   registry: Registry
   /** What each switch with `deletes: true` would delete. */
@@ -80,7 +82,7 @@ export function createSwitches<Registry extends SwitchRegistry>({
   store: SwitchStore
   log: Log
   now: () => Date
-  readLimitMs?: number
+  limitMs?: number
 }) {
   type Name = keyof Registry & string
 
@@ -104,12 +106,14 @@ export function createSwitches<Registry extends SwitchRegistry>({
     }
   }
 
+  const readAll = () => withinLimit((signal) => store.all(signal), limitMs)
+
   async function load() {
     let rows: StoredSwitch[]
     let before: number
     do {
       before = changes
-      rows = await within(store.all(), readLimitMs)
+      rows = await readAll()
     } while (before !== changes)
     values = new Map(rows.map((row) => [row.name, row.on]))
   }
@@ -137,11 +141,13 @@ export function createSwitches<Registry extends SwitchRegistry>({
       const on = value === "on"
       const reason = `Copied from ${legacyEnv}`
       let copied = false
-      const stored = await store.update(name, (current) => {
+      const decide = (current: StoredSwitch | null): SwitchValue | null => {
         if (current && (current.changedBy !== null || (current.on === on && current.reason === reason))) return null
         copied = true
         return { on, reason, changedBy: null, changedAt: now() }
-      })
+      }
+      // One that is late fails the startup; if it still arrives, it stores what the next startup would.
+      const stored = await withinLimit(() => store.update(name, decide), limitMs)
       if (copied) log.info({ switch: name, variable: legacyEnv, on }, "[SWITCHES] copied a variable")
       else if (stored?.changedBy != null)
         log.info({ switch: name, variable: legacyEnv }, "[SWITCHES] ignoring a variable: a person set the switch")
@@ -166,7 +172,7 @@ export function createSwitches<Registry extends SwitchRegistry>({
     /** The stored value, for jobs that delete data: false when it can't be read. */
     async isOnNow(name: Name): Promise<boolean> {
       try {
-        return stateOf(name, await within(store.find(name), readLimitMs)).on
+        return stateOf(name, await withinLimit((signal) => store.find(name, signal), limitMs)).on
       } catch (err) {
         log.error({ err, switch: name }, "[SWITCHES] cannot read a switch: taking it as off")
         return false
@@ -178,7 +184,7 @@ export function createSwitches<Registry extends SwitchRegistry>({
 
     /**
      * Copies the environment's values, reads the switches, and reads them again every `everyMs` until `stop`. Fails if
-     * the first read does.
+     * the copy or the first read does, or is late.
      */
     async start({
       env,
@@ -207,7 +213,7 @@ export function createSwitches<Registry extends SwitchRegistry>({
     definition: definitionOf,
 
     async list(): Promise<SwitchState[]> {
-      const stored = new Map((await store.all()).map((row) => [row.name, row]))
+      const stored = new Map((await readAll()).map((row) => [row.name, row]))
       return Object.keys(registry).map((name) => stateOf(name, stored.get(name) ?? null))
     },
 
@@ -239,16 +245,3 @@ export function createSwitches<Registry extends SwitchRegistry>({
 }
 
 export type Switches = Pick<ReturnType<typeof createSwitches>, "definition" | "list" | "preview" | "set">
-
-/** `promise`, or an error after `ms`: what it waited for is then ignored. */
-async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer in ${ms} ms`)), ms)
-  })
-  try {
-    return await Promise.race([promise, late])
-  } finally {
-    clearTimeout(timer)
-  }
-}

@@ -45,7 +45,8 @@ The switches are listed in [`src/switches/registry.ts`](../../src/switches/regis
 **In Admin** (a Master Admin): open Switches, turn it off and write why. Every process follows within 5 seconds, and
 the audit log keeps who, when and why. A deleting job that is already running may go on until its run ends.
 
-**If Admin is down**, someone with access to the production database runs this, with the switch's name and their own
+**If Admin is down or refuses the change** (it refuses everyone until Auth has the permission `switches:manage`,
+[auth#123](https://github.com/PoliNetworkOrg/auth/issues/123)), someone with access to the production database runs this, with the switch's name and their own
 name and reason. It works whether or not the switch was ever changed:
 
 ```sql
@@ -57,6 +58,10 @@ ON CONFLICT (name) DO UPDATE SET
 
 Keep `changed_by` set: while it is null, a restart copies the old environment variable over the value. The audit log
 doesn't record this change, so note the time in the incident record.
+
+**During a deploy or after a rollback**, a release from before the switch existed doesn't read it: it follows its old
+environment variable. Wait until no pod of that release serves, or set the variable in polinetwork-cd too, then check
+the feature itself.
 
 ## Contacts
 

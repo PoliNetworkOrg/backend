@@ -139,6 +139,42 @@ try {
   }
   checked.push("the runbook's SQL turns a switch off with or without a row, and a restart keeps it")
 
+  // A table that can't be read: the late reads and the late copy fail, and none stays behind on its connection.
+  const holder = new SQL({ ...config, password, database, max: 1 })
+  const waiting = async () =>
+    Number(
+      (
+        await admin.unsafe(
+          `SELECT count(*) AS n FROM pg_stat_activity WHERE datname = '${database}' AND wait_event_type = 'Lock'`
+        )
+      )[0].n
+    )
+  await holder.begin(async (tx) => {
+    await tx.unsafe("LOCK TABLE common_switches IN ACCESS EXCLUSIVE MODE")
+    const blocked = createSwitches({
+      registry: SWITCHES,
+      deletions: {},
+      store: createSwitchPgStore(DB),
+      log: recordingLog().log,
+      now: () => new Date(),
+      limitMs: 200,
+    })
+    for (let round = 0; round < 3; round++) assert.equal(await blocked.isOnNow(NAME), false)
+    await blocked.refresh()
+    assert.equal(blocked.isOn(NAME), true)
+    // Well before the 2 seconds PostgreSQL itself allows a statement.
+    const deadline = Date.now() + 1_000
+    while ((await waiting()) > 0 && Date.now() < deadline) await Bun.sleep(10)
+    assert.equal(await waiting(), 0)
+    await assert.rejects(blocked.start({ env: { [VARIABLE]: "on" } }), /no answer in 200 ms/)
+    // The copy can't be cancelled from here: PostgreSQL ends it.
+    const ended = Date.now() + 5_000
+    while ((await waiting()) > 0 && Date.now() < ended) await Bun.sleep(50)
+    assert.equal(await waiting(), 0)
+  })
+  await holder.close()
+  checked.push("late reads are cancelled on the database, and a late copy fails the startup")
+
   // A database that stops answering: the pool is closed under a service that has read its values.
   const connection = new SQL({ ...config, password, database, max: 1 })
   const { log } = recordingLog()
