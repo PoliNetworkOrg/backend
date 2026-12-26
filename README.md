@@ -718,7 +718,7 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
     `ita`/`eng` or the title) +4. The context comes from the caller (the website reads it from the browser), only
     reorders results, and is neither stored nor logged;
   - signals: the clicks on the group's short link, up to +5 on a log scale. Off by default; see
-    [Click signals](#click-signals). Nothing else may be added from Telegram: [docs/groups-privacy.md](docs/groups-privacy.md).
+    [Click signals](#click-signals). Nothing may come from Telegram: [docs/groups-privacy.md](docs/groups-privacy.md).
 - **Order.** Best first; ties by title, platform and id. Groups of one family are listed together where the best of
   them is: duplicates (equal normalised titles) and sections of one exam ("Basi di Dati - Sez. A-L", "… (Sezione
   Cremona)", "Informatica B"). The cohort year used for ranking also identifies the family. It can come from the title
