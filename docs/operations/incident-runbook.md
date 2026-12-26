@@ -56,8 +56,8 @@ ON CONFLICT (name) DO UPDATE SET
   "on" = excluded."on", reason = excluded.reason, changed_by = excluded.changed_by, changed_at = excluded.changed_at;
 ```
 
-Keep `changed_by` set: while it is null, a restart copies the old environment variable over the value. The audit log
-doesn't record this change, so note the time in the incident record.
+Keep `changed_by` set: Admin shows it as who decided. The audit log doesn't record this change, so note the time in the
+incident record.
 
 **During a deploy or after a rollback**, a release from before the switch existed doesn't read it: it follows its old
 environment variable. Wait until no pod of that release serves, or set the variable in polinetwork-cd too, then check

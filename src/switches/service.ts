@@ -7,7 +7,7 @@ import type { SwitchDefinition, SwitchRegistry } from "./registry"
 
 /* The switches' values: README.md, "Switches". */
 
-/** How a value was decided: by a person, or by an environment variable while `changedBy` is null. */
+/** A value and who decided it. A null `changedBy` is a value copied from an environment variable by an earlier release. */
 export type SwitchValue = { on: boolean; reason: string | null; changedBy: string | null; changedAt: Date }
 export type StoredSwitch = SwitchValue & { name: string }
 
@@ -65,7 +65,7 @@ type Log = {
 
 /** How often each process reads the switches again. */
 export const REFRESH_MS = 5_000
-/** A read, or a copy at startup, that takes longer has failed: a hanging connection holds up nothing for longer. */
+/** A read that takes longer has failed: a hanging connection holds up nothing for longer. */
 const LIMIT_MS = 3_000
 
 export function createSwitches<Registry extends SwitchRegistry>({
@@ -129,31 +129,6 @@ export function createSwitches<Registry extends SwitchRegistry>({
     }
   }
 
-  /** Until a person decides, the variables of `legacyEnv` do: each one set to `on` or `off` is stored. */
-  async function copyEnvironment(env: Readonly<Record<string, string | undefined>>) {
-    for (const [name, { legacyEnv }] of Object.entries(registry)) {
-      const value = legacyEnv && env[legacyEnv]
-      if (!value) continue
-      if (value !== "on" && value !== "off") {
-        log.warn({ switch: name, variable: legacyEnv }, "[SWITCHES] ignoring a variable that is neither on nor off")
-        continue
-      }
-      const on = value === "on"
-      const reason = `Copied from ${legacyEnv}`
-      let copied = false
-      const decide = (current: StoredSwitch | null): SwitchValue | null => {
-        if (current && (current.changedBy !== null || (current.on === on && current.reason === reason))) return null
-        copied = true
-        return { on, reason, changedBy: null, changedAt: now() }
-      }
-      // One that is late fails the startup; if it still arrives, it stores what the next startup would.
-      const stored = await withinLimit(() => store.update(name, decide), limitMs)
-      if (copied) log.info({ switch: name, variable: legacyEnv, on }, "[SWITCHES] copied a variable")
-      else if (stored?.changedBy != null)
-        log.info({ switch: name, variable: legacyEnv }, "[SWITCHES] ignoring a variable: a person set the switch")
-    }
-  }
-
   async function count(name: string): Promise<Deletion> {
     try {
       const counter = Object.hasOwn(deletions, name) ? deletions[name] : undefined
@@ -182,18 +157,8 @@ export function createSwitches<Registry extends SwitchRegistry>({
     /** Reads every value into memory. When it can't, the last ones stay. */
     refresh,
 
-    /**
-     * Copies the environment's values, reads the switches, and reads them again every `everyMs` until `stop`. Fails if
-     * the copy or the first read does, or is late.
-     */
-    async start({
-      env,
-      everyMs = REFRESH_MS,
-    }: {
-      env: Readonly<Record<string, string | undefined>>
-      everyMs?: number
-    }) {
-      await copyEnvironment(env)
+    /** Reads the switches now and every `everyMs` until `stop`. Fails if the first read does, or is late. */
+    async start({ everyMs = REFRESH_MS }: { everyMs?: number } = {}) {
       await load()
       let reading: Promise<void> | null = null
       const timer = setInterval(() => {

@@ -57,8 +57,6 @@ try {
   const clean = (batchSize?: number, client: CancellableClient = DB.$client) =>
     cleanTelegramUsers({ client, signal: new AbortController().signal, now, batchSize })
   const count = createDeletions(DB.$client, () => now)["tg-users-cleanup"]
-  /** One start of the backend with these variables. */
-  const start = async (env: Record<string, string>) => (await switches.start({ env })).stop()
   const stored = async () =>
     ((await connection`select user_id::int as id from tg_users order by user_id`) as { id: number }[]).map((r) => r.id)
   const history = async () => {
@@ -105,12 +103,12 @@ try {
   await grant(11, 1, -1, ago(0))
 
   const before = await history()
-  await start({})
   assert.equal(await clean(), null)
   assert.equal((await stored()).length, rows.length)
-  checked.push("deletes nothing without a stored value or a variable")
+  checked.push("deletes nothing until the switch is turned on")
 
-  await start({ TG_USERS_CLEANUP: "on" })
+  const change = { name: "tg-users-cleanup", reason: "Checking the cleanup" }
+  await switches.set({ ...change, on: true, expected: false, confirm: change.name }, "usr_ada")
   assert.deepEqual(await bot.add({ users: [{ id: 12, firstName: "Anna", isBot: false }] }), { error: null })
   // The five that go below, and 14, which is saved again only while the cleanup runs.
   assert.deepEqual(await count(), { count: 6, unit: "Telegram profiles" })
@@ -132,10 +130,8 @@ try {
   const kept = rows.filter(([, , , keep]) => keep).map(([id]) => id)
   assert.deepEqual(await stored(), kept)
   assert.equal((await count()).count, 0)
-  await start({})
   assert.deepEqual(await clean(), { deleted: 0, batches: 1, complete: true })
   assert.deepEqual(await stored(), kept)
-  checked.push("TG_USERS_CLEANUP=on at the first start turns the cleanup on, and it stays on without the variable")
   checked.push(
     "deletes the profiles not seen for 365 days; the bot saving one renews it, and moderation records and current grants keep it"
   )
@@ -157,7 +153,6 @@ try {
   // Turned off while the first batch is deleted. Moderation records and grants still keep some old profiles.
   for (let id = 50; id < 55; id++) await store(id, ago(500), ago(500))
   assert.equal((await count()).count, 5)
-  const change = { name: "tg-users-cleanup", reason: "Checking the stop" }
   const turnedOff: CancellableClient = {
     begin: async (work) => {
       const result = await DB.$client.begin(work)

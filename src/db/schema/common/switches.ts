@@ -9,7 +9,7 @@ export const switches = createTable.common("switches", {
   name: text("name").primaryKey(),
   on: boolean("on").notNull(),
   reason: text("reason"),
-  /** IdP subject of who decided. Null while the value is a copy of an environment variable, which keeps deciding. */
+  /** IdP subject of who decided. Null if an earlier release copied the value from an environment variable. */
   changedBy: text("changed_by"),
   changedAt: timestamp("changed_at", { precision: 3, withTimezone: true }).notNull(),
 })

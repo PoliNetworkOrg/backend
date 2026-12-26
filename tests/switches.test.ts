@@ -130,7 +130,7 @@ describe("reading", () => {
     vi.useFakeTimers()
     const { switches, put } = harness()
     put("safe", by("usr_1", false))
-    const running = await switches.start({ env: {} })
+    const running = await switches.start()
     expect(switches.isOn("safe")).toBe(false)
     put("safe", by("usr_1", true))
     await vi.advanceTimersByTimeAsync(5_000)
@@ -144,7 +144,13 @@ describe("reading", () => {
   it("doesn't start without a first read", async () => {
     const { switches, state } = harness()
     state.fail = true
-    await expect(switches.start({ env: {} })).rejects.toThrow("connection refused")
+    await expect(switches.start()).rejects.toThrow("connection refused")
+  })
+
+  it("doesn't start when the first read never ends", async () => {
+    const { switches, store } = harness({ limitMs: 5 })
+    store.all = () => new Promise(() => {})
+    await expect(switches.start()).rejects.toThrow("no answer in 5 ms")
   })
 
   it("is due for review from its review date, in Rome", async () => {
@@ -153,24 +159,6 @@ describe("reading", () => {
     expect(await due("2027-03-30T21:59:00Z")).toEqual([false, false])
     expect(await due("2027-03-30T22:00:00Z")).toEqual([false, true])
     expect(await due("2028-01-01T00:00:00Z")).toEqual([false, true])
-  })
-})
-
-describe("environment values", () => {
-  it("ignores what is neither on nor off, and says so", async () => {
-    const { switches, rows, lines } = harness()
-    const running = await switches.start({ env: { SAFE_FEATURE: "false", PURGE_FEATURE: "" } })
-    await running.stop()
-    expect(rows.size).toBe(0)
-    expect(lines).toEqual(["warn [SWITCHES] ignoring a variable that is neither on nor off"])
-  })
-})
-
-describe("a copy that never ends", () => {
-  it("fails the startup", async () => {
-    const { switches, store } = harness({ limitMs: 5 })
-    store.update = () => new Promise(() => {})
-    await expect(switches.start({ env: { SAFE_FEATURE: "off" } })).rejects.toThrow("no answer in 5 ms")
   })
 })
 

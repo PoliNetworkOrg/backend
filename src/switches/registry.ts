@@ -16,8 +16,6 @@ type Definition = {
   readonly waitsFor: string | null
   /** The issue or pull request that introduced it. */
   readonly issue: string
-  /** The environment variable (`on` or `off`) that decided before, copied at startup until a person decides. */
-  readonly legacyEnv?: string
 }
 
 /** A switch that isn't permanent says when ("YYYY-MM-DD") to remove it, and its losing path, from the code. */
@@ -37,7 +35,6 @@ export const SWITCHES = {
     reviewBy: null,
     waitsFor: null,
     issue: "https://github.com/PoliNetworkOrg/backend/pull/282",
-    legacyEnv: "TG_DASHBOARD_ACTIONS",
   },
   "tg-users-cleanup": {
     title: "Delete old Telegram profiles",
@@ -49,7 +46,6 @@ export const SWITCHES = {
     reviewBy: "2027-03-31",
     waitsFor: null,
     issue: "https://github.com/PoliNetworkOrg/backend/pull/297",
-    legacyEnv: "TG_USERS_CLEANUP",
   },
   "regulations-compile-cleanup": {
     title: "Delete old regulation previews",
@@ -62,7 +58,6 @@ export const SWITCHES = {
     waitsFor:
       "The dates of use must be complete, 30 days after they started being saved in production: not before 23 January 2027.",
     issue: "https://github.com/PoliNetworkOrg/backend/pull/290",
-    legacyEnv: "REGULATIONS_COMPILE_CLEANUP",
   },
   "groups-click-signals": {
     title: "Rank groups by clicks",
@@ -74,7 +69,6 @@ export const SWITCHES = {
     reviewBy: "2027-06-30",
     waitsFor: "The daily clicks must be collected from polinet.cc (PoliNetworkOrg/backend#214).",
     issue: "https://github.com/PoliNetworkOrg/backend/pull/304",
-    legacyEnv: "GROUPS_CLICK_SIGNALS",
   },
 } as const satisfies SwitchRegistry
 
