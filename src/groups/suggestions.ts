@@ -12,7 +12,7 @@ import {
   hideGroup,
   linkExam,
   linkLabelCourse,
-  lockExamSuggestions,
+  lockGroup,
   settleExamSuggestions,
   type Tx,
   tagGroup,
@@ -285,13 +285,13 @@ export async function decide(
   const failed = (reason: DecisionReason): Decision => ({ id, status: "failed", reason, audit })
   try {
     const decision = await db.transaction(async (tx): Promise<Decision> => {
-      // An exam's other suggestions are settled with this one, so they are all locked, in one order.
-      const [exam] = await tx
-        .select({ platform: SUGGESTIONS.platform, groupId: SUGGESTIONS.groupId, value: SUGGESTIONS.value })
+      // The group first, as every change of its links and suggestions does. A suggestion never changes group.
+      const [about] = await tx
+        .select({ platform: SUGGESTIONS.platform, groupId: SUGGESTIONS.groupId })
         .from(SUGGESTIONS)
-        .where(and(eq(SUGGESTIONS.id, id), eq(SUGGESTIONS.kind, "exam")))
-      if (exam?.platform && exam.groupId !== null)
-        await lockExamSuggestions(tx, { platform: exam.platform, groupId: exam.groupId }, exam.value)
+        .where(eq(SUGGESTIONS.id, id))
+      if (about?.platform && about.groupId !== null)
+        await lockGroup(tx, { platform: about.platform, groupId: about.groupId })
       // Two people deciding at once: the second waits here, then finds it decided.
       const [row] = await tx.select().from(SUGGESTIONS).where(eq(SUGGESTIONS.id, id)).for("update")
       if (!row) return failed("not_found")

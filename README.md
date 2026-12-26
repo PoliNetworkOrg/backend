@@ -824,8 +824,8 @@ or `wa:groups:manage`.
 and an exam can have several groups. There is one table per platform, like the labels, because ids can be equal; a link
 goes when its group is deleted, and follows a Telegram group that migrates to a supergroup.
 
-- **A group that migrates** keeps what a person decided on either row: an exam rejected on one loses the link that the
-  matcher made by itself on the other.
+- **A group that migrates** keeps what people decided on either row, over what the matcher did by itself. Where people
+  decided differently on the two, the new row's decision stays.
 - **`exam_code` has no foreign key**, because each year's import replaces that year's exams. A link to an exam that no
   loaded year has any more stays, without names.
 - **`course_code`** is set only when the group is one course's edition of an exam that others share, such as
@@ -834,8 +834,8 @@ goes when its group is deleted, and follows a Telegram group that migrates to a 
 
 `groups.exams.byCourse` returns a course's exams by track, study year and elective group, each with its groups, and
 `groups.exams.forGroup` a group's exams. `link` and `unlink` need `groups:labels:write`. Linking by hand accepts the
-suggestions for the same exam. Unlinking rejects them, or writes a rejected one if nothing had suggested the exam, so the
-matchers don't bring the link back.
+suggestions for the same exam, and turns a link that the matcher made by itself into that person's. Unlinking rejects
+them, or writes a rejected one if nothing had suggested the exam, so the matchers don't bring the link back.
 
 ### Suggestions
 
@@ -857,7 +857,8 @@ through the code that the direct change uses, and is recorded in the audit log a
   are computed from them only for the foreign keys, which delete a group's suggestions with it.
 
 Two matchers fill the queue (`src/groups/matchers`). They compare names, with no model or network, and run each night
-(the `group-matchers` cron job, 05:11) and on `groups.suggestions.run`. A lock lets one run at a time.
+(the `group-matchers` cron job, 05:11) and on `groups.suggestions.run`. A lock lets one run at a time, and a run and
+people's decisions wait for each other (`holdOffMatchers` in `src/groups/changes.ts`).
 
 - **Exams.** Each visible group's title against the names of every loaded year, in Italian and English. Titles and names
   are first written the same way: case, accents, articles, abbreviations ("Fond.", "Info"), Roman numerals, "Analisi 1"

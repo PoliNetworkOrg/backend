@@ -1,9 +1,9 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm"
+import { eq, inArray, sql } from "drizzle-orm"
 import { DB, SCHEMA } from "@/db"
 import { env } from "@/env"
 import { logger } from "@/logger"
 import { loadCatalogue } from "./catalogue"
-import { linksOf, settleExamSuggestions, type Tx } from "./changes"
+import { holdOffChanges, linksOf, settleExamSuggestions, type Tx } from "./changes"
 import { courseIndex, matchCourseLabels } from "./matchers/courses"
 import { examMatcher } from "./matchers/exams"
 import type { GroupPlatform } from "./ranking"
@@ -95,17 +95,11 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     if (!locked) return { status: "busy", pending: { exam: 0, labelCourse: 0 }, accepted: [] }
 
     const catalogue = await loadCatalogue(tx)
+    // From here to the end no person's change comes between what the run reads and the links it writes.
+    await holdOffChanges(tx)
     const groups = await loadGroups(tx)
     const key = (group: { platform: GroupPlatform | null; groupId: number | null }, examCode = "") =>
       `${group.platform}:${group.groupId}:${examCode}`
-
-    // Before any link is written, as a decision does (`lockExamSuggestions`): the run settles these too.
-    await tx
-      .select({ id: SUGGESTIONS.id })
-      .from(SUGGESTIONS)
-      .where(and(eq(SUGGESTIONS.kind, "exam"), eq(SUGGESTIONS.status, "pending")))
-      .orderBy(asc(SUGGESTIONS.id))
-      .for("update")
 
     const linked = new Set<string>()
     /** Groups whose exams a person has already looked at: nothing is accepted for them without asking. */
@@ -188,13 +182,17 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
           ? [{ groupId: row.groupId, examCode: row.value, courseCode: row.courseCode, source: row.source }]
           : []
       )
-      for (let start = 0; start < rows.length; start += BATCH)
-        await tx
-          .insert(linksOf(platform))
+      // Only the links written here: `run` reports and records them as the matcher's.
+      for (let start = 0; start < rows.length; start += BATCH) {
+        const LINKS = linksOf(platform)
+        const written = await tx
+          .insert(LINKS)
           .values(rows.slice(start, start + BATCH))
           .onConflictDoNothing()
-      for (const { groupId, examCode, courseCode } of rows)
-        accepted.push({ platform, groupId, examCode, courseCode, title: titles.get(key({ platform, groupId })) ?? "" })
+          .returning({ groupId: LINKS.groupId, examCode: LINKS.examCode, courseCode: LINKS.courseCode })
+        for (const link of written)
+          accepted.push({ platform, ...link, title: titles.get(key({ platform, groupId: link.groupId })) ?? "" })
+      }
     }
     // Another source may have proposed the same links and still wait for an answer.
     await settleAccepted(tx, accepted)

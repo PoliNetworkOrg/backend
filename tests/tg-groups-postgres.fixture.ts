@@ -233,6 +233,50 @@ try {
   assert.deepEqual((await lastEvent()).after[0].examCodes, ["200003", "200004"])
   checked.push("a person's refusal on either row outlives an automatic link when a group migrates")
 
+  // The links follow the same rule, with or without a suggestion next to them.
+  await group(-30, "https://t.me/statica", [])
+  await group(-1030, "https://t.me/statica-new", [])
+  await connection`INSERT INTO tg_group_exam_links (group_id, exam_code, course_code, source, created_by_sub)
+    VALUES (-30, '300001', 531, 'manual', 'usr_a'), (-1030, '300001', null, 'matcher', null),
+           (-30, '300002', null, 'manual', 'usr_a'),
+           (-1030, '300003', null, 'manual', 'usr_b'),
+           (-30, '300004', 531, 'manual', 'usr_a'), (-1030, '300004', 532, 'manual', 'usr_b')`
+  await decided(-1030, "300002", "rejected", "usr_b")
+  await decided(-30, "300003", "rejected", "usr_a")
+  await bot.create([{ title: "Statica", telegramId: -1030, link: "https://t.me/statica" }])
+  assert.deepEqual(
+    [
+      ...(await connection`SELECT exam_code AS exam, course_code AS course, source, created_by_sub AS by
+        FROM tg_group_exam_links WHERE group_id = -1030 ORDER BY 1`),
+    ],
+    [
+      { exam: "300001", course: 531, source: "manual", by: "usr_a" },
+      { exam: "300003", course: null, source: "manual", by: "usr_b" },
+      { exam: "300004", course: 532, source: "manual", by: "usr_b" },
+    ]
+  )
+  assert.deepEqual(
+    [...(await connection`SELECT value, status FROM common_group_suggestions WHERE tg_group_id = -1030 ORDER BY 1`)],
+    [{ value: "300002", status: "rejected" }]
+  )
+  checked.push("a person's link beats an automatic one when a group migrates, and the new group's people the old one's")
+
+  // A refusal while the group migrates either moves with it or is refused: it never gets lost.
+  const { decide } = await import("@/groups/suggestions")
+  for (let id = 40; id < 60; id++) {
+    await group(-id, `https://t.me/moving${id}`, [])
+    await suggest(-id, "400001", "pending")
+    const [{ id: suggestion }] = await connection`SELECT id FROM common_group_suggestions WHERE tg_group_id = ${-id}`
+    const [decision] = await Promise.all([
+      decide(DB, { can: () => true, sub: "usr_a" }, suggestion, "rejected"),
+      bot.create([{ title: "Moving", telegramId: -1000 - id, link: `https://t.me/moving${id}` }]),
+    ])
+    const [{ status }] = await connection`SELECT status FROM common_group_suggestions WHERE tg_group_id = ${-1000 - id}`
+    assert.equal(status, decision.status === "done" ? "rejected" : "pending")
+    assert.ok(decision.status === "done" || decision.reason === "not_found", String(decision.reason))
+  }
+  checked.push("a refusal during the migration is not lost")
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await closeBackend?.()

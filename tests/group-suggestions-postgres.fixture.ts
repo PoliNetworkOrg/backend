@@ -472,6 +472,48 @@ try {
   await connection`DELETE FROM tg_groups WHERE telegram_id = 20`
   checked.push("an exam linked and unlinked by hand is not linked again")
 
+  // Asking by hand for the link that the matcher made confirms it: it becomes that person's.
+  const automatic = await idOf("exam", 12, "100009")
+  await events()
+  await editor.exams.link({ platform: "tg", groupId: 12, examCode: "100009" })
+  await editor.exams.link({ platform: "tg", groupId: 12, examCode: "100009" }) // Nothing to confirm any more.
+  assert.deepEqual(
+    (await events()).map((event) => [event.action, event.before, event.after]),
+    [
+      [
+        "groups.exams.link",
+        { examCode: "100009", courseCode: null, source: "matcher" },
+        { examCode: "100009", courseCode: null, source: "manual" },
+      ],
+    ]
+  )
+  assert.equal((await suggestions()).find((row) => row.id === automatic)?.decidedBy, "usr_editor")
+  checked.push("a person who asks for an automatic link confirms it")
+
+  // A run waits for a change in progress, and then sees that a person has decided on the group.
+  await tg(21, "Fisica Tecnica")
+  let run: ReturnType<typeof editor.suggestions.run> | undefined
+  await connection.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock_shared(hashtext('group_changes'))`
+    await tx`INSERT INTO tg_group_exam_links (group_id, exam_code, source, created_by_sub)
+      VALUES (21, '100001', 'manual', 'usr_a')`
+    run = editor.suggestions.run()
+    assert.equal(await Promise.race([run, Bun.sleep(500).then(() => "waiting")]), "waiting")
+  })
+  assert.deepEqual(await run, { status: "done", pending: { exam: 1, labelCourse: 0 }, accepted: 0 })
+  assert.equal(await statusOf(await idOf("exam", 21, "100005")), "pending")
+  await connection`DELETE FROM tg_groups WHERE telegram_id = 21`
+  checked.push("a run links nothing for a group that a person is deciding on")
+
+  await tg(22, "Cineforum")
+  const same = { platform: "tg", groupId: 22, examCode: "100005" } as const
+  for (let round = 0; round < 20; round++) {
+    await editor.exams.link(same)
+    await Promise.all([editor.exams.unlink(same), editor.exams.link(same), editor.exams.unlink(same)])
+  }
+  await connection`DELETE FROM tg_groups WHERE telegram_id = 22`
+  checked.push("linking and unlinking an exam at once never fails")
+
   // The same exam from two sources, decided at once, and linked by hand at the same time.
   for (let id = 100; id < 120; id++) {
     await tg(id, "Cineforum")

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm"
+import { and, eq, inArray, sql } from "drizzle-orm"
 import { type DB, SCHEMA } from "@/db"
 import { courses as COURSES, exams as EXAMS } from "@/db/schema/polimi"
 import { ReasonError } from "@/utils/reason"
@@ -31,6 +31,31 @@ export type ChangeReason = "group_not_found" | "label_not_found" | "exam_not_fou
 export class ChangeRefused extends ReasonError<ChangeReason> {}
 
 export const linksOf = (platform: GroupPlatform) => (platform === "tg" ? TG_LINKS : WA_LINKS)
+
+/**
+ * Keeps the matcher run out until the transaction ends: it reads which exams people decided on, and then links the
+ * others. Changes don't wait for each other here, only for a run, which takes under a second. Take it before any row.
+ */
+export const holdOffMatchers = (tx: Tx) =>
+  tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtext('group_changes'))`)
+/** The run's side: waits for the changes in progress, and holds off the next ones. */
+export const holdOffChanges = (tx: Tx) => tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('group_changes'))`)
+
+/**
+ * Locks a group before its exam links or suggestions change. Accepting, linking and unlinking each write a link and
+ * settle every source's suggestions of it, so two on one group take turns; and so do they with a group that migrates
+ * or is deleted. Nothing is locked when the group is gone.
+ */
+export async function lockGroup(tx: Tx, { platform, groupId }: GroupRef) {
+  await holdOffMatchers(tx)
+  if (platform === "tg")
+    await tx
+      .select({ id: TG_GROUPS.telegramId })
+      .from(TG_GROUPS)
+      .where(eq(TG_GROUPS.telegramId, groupId))
+      .for("no key update")
+  else await tx.select({ id: WA_GROUPS.id }).from(WA_GROUPS).where(eq(WA_GROUPS.id, groupId)).for("no key update")
+}
 
 async function assertGroupExists(db: Reader, { platform, groupId }: GroupRef) {
   const groups =
@@ -72,6 +97,10 @@ export async function hideGroup(tx: Tx, { platform, groupId }: GroupRef) {
 export type ExamLink = { examCode: string; courseCode: number | null; source: LinkSource }
 const linkState = ({ examCode, courseCode, source }: ExamLink): ExamLink => ({ examCode, courseCode, source })
 
+/** Whether no person made or confirmed a link. */
+export const isAutomatic = (link: { createdBySub: string | null; modifiedBySub: string | null }) =>
+  link.createdBySub === null && link.modifiedBySub === null
+
 async function assertCourseExists(db: Reader, courseCode: number) {
   const [course] = await db.select({ code: COURSES.code }).from(COURSES).where(eq(COURSES.code, courseCode)).limit(1)
   if (!course) throw new ChangeRefused("course_not_found", "No Politecnico course has this code")
@@ -79,11 +108,11 @@ async function assertCourseExists(db: Reader, courseCode: number) {
 
 /**
  * Links a group to an exam of any loaded year, or changes the course of a link that exists. A link already as asked is
- * left alone, with its source.
+ * left alone, unless the matcher made it by itself: then it becomes the person's who asks for it.
  */
 export async function linkExam(tx: Tx, group: GroupRef, link: ExamLink, sub: string) {
+  await lockGroup(tx, group)
   await assertGroupExists(tx, group)
-  await lockExamSuggestions(tx, group, link.examCode)
   const [exam] = await tx
     .select({ examCode: EXAMS.examCode })
     .from(EXAMS)
@@ -103,7 +132,7 @@ export async function linkExam(tx: Tx, group: GroupRef, link: ExamLink, sub: str
   const same = and(eq(LINKS.groupId, group.groupId), eq(LINKS.examCode, link.examCode))
   const [old] = await tx.select().from(LINKS).where(same).for("update")
   const before = linkState(old)
-  if (old.courseCode === link.courseCode) return { changed: false, before, after: before }
+  if (old.courseCode === link.courseCode && !isAutomatic(old)) return { changed: false, before, after: before }
   const [updated] = await tx
     .update(LINKS)
     .set({ courseCode: link.courseCode, source: link.source, modifiedBySub: sub })
@@ -121,26 +150,12 @@ const examSuggestions = (group: GroupRef, examCodes: readonly string[]) =>
   )
 
 /**
- * Locks every source's suggestion of an exam for a group, before anything about it changes. Accepting one of them,
- * linking and unlinking all write the link and settle all of these: taking them first and in one order, two such
- * changes wait for each other instead of deadlocking.
- */
-export async function lockExamSuggestions(tx: Tx, group: GroupRef, examCode: string) {
-  await tx
-    .select({ id: SUGGESTIONS.id })
-    .from(SUGGESTIONS)
-    .where(examSuggestions(group, [examCode]))
-    .orderBy(asc(SUGGESTIONS.id))
-    .for("update")
-}
-
-/**
  * Removes a group's link to an exam and rejects every suggestion of it. A link made by hand may never have been
  * suggested: a rejected suggestion is written then, or the matchers would make the link again. Returns the link, or
  * null when there was none.
  */
 export async function unlinkExam(tx: Tx, group: GroupRef, examCode: string, sub: string) {
-  await lockExamSuggestions(tx, group, examCode)
+  await lockGroup(tx, group)
   const LINKS = linksOf(group.platform)
   const [removed] = await tx
     .delete(LINKS)
@@ -197,8 +212,11 @@ export async function settleExamSuggestions(
     .where(
       and(
         examSuggestions(group, examCodes),
-        // An unlinked exam was accepted before; a link by hand overrides an earlier refusal too.
-        sql`${SUGGESTIONS.status} <> ${status}`
+        // An unlinked exam was accepted before; a link by hand overrides an earlier refusal too, and confirms what the
+        // matcher accepted by itself.
+        sub === null
+          ? sql`${SUGGESTIONS.status} <> ${status}`
+          : sql`(${SUGGESTIONS.status} <> ${status} OR ${SUGGESTIONS.decidedBy} IS NULL)`
       )
     )
 }

@@ -3,6 +3,7 @@ import { z } from "zod"
 import { movePromotionGroup } from "@/associations/promotions-pg"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
+import { holdOffMatchers, isAutomatic, lockGroup } from "@/groups/changes"
 import { searchContextSchema, searchGroups } from "@/groups/search"
 import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
@@ -30,6 +31,8 @@ type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
  * per-group tables (signals from #212) extend it.
  */
 async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
+  // The caller locked the old groups, so nobody can decide on their suggestions between these reads and the delete.
+  await lockGroup(tx, { platform: "tg", groupId: toId })
   const labels = await tx
     .select({ labelId: LABEL_RELATIONS.labelId })
     .from(LABEL_RELATIONS)
@@ -53,18 +56,47 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
         .insert(LABEL_RELATIONS)
         .values(labelIds.map((labelId) => ({ groupId: toId, labelId })))
         .onConflictDoNothing()
-    if (links.length > 0)
+    // What people decided wins over what the matcher did by itself, on either row, and the new row's people over the
+    // old one's: an exam they rejected takes no link from the old row, and one they linked no rejection.
+    const isExam = and(eq(SUGGESTIONS.tgGroupId, toId), eq(SUGGESTIONS.kind, "exam"))
+    const refused = new Set(
+      (
+        await tx
+          .select({ examCode: SUGGESTIONS.value })
+          .from(SUGGESTIONS)
+          .where(and(isExam, eq(SUGGESTIONS.status, "rejected")))
+      ).map((row) => row.examCode)
+    )
+    const chosen = new Set(
+      (await tx.select().from(EXAM_LINKS).where(eq(EXAM_LINKS.groupId, toId)))
+        .filter((link) => !isAutomatic(link))
+        .map((link) => link.examCode)
+    )
+    const incoming = links.filter((link) => !refused.has(link.examCode))
+    if (incoming.length > 0)
       await tx
         .insert(EXAM_LINKS)
-        .values(links.map((link) => ({ ...link, groupId: toId })))
-        .onConflictDoNothing()
-    if (suggestions.length > 0)
+        .values(incoming.map((link) => ({ ...link, groupId: toId })))
+        .onConflictDoUpdate({
+          target: [EXAM_LINKS.groupId, EXAM_LINKS.examCode],
+          set: {
+            courseCode: sql`excluded.course_code`,
+            source: sql`excluded.source`,
+            createdBySub: sql`excluded.created_by_sub`,
+            modifiedBySub: sql`excluded.modified_by_sub`,
+          },
+          setWhere: sql`${EXAM_LINKS.createdBySub} IS NULL AND ${EXAM_LINKS.modifiedBySub} IS NULL
+            AND (excluded.created_by_sub IS NOT NULL OR excluded.modified_by_sub IS NOT NULL)`,
+        })
+    const proposed = suggestions.filter(
+      (row) => !(row.kind === "exam" && row.status === "rejected" && chosen.has(row.value))
+    )
+    if (proposed.length > 0)
       await tx
         .insert(SUGGESTIONS)
         // A new id, and the per-platform columns are computed.
-        .values(suggestions.map(({ id, tgGroupId, waGroupId, ...row }) => ({ ...row, groupId: toId })))
-        // The new row may have been matched already: a decision taken on the old one still counts, a person's also
-        // over what the matcher accepted by itself.
+        .values(proposed.map(({ id, tgGroupId, waGroupId, ...row }) => ({ ...row, groupId: toId })))
+        // The new row may have been matched already: a decision taken on the old one still counts.
         .onConflictDoUpdate({
           target: [
             SUGGESTIONS.platform,
@@ -82,20 +114,18 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
           setWhere: sql`${SUGGESTIONS.status} = 'pending'
             OR (${SUGGESTIONS.decidedBy} IS NULL AND excluded.decided_by IS NOT NULL)`,
         })
-    // Nor does an automatic link of either row stay when a person rejected the exam on the other.
+    // An automatic link of the new row goes when a person rejected the exam on the old one.
     await tx.delete(EXAM_LINKS).where(
       and(
         eq(EXAM_LINKS.groupId, toId),
-        eq(EXAM_LINKS.source, "matcher"),
         isNull(EXAM_LINKS.createdBySub),
+        isNull(EXAM_LINKS.modifiedBySub),
         inArray(
           EXAM_LINKS.examCode,
           tx
             .select({ examCode: SUGGESTIONS.value })
             .from(SUGGESTIONS)
-            .where(
-              and(eq(SUGGESTIONS.tgGroupId, toId), eq(SUGGESTIONS.kind, "exam"), eq(SUGGESTIONS.status, "rejected"))
-            )
+            .where(and(isExam, eq(SUGGESTIONS.status, "rejected")))
         )
       )
     )
@@ -258,6 +288,7 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       // One transaction, so the recorded state before is the one the upsert replaced.
       const { replaced, moved, before, rows } = await DB.transaction(async (tx) => {
+        await holdOffMatchers(tx) // Before any row, since a move changes exam links and suggestions.
         // A chat that migrated to a supergroup comes back with a new id and the old link: the old row goes, and what
         // hangs off it moves to the new one.
         const replaced = []
