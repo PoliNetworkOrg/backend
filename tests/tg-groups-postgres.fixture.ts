@@ -150,6 +150,50 @@ try {
   assert.deepEqual(await held(both), { groups: [-1007], confirmed: [-1007, -1007] })
   checked.push("the promotions confirmed in a group that migrates follow it")
 
+  // Exam links and suggestions follow it too. The new row was matched already: the old one's decision still counts.
+  await group(-9, "https://t.me/logica", [])
+  await group(-1009, "https://t.me/logica-new", [])
+  await connection`INSERT INTO wa_groups (group_id, title) OVERRIDING SYSTEM VALUE VALUES (9, 'Logica')`
+  await connection`INSERT INTO tg_group_exam_links (group_id, exam_code, course_code, source, created_by_sub)
+    VALUES (-9, '100001', 531, 'manual', 'usr_a'), (-9, '100002', null, 'matcher', null)`
+  const suggest = (telegramId: number, value: string, status: string) =>
+    connection`INSERT INTO common_group_suggestions
+      (kind, platform, group_id, value, confidence, source, reason, status, decided_by, decided_at)
+      VALUES ('exam', 'tg', ${telegramId}, ${value}, 'high', 'matcher', 'test', ${status},
+        ${status === "pending" ? null : "usr_a"}, ${status === "pending" ? null : new Date()})`
+  await suggest(-9, "100003", "rejected")
+  await suggest(-9, "100004", "pending")
+  await suggest(-9, "100005", "pending")
+  await suggest(-1009, "100003", "pending")
+  await suggest(-1009, "100005", "rejected")
+  await bot.create([{ title: "Logica", telegramId: -1009, link: "https://t.me/logica" }])
+  assert.equal(await exists(-9), false)
+  assert.deepEqual(
+    [
+      ...(await connection`SELECT group_id::int AS id, exam_code, course_code, source, created_by_sub
+        FROM tg_group_exam_links ORDER BY exam_code`),
+    ],
+    [
+      { id: -1009, exam_code: "100001", course_code: 531, source: "manual", created_by_sub: "usr_a" },
+      { id: -1009, exam_code: "100002", course_code: null, source: "matcher", created_by_sub: null },
+    ]
+  )
+  assert.deepEqual(
+    [
+      ...(await connection`SELECT tg_group_id::int AS id, value, status, decided_by
+        FROM common_group_suggestions ORDER BY value`),
+    ],
+    [
+      { id: -1009, value: "100003", status: "rejected", decided_by: "usr_a" },
+      { id: -1009, value: "100004", status: "pending", decided_by: null },
+      { id: -1009, value: "100005", status: "rejected", decided_by: "usr_a" },
+    ]
+  )
+  const linked = await lastEvent()
+  assert.deepEqual(linked.before[0].examCodes, ["100001", "100002"])
+  assert.deepEqual(linked.after[0].examCodes, ["100001", "100002"])
+  checked.push("a group that migrates keeps its exam links and suggestions, decided ones first")
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await closeBackend?.()

@@ -1,0 +1,254 @@
+import { describe, expect, it } from "vitest"
+import { type CatalogueCourse, courseIndex, courseNames, matchCourseLabels } from "@/groups/matchers/courses"
+import { type CatalogueExam, examMatcher } from "@/groups/matchers/exams"
+import { canonicalWords, isSameWord, similarity } from "@/groups/matchers/text"
+
+// A small made-up catalogue with the shapes of the real one: equal names under several codes, names with the course in
+// brackets, sections, and each course once per regulation.
+const course = (
+  courseCode: number,
+  name: string,
+  level: CatalogueCourse["level"],
+  campuses: string[],
+  regulation = "96/23",
+  tracks: string[] = []
+): CatalogueCourse => ({ courseCode, name, level, campuses, regulation, tracks })
+
+const COURSES = [
+  course(531, "Ingegneria Informatica", "bachelor", ["Milano Leonardo", "Cremona"]),
+  course(358, "Ingegneria Informatica", "bachelor", ["Milano Leonardo", "Cremona"], "270"),
+  course(530, "Ingegneria Gestionale - BV", "bachelor", ["Milano Bovisa"]),
+  course(528, "Ingegneria Gestionale - CR", "bachelor", ["Cremona"]),
+  course(532, "Ingegneria Matematica", "bachelor", ["Milano Leonardo"], "96/23", ["MTM"]),
+  course(1021, "Design della Comunicazione", "bachelor", ["Milano Bovisa"]),
+  course(1088, "Design della Comunicazione", "bachelor", ["Milano Bovisa"], "270"),
+  course(1033, "Ingegneria Edile - Architettura", "single-cycle", ["Lecco"]),
+  course(542, "Computer Science and Engineering", "master", ["Milano Leonardo"]),
+  course(481, "Computer Science and Engineering - Ingegneria Informatica", "master", ["Milano Leonardo"], "270"),
+  course(557, "Music and Acoustic Engineering", "master", ["Cremona"]),
+  course(1029, "Product Service System Design", "master", ["Milano Bovisa"]),
+  course(508, "Ingegneria per l'Ambiente e il Territorio", "bachelor", ["Milano Leonardo"]),
+]
+const exam = (examCode: string, nameIt: string, nameEn: string, ...courseCodes: number[]): CatalogueExam => ({
+  examCode,
+  nameIt,
+  nameEn,
+  courseCodes,
+})
+const EXAMS = [
+  exam("100001", "ANALISI MATEMATICA 1", "MATHEMATICAL ANALYSIS 1", 531, 358),
+  exam("100002", "ANALISI MATEMATICA I", "MATHEMATICAL ANALYSIS I", 530),
+  exam("100003", "ANALISI II", "MATHEMATICAL ANALYSIS II", 530),
+  exam("100004", "FISICA TECNICA", "THERMODYNAMICS", 530, 528),
+  exam("100005", "FISICA TECNICA", "APPLIED PHYSICS", 1033),
+  exam("100006", "FONDAMENTI DI INFORMATICA", "FUNDAMENTALS OF COMPUTER SCIENCE", 531, 358),
+  exam("100007", "ALGORITMI E PRINCIPI DELL'INFORMATICA", "ALGORITHMS AND PRINCIPLES OF COMPUTER SCIENCE", 531),
+  exam(
+    "100008",
+    "ARCHITETTURA DEI CALCOLATORI E SISTEMI OPERATIVI",
+    "COMPUTER ARCHITECTURES AND OPERATING SYSTEMS",
+    531
+  ),
+  exam("100009", "ECONOMIA E ORGANIZZAZIONE AZIENDALE", "BUSINESS ECONOMICS AND ORGANIZATION", 531),
+  exam("100010", "MECCANICA (PER ING. INFORMATICA)", "MECHANICS", 531),
+  exam("100011", "FORMAL METHODS (UIC 545)", "FORMAL METHODS (UIC 545)", 542),
+  exam("100012", "ROOM ACOUSTICS", "ROOM ACOUSTICS", 557),
+  exam("100013", "MEASUREMENT SYSTEMS FOR INDUSTRY 4.0", "MEASUREMENT SYSTEMS FOR INDUSTRY 4.0", 542),
+  exam("100013", "MEASUREMENT SYSTEMS FOR INDUSTRY 5.0", "MEASUREMENT SYSTEMS FOR INDUSTRY 5.0", 542),
+  exam("100014", "FONDAMENTI DI CHIMICA", "CHEMISTRY", 530),
+  exam("100015", "ELETTROTECNICA", "BASIC CIRCUIT THEORY", 531),
+  exam("100016", "PROBABILITA' E STATISTICA MATEMATICA", "PROBABILITY AND MATHEMATICAL STATISTICS", 532),
+  exam("100017", "INFORMATICA A", "COMPUTER SCIENCE A", 532),
+  exam("100018", "INFORMATICA B", "COMPUTER SCIENCE B", 530),
+  exam("100019", "TECNOLOGIA MECCANICA E QUALITA' [C.I.]", "MANUFACTURING AND QUALITY", 530),
+  exam("100020", "MATEMATICA", "MATHEMATICS", 1033),
+]
+const match = examMatcher(EXAMS, courseIndex(COURSES))
+/** The codes a title gets, and the level they share. */
+const found = (title: string) => {
+  const matches = match(title)
+  expect(new Set(matches.map(({ confidence }) => confidence)).size, title).toBeLessThan(2)
+  return { codes: matches.map(({ examCode }) => examCode).sort(), confidence: matches[0]?.confidence ?? null }
+}
+
+describe("canonical words", () => {
+  it.each([
+    ["Analisi I", "analisi matematica 1"],
+    ["Analisi 1", "analisi matematica 1"],
+    ["ANALISI MATEMATICA I E GEOMETRIA", "analisi matematica 1 geometria"],
+    ["Fond. di Info", "fondamenti informatica"],
+    ["Fondamenti d'Informatica", "fondamenti informatica"],
+    ["Economia e Organiz. Aziendale", "economia organizzazione aziendale"],
+    ["Probabilità e Statistica", "probabilita statistica"],
+    ["PROBABILITA' E STATISTICA", "probabilita statistica"],
+    ["I sistemi", "sistemi"],
+    ["Informatica A", "informatica a"],
+    ["Basi di dati e gestione", "basi dati gestione"],
+  ])("%s → %s", (text, words) => {
+    expect(canonicalWords(text).join(" ")).toBe(words)
+  })
+
+  it("compares words with their typos, and numbers and short words as they are", () => {
+    expect(similarity("martha", "marhta")).toBeCloseTo(0.961, 3)
+    expect(similarity("abc", "xyz")).toBe(0)
+    expect(isSameWord("modelling", "modeling")).toBe(true)
+    expect(isSameWord("engeneering", "engineering")).toBe(true)
+    expect(isSameWord("reti", "rete")).toBe(false)
+    expect(isSameWord("1", "2")).toBe(false)
+    expect(isSameWord("economia", "ergonomia")).toBe(false)
+    expect(canonicalWords(" ~ ")).toEqual([])
+  })
+})
+
+describe("exam matcher", () => {
+  it.each([
+    // Equal names under several codes are one group's.
+    ["Analisi 1", ["100001", "100002"]],
+    ["ANALISI I ~ SAZ-ZZZ", ["100001", "100002"]],
+    ["Analisi Matematica 1 A-CM", ["100001", "100002"]],
+    ["Analisi 2", ["100003"]],
+    ["Mathematical Analysis 1 24/25", ["100001", "100002"]],
+    ["Fond. di Info ~ FEI-IMA", ["100006"]],
+    ["Economia e Organiz. Aziendale - Sez. B", ["100009"]],
+    ["Elettrotecnica - ME~ROT", ["100015"]],
+    ["FORMAL METHODS", ["100011"]],
+    ["Formal Methods - UIC 545", ["100011"]],
+    ["Tecnologia Meccanica e Qualità", ["100019"]],
+    // Both the old and the new name of a renamed exam.
+    ["Measurement Systems for Industry 4.0", ["100013"]],
+    ["Measurement Systems for Industry 5.0", ["100013"]],
+    ["MAE - RA - Room Acoustics", ["100012"]],
+    ["Room Acoustics [ENG]", ["100012"]],
+    ["Probabilità e Statistica Matematica", ["100016"]],
+    ["Meccanica (per ing informatica)", ["100010"]],
+    // One group for two exams.
+    ["Fondamenti di Chimica - Elettrotecnica", ["100014", "100015"]],
+    ["Informatica B", ["100018"]],
+  ])("is sure of %s", (title, codes) => {
+    expect(found(title)).toEqual({ codes, confidence: "exact" })
+  })
+
+  it("keeps only the named course's exams, and says which course the group is for", () => {
+    // The Bovisa and Cremona courses are two, so the edition names neither.
+    expect(match("Fisica Tecnica [Gestionale]")).toMatchObject([
+      { examCode: "100004", courseCode: null, confidence: "exact" },
+    ])
+    // Two regulations of one course are one: the newest code names it.
+    expect(match("Analisi 1 [Informatica]")).toMatchObject([
+      { examCode: "100001", courseCode: 531, confidence: "exact" },
+    ])
+    expect(match("Probabilità e Statistica Matematica - INGMTM")).toMatchObject([
+      { examCode: "100016", courseCode: 532, confidence: "exact" },
+    ])
+    expect(match("Fisica Tecnica")).toMatchObject([
+      { examCode: "100004", courseCode: null },
+      { examCode: "100005", courseCode: null },
+    ])
+  })
+
+  it("leaves to a person a name with something else in it, and a course that doesn't list the exam", () => {
+    expect(found("Room Acoustics (materiale vecchio)")).toEqual({ codes: ["100012"], confidence: "high" })
+    expect(found("Room Acoustics [Gestionale]")).toEqual({ codes: ["100012"], confidence: "high" })
+  })
+
+  it("finds a name with typos or missing words", () => {
+    expect(found("Fondamenti di Infromatica")).toEqual({ codes: ["100006"], confidence: "high" })
+    expect(found("Organizzazione Aziendale")).toEqual({ codes: ["100009"], confidence: "high" })
+    expect(found("Sistemi Operativi")).toEqual({ codes: ["100008"], confidence: "medium" })
+  })
+
+  it("reads acronyms, unless the title spells another name", () => {
+    expect(found("API")).toEqual({ codes: ["100007"], confidence: "medium" })
+    expect(found("AXO (ACSO)")).toEqual({ codes: ["100008"], confidence: "medium" })
+    expect(found("ACSO ~ IM-PJ")).toEqual({ codes: ["100008"], confidence: "medium" })
+    expect(match("API - Paesaggi Interattivi Sonori")).toEqual([])
+  })
+
+  it("is never sure of a title that can be a course", () => {
+    expect(found("Matematica")).toEqual({ codes: ["100020"], confidence: "medium" })
+    expect(match("Polimi Matematica")).toEqual([])
+    expect(match("Polimi Gestionale ~ A - C")).toEqual([])
+    expect(found("Analisi 1 Polimi")).toEqual({ codes: ["100001", "100002"], confidence: "medium" })
+  })
+
+  it.each([
+    "",
+    "🚀",
+    "~",
+    "24/25",
+    "Case Alloggi",
+    "Dungeons & Dragons Polimi",
+    "Informatica",
+    "test bot",
+    "- [",
+  ])("finds no exam for %j", (title) => {
+    // "Informatica" is a course here and only its sections A and B are exams: never an accepted link.
+    for (const { confidence } of match(title)) expect(confidence).toBe("medium")
+  })
+})
+
+describe("course label crosswalk", () => {
+  const I = "didattica.ingegneria-industriale-informazione"
+  const crosswalk = (...labels: string[]) =>
+    matchCourseLabels(
+      labels.map((label, index) => ({ labelId: index + 1, label })),
+      COURSES
+    ).map(({ labelId, courseCode, campus, confidence }) => [labels[labelId - 1], courseCode, campus, confidence])
+
+  it("links a label to its course under every regulation, with the campus its slug names", () => {
+    const leonardo = `${I}.triennale.ingegneria-informatica-leonardo`
+    const cremona = `${I}.lt.ingegneria-informatica-cremona`
+    expect(crosswalk(leonardo, cremona)).toEqual([
+      [leonardo, 531, "Milano Leonardo", "exact"],
+      [leonardo, 358, "Milano Leonardo", "exact"],
+      [cremona, 531, "Cremona", "exact"],
+      [cremona, 358, "Cremona", "exact"],
+    ])
+  })
+
+  it("tells campuses and levels apart", () => {
+    expect(crosswalk(`${I}.triennale.ingegneria-gestionale-cremona`).map(([, code]) => code)).toEqual([528])
+    expect(crosswalk(`${I}.triennale.ingegneria-gestionale`).map(([, code]) => code)).toEqual([530, 528])
+    expect(crosswalk(`${I}.magistrale.ingegneria-informatica`).map(([, code]) => code)).toEqual([481])
+    // No bachelor has this name: the master's is proposed, as less certain.
+    expect(crosswalk(`${I}.triennale.music-and-acoustic-engineering`)).toEqual([
+      [`${I}.triennale.music-and-acoustic-engineering`, 557, null, "high"],
+    ])
+  })
+
+  it("lets a cohort label follow its course's label, and matches it when it is alone", () => {
+    const course = "didattica.design.triennale.design-della-comunicazione"
+    expect(crosswalk(course, `${course}.26-27`).map(([label]) => label)).toEqual([course, course])
+    expect(crosswalk(`${course}.26-27`).map(([, code]) => code)).toEqual([1021, 1088])
+  })
+
+  it("proposes something for every course label in use", () => {
+    const labels = [
+      `${I}.triennale.ingegneria-informatica`,
+      `${I}.triennale.informatica-online`,
+      `${I}.magistrale.computer-science-and-engineering`,
+      "didattica.civile.triennale.ingegneria-per-l-ambiente-e-il-territorio",
+      "didattica.civile.triennale.ambiente-e-territorio",
+      "didattica.civile.triennale.ingegneria-ambientale-e-del-territorio",
+      "didattica.auic.ciclo-unico.ingegneria-edile-architettura",
+      "didattica.design.magistrale.pssd",
+      "didattica.design.magistrale.product-service-system-design",
+    ]
+    expect(new Set(crosswalk(...labels).map(([label]) => label))).toEqual(new Set(labels))
+  })
+
+  it("ignores labels that are not a course's", () => {
+    expect(
+      crosswalk("didattica", "didattica.design", `${I}.triennale`, "extra.affitti", "leonardo", `${I}.triennale.x.y.z`)
+    ).toEqual([])
+  })
+
+  it("reads the two languages of a master's name, and the campuses after a bachelor's", () => {
+    expect(courseNames("Management Engineering - Ingegneria Gestionale")).toEqual([
+      "Management Engineering - Ingegneria Gestionale",
+      "Management Engineering",
+      "Ingegneria Gestionale",
+    ])
+    expect(courseNames("Mechanical Engineering - BV,PC")).toEqual(["Mechanical Engineering"])
+  })
+})

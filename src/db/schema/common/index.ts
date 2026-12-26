@@ -4,6 +4,7 @@ import * as dashboardFavorites from "./dashboard-favorites"
 import * as groupJoinLinks from "./group-join-links"
 import * as groupLabels from "./group-labels"
 import * as groupSearch from "./group-search"
+import * as groupSuggestions from "./group-suggestions"
 import * as idpState from "./idp-state"
 import * as webhookDeliveries from "./webhook-deliveries"
 
@@ -14,6 +15,7 @@ export const schema = {
   ...groupJoinLinks,
   ...groupLabels,
   ...groupSearch,
+  ...groupSuggestions,
   ...idpState,
   ...webhookDeliveries,
 }

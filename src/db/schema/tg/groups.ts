@@ -1,7 +1,8 @@
-import { bigint, boolean, integer, primaryKey, timestamp, varchar } from "drizzle-orm/pg-core"
+import { bigint, boolean, index, integer, primaryKey, timestamp, varchar } from "drizzle-orm/pg-core"
 import { timeColumns } from "@/db/columns"
 import { groupLabels } from "../common/group-labels"
 import { createTable } from "../create-table"
+import { examLinkChecks, examLinkColumns } from "../exam-links"
 
 export const groups = createTable.tg("groups", {
   telegramId: bigint("telegram_id", { mode: "number" }).primaryKey(),
@@ -38,4 +39,20 @@ export const tgGroupLabelRelations = createTable.tg(
     ...timeColumns,
   },
   (t) => [primaryKey(t.groupId, t.labelId)]
+)
+
+/** The exams a group is for. A group can cover several, and an exam can have several groups ("Analisi 1 ~ A-CM"). */
+export const tgGroupExamLinks = createTable.tg(
+  "group_exam_links",
+  {
+    groupId: bigint("group_id", { mode: "number" })
+      .references(() => groups.telegramId, { onDelete: "cascade" })
+      .notNull(),
+    ...examLinkColumns(),
+  },
+  (t) => [
+    primaryKey({ name: "tg_group_exam_links_pk", columns: [t.groupId, t.examCode] }),
+    index("tg_group_exam_links_exam_idx").on(t.examCode),
+    ...examLinkChecks("tg_group_exam_links", t),
+  ]
 )

@@ -33,6 +33,7 @@ architecture checks and those suites. Add `--explain` to see the plan and why, `
 | Startup, shutdown, readiness or cron jobs | [README: Process lifecycle](README.md#process-lifecycle) | `bun run test tests/runtime-lifecycle.test.ts tests/cron-handles.test.ts` |
 | Deploy a release or change production settings | [production rollout](docs/operations/production-rollout.md), [migrations](docs/operations/migrations.md) | `bun run db:deploy --check` |
 | Metrics, traces, alerts or runbooks | [telemetry](docs/operations/telemetry.md), [operations index](docs/operations/README.md) | `bun run test tests/telemetry-units.test.ts tests/telemetry-alerts.test.ts` |
+| Exam links, group suggestions and their matchers | [README: Suggestions](README.md#suggestions) | `bun run test tests/group-matchers.test.ts` |
 | Group search | [README: Search](README.md#search), [Prepared search](README.md#prepared-search) | `bun run test tests/groups-ranking.test.ts tests/group-search-serving.test.ts` |
 | Politecnico courses and exams (yearly import) | [polimi-courses](scripts/polimi-courses/README.md) | `bun run test tests/polimi-exams.test.ts tests/polimi-exam-crawl.test.ts` |
 | People, Soci, e-signing | [README](README.md#people) | `bun run check:changed` |

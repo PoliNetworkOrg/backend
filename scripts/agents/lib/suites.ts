@@ -55,6 +55,8 @@ export const AREAS: readonly Area[] = [
     tests: [
       "tests/groups-*.test.ts",
       "tests/group-label-*.test.ts",
+      "tests/group-matchers.test.ts",
+      "tests/group-suggestions*.test.ts",
       "tests/idp-policy.test.ts",
       "tests/tg-groups-*.test.ts",
     ],

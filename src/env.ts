@@ -86,6 +86,8 @@ export const env = createEnv({
         }
       })
       .default(DEFAULT_YEAR_SWITCH),
+    /** Off leaves every exam the matchers find for a group in the suggestion queue, exact names included. */
+    GROUPS_EXAM_AUTO_ACCEPT: z.enum(["on", "off"]).default("on"),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()
