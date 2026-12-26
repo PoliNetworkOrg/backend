@@ -9,6 +9,7 @@ import {
   cleanModerationItems,
   cleanProjectVerifications,
   cleanRegulationsCompiles,
+  cleanTelegramUsers,
   countMessageDays,
 } from "./retention"
 import type { OpenWork, WorkTracker } from "./runtime/work"
@@ -86,6 +87,8 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
         await cleanMessages(options)
         await cleanAuditLog(options)
         await cleanModerationItems(options)
+        // After the moderation records, which keep the profiles of the people they name.
+        await cleanTelegramUsers(options)
         await cleanAuditEvents(options)
         await cleanProjectVerifications(options)
         await cleanRegulationsCompiles(options)

@@ -7,13 +7,17 @@ import {
   MODERATION_RETENTION_MONTHS,
   PROJECT_VERIFICATION_RETENTION_DAYS,
   REGULATIONS_COMPILE_RETENTION_DAYS,
+  TG_USERS_RETENTION_DAYS,
 } from "./constants"
 import { auditEvents } from "./db/schema/common/audit-events"
 import { blobs, compileRefs, compiles, diffs, draftCompiles, versions } from "./db/schema/regulations"
 import { auditLog } from "./db/schema/tg/audit-log"
+import { grants } from "./db/schema/tg/grants"
 import { messageDays } from "./db/schema/tg/message-days"
 import { messages } from "./db/schema/tg/messages"
 import { moderationItems } from "./db/schema/tg/moderation-items"
+import { removedUserDays } from "./db/schema/tg/removed-user-days"
+import { users } from "./db/schema/tg/users"
 import { projectRequests } from "./db/schema/web/project-portal"
 import { env } from "./env"
 import { logger } from "./logger"
@@ -216,6 +220,56 @@ export async function cleanModerationItems(options: CleanOptions) {
     options
   )
   return { deleted, cleared }
+}
+
+/**
+ * The stored profiles (`tg_users`) of people the bot has not seen for {@link TG_USERS_RETENTION_DAYS} days. The bot saves a
+ * profile again whenever its owner writes a message with text or a caption in a group, which renews `updated_at`: that is
+ * when it last saw them. Joining a group doesn't. Someone who writes again later is stored again, as new.
+ *
+ * A profile stays, however old, while a moderation record names its owner, as the target or the moderator, and while a
+ * grant of theirs is active or scheduled. Everything else that shows a Telegram name does without: it shows the ID. A
+ * record or grant committed while a batch runs doesn't keep the profile, like one made just after it: only the name is
+ * lost, until its owner writes again.
+ *
+ * The same statement adds the deleted profiles to `tg_removed_user_days` by the day they were first stored, so new users
+ * by day (`tg.users.getCreationHistory`) stay as they were. A profile saved while this runs stays: its row is locked, or
+ * its `updated_at` no longer matches.
+ *
+ * Does nothing (null) unless `TG_USERS_CLEANUP` is on.
+ */
+export async function cleanTelegramUsers(options: CleanOptions) {
+  if (env.TG_USERS_CLEANUP === "off") return null
+
+  logger.info(`[CRON] START(cleanTelegramUsers) retention days = ${TG_USERS_RETENTION_DAYS}`)
+  const now = options.now ?? new Date()
+  const cutoff = new Date(now)
+  cutoff.setDate(cutoff.getDate() - TG_USERS_RETENTION_DAYS)
+  const batch = sql.identifier("batch")
+  const gone = sql.identifier("gone")
+  return clean(
+    "cleanTelegramUsers",
+    "Telegram user(s)",
+    (batchSize) => sql`with ${batch} as (
+        select ${users.userId} from ${users}
+        where coalesce(${users.updatedAt}, ${users.createdAt}) < ${cutoff.toISOString()}
+          and not exists (select 1 from ${auditLog} where ${auditLog.targetId} = ${users.userId})
+          and not exists (select 1 from ${auditLog} where ${auditLog.actorTgId} = ${users.userId})
+          and not exists (
+            select 1 from ${grants} where ${grants.telegramUserId} = ${users.userId}
+              and ${grants.validUntil} > ${now.toISOString()} and ${grants.interruptedAt} is null
+          )
+        limit ${batchSize} for update skip locked
+      ), ${gone} as (
+        delete from ${users} using ${batch} where ${users.userId} = ${batch}."user_id"
+        returning (${users.createdAt} at time zone 'Europe/Rome')::date as "day"
+      ), "counted" as (
+        insert into ${removedUserDays} (day, users)
+          select "day", count(*) from ${gone} group by "day" order by "day"
+        on conflict (day) do update set users = ${removedUserDays.users} + excluded.users
+      ) select count(*)::int as "deleted" from ${gone}`,
+    options
+  )
 }
 
 /** Deletes the backend audit events past their retention, oldest first. */

@@ -624,6 +624,13 @@
       "when": 1798228274691,
       "tag": "0088_soci_mail_group",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1798231726387,
+      "tag": "0089_tg_removed_user_days",
+      "breakpoints": true
     }
   ]
 }

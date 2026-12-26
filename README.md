@@ -140,6 +140,11 @@ replaces needs, and counts only what the caller would see in it. Days and months
   deleted before it came from the audit log, so the ones deleted before the log began are missing from past months.
 - **Messages.** `tg_messages` keeps a week. The nightly retention job first writes each day's count to `tg_message_days`,
   which keeps no chat, author or text, so the series starts six days before that table was added.
+- **Telegram users.** `tg.users.getCreationHistory` counts the users stored now, plus those the retention job deleted
+  since, from `tg_removed_user_days`: a count for each day, without IDs or names. Someone deleted who comes back counts
+  again, as new. `tg.users.storedCount` counts only the users stored now. A backend from before that table leaves the
+  deleted users out of the past days; after a rollback the counts are still in the table, and the chart is whole again
+  with the next version that reads them.
 - **Volunteers.** The history comes from the dates of the roles. A role in a team that no longer exists counts in no month,
   as it does not count today. The register is read as last saved, without its lock and without asking Auth.
 
@@ -216,6 +221,16 @@ that another transaction holds, logs how many it deleted, and leaves the rest fo
 With `REGULATIONS_COMPILE_CLEANUP=on` (default `off`) it also deletes the regulations editor's preview compiles that nobody
 used for 30 days, with their PDFs, in batches of 200. A draft's current and last good compile stay, like any PDF that a
 version or a diff uses.
+
+With `TG_USERS_CLEANUP=on` (default `off`) it also deletes the profiles in `tg_users` (ID, name, username, language) of the
+Telegram users the bot has not seen for 365 days (`TG_USERS_RETENTION_DAYS`). The bot saves a profile again when its owner
+writes a message with text or a caption in a group, and that starts the 365 days over; joining, reading, reactions and
+stickers don't. A profile stays while a moderation record names its owner, as the target or the moderator, and while a
+grant of theirs is active or scheduled; a record or grant committed while a batch runs may come too late to keep it. After
+that the dashboard and the bot show the ID, until the person writes again.
+
+Before turning it on, publish the period in the website's privacy policy, and wait until every instance reads
+`tg_removed_user_days`, which keeps the past days of [new Telegram users](#dashboard-counts) whole.
 
 ## Telegram moderation
 
@@ -427,8 +442,9 @@ rows, My area's contacts and roster, and the Capo area carry `telegram: { id, us
   with a permission. An account with neither (e.g. one whose roles wait for approval) shows `null`, and the
   `not_linked` filter below lists it.
 - **`username`** comes from `tg_users`, which the bot keeps current: a user it knows without a username has none. For
-  a user the bot never saw it comes from Auth, which saw it when the account was linked, for the accounts
-  `people-roles` lists: the snapshot carries no username. Without a username,
+  a user the bot never saw, or whose profile the [retention job](#process-lifecycle) deleted, it comes from Auth, which saw
+  it when the account was linked and may have an old one, for the accounts `people-roles` lists: the snapshot carries no
+  username. Without a username,
   `tg://user?id=<id>` still opens the chat. `tg_users` is read once People's transaction is over, so a read never
   holds People's lock while it waits for another database connection.
 - **`null`** for a record not linked to an account, and for an account without Telegram linked.

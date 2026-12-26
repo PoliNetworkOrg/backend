@@ -4,6 +4,11 @@ export const WS_PATH = "/ws"
 export const DASHBOARD_NAMESPACE = "/dashboard"
 
 export const MESSAGES_RETENTION_DAYS = 7
+/**
+ * A Telegram user's stored profile (`tg_users`) is deleted this many days after the bot last saw them, unless a moderation
+ * record or a grant still needs it; see `cleanTelegramUsers`. The privacy policy should state it.
+ */
+export const TG_USERS_RETENTION_DAYS = 365
 /** Temporary moderation measures are deleted this many months after they end (privacy policy, data retention). */
 export const MODERATION_RETENTION_MONTHS = 24
 /** How long revocations of permanent measures stay in the moderation audit log; see `endedMeasures`. */

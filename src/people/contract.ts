@@ -252,8 +252,8 @@ export const telegramSchema = z
     id: z.string(),
     /**
      * The current username, without `@`: the bot's own record of the user, which it keeps current. For a user the bot
-     * never saw, the one Auth saw when the account was linked, which only accounts holding a People role carry. `null`
-     * when there is none.
+     * never saw, or whose record was deleted after a year unseen, the one Auth saw when the account was linked, which only
+     * accounts holding a People role carry. `null` when there is none.
      */
     username: z.string().nullable(),
   })
