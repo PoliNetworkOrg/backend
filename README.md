@@ -745,8 +745,9 @@ Publish the privacy policy that describes the counts before turning it on.
 **Score** (`src/groups/clicks.ts`, with its constants in `CLICKS`): the group's clicks a day over the last 30 complete days.
 
 - A click counts half after 10 days.
-- A day counts at most 5 clicks, or three times the group's average on its other days if that is more, so a script or a
-  link shared once buys no rank.
+- A day counts at most 5 clicks, or three times the group's median on its other days if that is more. A script, or a link
+  shared once and clicked for a few days, buys almost no rank. A real rise counts in full once it has lasted for more than
+  half of the days.
 - The result is pulled towards the average of the groups found by the same search, as if each had 5 more days like that.
   A group listed a few days ago, which has few days of its own, moves the most. Days before a group was listed, or before
   the first stored total, don't count as days without clicks.
@@ -754,16 +755,20 @@ Publish the privacy policy that describes the counts before turning it on.
   or got in the same days a year earlier, whichever is more, if that beats the average. This head start halves every 10
   days from the day the group was listed.
 
-Clicks aren't joins, and groups listed first get more of them, so they weigh at most 5 points: they order groups that
-match equally well, and never lift one over a better match.
+Clicks aren't joins, and groups listed first get more of them, so they weigh at most 5 points. They order groups that
+match about equally well, and can outweigh a small difference: a title that starts with the word (3 points), an exact
+title of several words over a longer one that starts with them (2), or the `context`'s language (4). They never outweigh
+the cohort year, a word missing from the title, or `no-reco`.
 
 **Badge.** With at least 10 clicks in those 30 days, after the daily cap, a group has `badges: ["popular"]` in the results
 of `groups.search.search` and `tg.groups.search`. The field is missing on the others, on `no-reco` groups and when the
 signals are off. The numbers and the score are never returned.
 
-Each process keeps the clicks in memory and reads them again every 10 minutes, without holding up a search. If they can't
-be read, search goes on with the last ones, or without signals. When a Telegram group migrates to a supergroup its rows move to the new id (`moveGroupClicks`). A deleted
-group's rows stay, and count again if it comes back with the same id. `bun seed:db` fills the table with made-up clicks.
+Each process keeps the clicks in memory and reads them again every 10 minutes. Only the searches made before the first read
+wait for it, for at most 2 seconds. If the clicks can't be read in that time, search goes on with the last ones, or without
+signals, and the process tries again a minute later. When a Telegram group migrates to a supergroup, its rows move to the
+new id (`moveGroupClicks`) and it keeps the date it was listed. A deleted group's rows stay, and count again if it comes
+back with the same id. `bun seed:db` fills the table with made-up clicks.
 
 ### Prepared search
 

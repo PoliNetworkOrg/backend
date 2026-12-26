@@ -192,7 +192,15 @@ describe("score", () => {
     expect(signalsScore({ clicks: 1e9 })).toBe(WEIGHTS.signal)
   })
 
-  it("never lets clicks outrank a better match", () => {
+  it("lets clicks outweigh a small difference in the match, not a large one", () => {
+    const starts = group("Informatica Teorica", { id: 1 })
+    const contains = group("Fondamenti di Informatica", { id: 2 })
+    const busy = new Map<GroupKey, GroupFeatures>([["tg:2", { clicks: 40 }]])
+    const search = (features?: typeof busy) =>
+      rankGroups([starts, contains], "informatica", { academicYear: 2026, features }).map((g) => g.id)
+    expect(search()).toEqual([1, 2])
+    expect(search(busy)).toEqual([2, 1])
+
     const exact = group("Analisi I", { id: 1 })
     const popular = group("Analisi Matematica 1", { id: 2 })
     const features = new Map<GroupKey, GroupFeatures>([["tg:2", { clicks: 1e9 }]])

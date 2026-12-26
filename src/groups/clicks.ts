@@ -9,7 +9,7 @@ export const CLICKS = {
   windowDays: 30,
   /** A click counts half after this many days. A new cohort's inherited popularity fades at the same pace. */
   halfLifeDays: 10,
-  /** A day counts at most this many clicks, or `spikeFactor` times the group's average on the other days if that is more. */
+  /** A day counts at most this many clicks, or `spikeFactor` times the group's median on the other days if that is more. */
   spikeFloor: 5,
   spikeFactor: 3,
   /** The expected clicks weigh as much as this many days of the group's own. */
@@ -44,14 +44,27 @@ const decay = (days: number) => 2 ** (-days / CLICKS.halfLifeDays)
 /** `clicks`: the window's total; `decayed`: the same with older days counting less; `days`: the days it covers, decayed alike. */
 export type Activity = { clicks: number; decayed: number; days: number }
 
-/** A window's clicks, with single-day spikes capped. `days` is how many of its days the group could be clicked in. */
+/**
+ * The median of the other days for each of `days`' clicks, days without clicks included: unlike an average, a few busy
+ * days don't raise it. The lower of the two middle days, and 0 with fewer than two other days, which show no habit yet.
+ */
+function usualClicks(clicks: readonly DayClicks[], days: number) {
+  const sorted = [...Array<number>(Math.max(0, days - clicks.length)).fill(0), ...clicks.map((day) => day.clicks)].sort(
+    (a, b) => a - b
+  )
+  const others = sorted.length - 1
+  const middle = Math.floor((others - 1) / 2)
+  // Skips one day with that many clicks: the day itself.
+  return (day: DayClicks) => (others < 2 ? 0 : sorted[middle < sorted.indexOf(day.clicks) ? middle : middle + 1])
+}
+
+/** A window's clicks, with spikes capped. `days` is how many of its days the group could be clicked in. */
 export function clickActivity(clicks: readonly DayClicks[], days: number): Activity {
   const covered = Math.min(CLICKS.windowDays, Math.max(days, 0, ...clicks.map(({ age }) => age + 1)))
-  const total = clicks.reduce((sum, day) => sum + day.clicks, 0)
+  const usual = usualClicks(clicks, covered)
   const activity = { clicks: 0, decayed: 0, days: 0 }
   for (const day of clicks) {
-    const others = covered > 1 ? (total - day.clicks) / (covered - 1) : 0
-    const counted = Math.min(day.clicks, Math.max(CLICKS.spikeFloor, CLICKS.spikeFactor * others))
+    const counted = Math.min(day.clicks, Math.max(CLICKS.spikeFloor, CLICKS.spikeFactor * usual(day)))
     activity.clicks += counted
     activity.decayed += counted * decay(day.age)
   }

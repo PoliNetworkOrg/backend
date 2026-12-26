@@ -4,6 +4,7 @@
  */
 import { and, eq, inArray, type SQL, sql } from "drizzle-orm"
 import { DB, SCHEMA } from "@/db"
+import { runCancellable } from "@/runtime/sql"
 import { addDays, dayOf, romeDay } from "@/utils/calendar"
 import { CLICKS, type ClickData, type DayClicks, type GroupClicks } from "./clicks"
 import { type GroupKey, type GroupPlatform, groupKey } from "./ranking"
@@ -36,8 +37,11 @@ type ClicksRow = {
   clicks: ArrayLike<number>
 }
 
+/** How long PostgreSQL may take for each of the two reads; they take about 0.15 s with three years of clicks. */
+const READ_DEADLINES = { statementTimeoutMs: 2_000, lockTimeoutMs: 1_000 }
+
 /** Every listed group with its clicks in the score's window, and in the same days a year earlier. */
-export async function loadClickData(now: Date, db: Pick<typeof DB, "execute"> = DB): Promise<ClickData> {
+export async function loadClickData(now: Date, signal: AbortSignal): Promise<ClickData> {
   // Today's total still grows, so the window ends yesterday.
   const last = addDays(romeDay(now), -1)
   const lastYear = addDays(last, -CLICKS.yearDays)
@@ -47,15 +51,16 @@ export async function loadClickData(now: Date, db: Pick<typeof DB, "execute"> = 
     sql`ARRAY(SELECT ${LABELS.label}::text FROM ${relations} JOIN ${LABELS} ON ${LABELS.id} = ${relations.labelId}
       WHERE ${relations.groupId} = ${groupId} AND ${LABELS.label} ~ '\\.[0-9]{2}-[0-9]{2}$')`
 
-  const [groupRows, clicksRows] = (await Promise.all([
-    db.execute(sql`SELECT listed.*, (SELECT min(${SIGNALS.day})::text FROM ${SIGNALS}) AS first FROM (
+  const read = <Row>(query: SQL) => runCancellable<Row>(DB.$client, query, { ...READ_DEADLINES, signal })
+  const [groupRows, clicksRows] = await Promise.all([
+    read<GroupRow>(sql`SELECT listed.*, (SELECT min(${SIGNALS.day})::text FROM ${SIGNALS}) AS first FROM (
         SELECT 'tg' AS platform, ${TG_GROUPS.telegramId} AS id, ${dayOf(TG_GROUPS.createdAt)} AS listed,
           ${cohortsOf(TG_LABELS, sql`${TG_GROUPS.telegramId}`)} AS cohorts FROM ${TG_GROUPS}
         UNION ALL
         SELECT 'wa', ${WA_GROUPS.id}, ${dayOf(WA_GROUPS.createdAt)}, ${cohortsOf(WA_LABELS, sql`${WA_GROUPS.id}`)}
           FROM ${WA_GROUPS}
       ) listed`),
-    db.execute(sql`SELECT platform, id, last_year, array_agg(age ORDER BY age) AS ages, array_agg(clicks ORDER BY age) AS clicks
+    read<ClicksRow>(sql`SELECT platform, id, last_year, array_agg(age ORDER BY age) AS ages, array_agg(clicks ORDER BY age) AS clicks
       FROM (
         SELECT ${SIGNALS.platform} AS platform, ${SIGNALS.groupId} AS id, false AS last_year,
           ${last}::text::date - ${SIGNALS.day} AS age, ${SIGNALS.clicks} AS clicks FROM ${SIGNALS} WHERE ${window(last)}
@@ -63,7 +68,7 @@ export async function loadClickData(now: Date, db: Pick<typeof DB, "execute"> = 
         SELECT ${SIGNALS.platform}, ${SIGNALS.groupId}, true,
           ${lastYear}::text::date - ${SIGNALS.day}, ${SIGNALS.clicks} FROM ${SIGNALS} WHERE ${window(lastYear)}
       ) windows GROUP BY platform, id, last_year`),
-  ])) as unknown as [GroupRow[], ClicksRow[]]
+  ])
 
   const groups = new Map<GroupKey, GroupClicks>()
   for (const row of groupRows)

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { expect, it } from "vitest"
 
-// The golden queries hold without click signals and with them: clicks never outweigh the words, the cohort or a context.
+// The golden queries hold without click signals and with them: clicks don't change which groups come first there.
 it.skipIf(!process.env.SEED_TEST_DB_PORT).each(["off", "on"])(
   "ranks group searches on real PostgreSQL, click signals %s: the golden queries, matching, context and both procedures' shapes",
   async (signals) => {

@@ -14,7 +14,7 @@ vi.hoisted(() => {
 })
 const log = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn(), debug: vi.fn(), info: vi.fn() }))
 vi.mock("@/logger", () => ({ logger: log }))
-const db = vi.hoisted(() => ({ execute: vi.fn() }))
+const db = vi.hoisted(() => ({ $client: { begin: vi.fn() } }))
 vi.mock("@/db", async () => ({
   DB: db,
   SCHEMA: {
@@ -69,11 +69,27 @@ describe("a group's clicks", () => {
 
   it("cap a single day's spike, but not a steady high number", () => {
     expect(clickActivity([{ age: 3, clicks: 5000 }], 1000).clicks).toBe(CLICKS.spikeFloor)
-    // Next to an average of about 10 on the other days, a day counts at most about 30.
+    // Next to 10 on the other days, a day counts at most 30.
     const spiked = steady(10).map((day) => (day.age === 3 ? { ...day, clicks: 5000 } : day))
     expect(clickActivity(spiked, 1000).clicks).toBeCloseTo(29 * 10 + 30)
     // The first day of a new group has no other days to compare with.
     expect(clickActivity([{ age: 0, clicks: 300 }], 1).clicks).toBe(CLICKS.spikeFloor)
+  })
+
+  it("cap a spike that covers two days or more, on a group little used otherwise", () => {
+    for (const clicks of [50, 150, 5000])
+      for (const days of [2, 3, 7])
+        expect(clickActivity(steady(clicks, days), 1000).clicks).toBe(days * CLICKS.spikeFloor)
+    // Also in a group's first days, when there is little to compare with.
+    for (const listed of [2, 3, 4]) expect(clickActivity(steady(5000, 2), listed).clicks).toBe(2 * CLICKS.spikeFloor)
+    const spiked = steady(10).map((day) => (day.age < 2 ? { ...day, clicks: 5000 } : day))
+    expect(clickActivity(spiked, 1000).clicks).toBe(28 * 10 + 2 * 30)
+  })
+
+  it("count a rise in full once it has lasted for more than half of the days", () => {
+    expect(clickActivity(steady(50, 14), 1000).clicks).toBe(14 * CLICKS.spikeFloor)
+    expect(clickActivity(steady(50, 17), 1000).clicks).toBe(17 * 50)
+    expect(clickActivity(steady(50, 3), 3).clicks).toBe(3 * 50)
   })
 
   it("don't let a spike pass a group clicked every day", () => {
@@ -107,8 +123,8 @@ describe("shrinkage", () => {
   })
 
   it("doesn't read the days before the first stored total as days without clicks", () => {
-    const one = { "tg:1": group({ recent: steady(6, 2) }) }
-    expect(features(one, 2)("tg:1")).toBeCloseTo(6)
+    const one = { "tg:1": group({ recent: steady(6, 3) }) }
+    expect(features(one, 3)("tg:1")).toBeCloseTo(6)
     expect(features(one)("tg:1")).toBeLessThan(2)
   })
 
@@ -173,6 +189,12 @@ describe("popular", () => {
     expect(popular(steady(1, 9))).toBe(false)
     expect(popular(steady(1, 10))).toBe(true)
     expect(popular([{ age: 0, clicks: 5000 }])).toBe(false)
+    expect(
+      popular([
+        { age: 0, clicks: 5000 },
+        { age: 1, clicks: 4 },
+      ])
+    ).toBe(false)
     expect(popular([])).toBe(false)
   })
 })
@@ -187,11 +209,11 @@ describe("the signals of a process", () => {
     expect(env.GROUPS_CLICK_SIGNALS).toBe("off")
     expect(groupSignals()).toBe(noSignals)
     expect(await groupSignals().features(["tg:1"])).toEqual(new Map())
-    expect(db.execute).not.toHaveBeenCalled()
+    expect(db.$client.begin).not.toHaveBeenCalled()
     Object.assign(env, { GROUPS_CLICK_SIGNALS: "on" })
-    db.execute.mockResolvedValue([])
+    db.$client.begin.mockResolvedValue([])
     await groupSignals().features(["tg:1"])
-    expect(db.execute).toHaveBeenCalled()
+    expect(db.$client.begin).toHaveBeenCalled()
   })
 
   it("read the clicks once for simultaneous searches, and again after 10 minutes without waiting", async () => {
@@ -227,5 +249,22 @@ describe("the signals of a process", () => {
     await vi.waitFor(() => expect(log.warn).toHaveBeenCalledTimes(2))
     expect((await signals.features(["tg:1"])).get("tg:1")?.clicks).toBeCloseTo(3)
     expect(load).toHaveBeenCalledTimes(3)
+  })
+
+  it("don't hold a search when the read never ends, and read again later", async () => {
+    let now = 0
+    const signals: AbortSignal[] = []
+    const load = vi.fn((_: Date, signal: AbortSignal) => {
+      signals.push(signal)
+      return new Promise<ClickData>(() => {})
+    })
+    const clicks = createClickSignals({ load, now: () => new Date(now), readLimitMs: 20 })
+    expect(await Promise.all([clicks.features(["tg:1"]), clicks.features(["tg:1"])])).toEqual([new Map(), new Map()])
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(signals[0].aborted).toBe(true)
+    expect(log.warn).toHaveBeenCalledTimes(1)
+    now = 60_000
+    load.mockResolvedValueOnce(data(3))
+    expect((await clicks.features(["tg:1"])).get("tg:1")?.clicks).toBeCloseTo(3)
   })
 })

@@ -12,8 +12,32 @@ import { type GroupSignals, noSignals } from "./ranking"
 /** The totals change once a night, so a process reads them again only this often, and sooner after a failure. */
 const REFRESH_MS = 10 * 60 * 1000
 const RETRY_MS = 60 * 1000
+/** A read that takes longer counts as failed, so no search waits more than this for the first one. */
+const READ_LIMIT_MS = 2 * 1000
 
-export type ClickSignalsOptions = { load?: (now: Date) => Promise<ClickData>; now?: () => Date }
+export type ClickSignalsOptions = {
+  load?: (now: Date, signal: AbortSignal) => Promise<ClickData>
+  now?: () => Date
+  readLimitMs?: number
+}
+
+/** `load`'s answer, or an error after `ms`, also when it ignores the abort (e.g. while it waits for a connection). */
+async function withinLimit<T>(load: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
+  const limit = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`no answer in ${ms} ms`)
+      reject(error)
+      limit.abort(error)
+    }, ms)
+  })
+  try {
+    return await Promise.race([load(limit.signal), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 /**
  * Signals from the stored clicks, kept in memory between searches. They never fail a search: when the clicks can't be
@@ -22,6 +46,7 @@ export type ClickSignalsOptions = { load?: (now: Date) => Promise<ClickData>; no
 export function createClickSignals({
   load = loadClickData,
   now = () => new Date(),
+  readLimitMs = READ_LIMIT_MS,
 }: ClickSignalsOptions = {}): GroupSignals {
   let snapshot: ClickSnapshot | null = null
   let refreshAt = 0
@@ -29,7 +54,7 @@ export function createClickSignals({
   const refresh = async () => {
     const at = now()
     try {
-      snapshot = clickSnapshot(await load(at))
+      snapshot = clickSnapshot(await withinLimit((signal) => load(at, signal), readLimitMs))
       refreshAt = at.getTime() + REFRESH_MS
     } catch (error) {
       refreshAt = at.getTime() + RETRY_MS

@@ -54,7 +54,7 @@ try {
     ('tg', 10, '2027-08-21', 97), ('tg', 10, '2027-08-20', 4), ('tg', 10, '2027-08-19', 3), ('tg', 10, '2027-07-22', 2),
     ('tg', 10, '2027-07-21', 96), ('wa', 7, '2027-08-20', 1), ('tg', 404, '2027-08-20', 5)`
 
-  const data = await loadClickData(now)
+  const data = await loadClickData(now, new AbortController().signal)
   assert.deepEqual(data.groups.get("tg:7"), { listedDays: 2, cohorts: [`${COURSE}.27-28`], recent: [], lastYear: [] })
   assert.deepEqual(data.groups.get("tg:8")?.lastYear, [
     { age: 0, clicks: 30 },
