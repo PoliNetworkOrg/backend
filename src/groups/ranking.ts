@@ -27,7 +27,7 @@ export type RankableGroup = {
 
 /**
  * What is known of how much a group is used, from the clicks on its short link (`./clicks.ts`). Nothing comes from
- * Telegram (issue #205). Neutral when missing, so ranking works without it.
+ * Telegram: docs/groups-privacy.md rules it out. Neutral when missing, so ranking works without it.
  */
 export type GroupFeatures = {
   /** Clicks a day, smoothed. Internal, like the score: never returned to a client. */

@@ -718,7 +718,7 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
     `ita`/`eng` or the title) +4. The context comes from the caller (the website reads it from the browser), only
     reorders results, and is neither stored nor logged;
   - signals: the clicks on the group's short link, up to +5 on a log scale. Off by default; see
-    [Click signals](#click-signals).
+    [Click signals](#click-signals). Nothing else may be added from Telegram: [docs/groups-privacy.md](docs/groups-privacy.md).
 - **Order.** Best first; ties by title, platform and id. Groups of one family are listed together where the best of
   them is: duplicates (equal normalised titles) and sections of one exam ("Basi di Dati - Sez. A-L", "… (Sezione
   Cremona)", "Informatica B"). The cohort year used for ranking also identifies the family. It can come from the title
@@ -735,12 +735,12 @@ duplicates together and a past cohort's section down): run it after changing a w
 ### Click signals
 
 The only sign of how much a group is used is the number of clicks on its own short link: nothing comes from Telegram,
-and nothing describes who clicked (issue #205). `common_group_signals_daily` has one row per group and day (Europe/Rome)
+and nothing describes who clicked ([rules](docs/groups-privacy.md)). `common_group_signals_daily` has one row per group and day (Europe/Rome)
 with the day's total, and is kept without expiry because a total identifies nobody. Never add a column about visitors.
 Nothing fills it yet: the nightly job that reads polinet.cc is issue #214.
 
 `GROUPS_CLICK_SIGNALS=on` (default `off`) turns the signals on. Off, nothing is collected and what is stored is ignored.
-Publish the privacy policy that describes the counts before turning it on.
+The published privacy policy already describes the counts.
 
 **Score** (`src/groups/clicks.ts`, with its constants in `CLICKS`): the group's clicks a day over the last 30 complete days.
 
