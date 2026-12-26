@@ -62,6 +62,13 @@ const EXAMS = [
   exam("100018", "INFORMATICA B", "COMPUTER SCIENCE B", 530),
   exam("100019", "TECNOLOGIA MECCANICA E QUALITA' [C.I.]", "MANUFACTURING AND QUALITY", 530),
   exam("100020", "MATEMATICA", "MATHEMATICS", 1033),
+  exam("100021", "CHIMICA ORGANICA", "ORGANIC CHEMISTRY", 530),
+  exam("100022", "CHIMICA GENERALE", "GENERAL CHEMISTRY", 530),
+  exam("100023", "GROUP THEORY", "GROUP THEORY", 532),
+  exam("100024", "TIROCINIO", "INTERNSHIP", 531),
+  exam("100025", "WORKSHOP", "WORKSHOP", 1021),
+  exam("100026", "PROVA FINALE", "FINAL EXAM", 531),
+  exam("100027", "SIGNALS AND SYSTEMS", "SIGNALS AND SYSTEMS", 542),
 ]
 const match = examMatcher(EXAMS, courseIndex(COURSES))
 /** The codes a title gets, and the level they share. */
@@ -124,6 +131,13 @@ describe("exam matcher", () => {
     // One group for two exams.
     ["Fondamenti di Chimica - Elettrotecnica", ["100014", "100015"]],
     ["Informatica B", ["100018"]],
+    ["Chimica Generale", ["100022"]],
+    ["Chimica Organica", ["100021"]],
+    ["Group Theory", ["100023"]],
+    ["Gruppo Elettrotecnica", ["100015"]],
+    ["Elettrotecnica - BV", ["100015"]],
+    ["ACSO - Architettura dei Calcolatori e Sistemi Operativi", ["100008"]],
+    ["S&S - Signals and Systems", ["100027"]],
   ])("is sure of %s", (title, codes) => {
     expect(found(title)).toEqual({ codes, confidence: "exact" })
   })
@@ -149,6 +163,27 @@ describe("exam matcher", () => {
   it("leaves to a person a name with something else in it, and a course that doesn't list the exam", () => {
     expect(found("Room Acoustics (materiale vecchio)")).toEqual({ codes: ["100012"], confidence: "high" })
     expect(found("Room Acoustics [Gestionale]")).toEqual({ codes: ["100012"], confidence: "high" })
+  })
+
+  it.each([
+    ["Elettrotecnica (VENDO)", ["100015"]],
+    ["Elettrotecnica - TUTOR", ["100015"]],
+    ["Analisi 1 - LIBRI", ["100001", "100002"]],
+  ])("leaves to a person capitals that are no acronym of the exam: %s", (title, codes) => {
+    expect(found(title)).toEqual({ codes, confidence: "high" })
+  })
+
+  it.each([
+    ["Tirocinio", "100024"],
+    ["Workshop", "100025"],
+    ["Prova Finale", "100026"],
+    ["Final exam", "100026"],
+  ])("leaves to a person an activity every course has: %s", (title, code) => {
+    expect(found(title)).toEqual({ codes: [code], confidence: "medium" })
+  })
+
+  it("does not take an exam for another one whose name has more words", () => {
+    expect(match("Chimica Generale e Organica")).toEqual([])
   })
 
   it("finds a name with typos or missing words", () => {

@@ -18,7 +18,9 @@ type Reading = {
   words: string[]
   /** The parts left out that name courses. */
   courseCodes: Set<number>
-  /** Whether every part left out is understood: a course, an acronym, a section, a language. If not, a person checks. */
+  /** The parts left out that can be an acronym of the exam: "ACSO", but also "VENDO". */
+  acronyms: string[]
+  /** Whether every other part left out is understood: a course, a section, a language. If not, a person checks. */
   explained: boolean
 }
 
@@ -38,8 +40,8 @@ const TILDE = /~.*$/
 const SECTION = /\b(?:sez(?:ione|ioni)?|section|scaglione|squadra|prof(?:essor|essore|\.ssa)?|docente)\b.*$/i
 /** A single letter at the end, except the numerals I and V: "INFORMATICA B". */
 const SECTION_LETTER = /\s[A-HJ-UW-Z]\s*$/
-/** Words that name no exam and say nothing. */
-const NOISE = /\b(?:gruppo|group|generale|esame|exam)\b/gi
+/** Words that say nothing in a title, unless they are in the exam's name: "Group Theory". */
+const NOISE = /\b(?:gruppo|group|esame|exam)\b/gi
 /** Words that tell a course's group, or a track's. It can still be an exam's ("Analisi 1 Polimi"): a person checks. */
 const COURSE_GROUP =
   /\b(?:polimi|polinetwork|politecnico di milano|track magistrale|magistrale|magistrali|triennale)\b/gi
@@ -47,6 +49,19 @@ const COURSE_GROUP =
 const PLACE =
   /[([]\s*(?:ita?|eng?|italiano|inglese|english|italian|leonardo|bovisa|cremona|lecco|mantova|piacenza|como)\s*[)\]]/gi
 const ACRONYM = /^[A-Z][A-Z0-9&]{1,6}$/
+/** Campuses and languages outside brackets: "Fisica Tecnica - BV". */
+const PLACE_CODES = new Set(["BV", "CR", "LC", "MI", "MN", "PC", "IT", "ITA", "EN", "ENG"])
+
+/**
+ * Words of activities that every course has. A name made only of them ("Tirocinio", "Final examination", "Thematic
+ * design studio") is many unrelated exams, so a person checks. How many codes a name has doesn't tell: "Analisi 2" has 13.
+ */
+const ACTIVITIES = new Set(
+  "architectural avviamento degree design erasmus esame exam examination experience external final finale graduation industrial internal internship interdisciplinare laboratorio laboratory laurea preparation preparazione professional progettazione project prova seminar seminario seminars stage studio tematico tesi test thematic thesis tirocinio training work workshop".split(
+    " "
+  )
+)
+const isActivity = (words: readonly string[]) => words.every((word) => ACTIVITIES.has(word) || /^\d+$/.test(word))
 
 const withoutCodes = (text: string) =>
   text.replace(INTEGRATED, " ").replace(PARTNER_CODES, " ").replace(YEARS, " ").replaceAll("''", "'")
@@ -64,13 +79,16 @@ export type ExamMatcher = (title: string) => ExamMatch[]
  * Levels, best first; a title stops at the first that finds something:
  * 1. `exact`: the title, without section, years and course, is an exam's Italian or English name.
  * 2. `high`: every word of the title is in the name, give or take a typo; or an exact name with a part of the title
- *    left over that says something else.
- * 3. `medium`: the title is an acronym of the name (API, ACSO), or has less than two thirds of its words.
+ *    left over that says something else, such as capitals that are no acronym of the exam ("VENDO").
+ * 3. `medium`: the title is an acronym of the name (API, ACSO), has less than two thirds of its words, or only names an
+ *    activity ("Tirocinio").
  */
 export function examMatcher(catalogue: readonly CatalogueExam[], courses: CourseIndex): ExamMatcher {
   const byKey = new Map<string, Entry[]>()
   const byWord = new Map<string, Set<Entry>>()
   const byAcronym = new Map<string, Entry[]>()
+  /** The initials of each exam's names, short ones too, by code. */
+  const acronymsOf = new Map<string, Set<string>>()
   const seen = new Set<string>()
   const add = (exam: CatalogueExam, name: string, text: string, qualified: boolean) => {
     const words = canonicalWords(text)
@@ -82,6 +100,7 @@ export function examMatcher(catalogue: readonly CatalogueExam[], courses: Course
     for (const word of words) byWord.set(word, (byWord.get(word) ?? new Set()).add(entry))
     const acronym = initials(words)
     if (acronym.length >= 3) push(byAcronym, acronym, entry)
+    acronymsOf.set(exam.examCode, (acronymsOf.get(exam.examCode) ?? new Set()).add(acronym))
   }
   for (const exam of catalogue)
     for (const name of new Set([exam.nameIt, exam.nameEn])) {
@@ -129,7 +148,10 @@ export function examMatcher(catalogue: readonly CatalogueExam[], courses: Course
       editionsOf = editions(entries, new Set())
       level = worst(level, "high")
     }
-    if (!reading.explained) level = worst(level, "high")
+    const isAcronym = (part: string) =>
+      entries.some((entry) => acronymsOf.get(entry.exam.examCode)?.has(part.toLowerCase().replaceAll("&", "")))
+    if (!reading.explained || !reading.acronyms.every(isAcronym)) level = worst(level, "high")
+    if (entries.every((entry) => isActivity(entry.words))) level = worst(level, "medium")
     const matches = new Map<string, ExamMatch>()
     for (const { entry, courseCode } of editionsOf)
       if (!matches.has(entry.exam.examCode))
@@ -192,7 +214,7 @@ export function examMatcher(catalogue: readonly CatalogueExam[], courses: Course
       )
       const names = new Set(entries.map((entry) => entry.words.join(" ")))
       if (entries.length === 0 || names.size > 3) continue
-      const reading = { words: [], courseCodes: new Set<number>(), explained: true }
+      const reading = { words: [], courseCodes: new Set<number>(), acronyms: [], explained: true }
       const matches = result(entries, reading, "medium", (name) => `${acronym} can stand for ${name}`)
       if (matches.length <= MAX_LOOSE_EXAMS) return matches
     }
@@ -226,8 +248,8 @@ const splitTitle = (title: string) =>
 
 const withoutSection = (text: string) => text.replace(SECTION, " ").replace(LETTER_RANGE, " ").replace(TILDE, " ")
 
-const cleanTitle = (title: string) =>
-  withoutCodes(title).replace(PLACE, " ").replace(COURSE_GROUP, " ").replace(NOISE, " ")
+const literalTitle = (title: string) => withoutCodes(title).replace(PLACE, " ").replace(COURSE_GROUP, " ")
+const cleanTitle = (title: string) => literalTitle(title).replace(NOISE, " ")
 
 /**
  * The acronyms a title is or contains between brackets or dashes ("API", "AXO (ACSO)", "ACSO ~ IM-PJ"), with the words
@@ -256,16 +278,20 @@ export function readTitle(title: string, courses: CourseIndex): Reading[] {
     if (!key || seen.has(key)) return
     seen.add(key)
     const courseCodes = new Set<number>()
+    const acronyms: string[] = []
     let explained = true
     for (const part of leftOut) {
       if (canonicalWords(withoutSection(` ${part}`)).length === 0) continue
       const named = courses.named(part)
       for (const code of named) courseCodes.add(code)
-      if (named.size === 0 && !ACRONYM.test(part)) explained = false
+      if (named.size > 0 || PLACE_CODES.has(part)) continue
+      if (ACRONYM.test(part)) acronyms.push(part)
+      else explained = false
     }
-    readings.push({ words, courseCodes, explained })
+    readings.push({ words, courseCodes, acronyms, explained })
   }
 
+  add(literalTitle(title), [])
   add(whole, [])
   const bracketed = [...whole.matchAll(BRACKETS)].map((match) => match[1].trim()).filter(Boolean)
   const bare = whole.replace(BRACKETS, " ")
