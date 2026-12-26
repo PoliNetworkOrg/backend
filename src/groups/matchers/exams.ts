@@ -240,8 +240,9 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V) {
 }
 
 /** A title's parts, split at " - " and ": ". */
-const splitTitle = (title: string) =>
-  withoutSection(cleanTitle(title))
+const splitTitle = (title: string) => splitParts(cleanTitle(title))
+const splitParts = (text: string) =>
+  withoutSection(text)
     .split(/\s+[-–|]\s+|:\s+/)
     .map((part) => part.trim())
     .filter(Boolean)
@@ -269,7 +270,6 @@ function acronyms(title: string): { acronym: string; others: string[] }[] {
  * without the parts before or after a dash. What each leaves out is a hint of the course, or has to be explained.
  */
 export function readTitle(title: string, courses: CourseIndex): Reading[] {
-  const whole = cleanTitle(title)
   const readings: Reading[] = []
   const seen = new Set<string>()
   const add = (text: string, leftOut: readonly string[]) => {
@@ -291,7 +291,12 @@ export function readTitle(title: string, courses: CourseIndex): Reading[] {
     readings.push({ words, courseCodes, acronyms, explained })
   }
 
-  add(literalTitle(title), [])
+  // With every word first: "Group Theory" is an exam's name, "Gruppo Elettrotecnica" is not.
+  for (const whole of [literalTitle(title), cleanTitle(title)]) addReadings(whole, add)
+  return readings
+}
+
+function addReadings(whole: string, add: (text: string, leftOut: readonly string[]) => void) {
   add(whole, [])
   const bracketed = [...whole.matchAll(BRACKETS)].map((match) => match[1].trim()).filter(Boolean)
   const bare = whole.replace(BRACKETS, " ")
@@ -299,7 +304,7 @@ export function readTitle(title: string, courses: CourseIndex): Reading[] {
   const unsectioned = withoutSection(bare)
   add(unsectioned, bracketed)
   add(unsectioned.replace(SECTION_LETTER, " "), bracketed)
-  const parts = splitTitle(bare)
+  const parts = splitParts(bare)
   for (let length = parts.length - 1; length > 0; length--)
     for (let start = 0; start + length <= parts.length; start++) {
       const kept = parts.slice(start, start + length)
@@ -307,5 +312,4 @@ export function readTitle(title: string, courses: CourseIndex): Reading[] {
       if (length === 1 && ACRONYM.test(kept[0])) continue
       add(kept.join(" "), [...bracketed, ...parts.slice(0, start), ...parts.slice(start + length)])
     }
-  return readings
 }
