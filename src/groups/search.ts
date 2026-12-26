@@ -61,7 +61,7 @@ export type GroupSearch = {
 export type GroupSearchOptions = {
   /** For the academic year; tests fix it. */
   now?: Date
-  /** `groupSignals()` unless given, which follows `GROUPS_CLICK_SIGNALS`. */
+  /** `groupSignals()` unless given, which follows the switch `groups-click-signals`. */
   signals?: GroupSignals
   db?: Pick<typeof DB, "execute">
   /** `GROUP_SEARCH_SERVING` unless given; tests and the replay set it. */

@@ -10,9 +10,8 @@ import {
   TG_USERS_RETENTION_DAYS,
 } from "./constants"
 import { auditEvents } from "./db/schema/common/audit-events"
-import { blobs, compileRefs, compiles, diffs, draftCompiles, versions } from "./db/schema/regulations"
+import { blobs, compileRefs, compiles, diffs, versions } from "./db/schema/regulations"
 import { auditLog } from "./db/schema/tg/audit-log"
-import { grants } from "./db/schema/tg/grants"
 import { messageDays } from "./db/schema/tg/message-days"
 import { messages } from "./db/schema/tg/messages"
 import { moderationItems } from "./db/schema/tg/moderation-items"
@@ -21,7 +20,10 @@ import { users } from "./db/schema/tg/users"
 import { projectRequests } from "./db/schema/web/project-portal"
 import { env } from "./env"
 import { logger } from "./logger"
+import { compilesCutoff, unseenProfiles, unusedCompileRefs, unusedCompiles } from "./retention-rules"
 import { type CancellableClient, type Deadlines, runCancellable } from "./runtime/sql"
+import { switches } from "./switches"
+import type { DeletingSwitchName } from "./switches/registry"
 import { endedMeasures } from "./utils/audit-log"
 import { addDays, dayStart, romeDay } from "./utils/calendar"
 
@@ -45,9 +47,17 @@ export type BatchOptions = Deadlines & {
   readonly signal: AbortSignal
   /** Runs first in each batch's transaction, e.g. to take a lock ({@link runCancellable}). */
   readonly first?: SQL
+  /** Asked before each batch: false stops the run there. */
+  readonly proceed?: () => Promise<boolean>
 }
 
-export type RetentionRun = { readonly deleted: number; readonly batches: number; readonly complete: boolean }
+export type RetentionRun = {
+  readonly deleted: number
+  readonly batches: number
+  readonly complete: boolean
+  /** `proceed` stopped it. */
+  readonly stopped?: true
+}
 
 const DEADLINES: Deadlines = { statementTimeoutMs: 30_000, lockTimeoutMs: 5_000 }
 const DEFAULT_BATCHES = { batchSize: 5_000, maxBatches: 200 }
@@ -70,7 +80,7 @@ export function batchDelete(target: RetentionTarget, batchSize: number): SQL {
   return sql`with ${batch} as (select ${keys} from ${target.table} where ${target.where ?? sql`true`}${order} limit ${batchSize} for update skip locked), "deleted" as (${change} where ${join} returning 1) select count(*)::int as "deleted" from "deleted"`
 }
 
-/** Deletes the target's rows in bounded batches until one comes back short, `maxBatches` pass or the signal aborts. */
+/** Deletes the target's rows in bounded batches until one comes back short or something in `options` stops it. */
 export async function deleteInBatches(
   client: CancellableClient,
   target: RetentionTarget,
@@ -85,6 +95,7 @@ async function repeatBatches(client: CancellableClient, statement: SQL, options:
   let batches = 0
   while (batches < options.maxBatches) {
     if (options.signal.aborted) return { deleted, batches, complete: false }
+    if (options.proceed && !(await options.proceed())) return { deleted, batches, complete: false, stopped: true }
     const [row] = await runCancellable<{ deleted: number }>(client, statement, options)
     batches++
     const count = row?.deleted ?? 0
@@ -102,11 +113,14 @@ export type CleanOptions = {
   readonly maxBatches?: number
 }
 
+/** Whether the switch of a cleanup is on in the database now: false when that can't be read. */
+const switchedOn = (name: DeletingSwitchName) => () => switches.isOnNow(name)
+
 async function clean(
   name: string,
   noun: string,
   target: RetentionTarget | ((batchSize: number) => SQL),
-  options: CleanOptions & Pick<BatchOptions, "first">
+  options: CleanOptions & Pick<BatchOptions, "first" | "proceed">
 ) {
   try {
     const batches: BatchOptions = {
@@ -115,15 +129,21 @@ async function clean(
       maxBatches: options.maxBatches ?? DEFAULT_BATCHES.maxBatches,
       signal: options.signal,
       first: options.first,
+      proceed: options.proceed,
     }
     const run =
       typeof target === "function"
         ? await repeatBatches(options.client, target(batches.batchSize), batches)
         : await deleteInBatches(options.client, target, batches)
     const verb = typeof target !== "function" && target.set ? "cleared" : "deleted"
+    const rest = run.stopped
+      ? ": stopped by its switch, which is off or can't be read"
+      : run.complete
+        ? ""
+        : ": more remain for the next run"
     logger.info(
       { batches: run.batches, complete: run.complete },
-      `[CRON] END(${name}) ${verb} ${run.deleted} ${noun}${run.complete ? "" : ": more remain for the next run"}.`
+      `[CRON] END(${name}) ${verb} ${run.deleted} ${noun}${rest}.`
     )
     return run
   } catch (err) {
@@ -236,15 +256,14 @@ export async function cleanModerationItems(options: CleanOptions) {
  * by day (`tg.users.getCreationHistory`) stay as they were. A profile saved while this runs stays: its row is locked, or
  * its `updated_at` no longer matches.
  *
- * Does nothing (null) unless `TG_USERS_CLEANUP` is on.
+ * Does nothing (null) unless the switch `tg-users-cleanup` is on, and stops before the next batch once it is off.
  */
 export async function cleanTelegramUsers(options: CleanOptions) {
-  if (env.TG_USERS_CLEANUP === "off") return null
+  const proceed = switchedOn("tg-users-cleanup")
+  if (!(await proceed())) return null
 
   logger.info(`[CRON] START(cleanTelegramUsers) retention days = ${TG_USERS_RETENTION_DAYS}`)
-  const now = options.now ?? new Date()
-  const cutoff = new Date(now)
-  cutoff.setDate(cutoff.getDate() - TG_USERS_RETENTION_DAYS)
+  const unseen = unseenProfiles(options.now ?? new Date())
   const batch = sql.identifier("batch")
   const gone = sql.identifier("gone")
   return clean(
@@ -252,13 +271,7 @@ export async function cleanTelegramUsers(options: CleanOptions) {
     "Telegram user(s)",
     (batchSize) => sql`with ${batch} as (
         select ${users.userId} from ${users}
-        where coalesce(${users.updatedAt}, ${users.createdAt}) < ${cutoff.toISOString()}
-          and not exists (select 1 from ${auditLog} where ${auditLog.targetId} = ${users.userId})
-          and not exists (select 1 from ${auditLog} where ${auditLog.actorTgId} = ${users.userId})
-          and not exists (
-            select 1 from ${grants} where ${grants.telegramUserId} = ${users.userId}
-              and ${grants.validUntil} > ${now.toISOString()} and ${grants.interruptedAt} is null
-          )
+        where ${unseen}
         limit ${batchSize} for update skip locked
       ), ${gone} as (
         delete from ${users} using ${batch} where ${users.userId} = ${batch}."user_id"
@@ -268,7 +281,7 @@ export async function cleanTelegramUsers(options: CleanOptions) {
           select "day", count(*) from ${gone} group by "day" order by "day"
         on conflict (day) do update set users = ${removedUserDays.users} + excluded.users
       ) select count(*)::int as "deleted" from ${gone}`,
-    options
+    { ...options, proceed }
   )
 }
 
@@ -316,10 +329,6 @@ export async function cleanProjectVerifications(options: CleanOptions) {
  */
 const COMPILE_BATCH_SIZE = 200
 
-/** No draft shows `hash` now: it is neither a draft's current compile nor its last good one. */
-const noDraftShows = (hash: SQL | AnyPgColumn) =>
-  sql`not exists (select 1 from ${draftCompiles} where ${draftCompiles.hash} = ${hash} or ${draftCompiles.lastGoodHash} = ${hash})`
-
 /**
  * The regulations editor's preview compiles nobody used for {@link REGULATIONS_COMPILE_RETENTION_DAYS} days: first the
  * drafts' references to them, then the compiles no draft refers to, oldest first and in small batches, each with its
@@ -331,24 +340,25 @@ const noDraftShows = (hash: SQL | AnyPgColumn) =>
  * again. Asset bundles are never deleted here. An advisory lock lets one process at a time run a batch: two at once could
  * each delete one of the compiles that share a PDF, still see the other's, and both leave the PDF behind.
  *
- * Does nothing (null) unless `REGULATIONS_COMPILE_CLEANUP` is on. The renewals happen either way, so the dates are right
- * by the time it is.
+ * Does nothing (null) unless the switch `regulations-compile-cleanup` is on, and stops before the next batch once it is
+ * off. The renewals happen either way, so the dates are right by the time it is on.
  */
 export async function cleanRegulationsCompiles(options: CleanOptions) {
-  if (env.REGULATIONS_COMPILE_CLEANUP === "off") return null
+  const proceed = switchedOn("regulations-compile-cleanup")
+  if (!(await proceed())) return null
 
   logger.info(`[CRON] START(cleanRegulationsCompiles) retention days = ${REGULATIONS_COMPILE_RETENTION_DAYS}`)
-  const cutoff = new Date(options.now ?? new Date())
-  cutoff.setDate(cutoff.getDate() - REGULATIONS_COMPILE_RETENTION_DAYS)
+  const now = options.now ?? new Date()
+  const cutoff = compilesCutoff(now)
   const refs = await clean(
     "cleanRegulationsCompiles",
     "draft compile reference(s)",
     {
       table: compileRefs,
       key: [compileRefs.draftId, compileRefs.hash],
-      where: and(lt(compileRefs.createdAt, cutoff), noDraftShows(compileRefs.hash)),
+      where: unusedCompileRefs(now),
     },
-    options
+    { ...options, proceed }
   )
   const batch = sql.identifier("batch")
   const gone = sql.identifier("gone")
@@ -359,9 +369,7 @@ export async function cleanRegulationsCompiles(options: CleanOptions) {
     "compile(s) and their PDFs",
     (batchSize) => sql`with ${batch} as (
         select ${compiles.hash} from ${compiles}
-        where ${compiles.createdAt} < ${cutoff}
-          and not exists (select 1 from ${compileRefs} where ${compileRefs.hash} = ${compiles.hash})
-          and ${noDraftShows(compiles.hash)}
+        where ${unusedCompiles(now)}
         order by ${compiles.createdAt}
         limit ${batchSize} for update skip locked
       ), ${gone} as (
@@ -382,6 +390,7 @@ export async function cleanRegulationsCompiles(options: CleanOptions) {
     {
       ...options,
       batchSize: options.batchSize ?? COMPILE_BATCH_SIZE,
+      proceed,
       first: sql`select pg_advisory_xact_lock(hashtext('regulations_compile_cleanup'))`,
     }
   )

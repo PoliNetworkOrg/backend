@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { DELETIONS } from "@/switches/deletions"
+import { createDeletions } from "@/switches/deletions"
 import { RETIRED_SWITCHES, SWITCHES, type SwitchRegistry } from "@/switches/registry"
 import { createSwitches, type StoredSwitch } from "@/switches/service"
 import { memoryStore, REGISTRY, recordingLog } from "./switches-fixtures"
@@ -47,7 +47,9 @@ describe("the registry", () => {
 
   it("counts what each switch that deletes data would delete, and no other", () => {
     const deleting = Object.entries<SwitchRegistry[string]>(SWITCHES).filter(([, { deletes }]) => deletes)
-    expect(Object.keys(DELETIONS).sort()).toEqual(deleting.map(([name]) => name).sort())
+    expect(Object.keys(createDeletions({ begin: () => Promise.reject(new Error("no database")) })).sort()).toEqual(
+      deleting.map(([name]) => name).sort()
+    )
   })
 })
 

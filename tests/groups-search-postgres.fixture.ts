@@ -23,10 +23,17 @@ try {
     DB_PASS: password,
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    GROUPS_CLICK_SIGNALS: withClicks ? "on" : "off",
   })
-  const { DB } = await migratedDb() // Applies every migration first, the search one included.
+  const { DB, SCHEMA } = await migratedDb() // Applies every migration first, the search one included.
   closeBackend = () => DB.$client.close()
+  const { switches } = await import("@/switches")
+  await DB.insert(SCHEMA.COMMON.switches).values({
+    name: "groups-click-signals",
+    on: withClicks,
+    changedBy: "usr_ada",
+    changedAt: new Date(),
+  })
+  await switches.refresh()
   const { searchGroups } = await import("@/groups/search")
 
   // Synthetic groups modelled on the patterns of real titles: cohorts with their years written in several ways, exam

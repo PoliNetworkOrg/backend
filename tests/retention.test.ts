@@ -5,13 +5,17 @@ import type { CancellableClient } from "@/runtime/sql"
 const state = vi.hoisted(() => ({
   env: { NODE_ENV: "production" },
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  isOnNow: vi.fn<(name: string) => Promise<boolean>>(),
 }))
 vi.mock("@/env", () => ({ env: state.env }))
 vi.mock("@/logger", () => ({ logger: state.logger }))
+vi.mock("@/switches", () => ({ switches: { isOnNow: state.isOnNow } }))
 
 const { auditLog } = await import("@/db/schema/tg/audit-log")
 const { messages } = await import("@/db/schema/tg/messages")
-const { batchDelete, cleanAuditEvents, cleanMessages, deleteInBatches } = await import("@/retention")
+const { batchDelete, cleanAuditEvents, cleanMessages, cleanTelegramUsers, deleteInBatches } = await import(
+  "@/retention"
+)
 const { lt, sql: drizzleSql } = await import("drizzle-orm")
 
 /** A Bun SQL stand-in: each batch answers the next count; queries can hang until cancelled. */
@@ -128,6 +132,31 @@ describe("deleteInBatches", () => {
     })
     expect(run).toEqual({ deleted: 0, batches: 0, complete: false })
     expect(statements).toEqual([])
+  })
+})
+
+describe("a cleanup behind a switch", () => {
+  const run = (client: CancellableClient) =>
+    cleanTelegramUsers({ client, signal: new AbortController().signal, batchSize: 5 })
+
+  it("deletes nothing while the switch is off", async () => {
+    state.isOnNow.mockResolvedValue(false)
+    const { client, statements } = fakeClient([5])
+    expect(await run(client)).toBeNull()
+    expect(statements).toEqual([])
+    expect(state.isOnNow).toHaveBeenCalledWith("tg-users-cleanup")
+  })
+
+  it("stops before the next batch once the switch is off, and says so", async () => {
+    // At the start, then before each batch.
+    for (const on of [true, true, true, false]) state.isOnNow.mockResolvedValueOnce(on)
+    const { client, statements } = fakeClient([5, 5, 5])
+    expect(await run(client)).toEqual({ deleted: 10, batches: 2, complete: false, stopped: true })
+    expect(statements.filter((s) => s.sql.startsWith("with"))).toHaveLength(2)
+    expect(state.logger.info).toHaveBeenLastCalledWith(
+      { batches: 2, complete: false },
+      "[CRON] END(cleanTelegramUsers) deleted 10 Telegram user(s): stopped by its switch, which is off or can't be read."
+    )
   })
 })
 
