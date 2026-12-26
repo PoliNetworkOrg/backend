@@ -78,7 +78,7 @@ try {
   const search = (query: string, extra: Parameters<typeof searchGroups>[1] = {}) =>
     searchGroups({ query, limit: 20, includeHidden: false, platforms: ["tg", "wa"] }, { now, ...extra })
   await connection`INSERT INTO common_group_signals_daily (platform, group_id, day, clicks)
-    VALUES ('tg', 13, '2027-08-20', 40), ('tg', 13, '2027-08-19', 40), ('tg', 13, '2027-08-18', 40)`
+    SELECT 'tg', 13, '2027-08-20'::date - n, 40 FROM generate_series(0, 4) n`
   assert.equal(env.GROUPS_CLICK_SIGNALS, "off")
   const off = await search("meccanica")
   assert.deepEqual(

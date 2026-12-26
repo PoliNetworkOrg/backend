@@ -771,7 +771,8 @@ The published privacy policy already describes the counts.
 - A click counts half after 10 days.
 - A day counts at most 5 clicks, or three times the group's median on its other days if that is more. A script, or a link
   shared once and clicked for a few days, buys almost no rank. A real rise counts in full once it has lasted for more than
-  half of the days.
+  half of the days. In a group's first days, or just after counting starts, there is little to compare with: from the third
+  day, clicks that were high on most days count in full.
 - The result is pulled towards the average of the groups found by the same search, as if each had 5 more days like that.
   A group listed a few days ago, which has few days of its own, moves the most. Days before a group was listed, or before
   the first stored total, don't count as days without clicks.
@@ -784,9 +785,9 @@ match about equally well, and can outweigh a small difference: a title that star
 title of several words over a longer one that starts with them (2), or the `context`'s language (4). They never outweigh
 the cohort year, a word missing from the title, or `no-reco`.
 
-**Badge.** With at least 10 clicks in those 30 days, after the daily cap, a group has `badges: ["popular"]` in the results
-of `groups.search.search` and `tg.groups.search`. The field is missing on the others, on `no-reco` groups and when the
-signals are off. The numbers and the score are never returned.
+**Badge.** With at least 10 clicks in those 30 days, after the daily cap and on 5 different days or more, a group has
+`badges: ["popular"]` in the results of `groups.search.search` and `tg.groups.search`. The field is missing on the
+others, on `no-reco` groups and when the signals are off. The numbers and the score are never returned.
 
 Each process keeps the clicks in memory and reads them again every 10 minutes. Only the searches made before the first read
 wait for it, for at most 2 seconds. If the clicks can't be read in that time, search goes on with the last ones, or without
