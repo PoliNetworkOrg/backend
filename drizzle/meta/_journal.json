@@ -631,6 +631,13 @@
       "when": 1798231726387,
       "tag": "0089_tg_removed_user_days",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1798271706502,
+      "tag": "0090_group_signals",
+      "breakpoints": true
     }
   ]
 }

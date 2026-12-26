@@ -3,6 +3,7 @@ import { z } from "zod"
 import { movePromotionGroup } from "@/associations/promotions-pg"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
+import { moveGroupClicks } from "@/groups/clicks-store"
 import { searchContextSchema, searchGroups } from "@/groups/search"
 import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
@@ -23,9 +24,9 @@ type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 /**
  * Moves what hangs off the groups `fromIds` to the group `toId`, when their chat migrated to a supergroup. Called
  * before the old rows are deleted, which cascades: it reads their labels, and `write` puts them on `toId` once that
- * row exists. Associations' promotions, which name groups without a reference to their row, move at once. The join code
- * moves by itself: the triggers of `common_group_join_links` find it by the link. Later per-group tables (exam links,
- * suggestions, signals from #208, #212) extend it.
+ * row exists. Associations' promotions and the daily clicks, which name groups without a reference to their row, move at
+ * once. The join code moves by itself: the triggers of `common_group_join_links` find it by the link. Later per-group
+ * tables (exam links, suggestions from #208) extend it.
  */
 async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
   const labels = await tx
@@ -34,6 +35,7 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
     .where(inArray(LABEL_RELATIONS.groupId, fromIds))
   const labelIds = [...new Set(labels.map((label) => label.labelId))]
   for (const fromId of fromIds) await movePromotionGroup(tx, fromId, toId)
+  await moveGroupClicks(tx, fromIds, toId)
   const write = async () => {
     if (labelIds.length === 0) return
     await tx
@@ -121,6 +123,7 @@ export default createTRPCRouter({
         tag: group.tag,
         link: group.link,
         hide: group.hide,
+        ...(group.badges && { badges: group.badges }),
       }))
 
       return {

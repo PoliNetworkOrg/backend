@@ -86,6 +86,11 @@ export const env = createEnv({
         }
       })
       .default(DEFAULT_YEAR_SWITCH),
+    /**
+     * On, group search ranks with the daily clicks of the groups' short links and marks the popular ones. Off, nothing is
+     * collected and the stored clicks are ignored.
+     */
+    GROUPS_CLICK_SIGNALS: z.enum(["on", "off"]).default("off"),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()

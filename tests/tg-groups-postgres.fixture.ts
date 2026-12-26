@@ -150,6 +150,31 @@ try {
   assert.deepEqual(await held(both), { groups: [-1007], confirmed: [-1007, -1007] })
   checked.push("the promotions confirmed in a group that migrates follow it")
 
+  // The daily clicks follow it too: a day that both ids have is added up, and an equal WhatsApp id keeps its own.
+  await group(-9, "https://t.me/logica", [])
+  await connection`INSERT INTO common_group_signals_daily (platform, group_id, day, clicks) VALUES
+    ('tg', -9, '2026-10-01', 4), ('tg', -9, '2026-10-02', 7), ('tg', -1009, '2026-10-02', 3), ('tg', -1, '2026-10-01', 5),
+    ('wa', -9, '2026-10-01', 6)`
+  await connection`INSERT INTO common_group_signals_daily (platform, group_id, day, clicks)
+    SELECT 'tg', -9, '2010-01-01'::date + n, 1 FROM generate_series(1, 2500) n`
+  await bot.create([{ title: "Logica", telegramId: -1009, link: "https://t.me/logica" }])
+  const clicks =
+    await connection`SELECT platform, group_id::int AS id, day::text, clicks FROM common_group_signals_daily
+    WHERE day > '2026-01-01' ORDER BY platform, group_id, day`
+  assert.deepEqual(
+    clicks.map((row: Record<string, unknown>) => [row.platform, row.id, row.day, row.clicks]),
+    [
+      ["tg", -1009, "2026-10-01", 4],
+      ["tg", -1009, "2026-10-02", 10],
+      ["tg", -1, "2026-10-01", 5],
+      ["wa", -9, "2026-10-01", 6],
+    ]
+  )
+  const [years] = await connection`SELECT count(*)::int AS days FROM common_group_signals_daily
+    WHERE platform = 'tg' AND group_id = -1009 AND day < '2026-01-01'`
+  assert.equal(years.days, 2500)
+  checked.push("the daily clicks of a group that migrates move to its new id")
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await closeBackend?.()

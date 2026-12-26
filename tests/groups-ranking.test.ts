@@ -4,8 +4,10 @@ import {
   contextScore,
   currentAcademicYear,
   familyKey,
+  type GroupFeatures,
   type GroupKey,
   groupAcademicYear,
+  groupBadges,
   isRecommendable,
   labelAcademicYear,
   normalizeText,
@@ -183,16 +185,32 @@ describe("score", () => {
     expect(await noSignals.features(["tg:1"])).toEqual(new Map())
     expect(signalsScore(undefined)).toBe(0)
     expect(signalsScore({})).toBe(0)
-    expect(signalsScore({ members: Number.NaN, activity: -3 })).toBe(0)
-    expect(signalsScore({ members: 100 })).toBeGreaterThan(0)
-    expect(signalsScore({ members: 1_000_000 })).toBe(WEIGHTS.signal)
-    expect(signalsScore({ members: 1_000_000, activity: 1e9, clicks: 1e9 })).toBe(3 * WEIGHTS.signal)
+    expect(signalsScore({ clicks: Number.NaN })).toBe(0)
+    expect(signalsScore({ clicks: -3 })).toBe(0)
+    expect(signalsScore({ clicks: 1 })).toBeGreaterThan(0)
+    expect(signalsScore({ clicks: 100 })).toBe(WEIGHTS.signal)
+    expect(signalsScore({ clicks: 1e9 })).toBe(WEIGHTS.signal)
+  })
+
+  it("never lets clicks outrank a better match", () => {
+    const exact = group("Analisi I", { id: 1 })
+    const popular = group("Analisi Matematica 1", { id: 2 })
+    const features = new Map<GroupKey, GroupFeatures>([["tg:2", { clicks: 1e9 }]])
+    const order = rankGroups([popular, exact], "analisi 1", { academicYear: 2026, features }).map((g) => g.id)
+    expect(order).toEqual([1, 2])
+  })
+
+  it("marks popular groups, never those that are not recommendable", () => {
+    expect(groupBadges(group("Fisica"), { popular: true })).toEqual(["popular"])
+    expect(groupBadges(group("Fisica"), { popular: false, clicks: 50 })).toBeUndefined()
+    expect(groupBadges(group("Fisica"), undefined)).toBeUndefined()
+    expect(groupBadges(group("Fisica", { labels: ["no-reco"] }), { popular: true })).toBeUndefined()
   })
 
   it("ranks with signals by platform and id", () => {
     const tg = group("Fisica", { id: 5, type: "tg" })
     const wa = group("Fisica", { id: 5, type: "wa" })
-    const features = new Map<GroupKey, { members: number }>([["wa:5", { members: 500 }]])
+    const features = new Map<GroupKey, GroupFeatures>([["wa:5", { clicks: 50 }]])
     const order = rankGroups([tg, wa], "fisica", { academicYear: 2026, features }).map((g) => g.type)
     expect(order).toEqual(["wa", "tg"])
   })

@@ -67,6 +67,11 @@ describe.skipIf(!testPort)("database seed", () => {
     expect(await query("SELECT DISTINCT author_id FROM tg_messages")).toEqual([{ author_id: "100000001" }])
     expect(await query("SELECT count(*)::int AS count FROM tg_messages")).toEqual([{ count: 30 }])
     expect(await query("SELECT * FROM tg_grants")).toEqual([])
+    // Made-up clicks, on complete days only.
+    expect(
+      await query(`SELECT count(DISTINCT group_id) > 900 AS spread, min(clicks) AS least,
+        max(day) = (now() AT TIME ZONE 'Europe/Rome')::date - 1 AS complete FROM common_group_signals_daily`)
+    ).toEqual([{ spread: true, least: 1, complete: true }])
     expect(await query("SELECT DISTINCT target_id FROM tg_audit_log")).toEqual([{ target_id: "100000001" }])
   }, 30_000)
 
@@ -210,6 +215,8 @@ describe.skipIf(!testPort)("database seed", () => {
           FROM web_acknowledgement_credits a
         UNION ALL SELECT 'web_faqs', md5(string_agg(row_to_json(f)::text, ',' ORDER BY id)) FROM web_faqs f
         UNION ALL SELECT 'tg_grants', md5(string_agg(row_to_json(g)::text, ',' ORDER BY id)) FROM tg_grants g
+        UNION ALL SELECT 'common_group_signals_daily',
+          md5(string_agg(row_to_json(c)::text, ',' ORDER BY platform, group_id, day)) FROM common_group_signals_daily c
       ) t ORDER BY tablename`)
     const before = await fingerprints()
 

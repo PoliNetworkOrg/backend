@@ -717,8 +717,8 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
   - `context`: the course label or a prefix of it +20, the campus label +6, the language (`it`/`en`, from the labels
     `ita`/`eng` or the title) +4. The context comes from the caller (the website reads it from the browser), only
     reorders results, and is neither stored nor logged;
-  - signals: `GroupSignals` gives optional per-group features (members, activity, clicks), up to +5 each on a log
-    scale. A missing feature counts 0, so ranking works without any. None is connected yet (`noSignals`).
+  - signals: the clicks on the group's short link, up to +5 on a log scale. Off by default; see
+    [Click signals](#click-signals).
 - **Order.** Best first; ties by title, platform and id. Groups of one family are listed together where the best of
   them is: duplicates (equal normalised titles) and sections of one exam ("Basi di Dati - Sez. A-L", "… (Sezione
   Cremona)", "Informatica B"). The cohort year used for ranking also identifies the family. It can come from the title
@@ -731,6 +731,39 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
 on synthetic groups against PostgreSQL (`informatica` puts the current cohort first, `basi di dati` keeps its sections
 together even when a context boost scores them apart, `analisi 1` excludes Analisi 2, `fisica` keeps cross-platform
 duplicates together and a past cohort's section down): run it after changing a weight or the clustering.
+
+### Click signals
+
+The only sign of how much a group is used is the number of clicks on its own short link: nothing comes from Telegram,
+and nothing describes who clicked (issue #205). `common_group_signals_daily` has one row per group and day (Europe/Rome)
+with the day's total, and is kept without expiry because a total identifies nobody. Never add a column about visitors.
+Nothing fills it yet: the nightly job that reads polinet.cc is issue #214.
+
+`GROUPS_CLICK_SIGNALS=on` (default `off`) turns the signals on. Off, nothing is collected and what is stored is ignored.
+Publish the privacy policy that describes the counts before turning it on.
+
+**Score** (`src/groups/clicks.ts`, with its constants in `CLICKS`): the group's clicks a day over the last 30 complete days.
+
+- A click counts half after 10 days.
+- A day counts at most 5 clicks, or three times the group's average on its other days if that is more, so a script or a
+  link shared once buys no rank.
+- The result is pulled towards the average of the groups found by the same search, as if each had 5 more days like that.
+  A group listed a few days ago, which has few days of its own, moves the most. Days before a group was listed, or before
+  the first stored total, don't count as days without clicks.
+- A new cohort's group (label `….27-28`) starts from what the previous cohort's groups of that course (`….26-27`) get now
+  or got in the same days a year earlier, whichever is more, if that beats the average. This head start halves every 10
+  days from the day the group was listed.
+
+Clicks aren't joins, and groups listed first get more of them, so they weigh at most 5 points: they order groups that
+match equally well, and never lift one over a better match.
+
+**Badge.** With at least 10 clicks in those 30 days, after the daily cap, a group has `badges: ["popular"]` in the results
+of `groups.search.search` and `tg.groups.search`. The field is missing on the others, on `no-reco` groups and when the
+signals are off. The numbers and the score are never returned.
+
+Each process keeps the clicks in memory and reads them again every 10 minutes, without holding up a search. If they can't
+be read, search goes on with the last ones, or without signals. When a Telegram group migrates to a supergroup its rows move to the new id (`moveGroupClicks`). A deleted
+group's rows stay, and count again if it comes back with the same id. `bun seed:db` fills the table with made-up clicks.
 
 ### Prepared search
 
