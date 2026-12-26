@@ -3,6 +3,7 @@ import { SQL } from "bun"
 import { sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
+import type { CancellableClient } from "@/runtime/sql"
 
 // A disposable database on the integration server, with the fixed test credentials used in CI.
 const config = { hostname: "127.0.0.1", port: Number(process.env.SEED_TEST_DB_PORT), username: "seed_test" }
@@ -13,13 +14,16 @@ Object.assign(process.env, {
   LOG_LEVEL: "silent",
   ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   DB_HOST: config.hostname,
+  DB_PORT: String(config.port),
   DB_USER: config.username,
   DB_PASS: password,
+  DB_NAME: database,
 })
 const admin = new SQL({ ...config, password, database: "postgres" })
 await admin.unsafe(`CREATE DATABASE ${database}`)
 const client = new SQL({ ...config, password, database, max: 4 })
 const checked: string[] = []
+let closeBackend: (() => Promise<void>) | undefined
 
 const NOW = new Date("2026-10-14T12:00:00Z")
 const DAY = 86_400_000
@@ -194,6 +198,9 @@ const reasons = async () =>
 
 try {
   await migrate(drizzle({ client }), { migrationsFolder: "./drizzle" })
+  // The cleanups read their switches on the backend's own connections.
+  const { DB } = await import("@/db")
+  closeBackend = () => DB.$client.close()
   const { cleanAuditEvents, cleanAuditLog, cleanMessages, cleanProjectVerifications } = await import("@/retention")
   const { runCancellable } = await import("@/runtime/sql")
   const { auditLog } = await import("@/db/schema/tg/audit-log")
@@ -319,7 +326,6 @@ try {
   {
     // Regulations preview compiles: what goes after 30 days unused, and what must stay.
     const { cleanRegulationsCompiles } = await import("@/retention")
-    const { env } = await import("@/env")
     const { schema } = await import("@/db/schema")
     const r = await import("@/db/schema/regulations")
     const { createCompileStore } = await import("@/regulations/compile/store-pg")
@@ -424,11 +430,12 @@ try {
       .values({ hash: "pdf-again", contentType: "application/pdf", content: pdf("pdf-again") })
       .onConflictDoUpdate(storedAgain)
     const rows = async (query: string) => ((await client.unsafe(query)) as { hash: string }[]).map((row) => row.hash)
-    // Off unless the deployment turns it on: nothing goes.
-    assert.equal(env.REGULATIONS_COMPILE_CLEANUP, "off")
+    // Off until someone turns it on: nothing goes.
     assert.equal(await cleanRegulationsCompiles({ client, signal: live(), now: NOW }), null)
     assert.equal((await rows("select hash from regulations_compiles")).length, seeded.length)
-    Object.assign(env, { REGULATIONS_COMPILE_CLEANUP: "on" })
+    await client.unsafe(
+      `insert into common_switches (name, "on", changed_by, changed_at) values ('regulations-compile-cleanup', true, 'usr_ada', now())`
+    )
     // Writers busy while the cleanup runs: one holds a compile it is reusing, one is storing a PDF the cleanup wants and
     // commits once the cleanup waits for it.
     const reused = await hold("update regulations_compiles set created_at = now() where hash = 'in-use'")
@@ -554,8 +561,95 @@ try {
     checked.push("two cleanups at once leave no PDF behind when each deletes one of the compiles that share it")
   }
 
+  {
+    // The count shown before the switch is turned on: what the next complete run deletes, not counting as kept the
+    // compiles whose references go first.
+    const { cleanRegulationsCompiles } = await import("@/retention")
+    const { createDeletions } = await import("@/switches/deletions")
+    const count = createDeletions(client, () => NOW)["regulations-compile-cleanup"]
+    const clean = (from: CancellableClient = client) =>
+      cleanRegulationsCompiles({ client: from, signal: live(), now: NOW, batchSize: 2 })
+    const turn = (on: boolean) =>
+      client.unsafe(`update common_switches set "on" = ${on} where name = 'regulations-compile-cleanup'`)
+    const OLD = new Date(NOW.getTime() - 60 * DAY)
+    const RECENT = new Date(NOW.getTime() - 5 * DAY)
+    await clean()
+    assert.deepEqual(await count(), { count: 0, unit: "preview compiles" })
+    const names = ["no-ref", "old-ref", "two-old-refs", "old-and-recent-ref", "shown", "good", "five", "six"]
+    for (const name of names)
+      await client.unsafe(
+        `insert into regulations_compiles (hash, ok, pdf_blob, errors, log, duration_ms, created_at)
+         values ($1, false, null, '[]', '', 1, $2)`,
+        [`count-${name}`, OLD]
+      )
+    for (const [draft, name, at] of [
+      ["d1", "old-ref", OLD],
+      ["d1", "two-old-refs", OLD],
+      ["d2", "two-old-refs", OLD],
+      ["d1", "old-and-recent-ref", OLD],
+      ["d2", "old-and-recent-ref", RECENT],
+      ["d1", "shown", OLD],
+      ["d2", "good", OLD],
+    ] as const)
+      await client.unsafe("insert into regulations_compile_refs (draft_id, hash, created_at) values ($1, $2, $3)", [
+        draft,
+        `count-${name}`,
+        at,
+      ])
+    // `current` and `last-good`, kept until now, go too.
+    await client.unsafe("update regulations_draft_compiles set hash = 'count-shown' where draft_id = 'd1'")
+    await client.unsafe("update regulations_draft_compiles set last_good_hash = 'count-good' where draft_id = 'd2'")
+    const [{ others }] = (await client.unsafe(
+      "select count(*)::int as others from regulations_compiles where hash not like 'count-%'"
+    )) as [{ others: number }]
+    const { count: counted } = await count()
+    assert.ok(counted >= 5, `${counted}`)
+
+    await turn(false)
+    assert.equal(await clean(), null)
+    await client.unsafe("alter table common_switches rename to switches_away")
+    assert.equal(await clean(), null)
+    await client.unsafe("alter table switches_away rename to common_switches")
+    assert.equal((await count()).count, counted)
+    checked.push("compiles stay while the switch is off or can't be read")
+
+    // Turned off while the first batch of compiles is deleted.
+    await turn(true)
+    let compileBatches = 0
+    const turnedOff: CancellableClient = {
+      begin: async (work) => {
+        const result = await client.begin(work)
+        const [row] = result as { pdfs?: number }[]
+        if (row?.pdfs !== undefined && ++compileBatches === 1) await turn(false)
+        return result
+      },
+    }
+    const stopped = await clean(turnedOff)
+    assert.equal(stopped?.refs?.complete, true)
+    assert.deepEqual(stopped?.compiles, { deleted: 2, batches: 1, complete: false, stopped: true })
+    assert.equal((await count()).count, counted - 2)
+    checked.push("turning the switch off between two batches of compiles stops the run before the next one")
+
+    await turn(true)
+    const rest = await clean()
+    assert.deepEqual([rest?.compiles?.complete, rest?.compiles?.deleted], [true, counted - 2])
+    const left = (await client.unsafe(
+      "select hash from regulations_compiles where hash like 'count-%' order by hash"
+    )) as { hash: string }[]
+    assert.deepEqual(
+      left.map((row) => row.hash),
+      ["count-good", "count-old-and-recent-ref", "count-shown"]
+    )
+    const [{ now: othersLeft }] = (await client.unsafe(
+      "select count(*)::int as now from regulations_compiles where hash not like 'count-%'"
+    )) as [{ now: number }]
+    assert.equal(names.length - left.length + others - othersLeft, counted)
+    checked.push("the count equals the compiles the next complete run deletes")
+  }
+
   console.log(JSON.stringify({ checked }))
 } finally {
+  await closeBackend?.()
   await client.close()
   await admin.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
   await admin.close()

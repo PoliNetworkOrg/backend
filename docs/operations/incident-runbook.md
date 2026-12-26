@@ -43,7 +43,7 @@ The switches are listed in [`src/switches/registry.ts`](../../src/switches/regis
 [README](../../README.md#switches).
 
 **In Admin** (a Master Admin): open Switches, turn it off and write why. Every process follows within 5 seconds, and
-the audit log keeps who, when and why. A deleting job that is already running may go on until its run ends.
+the audit log keeps who, when and why. A deleting job that is already running stops before its next batch.
 
 **If Admin is down or refuses the change** (it refuses everyone until Auth has the permission `switches:manage`,
 [auth#123](https://github.com/PoliNetworkOrg/auth/issues/123)), someone with access to the production database runs this, with the switch's name and their own

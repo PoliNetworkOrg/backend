@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { SQL } from "bun"
+import type { CancellableClient } from "@/runtime/sql"
 import type { Context } from "@/trpc"
 import { migratedDb } from "./fixtures/migrated-db"
 
@@ -30,8 +31,9 @@ try {
   })
   const { DB, SCHEMA } = await migratedDb()
   closeBackend = () => DB.$client.close()
-  const { env } = await import("@/env")
-  const { cleanTelegramUsers } = await import("@/retention")
+  const { cleanAuditLog, cleanTelegramUsers } = await import("@/retention")
+  const { switches } = await import("@/switches")
+  const { createDeletions } = await import("@/switches/deletions")
   const users = (await import("@/routers/tg/users")).default
   const s = SCHEMA.TG
 
@@ -52,8 +54,11 @@ try {
   const bot = users.createCaller({
     auth: { kind: "token", actor: { kind: "service", client: "telegram" }, scopes: new Set(["backend:tg:ingest"]) },
   } satisfies Context)
-  const clean = (batchSize?: number) =>
-    cleanTelegramUsers({ client: DB.$client, signal: new AbortController().signal, now, batchSize })
+  const clean = (batchSize?: number, client: CancellableClient = DB.$client) =>
+    cleanTelegramUsers({ client, signal: new AbortController().signal, now, batchSize })
+  const count = createDeletions(DB.$client, () => now)["tg-users-cleanup"]
+  /** One start of the backend with these variables. */
+  const start = async (env: Record<string, string>) => (await switches.start({ env })).stop()
   const stored = async () =>
     ((await connection`select user_id::int as id from tg_users order by user_id`) as { id: number }[]).map((r) => r.id)
   const history = async () => {
@@ -100,13 +105,15 @@ try {
   await grant(11, 1, -1, ago(0))
 
   const before = await history()
-  assert.equal(env.TG_USERS_CLEANUP, "off")
+  await start({})
   assert.equal(await clean(), null)
   assert.equal((await stored()).length, rows.length)
-  checked.push("deletes nothing unless TG_USERS_CLEANUP is on")
+  checked.push("deletes nothing without a stored value or a variable")
 
-  Object.assign(env, { TG_USERS_CLEANUP: "on" })
+  await start({ TG_USERS_CLEANUP: "on" })
   assert.deepEqual(await bot.add({ users: [{ id: 12, firstName: "Anna", isBot: false }] }), { error: null })
+  // The five that go below, and 14, which is saved again only while the cleanup runs.
+  assert.deepEqual(await count(), { count: 6, unit: "Telegram profiles" })
   const locked = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const saving = connection.begin(async (tx) => {
@@ -124,8 +131,11 @@ try {
   }
   const kept = rows.filter(([, , , keep]) => keep).map(([id]) => id)
   assert.deepEqual(await stored(), kept)
+  assert.equal((await count()).count, 0)
+  await start({})
   assert.deepEqual(await clean(), { deleted: 0, batches: 1, complete: true })
   assert.deepEqual(await stored(), kept)
+  checked.push("TG_USERS_CLEANUP=on at the first start turns the cleanup on, and it stays on without the variable")
   checked.push(
     "deletes the profiles not seen for 365 days; the bot saving one renews it, and moderation records and current grants keep it"
   )
@@ -144,9 +154,46 @@ try {
   assert.equal(await total(), rows.length + 1)
   checked.push("someone who comes back is stored again, and counts as new")
 
-  await connection`delete from tg_audit_log`
+  // Turned off while the first batch is deleted. Moderation records and grants still keep some old profiles.
+  for (let id = 50; id < 55; id++) await store(id, ago(500), ago(500))
+  assert.equal((await count()).count, 5)
+  const change = { name: "tg-users-cleanup", reason: "Checking the stop" }
+  const turnedOff: CancellableClient = {
+    begin: async (work) => {
+      const result = await DB.$client.begin(work)
+      await switches.set({ ...change, on: false, expected: true }, "usr_ada")
+      return result
+    },
+  }
+  assert.deepEqual(await clean(2, turnedOff), { deleted: 2, batches: 1, complete: false, stopped: true })
+  assert.equal(await clean(2), null)
+  assert.equal((await count()).count, 3)
+  checked.push("turning it off between two batches stops the run before the next one")
+
+  const turnedOn = await switches.set({ ...change, on: true, expected: false, confirm: change.name }, "usr_ada")
+  assert.equal(turnedOn.wouldDelete, 3)
+  await connection`alter table common_switches rename to switches_away`
+  assert.equal(await clean(), null)
+  assert.equal((await count()).count, 3)
+  await connection`alter table switches_away rename to common_switches`
+  assert.equal((await clean(2))?.deleted, turnedOn.wouldDelete)
+  assert.equal(await total(), rows.length + 1 + 5)
+  checked.push("it doesn't run while its switch can't be read, and deletes as many as were counted")
+
+  // A kick past its retention, which the nightly job deletes first, keeps no profile: neither its target nor its moderator.
+  for (const id of [60, 61]) await store(id, ago(900), ago(900))
+  await connection`insert into tg_audit_log (type, target_id, actor_tg_id, group_id, created_at)
+    values ('kick', 60, 61, -100, ${ago(900)})`
+  assert.equal((await count()).count, 2)
+  assert.equal((await clean())?.deleted, 0)
+  assert.equal((await cleanAuditLog({ client: DB.$client, signal: new AbortController().signal, now }))?.deleted, 1)
   assert.equal((await clean())?.deleted, 2)
-  assert.equal(await total(), rows.length + 1)
+  checked.push("the count includes the profiles kept only by records that the same night deletes first")
+
+  await connection`delete from tg_audit_log`
+  assert.equal((await count()).count, 2)
+  assert.equal((await clean())?.deleted, 2)
+  assert.equal(await total(), rows.length + 1 + 5 + 2)
   checked.push("a profile goes once no moderation record names it")
 
   // Two processes clean at once (a rolling deploy): each profile is deleted and counted once.
@@ -169,7 +216,7 @@ try {
   assert.ok((await runs.both).every(Boolean))
   await clean()
   assert.ok((await stored()).every((id) => id < 100))
-  assert.equal(await total(), rows.length + 1 + 60)
+  assert.equal(await total(), rows.length + 1 + 5 + 2 + 60)
   checked.push("two cleanups at once count every deleted profile once")
 
   console.log(JSON.stringify({ checked }))

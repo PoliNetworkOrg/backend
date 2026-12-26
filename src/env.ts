@@ -88,11 +88,6 @@ export const env = createEnv({
       .default(DEFAULT_YEAR_SWITCH),
     /** Off leaves every exam the matchers find for a group in the suggestion queue, exact names included. */
     GROUPS_EXAM_AUTO_ACCEPT: z.enum(["on", "off"]).default("on"),
-    /**
-     * On, group search ranks with the daily clicks of the groups' short links and marks the popular ones. Off, nothing is
-     * collected and the stored clicks are ignored.
-     */
-    GROUPS_CLICK_SIGNALS: z.enum(["on", "off"]).default("off"),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()
@@ -108,12 +103,6 @@ export const env = createEnv({
 
     /** OCSP for CIE certificates: require (refuse when unknown), prefer (refuse only revoked), off. */
     ESIGN_REVOCATION: z.enum(["require", "prefer", "off"]).default("prefer"),
-
-    /** On, the nightly retention job deletes the regulations editor's preview compiles unused for 30 days, with their PDFs. */
-    REGULATIONS_COMPILE_CLEANUP: z.enum(["on", "off"]).default("off"),
-
-    /** On, the nightly retention job deletes the stored profiles of Telegram users the bot has not seen for 365 days. */
-    TG_USERS_CLEANUP: z.enum(["on", "off"]).default("off"),
 
     // PoliNetwork IdP (RFC v3 §6, §12). Token authentication is enabled when IDP_PUBLIC_URL and
     // OAUTH_BACKEND_RESOURCE_URI are set; snapshot pulls also need the internal resource and the

@@ -36,7 +36,8 @@ and changed through tRPC ([README](../../README.md#switches)). They replace on/o
 took a pull request to `polinetwork-cd` and a restart and recorded no reason. We don't use an external service (Unleash,
 Flagsmith): switches are on or off for everyone, and Admin, Auth and the audit log already give sign-in, permissions and
 history, while a service would be one more thing to run and to depend on. The registry imports nothing, so any module can
-read it; the counts of what a switch would delete are apart from it, because the code that deletes reads the switches.
+read it; the counts of what a switch would delete are apart from it, and share their predicates
+([`src/retention-rules.ts`](../../src/retention-rules.ts)) with the code that deletes, which reads the switches.
 [`tests/switches.test.ts`](../../tests/switches.test.ts) checks the registry.
 
 ## Clients

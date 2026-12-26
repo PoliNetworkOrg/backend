@@ -14,6 +14,8 @@ vi.hoisted(() => {
 })
 const log = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn(), debug: vi.fn(), info: vi.fn() }))
 vi.mock("@/logger", () => ({ logger: log }))
+const on = vi.hoisted(() => new Set<string>())
+vi.mock("@/switches", () => ({ switches: { isOn: (name: string) => on.has(name) } }))
 const db = vi.hoisted(() => ({ $client: { begin: vi.fn() } }))
 vi.mock("@/db", async () => ({
   DB: db,
@@ -29,7 +31,6 @@ const { CLICKS, clickActivity, clickFeatures, clickSnapshot, previousCohort, smo
 )
 const { createClickSignals, groupSignals } = await import("@/groups/signals")
 const { noSignals } = await import("@/groups/ranking")
-const { env } = await import("@/env")
 
 const COURSE = "didattica.ing-ind-inf.lt.ingegneria-informatica"
 /** The same clicks on each of the last `days` days. */
@@ -50,7 +51,7 @@ const features = (groups: Record<string, GroupClicks>, collectedDays = 1000) => 
 
 beforeEach(() => {
   vi.clearAllMocks()
-  Object.assign(env, { GROUPS_CLICK_SIGNALS: "off" })
+  on.clear()
 })
 
 describe("a group's clicks", () => {
@@ -204,11 +205,10 @@ describe("the signals of a process", () => {
   })
 
   it("are none when the switch is off, without reading what is stored", async () => {
-    expect(env.GROUPS_CLICK_SIGNALS).toBe("off")
     expect(groupSignals()).toBe(noSignals)
     expect(await groupSignals().features(["tg:1"])).toEqual(new Map())
     expect(db.$client.begin).not.toHaveBeenCalled()
-    Object.assign(env, { GROUPS_CLICK_SIGNALS: "on" })
+    on.add("groups-click-signals")
     db.$client.begin.mockResolvedValue([])
     await groupSignals().features(["tg:1"])
     expect(db.$client.begin).toHaveBeenCalled()
