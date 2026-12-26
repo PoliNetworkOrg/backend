@@ -490,6 +490,18 @@ try {
   assert.equal((await suggestions()).find((row) => row.id === automatic)?.decidedBy, "usr_editor")
   checked.push("a person who asks for an automatic link confirms it")
 
+  // A suggestion made after a link by hand can be accepted, but it doesn't take the person's course or source away.
+  await tg(23, "Cineforum")
+  await editor.exams.link({ platform: "tg", groupId: 23, examCode: "100005", courseCode: 1 })
+  const late = await propose("exam", "tg", 23, "100005")
+  await events()
+  assert.deepEqual(await editor.suggestions.accept({ id: late }), { status: "unchanged" })
+  assert.deepEqual(await events(), [])
+  assert.equal(await statusOf(late), "accepted")
+  assert.deepEqual(await links("tg", 23), [{ examCode: "100005", courseCode: 1, source: "manual", by: "usr_editor" }])
+  await connection`DELETE FROM tg_groups WHERE telegram_id = 23`
+  checked.push("accepting a suggestion leaves a link made by hand as it is")
+
   // A run waits for a change in progress, and then sees that a person has decided on the group.
   await tg(21, "Fisica Tecnica")
   let run: ReturnType<typeof editor.suggestions.run> | undefined

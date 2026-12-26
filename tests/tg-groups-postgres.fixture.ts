@@ -292,7 +292,10 @@ try {
     VALUES (-30, '300001', 531, 'manual', 'usr_a'), (-1030, '300001', null, 'matcher', null),
            (-30, '300002', null, 'manual', 'usr_a'),
            (-1030, '300003', null, 'manual', 'usr_b'),
-           (-30, '300004', 531, 'manual', 'usr_a'), (-1030, '300004', 532, 'manual', 'usr_b')`
+           (-30, '300004', 531, 'manual', 'usr_a'), (-1030, '300004', 532, 'manual', 'usr_b'),
+           (-30, '300005', 531, 'manual', 'usr_a')`
+  await suggest(-1030, "300005", "pending") // The matcher proposed on the new row what a person linked on the old one.
+  await suggest(-1030, "300006", "pending")
   await decided(-1030, "300002", "rejected", "usr_b")
   await decided(-30, "300003", "rejected", "usr_a")
   await bot.create([{ title: "Statica", telegramId: -1030, link: "https://t.me/statica" }])
@@ -305,11 +308,19 @@ try {
       { exam: "300001", course: 531, source: "manual", by: "usr_a" },
       { exam: "300003", course: null, source: "manual", by: "usr_b" },
       { exam: "300004", course: 532, source: "manual", by: "usr_b" },
+      { exam: "300005", course: 531, source: "manual", by: "usr_a" },
     ]
   )
   assert.deepEqual(
-    [...(await connection`SELECT value, status FROM common_group_suggestions WHERE tg_group_id = -1030 ORDER BY 1`)],
-    [{ value: "300002", status: "rejected" }]
+    [
+      ...(await connection`SELECT value, status, decided_by AS by FROM common_group_suggestions
+        WHERE tg_group_id = -1030 ORDER BY 1`),
+    ],
+    [
+      { value: "300002", status: "rejected", by: "usr_b" },
+      { value: "300005", status: "accepted", by: "usr_a" },
+      { value: "300006", status: "pending", by: null },
+    ]
   )
   checked.push("a person's link beats an automatic one when a group migrates, and the new group's people the old one's")
 

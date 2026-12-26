@@ -108,7 +108,8 @@ async function assertCourseExists(db: Reader, courseCode: number) {
 
 /**
  * Links a group to an exam of any loaded year, or changes the course of a link that exists. A link already as asked is
- * left alone, unless the matcher made it by itself: then it becomes the person's who asks for it.
+ * left alone, unless the matcher made it by itself: then it becomes the person's who asks for it. Accepting a
+ * suggestion never changes a link that a person made or confirmed: only linking by hand does.
  */
 export async function linkExam(tx: Tx, group: GroupRef, link: ExamLink, sub: string) {
   await lockGroup(tx, group)
@@ -132,7 +133,8 @@ export async function linkExam(tx: Tx, group: GroupRef, link: ExamLink, sub: str
   const same = and(eq(LINKS.groupId, group.groupId), eq(LINKS.examCode, link.examCode))
   const [old] = await tx.select().from(LINKS).where(same).for("update")
   const before = linkState(old)
-  if (old.courseCode === link.courseCode && !isAutomatic(old)) return { changed: false, before, after: before }
+  if (!isAutomatic(old) && (link.source !== "manual" || old.courseCode === link.courseCode))
+    return { changed: false, before, after: before }
   const [updated] = await tx
     .update(LINKS)
     .set({ courseCode: link.courseCode, source: link.source, modifiedBySub: sub })

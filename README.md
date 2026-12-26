@@ -896,8 +896,9 @@ goes when its group is deleted, and follows a Telegram group that migrates to a 
 
 `groups.exams.byCourse` returns a course's exams by track, study year and elective group, each with its groups, and
 `groups.exams.forGroup` a group's exams. `link` and `unlink` need `groups:labels:write`. Linking by hand accepts the
-suggestions for the same exam, and turns a link that the matcher made by itself into that person's. Unlinking rejects
-them, or writes a rejected one if nothing had suggested the exam, so the matchers don't bring the link back.
+suggestions for the same exam, and turns a link that the matcher made by itself into that person's. Accepting a
+suggestion never changes a link that a person made. Unlinking rejects them, or writes a rejected one if nothing had
+suggested the exam, so the matchers don't bring the link back.
 
 ### Suggestions
 

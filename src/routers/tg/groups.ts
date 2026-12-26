@@ -131,6 +131,23 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
         )
       )
     )
+    // An exam that is linked now needs no answer any more, whichever row it was linked or proposed on.
+    await tx
+      .update(SUGGESTIONS)
+      .set({
+        status: "accepted",
+        decidedBy: sql`coalesce(${EXAM_LINKS.modifiedBySub}, ${EXAM_LINKS.createdBySub})`,
+        decidedAt: sql`now()`,
+      })
+      .from(EXAM_LINKS)
+      .where(
+        and(
+          isExam,
+          eq(SUGGESTIONS.status, "pending"),
+          eq(EXAM_LINKS.groupId, toId),
+          eq(EXAM_LINKS.examCode, SUGGESTIONS.value)
+        )
+      )
     const kept = await tx
       .select({ examCode: EXAM_LINKS.examCode })
       .from(EXAM_LINKS)
