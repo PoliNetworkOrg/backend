@@ -199,6 +199,25 @@ describe("failures", () => {
     expect(warn.mock.lastCall?.[0]).toMatchObject({ attempt: 3, detail: "timed out", retryInMs: null })
   })
 
+  it("stops at once when the caller gives up, during a request or the pause after it", async () => {
+    const entry = { code: "AB23CD", url: "https://t.me/+synthetic", tags: ["tg"] }
+    for (const answer of [() => {}, (response: ServerResponse) => response.writeHead(503).end()]) {
+      const caller = new AbortController()
+      const { client, received } = await shortener(
+        (response) => {
+          answer(response)
+          setTimeout(() => caller.abort(), 50)
+        },
+        { retryDelaysMs: [60_000, 60_000] }
+      )
+      const { signal } = caller
+      await expect(client.sync([entry], { prune: false, signal })).rejects.toMatchObject({ name: "AbortError" })
+      await expect(client.remove("AB23CD", { signal })).rejects.toMatchObject({ name: "AbortError" })
+      await expect(client.list({ signal })).rejects.toMatchObject({ name: "AbortError" })
+      expect(received).toHaveLength(1)
+    }
+  })
+
   it.each([400, 401, 403, 404, 413, 429])("never repeats a %i", async (status) => {
     const { client, received, warn } = await shortener((response) => json(response, status, { error: "refused" }))
     const error = await failure(client.upsert("K7MX3P", "https://t.me/+synthetic", []))

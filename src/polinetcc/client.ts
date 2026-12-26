@@ -1,8 +1,8 @@
+import { setTimeout as sleep } from "node:timers/promises"
 import { contract, shortCodeValidator, type UrlRecord } from "@polinetwork/polinet.cc"
 import { type ApiFetcher, ContractNoBody, initClient } from "@ts-rest/core"
 import type { Logger } from "pino"
 import { z } from "zod"
-import { wait } from "@/utils/wait"
 import { buildJoinUrl, type PolinetccClient, PolinetccError, type ShortLink } from "./types"
 
 export type PolinetccOptions = {
@@ -45,18 +45,22 @@ export function createPolinetccClient(options: PolinetccOptions): PolinetccClien
       return toShortLink(body)
     },
 
-    async remove(code) {
+    async remove(code, { signal } = {}) {
       await api.deleteNamespacedUrl({
         params: { namespace, shortCode: checkCode(code, contract.deleteNamespacedUrl) },
+        fetchOptions: { signal },
       })
     },
 
-    async sync(entries, { prune }) {
+    async sync(entries, { prune, signal }) {
       const urls = entries.map(({ code, url, tags }) => ({ shortCode: code, url, tags }))
-      return expectStatus(await api.syncNamespace({ params: { namespace }, body: { urls, prune } }), [200]).body
+      return expectStatus(
+        await api.syncNamespace({ params: { namespace }, body: { urls, prune }, fetchOptions: { signal } }),
+        [200]
+      ).body
     },
 
-    async list() {
+    async list({ signal } = {}) {
       // By code: a link added or removed while paging can move another one to a page already read, and show it twice.
       const links = new Map<string, ShortLink>()
       for (let page = 1; ; page++) {
@@ -64,6 +68,7 @@ export function createPolinetccClient(options: PolinetccOptions): PolinetccClien
           await api.getNamespacedUrls({
             params: { namespace },
             query: { page, limit: PAGE_SIZE, sortBy: "short_code", sortOrder: "asc" },
+            fetchOptions: { signal },
           }),
           [200]
         )
@@ -87,11 +92,13 @@ function createFetcher({
   syncTimeoutMs = 30_000,
   retryDelaysMs = [250, 1_000],
 }: PolinetccOptions): ApiFetcher {
-  return async ({ route, path, method, headers, body }) => {
+  return async ({ route, path, method, headers, body, fetchOptions }) => {
     const operation = `${method} ${route.path}`
     const timeout = route.path === contract.syncNamespace.path ? syncTimeoutMs : timeoutMs
+    const cancelled = fetchOptions?.signal
 
     for (let attempt = 1; ; attempt++) {
+      cancelled?.throwIfAborted()
       let answer: { status: number; headers: Headers; text: string } | null = null
       let detail: string
       try {
@@ -101,11 +108,12 @@ function createFetcher({
           body,
           // The API never redirects: following one could answer with a login page.
           redirect: "manual",
-          signal: AbortSignal.timeout(timeout),
+          signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(cancelled ? [cancelled] : [])]),
         })
         answer = { status: response.status, headers: response.headers, text: await response.text() }
         detail = `answered ${answer.status}`
       } catch (error) {
+        cancelled?.throwIfAborted()
         detail = networkFailure(error)
       }
 
@@ -138,7 +146,7 @@ function createFetcher({
       if (delay === undefined) {
         throw new PolinetccError("unavailable", { operation, status, attempts: attempt, detail })
       }
-      await wait(delay)
+      await sleep(delay, undefined, { signal: cancelled ?? undefined })
     }
   }
 }

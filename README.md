@@ -120,6 +120,10 @@ The nightly run of the group matchers (`runMatchersNightly`, the `group-matchers
 `common_group_suggestions` without a `decided_by`. The same run started from the dashboard, `groups.suggestions.run`, is
 recorded with each link it made.
 
+The sync of the groups' short links (`src/groups/short-links.ts`, see [Short links](#short-links)) is not in the log
+either: it only passes on to polinet.cc the invite links that recorded mutations have changed, and notes in
+`common_group_join_links` what it pushed and when.
+
 ## Dashboard counts
 
 Admin's Overview shows totals and trends. Each one has a procedure that counts in PostgreSQL (or in Microsoft Graph) and
@@ -735,15 +739,16 @@ returns it yet; `groups_view` has it as `code`.
   other code is marked as removed.
 - **Backfill.** The migration gives a code to every existing group. `SELECT common_group_join_links_backfill()` does it
   again for any group without one and returns how many it assigned, so 0 means that none was missing.
-- **Shortener.** `synced_target` and `synced_at` are for the sync with polinet.cc (issue #148): the link last pushed.
-  Nothing writes them yet.
+- **Shortener.** `synced_target` and `synced_at` belong to the sync with polinet.cc ([Short links](#short-links)): the link
+  the shortener has for the code, null for none, and when it last took it.
 
 `tests/group-join-links-postgres.fixture.ts` checks this in PostgreSQL, from the previous release's schema on.
 
 ### Short links
 
 `src/polinetcc` is the client of [polinet.cc](https://github.com/PoliNetworkOrg/polinet.cc), PoliNetwork's URL shortener,
-where every group will have a permanent short URL (backend#145). Nothing uses it yet: the sync is issue #148.
+where every group with an invite link has a permanent short URL, `polinet.cc/g/<code>` (backend#145).
+`src/groups/short-links.ts` keeps those URLs pointing at the current invite links.
 
 | Variable | Meaning |
 | --- | --- |
@@ -754,15 +759,38 @@ where every group will have a permanent short URL (backend#145). Nothing uses it
 
 - **Off by default.** `polinetcc`, from `@/polinetcc`, is `null` unless both the URL and the token are set; with only one
   it also logs a warning. In development, with neither, it is an in-memory shortener (`createMemoryPolinetcc`, also for
-  tests), empty at every restart, whose URLs lead nowhere.
+  tests), empty from a restart to the next nightly run, whose URLs lead nowhere.
 - **Methods.** `upsert`, `remove`, `sync` and `list` work on the namespace, and `joinUrl(code)` is the only place that
   builds a public URL. `sync` with `prune` deletes every link that isn't in the list.
 - **Failures.** An attempt lasts at most 5 seconds (30 for `sync`). Network errors, timeouts and 5xx are tried three
   times in all, which is safe because every call can be repeated; a 4xx never is. The call then rejects with a
   `PolinetccError`, whose `kind` says whether trying later can help. Logs have the operation and the status, never the
   token.
+- **What is pushed.** Each group's invite link under its [join code](#join-codes), tagged `tg` or `wa`. Only `t.me` and
+  `chat.whatsapp.com` links are ever sent. A group that is deleted, or has no such link, has no short URL; a hidden one
+  keeps its own, since `hide` only controls listing.
+- **What is pending** is never queued: it is every code whose group's link differs from `synced_target`. A failure or a
+  change halfway is found again by the next run, and the first run after the shortener is configured pushes every group.
+  Each write first empties `synced_target`: if its result is lost, the code stays pending, whatever link the group has by
+  then.
+- **When.** Each group mutation starts a push in the background after it commits, and neither waits for it nor fails with
+  it. The `group-short-links` job pushes what is still pending every 5 minutes, in requests of 500 links. At 04:47
+  `group-short-links-full` sends the whole list with `prune`, which repairs what was changed on the shortener and
+  **deletes every link of the namespace that isn't a group's**. One request takes at most 5,000 links.
+- **What the nightly run never deletes.** A deleted link loses its clicks for good, and a database restored from an old
+  backup lacks the newest groups. Join codes are never deleted here, so when polinet.cc has more than 10 links whose code
+  this database never gave, the run leaves them all and logs an error. With no group left it removes only the codes it
+  knows, so an empty database doesn't empty the namespace.
+- **One run at a time**, across processes too (an advisory lock), so that an older link never overwrites a newer one.
+- **State.** `groups.shortLinks.status` (`admin:access`) gives the dashboard `enabled`, `pending` and `lastSyncedAt`: when
+  the shortener last took a change or the nightly list. Each run that did something logs its counts. When links stay
+  pending for more than an hour, the log has an error every hour, and `pn_job_oldest_age_seconds{queue="group_short_links"}`
+  has their age, both counted from when this process first saw them pending
+  ([runbook](docs/operations/incident-runbook.md#job-age)).
 - **Contract.** Requests and answers follow `@polinetwork/polinet.cc`, published by the shortener's repository. It needs
   the release candidate of `@ts-rest/core` 3.53, the first version with zod 4.
+
+`tests/group-short-links-postgres.fixture.ts` checks the sync with the real routers and the in-memory shortener.
 
 ### Search
 

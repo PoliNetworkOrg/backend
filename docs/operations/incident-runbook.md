@@ -142,9 +142,18 @@ association e-mails whose provider outcome is unknown. **Do not resend.** Follow
 
 ## Job age
 
-`BackendJobAgeGrowing` (warning): the oldest pending job of a queue (`people_commands`, `people_mail`, and
-`association_mail` once the delivery worker exports it) is older than 30 minutes and still growing. Check the worker's logs and the provider; if every claim fails, pause claims and
+`BackendJobAgeGrowing` (warning): the oldest pending job of a queue (`people_commands`, `people_mail`,
+`group_short_links`, and `association_mail` once the delivery worker exports it) is older than 30 minutes and still growing. Check the worker's logs and the provider; if every claim fails, pause claims and
 open an incident rather than letting attempts run out.
+
+`group_short_links`: links of groups that polinet.cc has not taken yet; until it does, their `polinet.cc/g/<code>` URLs
+lead to an old invite. The `[groups] short links` log lines say why. `unavailable` passes by itself once the shortener is
+back; `rejected` with 401 or 403 means that the token in `POLINETCC_API_TOKEN` was revoked or is of another namespace.
+Nothing is lost: the next run pushes everything pending.
+
+An error of the nightly run, "polinet.cc has many links that this database never had", means that the database lost
+groups, for example because it was restored from an old backup. Nothing was deleted. Restore the missing rows of
+`common_group_join_links` first. Only if the links are really nobody's, delete them on polinet.cc.
 
 ## After the incident
 
