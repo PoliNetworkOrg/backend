@@ -1,5 +1,5 @@
 {
-  "id": "6cdb31e1-dda9-4c25-a782-875ec024a591",
+  "id": "4370d927-a391-4e5d-9fc2-1695156949db",
   "prevId": "895203eb-2886-4f8c-95c3-b5446906612b",
   "version": "7",
   "dialect": "postgresql",
@@ -738,60 +738,41 @@
       },
       "isRLSEnabled": false
     },
-    "public.common_group_label_courses": {
-      "name": "common_group_label_courses",
+    "public.common_group_signals_daily": {
+      "name": "common_group_signals_daily",
       "schema": "",
       "columns": {
-        "label_id": {
-          "name": "label_id",
+        "platform": {
+          "name": "platform",
+          "type": "varchar(2)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "group_id": {
+          "name": "group_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "day": {
+          "name": "day",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "clicks": {
+          "name": "clicks",
           "type": "integer",
           "primaryKey": false,
           "notNull": true
-        },
-        "course_code": {
-          "name": "course_code",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "campus": {
-          "name": "campus",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "source": {
-          "name": "source",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_by_sub": {
-          "name": "created_by_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
         }
       },
       "indexes": {
-        "common_group_label_courses_course_idx": {
-          "name": "common_group_label_courses_course_idx",
+        "common_group_signals_daily_day_idx": {
+          "name": "common_group_signals_daily_day_idx",
           "columns": [
             {
-              "expression": "course_code",
+              "expression": "day",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -803,282 +784,27 @@
           "with": {}
         }
       },
-      "foreignKeys": {
-        "common_group_label_courses_label_id_common_group_labels_id_fk": {
-          "name": "common_group_label_courses_label_id_common_group_labels_id_fk",
-          "tableFrom": "common_group_label_courses",
-          "tableTo": "common_group_labels",
-          "columnsFrom": [
-            "label_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {
-        "common_group_label_courses_pk": {
-          "name": "common_group_label_courses_pk",
+        "common_group_signals_daily_platform_group_id_day_pk": {
+          "name": "common_group_signals_daily_platform_group_id_day_pk",
           "columns": [
-            "label_id",
-            "course_code"
+            "platform",
+            "group_id",
+            "day"
           ]
         }
       },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "common_group_label_courses_source_check": {
-          "name": "common_group_label_courses_source_check",
-          "value": "\"common_group_label_courses\".\"source\" IN ('manual', 'matcher', 'llm')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.common_group_suggestions": {
-      "name": "common_group_suggestions",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "identity": {
-            "type": "always",
-            "name": "common_group_suggestions_id_seq",
-            "schema": "public",
-            "increment": "1",
-            "startWith": "1",
-            "minValue": "1",
-            "maxValue": "2147483647",
-            "cache": "1",
-            "cycle": false
-          }
+        "common_group_signals_daily_platform_check": {
+          "name": "common_group_signals_daily_platform_check",
+          "value": "\"common_group_signals_daily\".\"platform\" IN ('tg', 'wa')"
         },
-        "kind": {
-          "name": "kind",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "platform": {
-          "name": "platform",
-          "type": "varchar(2)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "group_id": {
-          "name": "group_id",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "label_id": {
-          "name": "label_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "value": {
-          "name": "value",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "course_code": {
-          "name": "course_code",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "campus": {
-          "name": "campus",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "confidence": {
-          "name": "confidence",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source": {
-          "name": "source",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "reason": {
-          "name": "reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'pending'"
-        },
-        "decided_by": {
-          "name": "decided_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "decided_at": {
-          "name": "decided_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "tg_group_id": {
-          "name": "tg_group_id",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false,
-          "generated": {
-            "as": "CASE WHEN platform = 'tg' THEN group_id END",
-            "type": "stored"
-          }
-        },
-        "wa_group_id": {
-          "name": "wa_group_id",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false,
-          "generated": {
-            "as": "CASE WHEN platform = 'wa' THEN group_id END",
-            "type": "stored"
-          }
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "common_group_suggestions_status_idx": {
-          "name": "common_group_suggestions_status_idx",
-          "columns": [
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "common_group_suggestions_label_id_common_group_labels_id_fk": {
-          "name": "common_group_suggestions_label_id_common_group_labels_id_fk",
-          "tableFrom": "common_group_suggestions",
-          "tableTo": "common_group_labels",
-          "columnsFrom": [
-            "label_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "common_group_suggestions_tg_group_fk": {
-          "name": "common_group_suggestions_tg_group_fk",
-          "tableFrom": "common_group_suggestions",
-          "tableTo": "tg_groups",
-          "columnsFrom": [
-            "tg_group_id"
-          ],
-          "columnsTo": [
-            "telegram_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "common_group_suggestions_wa_group_fk": {
-          "name": "common_group_suggestions_wa_group_fk",
-          "tableFrom": "common_group_suggestions",
-          "tableTo": "wa_groups",
-          "columnsFrom": [
-            "wa_group_id"
-          ],
-          "columnsTo": [
-            "group_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "common_group_suggestions_once": {
-          "name": "common_group_suggestions_once",
-          "nullsNotDistinct": true,
-          "columns": [
-            "platform",
-            "group_id",
-            "label_id",
-            "kind",
-            "value",
-            "source"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "common_group_suggestions_kind_check": {
-          "name": "common_group_suggestions_kind_check",
-          "value": "\"common_group_suggestions\".\"kind\" IN ('exam', 'label', 'label_course', 'hide', 'no_reco')"
-        },
-        "common_group_suggestions_platform_check": {
-          "name": "common_group_suggestions_platform_check",
-          "value": "\"common_group_suggestions\".\"platform\" IN ('tg', 'wa')"
-        },
-        "common_group_suggestions_confidence_check": {
-          "name": "common_group_suggestions_confidence_check",
-          "value": "\"common_group_suggestions\".\"confidence\" IN ('exact', 'high', 'medium', 'low')"
-        },
-        "common_group_suggestions_source_check": {
-          "name": "common_group_suggestions_source_check",
-          "value": "\"common_group_suggestions\".\"source\" IN ('matcher', 'llm')"
-        },
-        "common_group_suggestions_status_check": {
-          "name": "common_group_suggestions_status_check",
-          "value": "\"common_group_suggestions\".\"status\" IN ('pending', 'accepted', 'rejected')"
-        },
-        "common_group_suggestions_subject_check": {
-          "name": "common_group_suggestions_subject_check",
-          "value": "CASE WHEN \"common_group_suggestions\".\"kind\" = 'label_course'\n        THEN \"common_group_suggestions\".\"label_id\" IS NOT NULL AND \"common_group_suggestions\".\"platform\" IS NULL AND \"common_group_suggestions\".\"group_id\" IS NULL\n        ELSE \"common_group_suggestions\".\"label_id\" IS NULL AND \"common_group_suggestions\".\"platform\" IS NOT NULL AND \"common_group_suggestions\".\"group_id\" IS NOT NULL END"
-        },
-        "common_group_suggestions_decided_check": {
-          "name": "common_group_suggestions_decided_check",
-          "value": "(\"common_group_suggestions\".\"status\" = 'pending') = (\"common_group_suggestions\".\"decided_at\" IS NULL) AND (\"common_group_suggestions\".\"decided_by\" IS NULL OR \"common_group_suggestions\".\"decided_at\" IS NOT NULL)"
+        "common_group_signals_daily_clicks_check": {
+          "name": "common_group_signals_daily_clicks_check",
+          "value": "\"common_group_signals_daily\".\"clicks\" >= 0"
         }
       },
       "isRLSEnabled": false
@@ -6846,115 +6572,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.tg_group_exam_links": {
-      "name": "tg_group_exam_links",
-      "schema": "",
-      "columns": {
-        "group_id": {
-          "name": "group_id",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "exam_code": {
-          "name": "exam_code",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "course_code": {
-          "name": "course_code",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "source": {
-          "name": "source",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_by_sub": {
-          "name": "created_by_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "modified_by_sub": {
-          "name": "modified_by_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "tg_group_exam_links_exam_idx": {
-          "name": "tg_group_exam_links_exam_idx",
-          "columns": [
-            {
-              "expression": "exam_code",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "tg_group_exam_links_group_id_tg_groups_telegram_id_fk": {
-          "name": "tg_group_exam_links_group_id_tg_groups_telegram_id_fk",
-          "tableFrom": "tg_group_exam_links",
-          "tableTo": "tg_groups",
-          "columnsFrom": [
-            "group_id"
-          ],
-          "columnsTo": [
-            "telegram_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "tg_group_exam_links_pk": {
-          "name": "tg_group_exam_links_pk",
-          "columns": [
-            "group_id",
-            "exam_code"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "tg_group_exam_links_exam_code_check": {
-          "name": "tg_group_exam_links_exam_code_check",
-          "value": "\"tg_group_exam_links\".\"exam_code\" ~ '^[0-9]{6}$'"
-        },
-        "tg_group_exam_links_source_check": {
-          "name": "tg_group_exam_links_source_check",
-          "value": "\"tg_group_exam_links\".\"source\" IN ('manual', 'matcher', 'llm')"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.tg_group_label_relations": {
       "name": "tg_group_label_relations",
       "schema": "",
@@ -7517,115 +7134,6 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.wa_group_exam_links": {
-      "name": "wa_group_exam_links",
-      "schema": "",
-      "columns": {
-        "group_id": {
-          "name": "group_id",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "exam_code": {
-          "name": "exam_code",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "course_code": {
-          "name": "course_code",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "source": {
-          "name": "source",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_by_sub": {
-          "name": "created_by_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "modified_by_sub": {
-          "name": "modified_by_sub",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp (0) with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "wa_group_exam_links_exam_idx": {
-          "name": "wa_group_exam_links_exam_idx",
-          "columns": [
-            {
-              "expression": "exam_code",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "wa_group_exam_links_group_id_wa_groups_group_id_fk": {
-          "name": "wa_group_exam_links_group_id_wa_groups_group_id_fk",
-          "tableFrom": "wa_group_exam_links",
-          "tableTo": "wa_groups",
-          "columnsFrom": [
-            "group_id"
-          ],
-          "columnsTo": [
-            "group_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "wa_group_exam_links_pk": {
-          "name": "wa_group_exam_links_pk",
-          "columns": [
-            "group_id",
-            "exam_code"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "wa_group_exam_links_exam_code_check": {
-          "name": "wa_group_exam_links_exam_code_check",
-          "value": "\"wa_group_exam_links\".\"exam_code\" ~ '^[0-9]{6}$'"
-        },
-        "wa_group_exam_links_source_check": {
-          "name": "wa_group_exam_links_source_check",
-          "value": "\"wa_group_exam_links\".\"source\" IN ('manual', 'matcher', 'llm')"
-        }
-      },
       "isRLSEnabled": false
     },
     "public.wa_group_label_relations": {

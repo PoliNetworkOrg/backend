@@ -699,6 +699,30 @@ returns it yet; `groups_view` has it as `code`.
 
 `tests/group-join-links-postgres.fixture.ts` checks this in PostgreSQL, from the previous release's schema on.
 
+### Short links
+
+`src/polinetcc` is the client of [polinet.cc](https://github.com/PoliNetworkOrg/polinet.cc), PoliNetwork's URL shortener,
+where every group will have a permanent short URL (backend#145). Nothing uses it yet: the sync is issue #148.
+
+| Variable | Meaning |
+| --- | --- |
+| `POLINETCC_API_URL` | The shortener's API, with the `/api` path. In production the in-cluster address, `http://polinetcc-service.polinetcc.svc.cluster.local:6111/api`. |
+| `POLINETCC_API_TOKEN` | A service token (`pns_...`) of the namespace, created by an admin in the shortener's dashboard. |
+| `POLINETCC_PUBLIC_URL` | The base of the URLs handed out, default `https://polinet.cc`. The backend never calls it. |
+| `POLINETCC_GROUPS_NAMESPACE` | The namespace of the groups' links, default `g`. |
+
+- **Off by default.** `polinetcc`, from `@/polinetcc`, is `null` unless both the URL and the token are set; with only one
+  it also logs a warning. In development, with neither, it is an in-memory shortener (`createMemoryPolinetcc`, also for
+  tests), empty at every restart, whose URLs lead nowhere.
+- **Methods.** `upsert`, `remove`, `sync` and `list` work on the namespace, and `joinUrl(code)` is the only place that
+  builds a public URL. `sync` with `prune` deletes every link that isn't in the list.
+- **Failures.** An attempt lasts at most 5 seconds (30 for `sync`). Network errors, timeouts and 5xx are tried three
+  times in all, which is safe because every call can be repeated; a 4xx never is. The call then rejects with a
+  `PolinetccError`, whose `kind` says whether trying later can help. Logs have the operation and the status, never the
+  token.
+- **Contract.** Requests and answers follow `@polinetwork/polinet.cc`, published by the shortener's repository. It needs
+  the release candidate of `@ts-rest/core` 3.53, the first version with zod 4.
+
 ### Search
 
 The website's `groups.search.search` (both platforms, with labels, at most 20 results) and the bot's
@@ -723,8 +747,8 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
   - `context`: the course label or a prefix of it +20, the campus label +6, the language (`it`/`en`, from the labels
     `ita`/`eng` or the title) +4. The context comes from the caller (the website reads it from the browser), only
     reorders results, and is neither stored nor logged;
-  - signals: `GroupSignals` gives optional per-group features (members, activity, clicks), up to +5 each on a log
-    scale. A missing feature counts 0, so ranking works without any. None is connected yet (`noSignals`).
+  - signals: the clicks on the group's short link, up to +5 on a log scale. Off by default; see
+    [Click signals](#click-signals). Nothing may come from Telegram: [docs/groups-privacy.md](docs/groups-privacy.md).
 - **Order.** Best first; ties by title, platform and id. Groups of one family are listed together where the best of
   them is: duplicates (equal normalised titles) and sections of one exam ("Basi di Dati - Sez. A-L", "… (Sezione
   Cremona)", "Informatica B"). The cohort year used for ranking also identifies the family. It can come from the title
@@ -737,6 +761,44 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
 on synthetic groups against PostgreSQL (`informatica` puts the current cohort first, `basi di dati` keeps its sections
 together even when a context boost scores them apart, `analisi 1` excludes Analisi 2, `fisica` keeps cross-platform
 duplicates together and a past cohort's section down): run it after changing a weight or the clustering.
+
+### Click signals
+
+The only sign of how much a group is used is the number of clicks on its own short link: nothing comes from Telegram,
+and nothing describes who clicked ([rules](docs/groups-privacy.md)). `common_group_signals_daily` has one row per group and day (Europe/Rome)
+with the day's total, and is kept without expiry because a total identifies nobody. Never add a column about visitors.
+Nothing fills it yet: the nightly job that reads polinet.cc is issue #214.
+
+`GROUPS_CLICK_SIGNALS=on` (default `off`) turns the signals on. Off, nothing is collected and what is stored is ignored.
+The published privacy policy already describes the counts.
+
+**Score** (`src/groups/clicks.ts`, with its constants in `CLICKS`): the group's clicks a day over the last 30 complete days.
+
+- A click counts half after 10 days.
+- A day counts at most 5 clicks, or three times the group's median on its other days if that is more. A script, or a link
+  shared once and clicked for a few days, buys almost no rank. A real rise counts in full once it has lasted for more than
+  half of the days.
+- The result is pulled towards the average of the groups found by the same search, as if each had 5 more days like that.
+  A group listed a few days ago, which has few days of its own, moves the most. Days before a group was listed, or before
+  the first stored total, don't count as days without clicks.
+- A new cohort's group (label `….27-28`) starts from what the previous cohort's groups of that course (`….26-27`) get now
+  or got in the same days a year earlier, whichever is more, if that beats the average. This head start halves every 10
+  days from the day the group was listed.
+
+Clicks aren't joins, and groups listed first get more of them, so they weigh at most 5 points. They order groups that
+match about equally well, and can outweigh a small difference: a title that starts with the word (3 points), an exact
+title of several words over a longer one that starts with them (2), or the `context`'s language (4). They never outweigh
+the cohort year, a word missing from the title, or `no-reco`.
+
+**Badge.** With at least 10 clicks in those 30 days, after the daily cap, a group has `badges: ["popular"]` in the results
+of `groups.search.search` and `tg.groups.search`. The field is missing on the others, on `no-reco` groups and when the
+signals are off. The numbers and the score are never returned.
+
+Each process keeps the clicks in memory and reads them again every 10 minutes. Only the searches made before the first read
+wait for it, for at most 2 seconds. If the clicks can't be read in that time, search goes on with the last ones, or without
+signals, and the process tries again a minute later. When a Telegram group migrates to a supergroup, its rows move to the
+new id (`moveGroupClicks`) and it keeps the date it was listed. A deleted group's rows stay, and count again if it comes
+back with the same id. `bun seed:db` fills the table with made-up clicks.
 
 ### Prepared search
 

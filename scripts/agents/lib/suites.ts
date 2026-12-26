@@ -145,6 +145,7 @@ export const AREAS: readonly Area[] = [
     ],
   },
   { name: "polimi", paths: ["src/polimi/**", "scripts/polimi-courses/**"], tests: ["tests/polimi-*.test.ts"] },
+  { name: "short links", paths: ["src/polinetcc/**"], tests: ["tests/polinetcc.test.ts"] },
   { name: "public routes", paths: ["src/public/**"], tests: ["tests/public-*.test.ts"] },
   {
     name: "audit and me routers",

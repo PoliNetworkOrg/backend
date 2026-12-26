@@ -150,32 +150,84 @@ try {
   assert.deepEqual(await held(both), { groups: [-1007], confirmed: [-1007, -1007] })
   checked.push("the promotions confirmed in a group that migrates follow it")
 
-  // Exam links and suggestions follow it too. The new row was matched already: the old one's decision still counts.
+  // The daily clicks follow it too: a day that both ids have is added up, and an equal WhatsApp id keeps its own.
   await group(-9, "https://t.me/logica", [])
-  await group(-1009, "https://t.me/logica-new", [])
-  await connection`INSERT INTO wa_groups (group_id, title) OVERRIDING SYSTEM VALUE VALUES (9, 'Logica')`
+  await connection`INSERT INTO common_group_signals_daily (platform, group_id, day, clicks) VALUES
+    ('tg', -9, '2026-10-01', 4), ('tg', -9, '2026-10-02', 7), ('tg', -1009, '2026-10-02', 3), ('tg', -1, '2026-10-01', 5),
+    ('wa', -9, '2026-10-01', 6)`
+  await connection`INSERT INTO common_group_signals_daily (platform, group_id, day, clicks)
+    SELECT 'tg', -9, '2010-01-01'::date + n, 1 FROM generate_series(1, 2500) n`
+  await bot.create([{ title: "Logica", telegramId: -1009, link: "https://t.me/logica" }])
+  const clicks =
+    await connection`SELECT platform, group_id::int AS id, day::text, clicks FROM common_group_signals_daily
+    WHERE day > '2026-01-01' ORDER BY platform, group_id, day`
+  assert.deepEqual(
+    clicks.map((row: Record<string, unknown>) => [row.platform, row.id, row.day, row.clicks]),
+    [
+      ["tg", -1009, "2026-10-01", 4],
+      ["tg", -1009, "2026-10-02", 10],
+      ["tg", -1, "2026-10-01", 5],
+      ["wa", -9, "2026-10-01", 6],
+    ]
+  )
+  const [years] = await connection`SELECT count(*)::int AS days FROM common_group_signals_daily
+    WHERE platform = 'tg' AND group_id = -1009 AND day < '2026-01-01'`
+  assert.equal(years.days, 2500)
+  checked.push("the daily clicks of a group that migrates move to its new id")
+
+  // It also keeps the date it was listed, even if the bot already knew the new id, and isn't counted as removed.
+  await group(-10, "https://t.me/statistica", [])
+  await group(-11, "https://t.me/ricerca", [])
+  await group(-1011, "https://t.me/ricerca-nuovo", [])
+  await connection`UPDATE tg_groups SET created_at = '2026-01-15T10:00:00Z' WHERE telegram_id IN (-10, -11)`
+  await connection`INSERT INTO tg_removed_groups (telegram_id, added_at, removed_at)
+    VALUES (-10, '2025-01-01T10:00:00Z', '2025-02-01T10:00:00Z')`
+  await bot.create([
+    { title: "Statistica", telegramId: -1010, link: "https://t.me/statistica" },
+    { title: "Ricerca", telegramId: -1011, link: "https://t.me/ricerca" },
+    { title: "Altro", telegramId: -1012, link: "https://t.me/altro" },
+  ])
+  const listed = await connection`SELECT telegram_id::int AS id, created_at < '2026-02-01' AS kept FROM tg_groups
+    WHERE telegram_id IN (-1010, -1011, -1012) ORDER BY telegram_id DESC`
+  assert.deepEqual(
+    listed.map((row: { id: number; kept: boolean }) => [row.id, row.kept]),
+    [
+      [-1010, true],
+      [-1011, true],
+      [-1012, false],
+    ]
+  )
+  const removals = await connection`SELECT telegram_id::int AS id, removed_at < '2025-03-01' AS earlier
+    FROM tg_removed_groups WHERE telegram_id IN (-10, -11)`
+  assert.deepEqual([...removals], [{ id: -10, earlier: true }])
+  checked.push("a group that migrates keeps the date it was listed, and isn't counted as removed")
+
+  // Exam links and suggestions follow it too. The new row was matched already: the old one's decision still counts.
+  await group(-19, "https://t.me/algebra", [])
+  await group(-1019, "https://t.me/algebra-new", [])
+  await connection`INSERT INTO wa_groups (group_id, title) OVERRIDING SYSTEM VALUE VALUES (9, 'Algebra')`
   await connection`INSERT INTO tg_group_exam_links (group_id, exam_code, course_code, source, created_by_sub)
-    VALUES (-9, '100001', 531, 'manual', 'usr_a'), (-9, '100002', null, 'matcher', null)`
+    VALUES (-19, '100001', 531, 'manual', 'usr_a'), (-19, '100002', null, 'matcher', null)`
   const suggest = (telegramId: number, value: string, status: string) =>
     connection`INSERT INTO common_group_suggestions
       (kind, platform, group_id, value, confidence, source, reason, status, decided_by, decided_at)
       VALUES ('exam', 'tg', ${telegramId}, ${value}, 'high', 'matcher', 'test', ${status},
         ${status === "pending" ? null : "usr_a"}, ${status === "pending" ? null : new Date()})`
-  await suggest(-9, "100003", "rejected")
-  await suggest(-9, "100004", "pending")
-  await suggest(-9, "100005", "pending")
-  await suggest(-1009, "100003", "pending")
-  await suggest(-1009, "100005", "rejected")
-  await bot.create([{ title: "Logica", telegramId: -1009, link: "https://t.me/logica" }])
-  assert.equal(await exists(-9), false)
+  await suggest(-19, "100003", "rejected")
+  await suggest(-19, "100004", "pending")
+  await suggest(-19, "100005", "pending")
+  await suggest(-1019, "100003", "pending")
+  await suggest(-1019, "100005", "rejected")
+  await bot.create([{ title: "Algebra", telegramId: -1019, link: "https://t.me/algebra" }])
+  assert.equal(await exists(-19), false)
   assert.deepEqual(
     [
       ...(await connection`SELECT group_id::int AS id, exam_code, course_code, source, created_by_sub
         FROM tg_group_exam_links ORDER BY exam_code`),
     ],
     [
-      { id: -1009, exam_code: "100001", course_code: 531, source: "manual", created_by_sub: "usr_a" },
-      { id: -1009, exam_code: "100002", course_code: null, source: "matcher", created_by_sub: null },
+      { id: -1019, exam_code: "100001", course_code: 531, source: "manual", created_by_sub: "usr_a" },
+      { id: -1019, exam_code: "100002", course_code: null, source: "matcher", created_by_sub: null },
     ]
   )
   assert.deepEqual(
@@ -184,9 +236,9 @@ try {
         FROM common_group_suggestions ORDER BY value`),
     ],
     [
-      { id: -1009, value: "100003", status: "rejected", decided_by: "usr_a" },
-      { id: -1009, value: "100004", status: "pending", decided_by: null },
-      { id: -1009, value: "100005", status: "rejected", decided_by: "usr_a" },
+      { id: -1019, value: "100003", status: "rejected", decided_by: "usr_a" },
+      { id: -1019, value: "100004", status: "pending", decided_by: null },
+      { id: -1019, value: "100005", status: "rejected", decided_by: "usr_a" },
     ]
   )
   const linked = await lastEvent()

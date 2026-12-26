@@ -4,6 +4,7 @@ import { movePromotionGroup } from "@/associations/promotions-pg"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
 import { holdOffMatchers, isAutomatic, lockGroup } from "@/groups/changes"
+import { moveGroupClicks } from "@/groups/clicks-store"
 import { searchContextSchema, searchGroups } from "@/groups/search"
 import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
@@ -26,9 +27,9 @@ type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 /**
  * Moves what hangs off the groups `fromIds` to the group `toId`, when their chat migrated to a supergroup. Called
  * before the old rows are deleted, which cascades: it reads their labels, exam links and suggestions, and `write` puts
- * them on `toId` once that row exists. Associations' promotions, which name groups without a reference to their row,
- * move at once. The join code moves by itself: the triggers of `common_group_join_links` find it by the link. Later
- * per-group tables (signals from #212) extend it.
+ * them on `toId` once that row exists. Associations' promotions and the daily clicks, which name groups without a
+ * reference to their row, move at once. The join code moves by itself: the triggers of `common_group_join_links` find it
+ * by the link. Later per-group tables extend it.
  */
 async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
   // The caller locked the old groups, so nobody can decide on their suggestions between these reads and the delete.
@@ -50,6 +51,7 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
     .where(inArray(SUGGESTIONS.tgGroupId, fromIds))
     .orderBy(SUGGESTIONS.id)
   for (const fromId of fromIds) await movePromotionGroup(tx, fromId, toId)
+  await moveGroupClicks(tx, fromIds, toId)
   const write = async () => {
     if (labelIds.length > 0)
       await tx
@@ -216,6 +218,7 @@ export default createTRPCRouter({
         tag: group.tag,
         link: group.link,
         hide: group.hide,
+        ...(group.badges && { badges: group.badges }),
       }))
 
       return {
@@ -293,6 +296,7 @@ export default createTRPCRouter({
         // hangs off it moves to the new one.
         const replaced = []
         const moved = new Map<number, { labelIds: number[]; examCodes: string[] }>()
+        const listed = new Map<number, Date>()
         const writes = []
         for (const group of input) {
           // The link is unique, so at most one row.
@@ -304,6 +308,11 @@ export default createTRPCRouter({
           if (!old) continue
           const { labelIds, examCodes, write } = await moveGroupRows(tx, [old.telegramId], group.telegramId)
           await tx.delete(GROUPS).where(eq(GROUPS.telegramId, old.telegramId))
+          // The group keeps the date it was listed, so it didn't leave: without this, `history` would count it twice.
+          await tx
+            .delete(REMOVED)
+            .where(and(eq(REMOVED.telegramId, old.telegramId), eq(REMOVED.removedAt, sql`now()::timestamptz(0)`)))
+          listed.set(group.telegramId, old.createdAt)
           replaced.push({ ...old, labelIds, examCodes })
           writes.push({ telegramId: group.telegramId, write })
         }
@@ -319,10 +328,11 @@ export default createTRPCRouter({
 
         const rows = await tx
           .insert(GROUPS)
-          .values(input)
+          .values(input.map((group) => ({ ...group, createdAt: listed.get(group.telegramId) })))
           .onConflictDoUpdate({
             target: GROUPS.telegramId,
             set: {
+              createdAt: sql`least(${GROUPS.createdAt}, excluded.created_at)`,
               // this means: use the new value
               title: sql.raw(`excluded.${GROUPS.title.name}`),
               tag: sql.raw(`excluded.${GROUPS.tag.name}`),

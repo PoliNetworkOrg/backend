@@ -18,10 +18,11 @@ import {
 } from "./prepared-search"
 import {
   currentAcademicYear,
+  type GroupBadge,
   type GroupPlatform,
   type GroupSignals,
+  groupBadges,
   groupKey,
-  noSignals,
   type QueryToken,
   queryTokens,
   type RankableGroup,
@@ -29,6 +30,7 @@ import {
   rankGroups,
   type SearchContext,
 } from "./ranking"
+import { groupSignals } from "./signals"
 
 const TG_GROUPS = SCHEMA.TG.groups
 const TG_LABELS = SCHEMA.TG.tgGroupLabelRelations
@@ -59,6 +61,7 @@ export type GroupSearch = {
 export type GroupSearchOptions = {
   /** For the academic year; tests fix it. */
   now?: Date
+  /** `groupSignals()` unless given, which follows `GROUPS_CLICK_SIGNALS`. */
   signals?: GroupSignals
   db?: Pick<typeof DB, "execute">
   /** `GROUP_SEARCH_SERVING` unless given; tests and the replay set it. */
@@ -75,7 +78,12 @@ export type GroupSearchOptions = {
  */
 export type GroupSearchVariant = "live" | "prepared" | "fallback" | "compare"
 
-export type FoundGroup = RankableGroup & { link: string | null; hide: boolean }
+export type FoundGroup = RankableGroup & {
+  link: string | null
+  hide: boolean
+  /** Only on groups that have one. */
+  badges?: GroupBadge[]
+}
 
 /** A pg_trgm `word_similarity` above which a long query word counts as found despite a typo. */
 const FUZZY_WORD = 0.6
@@ -206,16 +214,23 @@ export async function searchGroups(
     query = folded.query
     tokens = queryTokens(query)
   }
-  const signals = options.signals ?? noSignals
-  const rank = (groups: FoundGroup[], features: Awaited<ReturnType<GroupSignals["features"]>>) =>
+  const signals = options.signals ?? groupSignals()
+  type Features = Awaited<ReturnType<GroupSignals["features"]>>
+  const rank = (groups: FoundGroup[], features: Features) =>
     rankGroups(groups, query, {
       academicYear: currentAcademicYear(options.now, env.GROUPS_ACADEMIC_YEAR_SWITCH),
       context: search.context,
       features,
     })
+  const page = (ranked: Ranked<FoundGroup>[], features: Features) =>
+    ranked.slice(0, search.limit).map((group) => {
+      const badges = groupBadges(group, features.get(groupKey(group)))
+      return badges ? { ...group, badges } : group
+    })
   const served = async (rows: readonly Row[]) => {
     const groups = rows.map(toGroup)
-    return rank(groups, await signals.features(groups.map(groupKey))).slice(0, search.limit)
+    const features = await signals.features(groups.map(groupKey))
+    return page(rank(groups, features), features)
   }
 
   const live = groupSearchQuery(search, tokens)
@@ -267,5 +282,5 @@ export async function searchGroups(
     limit: search.limit,
   })
   if (difference) recordDifference(difference)
-  return ranked.slice(0, search.limit)
+  return page(ranked, features)
 }

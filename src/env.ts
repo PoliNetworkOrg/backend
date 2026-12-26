@@ -88,6 +88,11 @@ export const env = createEnv({
       .default(DEFAULT_YEAR_SWITCH),
     /** Off leaves every exam the matchers find for a group in the suggestion queue, exact names included. */
     GROUPS_EXAM_AUTO_ACCEPT: z.enum(["on", "off"]).default("on"),
+    /**
+     * On, group search ranks with the daily clicks of the groups' short links and marks the popular ones. Off, nothing is
+     * collected and the stored clicks are ignored.
+     */
+    GROUPS_CLICK_SIGNALS: z.enum(["on", "off"]).default("off"),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()
@@ -129,6 +134,18 @@ export const env = createEnv({
     /** The backend client's private signing key as a JWK (JSON), with `kid` and `alg`. */
     OAUTH_BACKEND_PRIVATE_JWK: z.string().min(1).optional(),
     IDP_SNAPSHOT_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
+
+    // Short links of the groups on polinet.cc (src/polinetcc). Off unless both the URL and the token are set.
+    /** With the `/api` path. In production the in-cluster address, which Cloudflare's rules never reach. */
+    POLINETCC_API_URL: z.url({ protocol: /^https?$/ }).optional(),
+    /** A polinet.cc service token (`pns_...`) of the namespace below. */
+    POLINETCC_API_TOKEN: z.string().min(1).optional(),
+    /** Only for building the URLs we hand out. */
+    POLINETCC_PUBLIC_URL: z.url({ protocol: /^https?$/ }).default("https://polinet.cc"),
+    POLINETCC_GROUPS_NAMESPACE: z
+      .string()
+      .regex(/^[a-z0-9]{1,8}$/, "1 to 8 lower-case letters or digits")
+      .default("g"),
 
     // env config
     NODE_ENV: NODE_ENV.default(nodeEnv),

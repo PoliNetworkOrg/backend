@@ -69,6 +69,7 @@ export const search = createTRPCRouter({
         link: group.link,
         hide: group.hide,
         labels: group.labels,
+        ...(group.badges && { badges: group.badges }),
       }))
 
       return {
