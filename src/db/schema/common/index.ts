@@ -7,6 +7,7 @@ import * as groupSearch from "./group-search"
 import * as groupSignals from "./group-signals"
 import * as groupSuggestions from "./group-suggestions"
 import * as idpState from "./idp-state"
+import * as switches from "./switches"
 import * as webhookDeliveries from "./webhook-deliveries"
 
 export const schema = {
@@ -19,5 +20,6 @@ export const schema = {
   ...groupSignals,
   ...groupSuggestions,
   ...idpState,
+  ...switches,
   ...webhookDeliveries,
 }

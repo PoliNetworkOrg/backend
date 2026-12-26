@@ -22,6 +22,7 @@ export const AUDIT_AREAS = [
   "people",
   "regulations",
   "soci",
+  "switches",
   "tg",
   "wa",
   "web",

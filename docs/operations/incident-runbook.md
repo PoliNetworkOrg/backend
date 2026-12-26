@@ -28,12 +28,35 @@ only that the process is up.
 | New release correlates with the errors | Roll the Deployment back to the previous image tag | Redeploy the new tag after the fix |
 | Group search returns wrong results | A process stops reading the prepared text by itself at the first difference its 1 % comparison sample finds. Otherwise roll back the image | Roll forward after the fix |
 | An Admin feature behind a switch fails | Set Admin's switch to the safe value (totals off) | Restore the value |
+| A backend feature behind a switch misbehaves | [Turn the switch off](#turn-a-backend-switch-off): it works within seconds, without a deploy | Turn it on again in Admin after the fix |
 | A worker repeats failing provider calls | Hold the association mail queue ([delivery-recovery.md](delivery-recovery.md#stop-delivery)). Never resend to "test" | Release the queue after reconciliation |
 | Database saturated or locked | Find the blocking session (`pg_stat_activity`, `pg_locks`); cancel the offending query (`pg_cancel_backend`) before terminating it | — |
 | A migration is the cause | Follow [migrations-and-rollback.md](migrations-and-rollback.md): roll the application back first, leave additive schema in place | — |
 | Telemetry itself misbehaves | Unset `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `SENTRY_DSN`; remove the scrape (`METRICS_PORT`) last. Requests never depend on telemetry | Set them again once the collector is healthy |
 
-Every configuration change goes through polinetwork-cd (a commit), so the change and its time are recorded.
+Every configuration change goes through polinetwork-cd (a commit), so the change and its time are recorded. Switches
+are the exception: the audit log records them.
+
+## Turn a backend switch off
+
+The switches are listed in [`src/switches/registry.ts`](../../src/switches/registry.ts) and explained in the
+[README](../../README.md#switches).
+
+**In Admin** (a Master Admin): open Switches, turn it off and write why. Every process follows within 5 seconds, and
+the audit log keeps who, when and why. A deleting job that is already running may go on until its run ends.
+
+**If Admin is down**, someone with access to the production database runs this, with the switch's name and their own
+name and reason. It works whether or not the switch was ever changed:
+
+```sql
+INSERT INTO common_switches (name, "on", reason, changed_by, changed_at)
+VALUES ('tg-dashboard-actions', false, 'Incident: what happened, and who ran this', 'database', now())
+ON CONFLICT (name) DO UPDATE SET
+  "on" = excluded."on", reason = excluded.reason, changed_by = excluded.changed_by, changed_at = excluded.changed_at;
+```
+
+Keep `changed_by` set: while it is null, a restart copies the old environment variable over the value. The audit log
+doesn't record this change, so note the time in the incident record.
 
 ## Contacts
 

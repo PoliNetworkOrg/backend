@@ -23,6 +23,7 @@ import { meRouter } from "./me"
 import { peopleRouter } from "./people"
 import { regulationsRouter } from "./regulations"
 import { sociRouter } from "./soci"
+import { switchesRouter } from "./switches"
 import { tgRouter } from "./tg"
 import { waRouter } from "./wa"
 import { webRouter } from "./web"
@@ -56,6 +57,7 @@ export const appRouter = createTRPCRouter({
   people: peopleRouter,
   regulations: regulationsRouter,
   soci: sociRouter,
+  switches: switchesRouter,
   tg: tgRouter,
   wa: waRouter,
   web: webRouter,

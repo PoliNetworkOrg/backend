@@ -4058,6 +4058,45 @@
       },
       "type": "mutation"
     },
+    "switches.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "audit:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "switches.preview": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "switches:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "switches.set": {
+      "audit": {
+        "capture": "full",
+        "fields": ["name", "on"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "switches:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "tg.access.resolve": {
       "audit": null,
       "input": {
