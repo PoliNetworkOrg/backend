@@ -200,6 +200,7 @@ export default createTRPCRouter({
         // hangs off it moves to the new one.
         const replaced = []
         const moved = new Map<number, number[]>()
+        const listed = new Map<number, Date>()
         const writes = []
         for (const group of input) {
           // The link is unique, so at most one row.
@@ -211,6 +212,11 @@ export default createTRPCRouter({
           if (!old) continue
           const { labelIds, write } = await moveGroupRows(tx, [old.telegramId], group.telegramId)
           await tx.delete(GROUPS).where(eq(GROUPS.telegramId, old.telegramId))
+          // The group keeps the date it was listed, so it didn't leave: without this, `history` would count it twice.
+          await tx
+            .delete(REMOVED)
+            .where(and(eq(REMOVED.telegramId, old.telegramId), eq(REMOVED.removedAt, sql`now()::timestamptz(0)`)))
+          listed.set(group.telegramId, old.createdAt)
           replaced.push({ ...old, labelIds })
           moved.set(group.telegramId, labelIds)
           writes.push(write)
@@ -227,10 +233,11 @@ export default createTRPCRouter({
 
         const rows = await tx
           .insert(GROUPS)
-          .values(input)
+          .values(input.map((group) => ({ ...group, createdAt: listed.get(group.telegramId) })))
           .onConflictDoUpdate({
             target: GROUPS.telegramId,
             set: {
+              createdAt: sql`least(${GROUPS.createdAt}, excluded.created_at)`,
               // this means: use the new value
               title: sql.raw(`excluded.${GROUPS.title.name}`),
               tag: sql.raw(`excluded.${GROUPS.tag.name}`),

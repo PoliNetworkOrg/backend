@@ -16,7 +16,8 @@ export const groups = createTable.tg("groups", {
 /**
  * When each deleted group was added and removed, so that the number of groups over time counts it too. The
  * `tg_groups_removed` trigger (drizzle/0082_dashboard_history.sql) writes a row for every group deleted, whoever deletes
- * it. A chat that migrated to a supergroup leaves here and comes back in `tg_groups` with its new id.
+ * it. A chat that migrated to a supergroup isn't here: `tg.groups.create` keeps its first date on the new id. Those that
+ * migrated before it did are, and came back in `tg_groups` as new.
  */
 export const removedGroups = createTable.tg("removed_groups", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
