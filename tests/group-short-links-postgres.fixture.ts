@@ -239,6 +239,10 @@ await withMigrationDatabase("group_short_links", async (db) => {
     }
     assert.deepEqual(alerts, [0, 0, 1, 1, 2])
     assert.match(errors[0], /out of date for more than an hour/)
+    // A shutdown during a run is no error: the next process goes on with it.
+    const interrupted = await watched.pushPending(AbortSignal.abort())
+    assert.equal((interrupted?.error as Error).name, "AbortError")
+    assert.equal(errors.length, 2)
     recover()
     clock = 4 * HOUR
     assert.equal((await watched.pushScheduled())?.pending, 0)

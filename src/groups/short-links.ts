@@ -161,8 +161,8 @@ export function createShortLinkSync({ client, db = DB, logger = defaultLogger, n
 
     const { error, ...counts } = done
     if (error) {
-      // An outage passes; a refusal, such as a revoked token, needs a person.
-      const passes = error instanceof PolinetccError && error.kind === "unavailable"
+      // An outage or a shutdown passes; a refusal, such as a revoked token, needs a person.
+      const passes = signal?.aborted || (error instanceof PolinetccError && error.kind === "unavailable")
       logger[passes ? "warn" : "error"]({ err: error, ...counts }, `[groups] short links: ${name} stopped`)
     } else if (name === "full sync" || counts.pushed + counts.removed > 0) {
       logger.info(counts, `[groups] short links: ${name}`)
