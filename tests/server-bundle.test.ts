@@ -128,6 +128,7 @@ describe.skipIf(!dbPort)("the server bundle", () => {
       "effect runtime",
       "telemetry",
       "redis",
+      "switches",
       "database",
     ])
     const messages = server.messages()
@@ -138,8 +139,13 @@ describe.skipIf(!dbPort)("the server bundle", () => {
 
   it("records calls by default and serves them with a token", async () => {
     const token = "t".repeat(32)
-    const { server, port } = await start({ METRICS_TOKEN: token, BUILD_COMMIT: "abc1234" })
+    const { server, port } = await start({ METRICS_TOKEN: token, BUILD_COMMIT: "abc1234", TG_DASHBOARD_ACTIONS: "off" })
     await server.waitFor(msg("[PROCESS] ready"), 90_000)
+    // The bundle reads the variables of the switches before it serves (README.md, "Switches").
+    expect(server.lines.find(msg("[SWITCHES] copied a variable"))).toMatchObject({
+      switch: "tg-dashboard-actions",
+      on: false,
+    })
     expect(await get(port, "/readyz")).toEqual({ status: 200, text: READY })
     // No token: the call is denied, and counted as such.
     expect((await get(port, "/api/trpc/tg.groups.count")).status).toBe(401)
