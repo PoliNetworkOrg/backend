@@ -280,7 +280,8 @@ export function readTitle(title: string, courses: CourseIndex): Reading[] {
     const courseCodes = new Set<number>()
     const acronyms: string[] = []
     let explained = true
-    for (const part of leftOut) {
+    for (const leftover of leftOut) {
+      const part = leftover.replace(NOISE, " ").trim()
       if (canonicalWords(withoutSection(` ${part}`)).length === 0) continue
       const named = courses.named(part)
       for (const code of named) courseCodes.add(code)

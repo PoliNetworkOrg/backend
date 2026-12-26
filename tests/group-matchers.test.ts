@@ -138,6 +138,11 @@ describe("exam matcher", () => {
     ["Group Theory [Matematica] ~ A-L", ["100023"]],
     ["Gruppo Elettrotecnica", ["100015"]],
     ["Gruppo Elettrotecnica - Sez. A", ["100015"]],
+    ["Gruppo - Elettrotecnica", ["100015"]],
+    ["Elettrotecnica (gruppo)", ["100015"]],
+    ["Elettrotecnica [GROUP]", ["100015"]],
+    ["Esame: Chimica Organica", ["100021"]],
+    ["Analisi 1 - Gruppo", ["100001", "100002"]],
     ["Elettrotecnica - BV", ["100015"]],
     ["ACSO - Architettura dei Calcolatori e Sistemi Operativi", ["100008"]],
     ["S&S - Signals and Systems", ["100027"]],
@@ -193,6 +198,14 @@ describe("exam matcher", () => {
     expect(found("Fondamenti di Infromatica")).toEqual({ codes: ["100006"], confidence: "high" })
     expect(found("Organizzazione Aziendale")).toEqual({ codes: ["100009"], confidence: "high" })
     expect(found("Sistemi Operativi")).toEqual({ codes: ["100008"], confidence: "medium" })
+  })
+
+  it.each([
+    "Gruppo - Algoritmi e principi",
+    "Algoritmi e principi (esame)",
+  ])("finds a name with missing words next to one that says nothing: %s", (title) => {
+    expect(found(title)).toEqual(found("Algoritmi e principi"))
+    expect(found(title).codes).toEqual(["100007"])
   })
 
   it("reads acronyms, unless the title spells another name", () => {
