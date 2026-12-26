@@ -112,6 +112,9 @@ The Progetti portal's outbox (`deliverProjectMail`, the `project-mail` cron job)
 `web_project_mail` keeps its attempts and delivery time, and is queued by a decision or an invitation that is itself
 recorded.
 
+Values of the [switches](#switches) copied from an environment variable at startup, or written with the incident runbook's
+SQL, are not in the log either: the switch's row keeps the last one, with its reason.
+
 The nightly run of the group matchers (`runMatchersNightly`, the `group-matchers` cron job, see
 [Suggestions](#suggestions)) is not in the log. What it linked by itself is the accepted rows of
 `common_group_suggestions` without a `decided_by`. The same run started from the dashboard, `groups.suggestions.run`, is
@@ -177,7 +180,7 @@ backups.
 
 `src/server.ts` starts the backend one resource at a time and stops it in reverse order: the database (it applies the
 pending migrations under the migration lock, building a release's new indexes online first, checks that the schema has
-every migration of this build, then checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
+every migration of this build, then checks a query), the [switches](#switches), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
 telemetry ([docs/operations/telemetry.md](docs/operations/telemetry.md)), the Effect runtime, the IdP client, the bot's
 socket server, HTTP and the cron jobs. When a step fails, what was already started is released and the process exits
 with code 1. It never serves requests or schedules jobs against a database it could not reach, nor against one that
@@ -238,6 +241,39 @@ that the dashboard and the bot show the ID, until the person writes again.
 Before turning it on, publish the period in the website's privacy policy, and wait until every instance reads
 `tg_removed_user_days`, which keeps the past days of [new Telegram users](#dashboard-counts) whole.
 
+## Switches
+
+Master Admins turn some backend features on and off in Admin, without a deploy. The switches are declared in
+`src/switches/registry.ts`, each with a description, a safe default and a review date; Admin can only change those that
+exist. They are on or off for everyone. Settings that differ per deployment (URLs, secrets, sizes) stay in `src/env.ts`.
+
+- **Values** are in `common_switches`. A switch without a row has its default, and a row whose name left the registry is
+  ignored. Each process reads them at startup, which fails if it can't, and again every 5 seconds.
+- **`switches.isOn(name)`** answers from memory, for work on a request. While the database is unreachable the last values
+  stay. **`await switches.isOnNow(name)`** asks the database, for jobs that delete data: if it can't answer, the switch
+  counts as off.
+- **`switches.list`** (`audit:read`) shows every switch with its last change. **`switches.set`** (`switches:manage`) changes
+  one: it needs a reason and the state the caller saw, on or off, and answers `CONFLICT` if it is in the other one by then
+  (not if it was changed and changed back). Turning on a
+  switch with `deletes: true` also needs its name in `confirm`, and is refused when what it would delete can't be counted;
+  **`switches.preview`** gives that count beforehand. `error.data.reason` says why a call was refused (`SwitchRefusal` in
+  `src/switches/service.ts`).
+- **History** is the [audit log](#audit-log), with the target `switches.switch`.
+
+**Environment values.** A switch that replaced a variable names it in `legacyEnv`. At startup, if the variable is `on` or
+`off`, its value is stored with a null `changed_by`, so the variable keeps deciding until a person changes the switch. From
+then on it is ignored, with a log line. Removing the variable keeps the last value copied from it, not the default. Any other value is ignored with a warning.
+
+**To add one:** add it to `SWITCHES`, with the value that is safe when nothing is stored as its default, and a `reviewBy`
+date unless it is `permanent`. Test both values. If turning it on starts deleting data, set `deletes: true`, add its count
+to `src/switches/deletions.ts` (it doesn't compile without one) and read it with `isOnNow`.
+
+**To remove one,** when its review date comes: delete it from `SWITCHES` together with the path that lost, and add its name
+to `RETIRED_SWITCHES`. A name is never used again, because its row and its history stay.
+
+If Admin is down, the [incident runbook](docs/operations/incident-runbook.md#turn-a-backend-switch-off) has the SQL that
+turns a switch off.
+
 ## Telegram moderation
 
 The cards the bot posts for moderators in its log group (user reports, campaign spam reviews and messages sent with a
@@ -251,8 +287,8 @@ grant) are also in `tg_moderation_items`, so that the dashboard can list the ope
   `pressModerationButton` on the bot's socket; the bot checks it again and runs the same code as in Telegram, in the
   same queue, as the moderator's Telegram account. An account without Telegram is refused (`telegram_not_linked`).
   `error` tells a refusal from a bot that is offline or did not answer in 30 s, in which case the action may still have
-  run. A card that already ended is not sent to the bot. `TG_DASHBOARD_ACTIONS=off` refuses every press, and leaves the
-  cards visible.
+  run. A card that already ended is not sent to the bot. The switch `tg-dashboard-actions` (see
+  [Switches](#switches)), when off, refuses every press and leaves the cards visible.
 - **Who sees the cards:** `admin:access` with `tg:moderate`, `tg:moderate:global`, `tg:messages:delete` or
   `tg:grants:manage`. Each item lists the `actions` its viewer may take.
 - **A card ends** when it is decided, when a newer review of the same person in the same group supersedes it, when a ban

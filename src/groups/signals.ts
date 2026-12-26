@@ -4,6 +4,7 @@
  */
 import { env } from "@/env"
 import { logger } from "@/logger"
+import { withinLimit } from "@/utils/wait"
 import { type ClickData, type ClickSnapshot, clickFeatures, clickSnapshot } from "./clicks"
 import { loadClickData } from "./clicks-store"
 import { sqlState } from "./prepared-search"
@@ -19,24 +20,6 @@ export type ClickSignalsOptions = {
   load?: (now: Date, signal: AbortSignal) => Promise<ClickData>
   now?: () => Date
   readLimitMs?: number
-}
-
-/** `load`'s answer, or an error after `ms`, also when it ignores the abort (e.g. while it waits for a connection). */
-async function withinLimit<T>(load: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
-  const limit = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      const error = new Error(`no answer in ${ms} ms`)
-      reject(error)
-      limit.abort(error)
-    }, ms)
-  })
-  try {
-    return await Promise.race([load(limit.signal), late])
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 /**

@@ -158,6 +158,12 @@ export const AREAS: readonly Area[] = [
     ],
     contract: true,
   },
+  {
+    name: "switches",
+    paths: ["src/switches/**", "src/routers/switches.ts"],
+    tests: ["tests/switches*.test.ts", "tests/tg-moderation-*.test.ts"],
+    contract: true,
+  },
   { name: "cron", paths: ["src/cron.ts"], tests: ["tests/cron-*.test.ts"] },
   { name: "redis", paths: ["src/redis.ts"], tests: ["tests/redis*.test.ts"] },
   { name: "serve options", paths: ["src/serve-options.ts"], tests: ["tests/serve-options.test.ts"] },

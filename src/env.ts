@@ -109,9 +109,6 @@ export const env = createEnv({
     /** OCSP for CIE certificates: require (refuse when unknown), prefer (refuse only revoked), off. */
     ESIGN_REVOCATION: z.enum(["require", "prefer", "off"]).default("prefer"),
 
-    /** Off refuses the moderation buttons pressed from the dashboard; the cards stay visible, and work in Telegram. */
-    TG_DASHBOARD_ACTIONS: z.enum(["on", "off"]).default("on"),
-
     /** On, the nightly retention job deletes the regulations editor's preview compiles unused for 30 days, with their PDFs. */
     REGULATIONS_COMPILE_CLEANUP: z.enum(["on", "off"]).default("off"),
 

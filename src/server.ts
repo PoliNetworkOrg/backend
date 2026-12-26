@@ -86,6 +86,14 @@ const startup = Effect.gen(function* () {
     releaseTimeout: "6 seconds",
   })
 
+  // The features turned on and off in Admin (README.md, "Switches"): read before anything asks for one, then again every
+  // few seconds. A first read that fails stops the startup.
+  yield* resource({
+    name: "switches",
+    acquire: async () => (await import("./switches")).switches.start({ env: process.env }),
+    release: (switches) => switches.stop(),
+  })
+
   // Optional, as before: the features that need Redis check that it is ready, and it keeps reconnecting.
   yield* resource({
     name: "redis",
