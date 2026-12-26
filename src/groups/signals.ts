@@ -2,8 +2,8 @@
  * The `GroupSignals` of group search: the score of the stored clicks (`./clicks.ts`), read again every few minutes.
  * README.md, "Click signals".
  */
-import { env } from "@/env"
 import { logger } from "@/logger"
+import { switches } from "@/switches"
 import { withinLimit } from "@/utils/wait"
 import { type ClickData, type ClickSnapshot, clickFeatures, clickSnapshot } from "./clicks"
 import { loadClickData } from "./clicks-store"
@@ -61,5 +61,5 @@ export function createClickSignals({
 
 const clickSignals = createClickSignals()
 
-/** The signals search ranks with: the clicks if `GROUPS_CLICK_SIGNALS` is on, otherwise none, whatever is stored. */
-export const groupSignals = (): GroupSignals => (env.GROUPS_CLICK_SIGNALS === "on" ? clickSignals : noSignals)
+/** The signals search ranks with: the clicks if the switch `groups-click-signals` is on, otherwise none, whatever is stored. */
+export const groupSignals = (): GroupSignals => (switches.isOn("groups-click-signals") ? clickSignals : noSignals)

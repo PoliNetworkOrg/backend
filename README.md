@@ -231,19 +231,23 @@ clears the contact details of project requests decided more than 30 days ago (`d
 bot's moderation cards said (see [Telegram moderation](#telegram-moderation)). It skips rows
 that another transaction holds, logs how many it deleted, and leaves the rest for the next night.
 
-With `REGULATIONS_COMPILE_CLEANUP=on` (default `off`) it also deletes the regulations editor's preview compiles that nobody
-used for 30 days, with their PDFs, in batches of 200. A draft's current and last good compile stay, like any PDF that a
-version or a diff uses.
+With the [switch](#switches) `regulations-compile-cleanup` on (off by default) it also deletes the regulations editor's
+preview compiles that nobody used for 30 days, with their PDFs, in batches of 200. A draft's current and last good
+compile stay, like any PDF that a version or a diff uses.
 
-With `TG_USERS_CLEANUP=on` (default `off`) it also deletes the profiles in `tg_users` (ID, name, username, language) of the
-Telegram users the bot has not seen for 365 days (`TG_USERS_RETENTION_DAYS`). The bot saves a profile again when its owner
-writes a message with text or a caption in a group, and that starts the 365 days over; joining, reading, reactions and
-stickers don't. A profile stays while a moderation record names its owner, as the target or the moderator, and while a
+With the switch `tg-users-cleanup` on (off by default) it also deletes the profiles in `tg_users` (ID, name, username,
+language) of the Telegram users the bot has not seen for 365 days (`TG_USERS_RETENTION_DAYS`). The bot saves a profile
+again when its owner writes a message with text or a caption in a group, and that starts the 365 days over; joining,
+reading, reactions and stickers don't. A profile stays while a moderation record names its owner, as the target or the moderator, and while a
 grant of theirs is active or scheduled; a record or grant committed while a batch runs may come too late to keep it. After
 that the dashboard and the bot show the ID, until the person writes again.
 
-Before turning it on, publish the period in the website's privacy policy, and wait until every instance reads
-`tg_removed_user_days`, which keeps the past days of [new Telegram users](#dashboard-counts) whole.
+The published privacy policy states this period. `tg_removed_user_days` keeps the past days of
+[new Telegram users](#dashboard-counts) whole.
+
+Both cleanups read their switch in the database before each batch: turning it off stops a run after the batch in progress,
+and neither runs while it can't be read. `src/retention-rules.ts` says what they delete, for them and for the count that
+Admin shows before one is turned on.
 
 ## Switches
 
@@ -270,7 +274,8 @@ then on it is ignored, with a log line. Removing the variable keeps the last val
 
 **To add one:** add it to `SWITCHES`, with the value that is safe when nothing is stored as its default, and a `reviewBy`
 date unless it is `permanent`. Test both values. If turning it on starts deleting data, set `deletes: true`, add its count
-to `src/switches/deletions.ts` (it doesn't compile without one) and read it with `isOnNow`.
+to `src/switches/deletions.ts` (it doesn't compile without one), from the same predicate as the deletion, and read it with
+`isOnNow` before each batch.
 
 **To remove one,** when its review date comes: delete it from `SWITCHES` together with the path that lost, and add its name
 to `RETIRED_SWITCHES`. A name is never used again, because its row and its history stay.
@@ -827,7 +832,7 @@ and nothing describes who clicked ([rules](docs/groups-privacy.md)). `common_gro
 with the day's total, and is kept without expiry because a total identifies nobody. Never add a column about visitors.
 Nothing fills it yet: the nightly job that reads polinet.cc is issue #214.
 
-`GROUPS_CLICK_SIGNALS=on` (default `off`) turns the signals on. Off, nothing is collected and what is stored is ignored.
+The [switch](#switches) `groups-click-signals` (off by default) turns the signals on. Off, what is stored is ignored.
 The published privacy policy already describes the counts.
 
 **Score** (`src/groups/clicks.ts`, with its constants in `CLICKS`): the group's clicks a day over the last 30 complete days.

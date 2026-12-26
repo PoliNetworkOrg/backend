@@ -21,12 +21,12 @@ try {
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   })
-  const { DB } = await migratedDb()
+  const { DB, SCHEMA } = await migratedDb()
   closeBackend = () => DB.$client.close()
   const { loadClickData } = await import("@/groups/clicks-store")
   const { createClickSignals, groupSignals } = await import("@/groups/signals")
   const { searchGroups } = await import("@/groups/search")
-  const { env } = await import("@/env")
+  const { switches } = await import("@/switches")
 
   // Just after midnight of 21 August in Rome, still the 20th in UTC: the last complete day is 20 August.
   const now = new Date("2027-08-20T22:30:00Z")
@@ -79,7 +79,7 @@ try {
     searchGroups({ query, limit: 20, includeHidden: false, platforms: ["tg", "wa"] }, { now, ...extra })
   await connection`INSERT INTO common_group_signals_daily (platform, group_id, day, clicks)
     SELECT 'tg', 13, '2027-08-20'::date - n, 40 FROM generate_series(0, 4) n`
-  assert.equal(env.GROUPS_CLICK_SIGNALS, "off")
+  assert.equal(switches.isOn("groups-click-signals"), false)
   const off = await search("meccanica")
   assert.deepEqual(
     off.map((group) => [group.id, group.score.signals, "badges" in group]),
@@ -105,7 +105,14 @@ try {
   assert.ok((cohorts.get("tg:7")?.clicks ?? 0) > (cohorts.get("tg:9")?.clicks ?? 0), JSON.stringify([...cohorts]))
   checked.push("a new cohort's group starts from the previous one's clicks a year earlier")
 
-  Object.assign(env, { GROUPS_CLICK_SIGNALS: "on" })
+  assert.equal((await groupSignals().features(["tg:13"])).size, 0)
+  await DB.insert(SCHEMA.COMMON.switches).values({
+    name: "groups-click-signals",
+    on: true,
+    changedBy: "usr_ada",
+    changedAt: new Date(),
+  })
+  await switches.refresh()
   assert.notEqual((await groupSignals().features(["tg:13"])).size, 0)
   await connection`ALTER TABLE common_group_signals_daily RENAME TO signals_away`
   const broken = createClickSignals({ now: () => now })

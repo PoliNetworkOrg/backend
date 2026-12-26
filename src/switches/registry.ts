@@ -39,6 +39,43 @@ export const SWITCHES = {
     issue: "https://github.com/PoliNetworkOrg/backend/pull/282",
     legacyEnv: "TG_DASHBOARD_ACTIONS",
   },
+  "tg-users-cleanup": {
+    title: "Delete old Telegram profiles",
+    description:
+      "Every night, deletes the stored profile (name, username, language) of the Telegram users the bot has not seen for 365 days. Those that a moderation record or a current grant needs stay.",
+    default: false,
+    deletes: true,
+    permanent: false,
+    reviewBy: "2027-03-31",
+    waitsFor: null,
+    issue: "https://github.com/PoliNetworkOrg/backend/pull/297",
+    legacyEnv: "TG_USERS_CLEANUP",
+  },
+  "regulations-compile-cleanup": {
+    title: "Delete old regulation previews",
+    description:
+      "Every night, deletes the regulations editor's preview compiles that nobody used for 30 days, with their PDFs. What a draft shows now, the published versions and the comparisons stay.",
+    default: false,
+    deletes: true,
+    permanent: false,
+    reviewBy: "2027-03-31",
+    waitsFor:
+      "The dates of use must be complete, 30 days after they started being saved in production: not before 23 January 2027.",
+    issue: "https://github.com/PoliNetworkOrg/backend/pull/290",
+    legacyEnv: "REGULATIONS_COMPILE_CLEANUP",
+  },
+  "groups-click-signals": {
+    title: "Rank groups by clicks",
+    description:
+      "Group search also ranks by the anonymous clicks on the groups' short links, and marks the popular groups. Off, the stored clicks are ignored.",
+    default: false,
+    deletes: false,
+    permanent: false,
+    reviewBy: "2027-06-30",
+    waitsFor: "The daily clicks must be collected from polinet.cc (PoliNetworkOrg/backend#214).",
+    issue: "https://github.com/PoliNetworkOrg/backend/pull/304",
+    legacyEnv: "GROUPS_CLICK_SIGNALS",
+  },
 } as const satisfies SwitchRegistry
 
 export type SwitchName = keyof typeof SWITCHES

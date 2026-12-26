@@ -453,8 +453,8 @@ console.log("SEED: course groups done", {
 })
 
 /**
- * Made-up daily clicks on the groups' short links, for `GROUPS_CLICK_SIGNALS=on`: 90 days up to yesterday, where a few
- * groups get most of the clicks, weekends are quieter, and now and then a link is shared widely for a day.
+ * Made-up daily clicks on the groups' short links, for the switch `groups-click-signals`: 90 days up to yesterday, where
+ * a few groups get most of the clicks, weekends are quieter, and now and then a link is shared widely for a day.
  */
 const CLICK_DAYS = 90
 const [firstClicks] = await DB.select().from(SCHEMA.COMMON.groupSignalsDaily).limit(1)
