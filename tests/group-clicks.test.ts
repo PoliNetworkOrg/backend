@@ -184,17 +184,15 @@ describe("popular", () => {
       "tg:1"
     )?.popular
 
-  it("needs 10 clicks in the window, and more than one busy day", () => {
+  it("needs 10 clicks in the window, on 5 different days", () => {
     expect(CLICKS.popular).toBe(10)
     expect(popular(steady(1, 9))).toBe(false)
     expect(popular(steady(1, 10))).toBe(true)
     expect(popular([{ age: 0, clicks: 5000 }])).toBe(false)
-    expect(
-      popular([
-        { age: 0, clicks: 5000 },
-        { age: 1, clicks: 4 },
-      ])
-    ).toBe(false)
+    for (const days of [2, 3, 4]) expect(popular(steady(5000, days))).toBe(false)
+    expect(popular(steady(2, 5))).toBe(true)
+    // A day stored without clicks isn't one of them.
+    expect(popular([...steady(5000, 4), { age: 4, clicks: 0 }])).toBe(false)
     expect(popular([])).toBe(false)
   })
 })

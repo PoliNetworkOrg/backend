@@ -18,6 +18,8 @@ export const CLICKS = {
   yearDays: 364,
   /** Clicks in the window, after the spike cap, for the `popular` badge. */
   popular: 10,
+  /** …on at least this many different days, since the cap alone lets a two-day spike through. */
+  popularDays: 5,
 } as const
 
 /** A day's clicks; `age` 0 is the window's last day. */
@@ -41,8 +43,11 @@ export type ClickData = {
 
 const decay = (days: number) => 2 ** (-days / CLICKS.halfLifeDays)
 
-/** `clicks`: the window's total; `decayed`: the same with older days counting less; `days`: the days it covers, decayed alike. */
-export type Activity = { clicks: number; decayed: number; days: number }
+/**
+ * `clicks`: the window's total, on `clickedDays` different days; `decayed`: the same total with older days counting less;
+ * `days`: the days it covers, decayed alike.
+ */
+export type Activity = { clicks: number; clickedDays: number; decayed: number; days: number }
 
 /**
  * The median of the other days for each of `days`' clicks, days without clicks included: unlike an average, a few busy
@@ -62,7 +67,7 @@ function usualClicks(clicks: readonly DayClicks[], days: number) {
 export function clickActivity(clicks: readonly DayClicks[], days: number): Activity {
   const covered = Math.min(CLICKS.windowDays, Math.max(days, 0, ...clicks.map(({ age }) => age + 1)))
   const usual = usualClicks(clicks, covered)
-  const activity = { clicks: 0, decayed: 0, days: 0 }
+  const activity = { clicks: 0, clickedDays: clicks.filter((day) => day.clicks > 0).length, decayed: 0, days: 0 }
   for (const day of clicks) {
     const counted = Math.min(day.clicks, Math.max(CLICKS.spikeFloor, CLICKS.spikeFactor * usual(day)))
     activity.clicks += counted
@@ -71,6 +76,8 @@ export function clickActivity(clicks: readonly DayClicks[], days: number): Activ
   for (let age = 0; age < covered; age++) activity.days += decay(age)
   return activity
 }
+
+const isPopular = ({ clicks, clickedDays }: Activity) => clicks >= CLICKS.popular && clickedDays >= CLICKS.popularDays
 
 /** Clicks a day, pulled towards `expected`: the fewer days the group has, the more. */
 export const smoothedClicks = (activity: Activity, expected: number) =>
@@ -117,7 +124,7 @@ export function clickSnapshot({ groups, collectedDays }: ClickData): ClickSnapsh
 }
 
 /** A group added after the snapshot: nothing is known of it yet. */
-const UNKNOWN: Prepared = { recent: { clicks: 0, decayed: 0, days: 0 }, listedDays: 0, previous: [] }
+const UNKNOWN: Prepared = { recent: { clicks: 0, clickedDays: 0, decayed: 0, days: 0 }, listedDays: 0, previous: [] }
 
 /**
  * The features of the groups found together. What is expected of each is their mean, or for a new cohort's group what
@@ -131,10 +138,7 @@ export function clickFeatures(snapshot: ClickSnapshot, keys: readonly GroupKey[]
     found.map(([key, group]) => {
       const inherited = Math.max(mean, ...group.previous.map((activity) => smoothedClicks(activity, mean)))
       const expected = mean + (inherited - mean) * decay(group.listedDays)
-      return [
-        key,
-        { clicks: smoothedClicks(group.recent, expected), popular: group.recent.clicks >= CLICKS.popular },
-      ] as const
+      return [key, { clicks: smoothedClicks(group.recent, expected), popular: isPopular(group.recent) }] as const
     })
   )
 }
