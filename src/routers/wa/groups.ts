@@ -2,6 +2,7 @@ import { and, eq, inArray } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
+import { shortLinks } from "@/groups/short-links"
 import { dashboard } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import { countVisibility, VisibilitySchema } from "@/utils/count"
@@ -106,6 +107,7 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const [created] = await DB.insert(GROUPS).values(input).returning()
       ctx.audit.set({ target: { type: "wa.group", id: created.id, label: created.title }, after: created })
+      shortLinks.changed()
       return created
     }),
 
@@ -141,6 +143,7 @@ export default createTRPCRouter({
           target: { type: "web.report", id: report.id, label: report.reportedLink },
         })
       if (resolved.length > 0) announce("web.reports")
+      if (updated) shortLinks.changed()
       return updated
     }),
 
@@ -155,6 +158,7 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const rows = await DB.delete(GROUPS).where(eq(GROUPS.id, input.id)).returning()
       ctx.audit.set({ target: { type: "wa.group", id: input.id, label: rows[0]?.title }, before: rows[0] })
+      if (rows.length > 0) shortLinks.changed()
       return rows.length === 1
     }),
 

@@ -19,6 +19,7 @@ export const groupJoinLinks = createTable.common(
     groupId: bigint("group_id", { mode: "number" }).notNull(),
     /** The invite link last pushed to the URL shortener; null while the code has no short URL there. */
     syncedTarget: varchar("synced_target", { length: 128 }),
+    /** When the shortener last took this link or its removal, in the nightly full sync too. */
     syncedAt: timestamp("synced_at", { withTimezone: true }),
     /** When the group was deleted; null while it exists. */
     removedAt: timestamp("removed_at", { withTimezone: true }),
