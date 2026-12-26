@@ -142,10 +142,10 @@ try {
     )),
   ]
   /** A suggestion no matcher makes, as the later model would write it. */
-  const propose = async (kind: string, platform: string, groupId: number, value: string) =>
+  const propose = async (kind: string, platform: string, groupId: number, value: string, source = "llm") =>
     (
       await connection`INSERT INTO common_group_suggestions (kind, platform, group_id, value, confidence, source, reason)
-        VALUES (${kind}, ${platform}, ${groupId}, ${value}, 'medium', 'llm', 'test') RETURNING id`
+        VALUES (${kind}, ${platform}, ${groupId}, ${value}, 'medium', ${source}, 'test') RETURNING id`
     )[0].id as number
   let seen = 0
   /** The audit events written since the last call. */
@@ -219,6 +219,10 @@ try {
     ]
   )
   assert.deepEqual(runEvents[0].after, first)
+  assert.deepEqual(
+    runEvents.slice(1).map((event) => event.after),
+    ["100001", "100002", "100009", "100003"].map((examCode) => ({ examCode, courseCode: null, source: "matcher" }))
+  )
   assert.deepEqual(await editor.suggestions.run(), {
     status: "done",
     pending: { exam: 0, labelCourse: 0 },
@@ -455,6 +459,36 @@ try {
   assert.equal((await editor.suggestions.run()).accepted, 0)
   assert.deepEqual(await links("wa", 7), [])
   checked.push("links made and removed by hand are recorded and survive the next run")
+
+  // An exam linked by hand before any matcher saw the group was never suggested: unlinking it still counts.
+  await tg(20, "Fisica Tecnica")
+  await editor.exams.link({ platform: "tg", groupId: 20, examCode: "100005" })
+  await editor.suggestions.run()
+  assert.ok(!(await suggestions()).some((row) => row.groupId === 20))
+  assert.deepEqual(await editor.exams.unlink({ platform: "tg", groupId: 20, examCode: "100005" }), { removed: true })
+  assert.equal(await statusOf(await idOf("exam", 20, "100005")), "rejected")
+  assert.equal((await editor.suggestions.run()).accepted, 0)
+  assert.deepEqual(await links("tg", 20), [])
+  await connection`DELETE FROM tg_groups WHERE telegram_id = 20`
+  checked.push("an exam linked and unlinked by hand is not linked again")
+
+  // The same exam from two sources, decided at once, and linked by hand at the same time.
+  for (let id = 100; id < 120; id++) {
+    await tg(id, "Cineforum")
+    const [a, b] = [await propose("exam", "tg", id, "100005"), await propose("exam", "tg", id, "100005", "matcher")]
+    const outcomes = await Promise.allSettled([
+      editor.suggestions.accept({ id: a }),
+      editor.suggestions.accept({ id: b }),
+      editor.exams.link({ platform: "tg", groupId: id, examCode: "100005" }),
+    ])
+    // The ones that waited may find it decided; none fails otherwise.
+    for (const outcome of outcomes)
+      if (outcome.status === "rejected") assert.equal(outcome.reason.cause?.reason, "already_decided")
+    assert.deepEqual([await statusOf(a), await statusOf(b)], ["accepted", "accepted"])
+    assert.equal((await links("tg", id)).length, 1)
+  }
+  await connection`DELETE FROM tg_groups WHERE telegram_id BETWEEN 100 AND 119`
+  checked.push("decisions on one exam from two sources wait for each other")
 
   const course = await viewer.exams.byCourse({ courseCode: 1 })
   assert.ok(course)

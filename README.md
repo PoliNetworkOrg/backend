@@ -87,7 +87,8 @@ without one, like its policy:
   under its own retention rules.
 
 Handlers call `ctx.audit.skip()` when a call changed nothing, and `ctx.audit.add({ action, target, error })` for one more
-event next to the call's own, with only that action, target and outcome: a bulk call records each row this way. Inputs and states are stored without secrets
+event next to the call's own, with only that action, target and outcome, and the states before and after if given: a bulk
+call records each row this way. Inputs and states are stored without secrets
 (`password`, `token`, `ticket`, `code`, `*Key`, `*Secret` fields) or file contents, and are cut when too large. Denied
 calls keep no input.
 
@@ -823,6 +824,8 @@ or `wa:groups:manage`.
 and an exam can have several groups. There is one table per platform, like the labels, because ids can be equal; a link
 goes when its group is deleted, and follows a Telegram group that migrates to a supergroup.
 
+- **A group that migrates** keeps what a person decided on either row: an exam rejected on one loses the link that the
+  matcher made by itself on the other.
 - **`exam_code` has no foreign key**, because each year's import replaces that year's exams. A link to an exam that no
   loaded year has any more stays, without names.
 - **`course_code`** is set only when the group is one course's edition of an exam that others share, such as
@@ -831,7 +834,8 @@ goes when its group is deleted, and follows a Telegram group that migrates to a 
 
 `groups.exams.byCourse` returns a course's exams by track, study year and elective group, each with its groups, and
 `groups.exams.forGroup` a group's exams. `link` and `unlink` need `groups:labels:write`. Linking by hand accepts the
-suggestions for the same exam; unlinking rejects them, so the matchers don't bring the link back.
+suggestions for the same exam. Unlinking rejects them, or writes a rejected one if nothing had suggested the exam, so the
+matchers don't bring the link back.
 
 ### Suggestions
 
@@ -864,8 +868,8 @@ Two matchers fill the queue (`src/groups/matchers`). They compare names, with no
 | Confidence | Exams |
 | --- | --- |
 | `exact` | the title is the exam's name. Every code with that name is linked, unless the title names a course |
-| `high` | the name with typos or with something else next to it |
-| `medium` | an acronym, a small part of the name, or a title that can also be a course's |
+| `high` | the name with typos or with something else next to it, such as "(VENDO)" |
+| `medium` | an acronym, a small part of the name, a title that can also be a course's, or an activity that every course has ("Tirocinio", "Workshop") |
 | `low` | courses only: the slug shares some of the name's words |
 
 **Automatic links.** With `GROUPS_EXAM_AUTO_ACCEPT=on`, the default, `exact` exam matches become links at once. A person

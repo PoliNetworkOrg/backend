@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { type DB, SCHEMA } from "@/db"
 import { courses as COURSES, exams as EXAMS } from "@/db/schema/polimi"
 import { ReasonError } from "@/utils/reason"
@@ -83,6 +83,7 @@ async function assertCourseExists(db: Reader, courseCode: number) {
  */
 export async function linkExam(tx: Tx, group: GroupRef, link: ExamLink, sub: string) {
   await assertGroupExists(tx, group)
+  await lockExamSuggestions(tx, group, link.examCode)
   const [exam] = await tx
     .select({ examCode: EXAMS.examCode })
     .from(EXAMS)
@@ -111,14 +112,58 @@ export async function linkExam(tx: Tx, group: GroupRef, link: ExamLink, sub: str
   return { changed: true, before, after: linkState(updated) }
 }
 
-/** Removes a group's link to an exam. Returns the link, or null when there was none. */
-export async function unlinkExam(tx: Tx, group: GroupRef, examCode: string) {
+const examSuggestions = (group: GroupRef, examCodes: readonly string[]) =>
+  and(
+    eq(SUGGESTIONS.platform, group.platform),
+    eq(SUGGESTIONS.groupId, group.groupId),
+    eq(SUGGESTIONS.kind, "exam"),
+    inArray(SUGGESTIONS.value, [...examCodes])
+  )
+
+/**
+ * Locks every source's suggestion of an exam for a group, before anything about it changes. Accepting one of them,
+ * linking and unlinking all write the link and settle all of these: taking them first and in one order, two such
+ * changes wait for each other instead of deadlocking.
+ */
+export async function lockExamSuggestions(tx: Tx, group: GroupRef, examCode: string) {
+  await tx
+    .select({ id: SUGGESTIONS.id })
+    .from(SUGGESTIONS)
+    .where(examSuggestions(group, [examCode]))
+    .orderBy(asc(SUGGESTIONS.id))
+    .for("update")
+}
+
+/**
+ * Removes a group's link to an exam and rejects every suggestion of it. A link made by hand may never have been
+ * suggested: a rejected suggestion is written then, or the matchers would make the link again. Returns the link, or
+ * null when there was none.
+ */
+export async function unlinkExam(tx: Tx, group: GroupRef, examCode: string, sub: string) {
+  await lockExamSuggestions(tx, group, examCode)
   const LINKS = linksOf(group.platform)
   const [removed] = await tx
     .delete(LINKS)
     .where(and(eq(LINKS.groupId, group.groupId), eq(LINKS.examCode, examCode)))
     .returning()
-  return removed ? linkState(removed) : null
+  if (!removed) return null
+  await settleExamSuggestions(tx, group, [examCode], "rejected", sub)
+  await tx
+    .insert(SUGGESTIONS)
+    .values({
+      kind: "exam",
+      ...group,
+      value: examCode,
+      courseCode: removed.courseCode,
+      confidence: "low",
+      source: "matcher",
+      reason: "Unlinked by hand",
+      status: "rejected",
+      decidedBy: sub,
+      decidedAt: sql`now()`,
+    })
+    .onConflictDoNothing()
+  return linkState(removed)
 }
 
 export type LabelCourse = { courseCode: number; campus: string | null; source: LinkSource }
@@ -151,10 +196,7 @@ export async function settleExamSuggestions(
     .set({ status, decidedBy: sub, decidedAt: sql`now()` })
     .where(
       and(
-        eq(SUGGESTIONS.platform, group.platform),
-        eq(SUGGESTIONS.groupId, group.groupId),
-        eq(SUGGESTIONS.kind, "exam"),
-        inArray(SUGGESTIONS.value, [...examCodes]),
+        examSuggestions(group, examCodes),
         // An unlinked exam was accepted before; a link by hand overrides an earlier refusal too.
         sql`${SUGGESTIONS.status} <> ${status}`
       )

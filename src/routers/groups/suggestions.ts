@@ -66,6 +66,8 @@ function answerMany(recorder: AuditRecorder, decisions: readonly Decision[]) {
       recorder.add({
         action: audit.action,
         target: audit.target,
+        before: audit.before,
+        after: audit.after,
         error: reason,
         denied: reason === "missing_permission",
       })
@@ -136,8 +138,12 @@ export default createTRPCRouter({
       const { status, pending, accepted } = await runMatchers()
       const result = { status, pending, accepted: accepted.length }
       if (accepted.length + pending.exam + pending.labelCourse === 0) ctx.audit.skip()
-      for (const { platform, groupId, title } of accepted)
-        ctx.audit.add({ action: "groups.exams.link", target: { type: `${platform}.group`, id: groupId, label: title } })
+      for (const { platform, groupId, title, examCode, courseCode } of accepted)
+        ctx.audit.add({
+          action: "groups.exams.link",
+          target: { type: `${platform}.group`, id: groupId, label: title },
+          after: { examCode, courseCode, source: "matcher" },
+        })
       ctx.audit.set({
         target: {
           type: "groups.suggestion",

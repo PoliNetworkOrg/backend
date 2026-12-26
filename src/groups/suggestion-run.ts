@@ -1,4 +1,4 @@
-import { eq, inArray, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { DB, SCHEMA } from "@/db"
 import { env } from "@/env"
 import { logger } from "@/logger"
@@ -23,7 +23,13 @@ type NewSuggestion = typeof SUGGESTIONS.$inferInsert
 /** PostgreSQL takes 65,535 parameters a statement. */
 const BATCH = 1000
 
-export type AcceptedLink = { platform: GroupPlatform; groupId: number; title: string; examCode: string }
+export type AcceptedLink = {
+  platform: GroupPlatform
+  groupId: number
+  title: string
+  examCode: string
+  courseCode: number | null
+}
 export type MatcherRun = {
   /** `busy`: another process is running them. */
   status: "done" | "busy"
@@ -92,6 +98,14 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     const groups = await loadGroups(tx)
     const key = (group: { platform: GroupPlatform | null; groupId: number | null }, examCode = "") =>
       `${group.platform}:${group.groupId}:${examCode}`
+
+    // Before any link is written, as a decision does (`lockExamSuggestions`): the run settles these too.
+    await tx
+      .select({ id: SUGGESTIONS.id })
+      .from(SUGGESTIONS)
+      .where(and(eq(SUGGESTIONS.kind, "exam"), eq(SUGGESTIONS.status, "pending")))
+      .orderBy(asc(SUGGESTIONS.id))
+      .for("update")
 
     const linked = new Set<string>()
     /** Groups whose exams a person has already looked at: nothing is accepted for them without asking. */
@@ -179,8 +193,8 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
           .insert(linksOf(platform))
           .values(rows.slice(start, start + BATCH))
           .onConflictDoNothing()
-      for (const { groupId, examCode } of rows)
-        accepted.push({ platform, groupId, examCode, title: titles.get(key({ platform, groupId })) ?? "" })
+      for (const { groupId, examCode, courseCode } of rows)
+        accepted.push({ platform, groupId, examCode, courseCode, title: titles.get(key({ platform, groupId })) ?? "" })
     }
     // Another source may have proposed the same links and still wait for an answer.
     await settleAccepted(tx, accepted)

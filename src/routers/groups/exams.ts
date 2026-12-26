@@ -57,7 +57,7 @@ export default createTRPCRouter({
       return { platform, groupId, ...link.after }
     }),
 
-  /** Also rejects the suggestion the link came from, so the matchers don't propose it again. */
+  /** Also rejects the exam for this group, even if nothing suggested it, so the matchers don't bring the link back. */
   unlink: policy(dashboard("groups:labels:write"))
     .meta(audit.full())
     .input(group.extend({ examCode }))
@@ -65,11 +65,7 @@ export default createTRPCRouter({
       const { platform, groupId, examCode } = input
       const { sub } = authorOf(ctx.actor)
       ctx.audit.set({ target: { type: `${platform}.group`, id: groupId } })
-      const removed = await DB.transaction(async (tx) => {
-        const removed = await unlinkExam(tx, { platform, groupId }, examCode)
-        if (removed) await settleExamSuggestions(tx, { platform, groupId }, [examCode], "rejected", sub)
-        return removed
-      })
+      const removed = await DB.transaction((tx) => unlinkExam(tx, { platform, groupId }, examCode, sub))
       // The group may not have had the exam: then nothing changed.
       if (!removed) ctx.audit.skip()
       else ctx.audit.set({ before: removed })

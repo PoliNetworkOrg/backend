@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, sql } from "drizzle-orm"
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm"
 import { z } from "zod"
 import { movePromotionGroup } from "@/associations/promotions-pg"
 import { audit } from "@/audit/option"
@@ -63,7 +63,8 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
         .insert(SUGGESTIONS)
         // A new id, and the per-platform columns are computed.
         .values(suggestions.map(({ id, tgGroupId, waGroupId, ...row }) => ({ ...row, groupId: toId })))
-        // The new row may have been matched already: a decision taken on the old one still counts.
+        // The new row may have been matched already: a decision taken on the old one still counts, a person's also
+        // over what the matcher accepted by itself.
         .onConflictDoUpdate({
           target: [
             SUGGESTIONS.platform,
@@ -78,8 +79,32 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
             decidedBy: sql`excluded.decided_by`,
             decidedAt: sql`excluded.decided_at`,
           },
-          setWhere: sql`${SUGGESTIONS.status} = 'pending'`,
+          setWhere: sql`${SUGGESTIONS.status} = 'pending'
+            OR (${SUGGESTIONS.decidedBy} IS NULL AND excluded.decided_by IS NOT NULL)`,
         })
+    // Nor does an automatic link of either row stay when a person rejected the exam on the other.
+    await tx.delete(EXAM_LINKS).where(
+      and(
+        eq(EXAM_LINKS.groupId, toId),
+        eq(EXAM_LINKS.source, "matcher"),
+        isNull(EXAM_LINKS.createdBySub),
+        inArray(
+          EXAM_LINKS.examCode,
+          tx
+            .select({ examCode: SUGGESTIONS.value })
+            .from(SUGGESTIONS)
+            .where(
+              and(eq(SUGGESTIONS.tgGroupId, toId), eq(SUGGESTIONS.kind, "exam"), eq(SUGGESTIONS.status, "rejected"))
+            )
+        )
+      )
+    )
+    const kept = await tx
+      .select({ examCode: EXAM_LINKS.examCode })
+      .from(EXAM_LINKS)
+      .where(eq(EXAM_LINKS.groupId, toId))
+      .orderBy(EXAM_LINKS.examCode)
+    return { labelIds, examCodes: kept.map((link) => link.examCode) }
   }
   return { labelIds, examCodes, write }
 }
@@ -249,8 +274,7 @@ export default createTRPCRouter({
           const { labelIds, examCodes, write } = await moveGroupRows(tx, [old.telegramId], group.telegramId)
           await tx.delete(GROUPS).where(eq(GROUPS.telegramId, old.telegramId))
           replaced.push({ ...old, labelIds, examCodes })
-          moved.set(group.telegramId, { labelIds, examCodes })
-          writes.push(write)
+          writes.push({ telegramId: group.telegramId, write })
         }
         const before = await tx
           .select()
@@ -275,7 +299,7 @@ export default createTRPCRouter({
             },
           })
           .returning()
-        for (const write of writes) await write()
+        for (const { telegramId, write } of writes) moved.set(telegramId, await write())
         return { replaced, moved, before, rows }
       })
       // The bot syncs groups often; only what it changes is recorded.

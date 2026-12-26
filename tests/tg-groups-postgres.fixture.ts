@@ -194,6 +194,45 @@ try {
   assert.deepEqual(linked.after[0].examCodes, ["100001", "100002"])
   checked.push("a group that migrates keeps its exam links and suggestions, decided ones first")
 
+  // Both rows were matched. A person's refusal on either one beats what the matcher linked by itself on the other.
+  await group(-20, "https://t.me/ottica", [])
+  await group(-1020, "https://t.me/ottica-new", [])
+  await connection`INSERT INTO tg_group_exam_links (group_id, exam_code, source, created_by_sub)
+    VALUES (-20, '200002', 'matcher', null), (-1020, '200001', 'matcher', null), (-1020, '200003', 'matcher', null),
+           (-1020, '200004', 'manual', 'usr_b')`
+  const decided = (telegramId: number, value: string, status: string, by: string | null) =>
+    connection`INSERT INTO common_group_suggestions
+      (kind, platform, group_id, value, confidence, source, reason, status, decided_by, decided_at)
+      VALUES ('exam', 'tg', ${telegramId}, ${value}, 'exact', 'matcher', 'test', ${status}, ${by}, now())`
+  await decided(-20, "200001", "rejected", "usr_a")
+  await decided(-1020, "200001", "accepted", null)
+  await decided(-20, "200002", "accepted", null)
+  await decided(-1020, "200002", "rejected", "usr_b")
+  await decided(-1020, "200003", "accepted", null)
+  await decided(-20, "200004", "rejected", "usr_a")
+  await decided(-1020, "200004", "accepted", "usr_b")
+  await bot.create([{ title: "Ottica", telegramId: -1020, link: "https://t.me/ottica" }])
+  assert.deepEqual(
+    [...(await connection`SELECT exam_code FROM tg_group_exam_links WHERE group_id = -1020 ORDER BY 1`)].map(
+      (row) => row.exam_code
+    ),
+    ["200003", "200004"]
+  )
+  assert.deepEqual(
+    [
+      ...(await connection`SELECT value, status, decided_by AS by FROM common_group_suggestions
+        WHERE tg_group_id = -1020 ORDER BY value`),
+    ],
+    [
+      { value: "200001", status: "rejected", by: "usr_a" },
+      { value: "200002", status: "rejected", by: "usr_b" },
+      { value: "200003", status: "accepted", by: null },
+      { value: "200004", status: "accepted", by: "usr_b" },
+    ]
+  )
+  assert.deepEqual((await lastEvent()).after[0].examCodes, ["200003", "200004"])
+  checked.push("a person's refusal on either row outlives an automatic link when a group migrates")
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await closeBackend?.()
