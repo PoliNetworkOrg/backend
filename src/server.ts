@@ -26,7 +26,7 @@ const READINESS_DB_CHECK_MS = 1_000
 const readinessPhase = (phase: Phase): ReadinessPhase =>
   phase === "starting" ? "starting" : phase === "ready" ? "started" : "draining"
 
-/** Switches of the scaling release's rollout, now fixed behaviour. Still set somewhere, they are ignored. */
+/** The scaling release's rollout switches, now fixed behaviour, and the settings that became switches in Admin. Ignored. */
 const RETIRED_VARIABLES = [
   "DB_MIGRATE_ON_START",
   "ASSOCIATION_DELIVERY_MODE",
@@ -45,6 +45,10 @@ const RETIRED_VARIABLES = [
   "TELEMETRY_SLOW_CALL_MS",
   "TELEMETRY_RELEASE",
   "TELEMETRY_ENVIRONMENT",
+  "TG_DASHBOARD_ACTIONS",
+  "REGULATIONS_COMPILE_CLEANUP",
+  "TG_USERS_CLEANUP",
+  "GROUPS_CLICK_SIGNALS",
 ] as const
 
 const work = new WorkTracker()
@@ -90,7 +94,7 @@ const startup = Effect.gen(function* () {
   // few seconds. A first read that fails stops the startup.
   yield* resource({
     name: "switches",
-    acquire: async () => (await import("./switches")).switches.start({ env: process.env }),
+    acquire: async () => (await import("./switches")).switches.start(),
     release: (switches) => switches.stop(),
   })
 

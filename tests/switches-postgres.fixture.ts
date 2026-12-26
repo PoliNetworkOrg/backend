@@ -59,32 +59,27 @@ try {
     const store = createSwitchPgStore(DB)
     return { lines, service: createSwitches({ registry: SWITCHES, deletions: {}, store, log, now: () => new Date() }) }
   }
-  /** One start with these variables: what is stored afterwards, and what the process answers. */
-  const start = async (env: Record<string, string>) => {
+  /** One start: what is stored afterwards, and what the process answers. */
+  const start = async () => {
     const { lines, service } = another()
-    await (await service.start({ env })).stop()
+    await (await service.start()).stop()
     const [row] = await DB.select().from(TABLE)
     return { row, lines, on: service.isOn(NAME) }
   }
 
-  assert.deepEqual(await start({}), { row: undefined, lines: [], on: true })
-  checked.push("an unset variable stores nothing: the default counts")
+  assert.deepEqual(await start(), { row: undefined, lines: [], on: true })
+  checked.push("a start stores nothing: the default counts")
 
-  const first = await start({ [VARIABLE]: "off" })
-  assert.deepEqual(
-    [first.on, first.row?.on, first.row?.changedBy, first.row?.reason],
-    [false, false, null, `Copied from ${VARIABLE}`]
-  )
-  const restarted = await start({ [VARIABLE]: "off" })
-  assert.deepEqual(restarted.row, first.row)
-  const flipped = await start({ [VARIABLE]: "on" })
-  assert.deepEqual([flipped.on, flipped.row?.on, flipped.row?.changedBy], [true, true, null])
-  await start({ [VARIABLE]: "off" })
-  assert.equal((await start({})).on, false)
-  checked.push("a variable keeps deciding at each start, and its last value stays once it is gone")
+  // As the releases that copied the variables left it. The variable, if still set, no longer counts.
+  const copied = { name: NAME, on: false, reason: `Copied from ${VARIABLE}`, changedBy: null, changedAt: new Date() }
+  await DB.insert(TABLE).values(copied)
+  process.env[VARIABLE] = "on"
+  assert.deepEqual(await start(), { row: copied, lines: [], on: false })
+  delete process.env[VARIABLE]
+  checked.push("a value copied from a variable by an earlier release stays, whatever the variable says now")
 
   const other = another()
-  const running = await other.service.start({ env: {}, everyMs: 20 })
+  const running = await other.service.start({ everyMs: 20 })
   await switches.refresh()
   assert.equal(switches.isOn(NAME), false)
   const change = { name: NAME, on: true, expected: false, reason: "The bot answers again" }
@@ -96,11 +91,6 @@ try {
   assert.equal(other.service.isOn(NAME), true)
   await running.stop()
   checked.push("a change counts at once in its own process, and in another one at its next read")
-
-  const ignored = await start({ [VARIABLE]: "off" })
-  assert.deepEqual([ignored.on, ignored.row?.changedBy], [true, "usr_ada"])
-  assert.deepEqual(ignored.lines, ["info [SWITCHES] ignoring a variable: a person set the switch"])
-  checked.push("a person's decision wins over the variable")
 
   const [event] = await DB.select().from(SCHEMA.COMMON.auditEvents)
   assert.deepEqual(
@@ -134,12 +124,12 @@ try {
     await DB.delete(TABLE)
     if (stored) await caller("usr_ada").set({ ...change, expected: true })
     await DB.$client.unsafe(statement)
-    const after = await start({ [VARIABLE]: "on" })
+    const after = await start()
     assert.deepEqual([after.on, after.row?.changedBy], [false, "database"])
   }
   checked.push("the runbook's SQL turns a switch off with or without a row, and a restart keeps it")
 
-  // A table that can't be read: the late reads and the late copy fail, and none stays behind on its connection.
+  // A table that can't be read: the late reads fail, and none stays behind on its connection.
   const holder = new SQL({ ...config, password, database, max: 1 })
   const waiting = async () =>
     Number(
@@ -166,14 +156,10 @@ try {
     const deadline = Date.now() + 1_000
     while ((await waiting()) > 0 && Date.now() < deadline) await Bun.sleep(10)
     assert.equal(await waiting(), 0)
-    await assert.rejects(blocked.start({ env: { [VARIABLE]: "on" } }), /no answer in 200 ms/)
-    // The copy can't be cancelled from here: PostgreSQL ends it.
-    const ended = Date.now() + 5_000
-    while ((await waiting()) > 0 && Date.now() < ended) await Bun.sleep(50)
-    assert.equal(await waiting(), 0)
+    await assert.rejects(blocked.start(), /no answer in 200 ms/)
   })
   await holder.close()
-  checked.push("late reads are cancelled on the database, and a late copy fails the startup")
+  checked.push("late reads are cancelled on the database, and a late first read fails the startup")
 
   // A database that stops answering: the pool is closed under a service that has read its values.
   const connection = new SQL({ ...config, password, database, max: 1 })

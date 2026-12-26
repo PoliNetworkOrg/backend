@@ -12,7 +12,6 @@ export const REGISTRY = {
     reviewBy: null,
     waitsFor: null,
     issue: "https://github.com/PoliNetworkOrg/backend/issues/1",
-    legacyEnv: "SAFE_FEATURE",
   },
   purge: {
     title: "Purge",
@@ -23,7 +22,6 @@ export const REGISTRY = {
     reviewBy: "2027-03-31",
     waitsFor: "The records to expire.",
     issue: "https://github.com/PoliNetworkOrg/backend/issues/2",
-    legacyEnv: "PURGE_FEATURE",
   },
 } as const satisfies SwitchRegistry
 

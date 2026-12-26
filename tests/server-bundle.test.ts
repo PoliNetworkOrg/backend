@@ -139,13 +139,8 @@ describe.skipIf(!dbPort)("the server bundle", () => {
 
   it("records calls by default and serves them with a token", async () => {
     const token = "t".repeat(32)
-    const { server, port } = await start({ METRICS_TOKEN: token, BUILD_COMMIT: "abc1234", TG_DASHBOARD_ACTIONS: "off" })
+    const { server, port } = await start({ METRICS_TOKEN: token, BUILD_COMMIT: "abc1234" })
     await server.waitFor(msg("[PROCESS] ready"), 90_000)
-    // The bundle reads the variables of the switches before it serves (README.md, "Switches").
-    expect(server.lines.find(msg("[SWITCHES] copied a variable"))).toMatchObject({
-      switch: "tg-dashboard-actions",
-      on: false,
-    })
     expect(await get(port, "/readyz")).toEqual({ status: 200, text: READY })
     // No token: the call is denied, and counted as such.
     expect((await get(port, "/api/trpc/tg.groups.count")).status).toBe(401)
@@ -178,7 +173,7 @@ describe.skipIf(!dbPort)("the server bundle", () => {
     expect(await request.response).toBe("")
   }, 120_000)
 
-  it("ignores the switches of earlier releases, whatever their value", async () => {
+  it("ignores the settings of earlier releases, whatever their value", async () => {
     const { server, port } = await start({
       DB_MIGRATE_ON_START: "false",
       ASSOCIATION_DELIVERY_MODE: "efect",
@@ -187,6 +182,10 @@ describe.skipIf(!dbPort)("the server bundle", () => {
       UNCAUGHT_EXCEPTION_POLICY: "ignore",
       TELEMETRY_METRICS: "yes",
       TELEMETRY_RELEASE: "has spaces",
+      TG_DASHBOARD_ACTIONS: "off",
+      REGULATIONS_COMPILE_CLEANUP: "on",
+      TG_USERS_CLEANUP: "on",
+      GROUPS_CLICK_SIGNALS: "on",
     })
     await server.waitFor(msg("[PROCESS] ready"), 90_000)
     expect(await get(port, "/readyz")).toEqual({ status: 200, text: READY })
@@ -199,6 +198,10 @@ describe.skipIf(!dbPort)("the server bundle", () => {
       "UNCAUGHT_EXCEPTION_POLICY",
       "TELEMETRY_METRICS",
       "TELEMETRY_RELEASE",
+      "TG_DASHBOARD_ACTIONS",
+      "REGULATIONS_COMPILE_CLEANUP",
+      "TG_USERS_CLEANUP",
+      "GROUPS_CLICK_SIGNALS",
     ])
     expect(server.messages()).not.toContain("[TELEMETRY] invalid configuration, telemetry off")
     server.signal("SIGTERM")

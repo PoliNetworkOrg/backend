@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest"
 import { FAILURE_POLICY, GRACE_PERIOD_MS, STOP_BUDGET } from "@/runtime/stop-budget"
 import { DISABLED, loadTelemetryConfig } from "@/telemetry/config"
 
-// The scaling release's rollout switches, now fixed behaviour. A deployment may still set them: they are ignored.
+// The scaling release's rollout switches, now fixed behaviour, and the settings that became switches in Admin. A
+// deployment may still set them: they are ignored.
 const RETIRED = {
   DB_MIGRATE_ON_START: "false",
   ASSOCIATION_DELIVERY_MODE: "efect",
@@ -21,6 +22,10 @@ const RETIRED = {
   TELEMETRY_SLOW_CALL_MS: "0",
   TELEMETRY_RELEASE: "has spaces",
   TELEMETRY_ENVIRONMENT: "Has Capitals",
+  TG_DASHBOARD_ACTIONS: "off",
+  REGULATIONS_COMPILE_CLEANUP: "yes",
+  TG_USERS_CLEANUP: "on",
+  GROUPS_CLICK_SIGNALS: "",
 }
 
 describe("settings of earlier releases", () => {

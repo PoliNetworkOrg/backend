@@ -112,8 +112,8 @@ The Progetti portal's outbox (`deliverProjectMail`, the `project-mail` cron job)
 `web_project_mail` keeps its attempts and delivery time, and is queued by a decision or an invitation that is itself
 recorded.
 
-Values of the [switches](#switches) copied from an environment variable at startup, or written with the incident runbook's
-SQL, are not in the log either: the switch's row keeps the last one, with its reason.
+Values of the [switches](#switches) written with the incident runbook's SQL are not in the log either: the switch's row
+keeps the last one, with its reason.
 
 The nightly run of the group matchers (`runMatchersNightly`, the `group-matchers` cron job, see
 [Suggestions](#suggestions)) is not in the log. What it linked by itself is the accepted rows of
@@ -221,8 +221,10 @@ process: two replicas run every job twice (the group search refresh shares its w
 | 124       | the stop exceeded its 25 s budget          |
 
 The scaling release's rollout switches (`DB_MIGRATE_ON_START`, `ASSOCIATION_DELIVERY_MODE`, `GROUP_SEARCH_*`,
-`SHUTDOWN_*`, `*_EXCEPTION_POLICY`, `*_REJECTION_POLICY`, `TELEMETRY_*`) are gone: a deployment that still sets one
-starts normally, and logs `[PROCESS] ignoring settings of earlier releases` with their names.
+`SHUTDOWN_*`, `*_EXCEPTION_POLICY`, `*_REJECTION_POLICY`, `TELEMETRY_*`) are gone, and so are the variables that became
+[switches](#switches) (`TG_DASHBOARD_ACTIONS`, `REGULATIONS_COMPILE_CLEANUP`, `TG_USERS_CLEANUP`,
+`GROUPS_CLICK_SIGNALS`): a deployment that still sets one starts normally, and logs
+`[PROCESS] ignoring settings of earlier releases` with their names.
 
 The nightly retention job counts the last six days of Telegram messages by day (see [Dashboard counts](#dashboard-counts)),
 then deletes expired Telegram messages, moderation records and audit events in batches of 5,000
@@ -267,10 +269,6 @@ exist. They are on or off for everyone. Settings that differ per deployment (URL
   **`switches.preview`** gives that count beforehand. `error.data.reason` says why a call was refused (`SwitchRefusal` in
   `src/switches/service.ts`).
 - **History** is the [audit log](#audit-log), with the target `switches.switch`.
-
-**Environment values.** A switch that replaced a variable names it in `legacyEnv`. At startup, if the variable is `on` or
-`off`, its value is stored with a null `changed_by`, so the variable keeps deciding until a person changes the switch. From
-then on it is ignored, with a log line. Removing the variable keeps the last value copied from it, not the default. Any other value is ignored with a warning.
 
 **To add one:** add it to `SWITCHES`, with the value that is safe when nothing is stored as its default, and a `reviewBy`
 date unless it is `permanent`. Test both values. If turning it on starts deleting data, set `deletes: true`, add its count
