@@ -52,6 +52,7 @@ only on a disposable database. It can truncate populated Telegram tables with `C
 
 Microsoft 365 is optional: without `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` the Azure routes use a
 seeded in-memory directory, reset at every restart, and the e-signing service uses in-memory drives.
+The groups' short links are the same: without `POLINETCC_API_URL` and `POLINETCC_API_TOKEN` they use an in-memory shortener.
 
 ## Connect it to Auth
 

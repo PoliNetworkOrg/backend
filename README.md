@@ -693,6 +693,30 @@ returns it yet; `groups_view` has it as `code`.
 
 `tests/group-join-links-postgres.fixture.ts` checks this in PostgreSQL, from the previous release's schema on.
 
+### Short links
+
+`src/polinetcc` is the client of [polinet.cc](https://github.com/PoliNetworkOrg/polinet.cc), PoliNetwork's URL shortener,
+where every group will have a permanent short URL (backend#145). Nothing uses it yet: the sync is issue #148.
+
+| Variable | Meaning |
+| --- | --- |
+| `POLINETCC_API_URL` | The shortener's API, with the `/api` path. In production the in-cluster address, `http://polinetcc-service.polinetcc.svc.cluster.local:6111/api`. |
+| `POLINETCC_API_TOKEN` | A service token (`pns_...`) of the namespace, created by an admin in the shortener's dashboard. |
+| `POLINETCC_PUBLIC_URL` | The base of the URLs handed out, default `https://polinet.cc`. The backend never calls it. |
+| `POLINETCC_GROUPS_NAMESPACE` | The namespace of the groups' links, default `g`. |
+
+- **Off by default.** `polinetcc`, from `@/polinetcc`, is `null` unless both the URL and the token are set; with only one
+  it also logs a warning. In development, with neither, it is an in-memory shortener (`createMemoryPolinetcc`, also for
+  tests), empty at every restart, whose URLs lead nowhere.
+- **Methods.** `upsert`, `remove`, `sync` and `list` work on the namespace, and `joinUrl(code)` is the only place that
+  builds a public URL. `sync` with `prune` deletes every link that isn't in the list.
+- **Failures.** An attempt lasts at most 5 seconds (30 for `sync`). Network errors, timeouts and 5xx are tried three
+  times in all, which is safe because every call can be repeated; a 4xx never is. The call then rejects with a
+  `PolinetccError`, whose `kind` says whether trying later can help. Logs have the operation and the status, never the
+  token.
+- **Contract.** Requests and answers follow `@polinetwork/polinet.cc`, published by the shortener's repository. It needs
+  the release candidate of `@ts-rest/core` 3.53, the first version with zod 4.
+
 ### Search
 
 The website's `groups.search.search` (both platforms, with labels, at most 20 results) and the bot's
