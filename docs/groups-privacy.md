@@ -149,13 +149,15 @@ On 26 December 2026, with PoliNetworkOrg/web#350:
 | --- | --- | --- |
 | `cookies.clicks` | Clicks on polinet.cc links are counted anonymously and without cookies: the total, each day's and the day of the last | PoliNetworkOrg/polinet.cc#61, PoliNetworkOrg/backend#214 |
 | `retention.items.clicks` | The counts have no time limit | The same |
-| `retention.items.profiles` | Telegram profiles are kept for 365 days after the last activity the bots record | `TG_USERS_CLEANUP=on` (PoliNetworkOrg/backend#297), PoliNetworkOrg/telegram#202 |
+| `retention.items.profiles` | Telegram profiles are kept for 365 days after the last activity the bots record, or as long as a moderation measure or a temporary permission needs them | `TG_USERS_CLEANUP=on` (PoliNetworkOrg/backend#297), PoliNetworkOrg/telegram#202 |
 
-The profile period is a promise: it holds only once `TG_USERS_CLEANUP=on` is set in production.
+The profile period is a promise: it holds only once `TG_USERS_CLEANUP=on` is set in production. The cleanup then keeps a
+profile past 365 days only while a moderation record names the person, as the target or the moderator, or while a grant of
+theirs is active or scheduled, as the policy says.
 
 ### Still to publish
 
-Each change is published with its feature or before it, never after:
+Each change is published before its feature goes live, even when the two are released together:
 
 | Text | Change | Before |
 | --- | --- | --- |

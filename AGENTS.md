@@ -35,7 +35,7 @@ architecture checks and those suites. Add `--explain` to see the plan and why, `
 | Metrics, traces, alerts or runbooks | [telemetry](docs/operations/telemetry.md), [operations index](docs/operations/README.md) | `bun run test tests/telemetry-units.test.ts tests/telemetry-alerts.test.ts` |
 | Group search | [README: Search](README.md#search), [Prepared search](README.md#prepared-search) | `bun run test tests/groups-ranking.test.ts tests/group-search-serving.test.ts` |
 | Politecnico courses and exams (yearly import) | [polimi-courses](scripts/polimi-courses/README.md) | `bun run test tests/polimi-exams.test.ts tests/polimi-exam-crawl.test.ts` |
-| Rank or recommend groups, or measure how they are used | [groups-privacy](docs/groups-privacy.md): nothing from Telegram, anonymous counts only | `bun run test tests/groups-ranking.test.ts` |
+| Rank or recommend groups, or measure how they are used | [groups-privacy](docs/groups-privacy.md): the groups' own titles, tags, links and labels are fine; no other Telegram data (members, joins, messages), not even totals; anonymous counts only | `bun run test tests/groups-ranking.test.ts` |
 | People, Soci, e-signing | [README](README.md#people) | `bun run check:changed` |
 | Telegram encryption | [telegram-encryption](docs/telegram-encryption.md) | `bun run test tests/cipher.test.ts` |
 | Regulations | [regulations-dev](docs/regulations-dev.md), [documents](docs/regulations-documents.md) | `bun run check:changed` |
