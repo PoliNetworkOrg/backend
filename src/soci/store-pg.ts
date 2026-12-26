@@ -18,7 +18,7 @@ type Database = typeof DB
 type Row = typeof members.$inferSelect
 type Insert = typeof members.$inferInsert
 
-/** Bun's driver returns `date` columns as a `Date` at UTC midnight, whatever the column's mode. */
+/** Bun's driver reads a `date` as a `Date` at UTC midnight. Drizzle turns its columns into text, raw SQL does not. */
 const day = <T extends string | null>(value: T | Date): T =>
   (value instanceof Date ? value.toISOString().slice(0, 10) : value) as T
 
