@@ -212,6 +212,26 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
       },
     },
     {
+      // Pushes the groups' links that changed to polinet.cc: what the mutations could not (README.md, "Short links").
+      name: "group-short-links",
+      pattern: "0 */5 * * * *",
+      options: { protect: true },
+      run: async (signal) => {
+        const { shortLinks } = await import("./groups/short-links")
+        await shortLinks.pushScheduled(signal)
+      },
+    },
+    {
+      // Every link again, and none besides them. Off the minutes of the job above, though they wait for each other.
+      name: "group-short-links-full",
+      pattern: "0 47 4 * * *",
+      options: { protect: true },
+      run: async (signal) => {
+        const { shortLinks } = await import("./groups/short-links")
+        await shortLinks.syncAll(signal)
+      },
+    },
+    {
       // Rebuilds the prepared group search text once writes have invalidated it (README.md, "Prepared search"). The
       // refresher never throws or overlaps itself, refreshes at most every 5 s and backs off after failures; processes
       // share the work through a try-lock.

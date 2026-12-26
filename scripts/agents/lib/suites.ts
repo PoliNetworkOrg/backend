@@ -57,6 +57,7 @@ export const AREAS: readonly Area[] = [
       "tests/group-label-*.test.ts",
       "tests/group-matchers.test.ts",
       "tests/group-suggestions*.test.ts",
+      "tests/group-short-links*.test.ts",
       "tests/idp-policy.test.ts",
       "tests/tg-groups-*.test.ts",
     ],
@@ -108,7 +109,12 @@ export const AREAS: readonly Area[] = [
     ],
     contract: true,
   },
-  { name: "whatsapp", paths: ["src/routers/wa/**"], tests: ["tests/idp-router.test.ts"], contract: true },
+  {
+    name: "whatsapp",
+    paths: ["src/routers/wa/**"],
+    tests: ["tests/idp-router.test.ts", "tests/group-short-links*.test.ts"],
+    contract: true,
+  },
   {
     name: "azure",
     paths: ["src/azure/**", "src/routers/azure/**"],
@@ -145,7 +151,11 @@ export const AREAS: readonly Area[] = [
     ],
   },
   { name: "polimi", paths: ["src/polimi/**", "scripts/polimi-courses/**"], tests: ["tests/polimi-*.test.ts"] },
-  { name: "short links", paths: ["src/polinetcc/**"], tests: ["tests/polinetcc.test.ts"] },
+  {
+    name: "short links",
+    paths: ["src/polinetcc/**"],
+    tests: ["tests/polinetcc.test.ts", "tests/group-short-links*.test.ts"],
+  },
   { name: "public routes", paths: ["src/public/**"], tests: ["tests/public-*.test.ts"] },
   {
     name: "audit and me routers",

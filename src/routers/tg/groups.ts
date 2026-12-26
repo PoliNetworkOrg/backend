@@ -6,6 +6,7 @@ import { DB, SCHEMA } from "@/db"
 import { holdOffMatchers, isAutomatic, lockGroup } from "@/groups/changes"
 import { moveGroupClicks } from "@/groups/clicks-store"
 import { searchContextSchema, searchGroups } from "@/groups/search"
+import { shortLinks } from "@/groups/short-links"
 import { describeActor } from "@/idp/actor-info"
 import { botReadOrDashboard, dashboard, SCOPE, seesHiddenGroups } from "@/idp/policies"
 import { logger } from "@/logger"
@@ -380,6 +381,7 @@ export default createTRPCRouter({
         after: changed.map((row) => ({ ...row, ...moved.get(row.telegramId) })),
       })
       announce("tg.groups")
+      shortLinks.changed()
       return rows.map((r) => r.telegramId)
     }),
 
@@ -394,7 +396,10 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const rows = await DB.delete(GROUPS).where(eq(GROUPS.telegramId, input.telegramId)).returning()
       ctx.audit.set({ target: { type: "tg.group", id: input.telegramId, label: rows[0]?.title }, before: rows[0] })
-      if (rows.length > 0) announce("tg.groups")
+      if (rows.length > 0) {
+        announce("tg.groups")
+        shortLinks.changed()
+      }
       return rows.length === 1
     }),
 
@@ -446,6 +451,7 @@ export default createTRPCRouter({
       const rows = await DB.delete(GROUPS).where(eq(GROUPS.telegramId, input.chatId)).returning()
       if (rows.length === 0) return { error: "NOT_FOUND" }
       announce("tg.groups")
+      shortLinks.changed()
 
       return { error: null }
     }),

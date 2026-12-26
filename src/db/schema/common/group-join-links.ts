@@ -17,8 +17,12 @@ export const groupJoinLinks = createTable.common(
     platform: varchar({ length: 2 }).$type<"tg" | "wa">().notNull(),
     /** `tg_groups.telegram_id` or `wa_groups.group_id`. Not a foreign key: the code outlives the group's row. */
     groupId: bigint("group_id", { mode: "number" }).notNull(),
-    /** The invite link last pushed to the URL shortener; null while the code has no short URL there. */
+    /**
+     * The invite link last pushed to the URL shortener; null while the code has no short URL there, empty while a write
+     * to it is under way or its result was lost.
+     */
     syncedTarget: varchar("synced_target", { length: 128 }),
+    /** When the shortener last took this link or its removal, in the nightly full sync too. */
     syncedAt: timestamp("synced_at", { withTimezone: true }),
     /** When the group was deleted; null while it exists. */
     removedAt: timestamp("removed_at", { withTimezone: true }),
