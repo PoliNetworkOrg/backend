@@ -360,6 +360,8 @@ export async function cleanRegulationsCompiles(options: CleanOptions) {
     },
     { ...options, proceed }
   )
+  // A run its switch stopped ends there, also when the switch is on again by now.
+  if (refs?.stopped) return { refs, compiles: null }
   const batch = sql.identifier("batch")
   const gone = sql.identifier("gone")
   const hash = sql.identifier("hash")

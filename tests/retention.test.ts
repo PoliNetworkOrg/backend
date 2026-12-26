@@ -13,9 +13,8 @@ vi.mock("@/switches", () => ({ switches: { isOnNow: state.isOnNow } }))
 
 const { auditLog } = await import("@/db/schema/tg/audit-log")
 const { messages } = await import("@/db/schema/tg/messages")
-const { batchDelete, cleanAuditEvents, cleanMessages, cleanTelegramUsers, deleteInBatches } = await import(
-  "@/retention"
-)
+const { batchDelete, cleanAuditEvents, cleanMessages, cleanRegulationsCompiles, cleanTelegramUsers, deleteInBatches } =
+  await import("@/retention")
 const { lt, sql: drizzleSql } = await import("drizzle-orm")
 
 /** A Bun SQL stand-in: each batch answers the next count; queries can hang until cancelled. */
@@ -56,6 +55,7 @@ const deadlines = { statementTimeoutMs: 30_000, lockTimeoutMs: 5_000 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  state.isOnNow.mockReset()
   state.env.NODE_ENV = "production"
 })
 
@@ -157,6 +157,18 @@ describe("a cleanup behind a switch", () => {
       { batches: 2, complete: false },
       "[CRON] END(cleanTelegramUsers) deleted 10 Telegram user(s): stopped by its switch, which is off or can't be read."
     )
+  })
+})
+
+describe("the regulations cleanup", () => {
+  it("ends when its switch stops the references, even if the switch is on again by the compiles", async () => {
+    for (const on of [true, false, true]) state.isOnNow.mockResolvedValueOnce(on)
+    const { client, statements } = fakeClient([5])
+    expect(await cleanRegulationsCompiles({ client, signal: new AbortController().signal })).toEqual({
+      refs: { deleted: 0, batches: 0, complete: false, stopped: true },
+      compiles: null,
+    })
+    expect(statements).toEqual([])
   })
 })
 

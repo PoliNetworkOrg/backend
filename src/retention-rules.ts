@@ -17,11 +17,14 @@ const daysBefore = (now: Date, days: number) => {
   return cutoff
 }
 
-/** The rows of `tg_users` that `cleanTelegramUsers` deletes; it says why the others stay. */
-export const unseenProfiles = (now: Date): SQL =>
+/**
+ * The rows of `tg_users` that `cleanTelegramUsers` deletes; it says why the others stay. `keeps` is which of the
+ * moderation records keep the profiles they name.
+ */
+export const unseenProfiles = (now: Date, keeps: SQL = sql`true`): SQL =>
   sql`coalesce(${users.updatedAt}, ${users.createdAt}) < ${daysBefore(now, TG_USERS_RETENTION_DAYS).toISOString()}
-    and not exists (select 1 from ${auditLog} where ${auditLog.targetId} = ${users.userId})
-    and not exists (select 1 from ${auditLog} where ${auditLog.actorTgId} = ${users.userId})
+    and not exists (select 1 from ${auditLog} where ${auditLog.targetId} = ${users.userId} and ${keeps})
+    and not exists (select 1 from ${auditLog} where ${auditLog.actorTgId} = ${users.userId} and ${keeps})
     and not exists (
       select 1 from ${grants} where ${grants.telegramUserId} = ${users.userId}
         and ${grants.validUntil} > ${now.toISOString()} and ${grants.interruptedAt} is null

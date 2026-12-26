@@ -31,7 +31,7 @@ try {
   })
   const { DB, SCHEMA } = await migratedDb()
   closeBackend = () => DB.$client.close()
-  const { cleanTelegramUsers } = await import("@/retention")
+  const { cleanAuditLog, cleanTelegramUsers } = await import("@/retention")
   const { switches } = await import("@/switches")
   const { createDeletions } = await import("@/switches/deletions")
   const users = (await import("@/routers/tg/users")).default
@@ -180,10 +180,20 @@ try {
   assert.equal(await total(), rows.length + 1 + 5)
   checked.push("it doesn't run while its switch can't be read, and deletes as many as were counted")
 
+  // A kick past its retention, which the nightly job deletes first, keeps no profile: neither its target nor its moderator.
+  for (const id of [60, 61]) await store(id, ago(900), ago(900))
+  await connection`insert into tg_audit_log (type, target_id, actor_tg_id, group_id, created_at)
+    values ('kick', 60, 61, -100, ${ago(900)})`
+  assert.equal((await count()).count, 2)
+  assert.equal((await clean())?.deleted, 0)
+  assert.equal((await cleanAuditLog({ client: DB.$client, signal: new AbortController().signal, now }))?.deleted, 1)
+  assert.equal((await clean())?.deleted, 2)
+  checked.push("the count includes the profiles kept only by records that the same night deletes first")
+
   await connection`delete from tg_audit_log`
   assert.equal((await count()).count, 2)
   assert.equal((await clean())?.deleted, 2)
-  assert.equal(await total(), rows.length + 1 + 5)
+  assert.equal(await total(), rows.length + 1 + 5 + 2)
   checked.push("a profile goes once no moderation record names it")
 
   // Two processes clean at once (a rolling deploy): each profile is deleted and counted once.
@@ -206,7 +216,7 @@ try {
   assert.ok((await runs.both).every(Boolean))
   await clean()
   assert.ok((await stored()).every((id) => id < 100))
-  assert.equal(await total(), rows.length + 1 + 5 + 60)
+  assert.equal(await total(), rows.length + 1 + 5 + 2 + 60)
   checked.push("two cleanups at once count every deleted profile once")
 
   console.log(JSON.stringify({ checked }))
