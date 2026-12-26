@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
     oldestMailMs: null as number | null,
   },
   ticks: 0,
+  matcherRuns: 0,
 }))
 
 vi.mock("@/db", () => ({ DB: { $client: state.client } }))
@@ -27,6 +28,11 @@ vi.mock("@/groups/search-refresh", () => ({
       state.ticks++
       return { status: "disabled" }
     },
+  },
+}))
+vi.mock("@/groups/suggestion-run", () => ({
+  runMatchersNightly: async () => {
+    state.matcherRuns++
   },
 }))
 vi.mock("@/retention", () => {
@@ -175,6 +181,7 @@ describe("cron", () => {
       "people-mail",
       "soci-mail",
       "soci-daily",
+      "group-matchers",
       "group-search-refresh",
     ])
     expect(jobs.map((job) => [job.pattern, job.options])).toEqual([
@@ -187,6 +194,7 @@ describe("cron", () => {
       ["0 * * * * *", { protect: true }],
       ["0 * * * * *", {}],
       ["0 0 8 * * *", { timezone: "Europe/Rome" }],
+      ["0 11 5 * * *", { protect: true }],
       ["*/2 * * * * *", { protect: true }],
     ])
 
@@ -219,12 +227,20 @@ describe("wiring other lanes' jobs", () => {
   it("ticks the group search refresher every 2 s without overlap, in every server process", async () => {
     const { jobs, scheduler } = fakeScheduler()
     const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
-    expect(handle.jobs).toHaveLength(10)
+    expect(handle.jobs).toHaveLength(11)
     expect(handle.jobs.at(-1)).toBe("group-search-refresh")
     const refresh = jobs.at(-1)
     expect([refresh?.pattern, refresh?.options]).toEqual(["*/2 * * * * *", { protect: true }])
     await refresh?.run()
     expect(state.ticks).toBe(1)
+    handle.stop()
+  })
+
+  it("runs the group matchers each night", async () => {
+    const { jobs, scheduler } = fakeScheduler()
+    const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
+    await jobs[handle.jobs.indexOf("group-matchers")].run()
+    expect(state.matcherRuns).toBe(1)
     handle.stop()
   })
 

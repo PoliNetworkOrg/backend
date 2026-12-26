@@ -28,10 +28,18 @@ export type AuditNote = {
 
 /**
  * One more event a call records next to its own, e.g. for each row of a bulk call: the same actor, request and time,
- * with only the action, the target and the outcome: a failure when `error` is set, or a denial with `denied` (the
- * caller lacked a permission, as a refused call of its own would be recorded).
+ * with only the action, the target, the outcome and the states given: a failure when `error` is set, or a denial with
+ * `denied` (the caller lacked a permission, as a refused call of its own would be recorded). Give `before` and `after`
+ * when the target alone doesn't say what changed, such as which exam a group was linked to.
  */
-export type AuditEntry = { action: string; target: AuditTarget; error?: string | null; denied?: boolean }
+export type AuditEntry = {
+  action: string
+  target: AuditTarget
+  before?: unknown
+  after?: unknown
+  error?: string | null
+  denied?: boolean
+}
 
 export type AuditRecorder = {
   set: (note: AuditNote) => void
@@ -264,7 +272,7 @@ export function auditEvent(options: {
   }
 }
 
-/** The event of an entry a call added, next to the call's own `event`: only its action, target and outcome differ. */
+/** The event of an entry a call added, next to the call's own `event`: only its action, target, outcome and states differ. */
 export function auditEntryEvent(event: AuditEvent, entry: AuditEntry): AuditEvent {
   const targetId = entry.target.id == null ? null : String(entry.target.id)
   return {
@@ -277,7 +285,7 @@ export function auditEntryEvent(event: AuditEvent, entry: AuditEntry): AuditEven
     outcome: entry.denied ? AUDIT_OUTCOME.DENIED : entry.error ? AUDIT_OUTCOME.FAILURE : AUDIT_OUTCOME.SUCCESS,
     error: entry.error ? entry.error.slice(0, MAX_ERROR) : null,
     input: null,
-    before: null,
-    after: null,
+    before: entry.before === undefined ? null : auditJson(entry.before),
+    after: entry.after === undefined ? null : auditJson(entry.after),
   }
 }

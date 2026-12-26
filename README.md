@@ -87,7 +87,8 @@ without one, like its policy:
   under its own retention rules.
 
 Handlers call `ctx.audit.skip()` when a call changed nothing, and `ctx.audit.add({ action, target, error })` for one more
-event next to the call's own, with only that action, target and outcome: a bulk call records each row this way. Inputs and states are stored without secrets
+event next to the call's own, with only that action, target and outcome, and the states before and after if given: a bulk
+call records each row this way. Inputs and states are stored without secrets
 (`password`, `token`, `ticket`, `code`, `*Key`, `*Secret` fields) or file contents, and are cut when too large. Denied
 calls keep no input.
 
@@ -110,6 +111,11 @@ resolution and whether it is sent again, with the state before and after, never 
 The Progetti portal's outbox (`deliverProjectMail`, the `project-mail` cron job) runs outside tRPC too: each row of
 `web_project_mail` keeps its attempts and delivery time, and is queued by a decision or an invitation that is itself
 recorded.
+
+The nightly run of the group matchers (`runMatchersNightly`, the `group-matchers` cron job, see
+[Suggestions](#suggestions)) is not in the log. What it linked by itself is the accepted rows of
+`common_group_suggestions` without a `decided_by`. The same run started from the dashboard, `groups.suggestions.run`, is
+recorded with each link it made.
 
 ## Dashboard counts
 
@@ -875,6 +881,69 @@ Junk is **hidden**, not labelled `no-reco`: test groups and closed, duplicated o
 (`TEST …`, `[Gruppo chiuso] …`, `… (duplicated)`, `[use the other group]`). Hiding a group needs `tg:groups:manage`
 or `wa:groups:manage`.
 
+### Exam links
+
+`tg_group_exam_links` and `wa_group_exam_links` say which exams a group is for, by `exam_code`. A group can have several
+and an exam can have several groups. There is one table per platform, like the labels, because ids can be equal; a link
+goes when its group is deleted, and follows a Telegram group that migrates to a supergroup.
+
+- **A group that migrates** keeps what people decided on either row, over what the matcher did by itself. Where people
+  decided differently on the two, the new row's decision stays.
+- **`exam_code` has no foreign key**, because each year's import replaces that year's exams. A link to an exam that no
+  loaded year has any more stays, without names.
+- **`course_code`** is set only when the group is one course's edition of an exam that others share, such as
+  "Fisica Tecnica [Gestionale]".
+- **`source`** is `manual`, `matcher` or `llm`. `created_by_sub` is null when the matcher linked the group by itself.
+
+`groups.exams.byCourse` returns a course's exams by track, study year and elective group, each with its groups, and
+`groups.exams.forGroup` a group's exams. `link` and `unlink` need `groups:labels:write`. Linking by hand accepts the
+suggestions for the same exam, and turns a link that the matcher made by itself into that person's. Accepting a
+suggestion never changes a link that a person made. Unlinking rejects them, or writes a rejected one if nothing had
+suggested the exam, so the matchers don't bring the link back.
+
+### Suggestions
+
+`common_group_suggestions` is a queue of proposed changes for a person to accept or reject. Accepting makes the change
+through the code that the direct change uses, and is recorded in the audit log as that change.
+
+| Kind | Accepting it | Needs |
+| --- | --- | --- |
+| `exam` | links the group to an exam | `groups:labels:write` |
+| `label`, `no_reco` | gives the group a label | `groups:labels:write` |
+| `label_course` | links a course label to a Politecnico course (`common_group_label_courses`) | `groups:labels:write` |
+| `hide` | hides the group | `tg:groups:manage` or `wa:groups:manage` |
+
+- `groups.suggestions.list` returns only what the caller could accept, so its policy asks only for the dashboard.
+  `accept`, `reject`, `acceptMany` and `rejectMany` check the permission of each suggestion. In a bulk call each one is
+  its own transaction, and one that fails doesn't stop the others.
+- A decided suggestion stays: a source never proposes the same thing twice (`common_group_suggestions_once`).
+- `platform` and `group_id` are null for `label_course`, and `label_id` for the others. `tg_group_id` and `wa_group_id`
+  are computed from them only for the foreign keys, which delete a group's suggestions with it.
+
+Two matchers fill the queue (`src/groups/matchers`). They compare names, with no model or network, and run each night
+(the `group-matchers` cron job, 05:11) and on `groups.suggestions.run`. A lock lets one run at a time, and a run and
+people's decisions wait for each other (`holdOffMatchers` in `src/groups/changes.ts`).
+
+- **Exams.** Each visible group's title against the names of every loaded year, in Italian and English. Titles and names
+  are first written the same way: case, accents, articles, abbreviations ("Fond.", "Info"), Roman numerals, "Analisi 1"
+  for "Analisi Matematica 1", sections ("~ A-CM"), academic years. Groups labelled `extra` are left out.
+- **Courses.** Each `didattica.*` label against the courses' names, level and campuses. A label can be several courses:
+  the same one under the old and the new regulation. A cohort label follows its course's label.
+
+| Confidence | Exams |
+| --- | --- |
+| `exact` | the title is the exam's name. Every code with that name is linked, unless the title names a course |
+| `high` | the name with typos or with something else next to it, such as "(VENDO)" |
+| `medium` | an acronym, a small part of the name, a title that can also be a course's, or an activity that every course has ("Tirocinio", "Workshop") |
+| `low` | courses only: the slug shares some of the name's words |
+
+**Automatic links.** With `GROUPS_EXAM_AUTO_ACCEPT=on`, the default, `exact` exam matches become links at once. A person
+decides on everything else, and also on `exact` matches for a group with a course's label, with an exam linked by hand
+or with one already rejected. Set it to `off` to leave every match in the queue.
+
+`tests/group-matchers.test.ts` lists the titles and labels the matchers must read, and
+`tests/group-suggestions-postgres.fixture.ts` checks the queue, the permissions and the audit events in PostgreSQL.
+
 ### Exam catalogue
 
 `polimi_exams` and the tables around it (`src/db/schema/polimi/index.ts`) hold the exams of each Politecnico course,
@@ -893,6 +962,8 @@ The import is run by hand once a year. Its runbook is
   file when it replaces one, or else with the newest earlier year that covers mostly the same courses; a first run may
   have none to compare with. The year's file and the migration that loads it go in one pull request. Only that academic
   year's rows are replaced.
+- **Groups:** the next nightly run of the matchers proposes the new exams to the groups that have their names (see
+  [Suggestions](#suggestions)).
 
 ## Acknowledgements
 

@@ -1,8 +1,9 @@
-import { and, eq, inArray, ne, sql } from "drizzle-orm"
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm"
 import { z } from "zod"
 import { movePromotionGroup } from "@/associations/promotions-pg"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
+import { holdOffMatchers, isAutomatic, lockGroup } from "@/groups/changes"
 import { moveGroupClicks } from "@/groups/clicks-store"
 import { searchContextSchema, searchGroups } from "@/groups/search"
 import { describeActor } from "@/idp/actor-info"
@@ -18,32 +19,143 @@ import { telegramBot } from "@/websocket/registry"
 const GROUPS = SCHEMA.TG.groups
 const REMOVED = SCHEMA.TG.removedGroups
 const LABEL_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
+const EXAM_LINKS = SCHEMA.TG.tgGroupExamLinks
+const SUGGESTIONS = SCHEMA.COMMON.groupSuggestions
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 
 /**
  * Moves what hangs off the groups `fromIds` to the group `toId`, when their chat migrated to a supergroup. Called
- * before the old rows are deleted, which cascades: it reads their labels, and `write` puts them on `toId` once that
- * row exists. Associations' promotions and the daily clicks, which name groups without a reference to their row, move at
- * once. The join code moves by itself: the triggers of `common_group_join_links` find it by the link. Later per-group
- * tables (exam links, suggestions from #208) extend it.
+ * before the old rows are deleted, which cascades: it reads their labels, exam links and suggestions, and `write` puts
+ * them on `toId` once that row exists. Associations' promotions and the daily clicks, which name groups without a
+ * reference to their row, move at once. The join code moves by itself: the triggers of `common_group_join_links` find it
+ * by the link. Later per-group tables extend it.
  */
 async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
+  // The caller locked the old groups, so nobody can decide on their suggestions between these reads and the delete.
+  await lockGroup(tx, { platform: "tg", groupId: toId })
   const labels = await tx
     .select({ labelId: LABEL_RELATIONS.labelId })
     .from(LABEL_RELATIONS)
     .where(inArray(LABEL_RELATIONS.groupId, fromIds))
   const labelIds = [...new Set(labels.map((label) => label.labelId))]
+  const links = await tx
+    .select()
+    .from(EXAM_LINKS)
+    .where(inArray(EXAM_LINKS.groupId, fromIds))
+    .orderBy(EXAM_LINKS.examCode)
+  const examCodes = [...new Set(links.map((link) => link.examCode))]
+  const suggestions = await tx
+    .select()
+    .from(SUGGESTIONS)
+    .where(inArray(SUGGESTIONS.tgGroupId, fromIds))
+    .orderBy(SUGGESTIONS.id)
   for (const fromId of fromIds) await movePromotionGroup(tx, fromId, toId)
   await moveGroupClicks(tx, fromIds, toId)
   const write = async () => {
-    if (labelIds.length === 0) return
+    if (labelIds.length > 0)
+      await tx
+        .insert(LABEL_RELATIONS)
+        .values(labelIds.map((labelId) => ({ groupId: toId, labelId })))
+        .onConflictDoNothing()
+    // What people decided wins over what the matcher did by itself, on either row, and the new row's people over the
+    // old one's: an exam they rejected takes no link from the old row, and one they linked no rejection.
+    const isExam = and(eq(SUGGESTIONS.tgGroupId, toId), eq(SUGGESTIONS.kind, "exam"))
+    const refused = new Set(
+      (
+        await tx
+          .select({ examCode: SUGGESTIONS.value })
+          .from(SUGGESTIONS)
+          .where(and(isExam, eq(SUGGESTIONS.status, "rejected")))
+      ).map((row) => row.examCode)
+    )
+    const chosen = new Set(
+      (await tx.select().from(EXAM_LINKS).where(eq(EXAM_LINKS.groupId, toId)))
+        .filter((link) => !isAutomatic(link))
+        .map((link) => link.examCode)
+    )
+    const incoming = links.filter((link) => !refused.has(link.examCode))
+    if (incoming.length > 0)
+      await tx
+        .insert(EXAM_LINKS)
+        .values(incoming.map((link) => ({ ...link, groupId: toId })))
+        .onConflictDoUpdate({
+          target: [EXAM_LINKS.groupId, EXAM_LINKS.examCode],
+          set: {
+            courseCode: sql`excluded.course_code`,
+            source: sql`excluded.source`,
+            createdBySub: sql`excluded.created_by_sub`,
+            modifiedBySub: sql`excluded.modified_by_sub`,
+          },
+          setWhere: sql`${EXAM_LINKS.createdBySub} IS NULL AND ${EXAM_LINKS.modifiedBySub} IS NULL
+            AND (excluded.created_by_sub IS NOT NULL OR excluded.modified_by_sub IS NOT NULL)`,
+        })
+    const proposed = suggestions.filter(
+      (row) => !(row.kind === "exam" && row.status === "rejected" && chosen.has(row.value))
+    )
+    if (proposed.length > 0)
+      await tx
+        .insert(SUGGESTIONS)
+        // A new id, and the per-platform columns are computed.
+        .values(proposed.map(({ id, tgGroupId, waGroupId, ...row }) => ({ ...row, groupId: toId })))
+        // The new row may have been matched already: a decision taken on the old one still counts.
+        .onConflictDoUpdate({
+          target: [
+            SUGGESTIONS.platform,
+            SUGGESTIONS.groupId,
+            SUGGESTIONS.labelId,
+            SUGGESTIONS.kind,
+            SUGGESTIONS.value,
+            SUGGESTIONS.source,
+          ],
+          set: {
+            status: sql`excluded.status`,
+            decidedBy: sql`excluded.decided_by`,
+            decidedAt: sql`excluded.decided_at`,
+          },
+          setWhere: sql`${SUGGESTIONS.status} = 'pending'
+            OR (${SUGGESTIONS.decidedBy} IS NULL AND excluded.decided_by IS NOT NULL)`,
+        })
+    // An automatic link of the new row goes when a person rejected the exam on the old one.
+    await tx.delete(EXAM_LINKS).where(
+      and(
+        eq(EXAM_LINKS.groupId, toId),
+        isNull(EXAM_LINKS.createdBySub),
+        isNull(EXAM_LINKS.modifiedBySub),
+        inArray(
+          EXAM_LINKS.examCode,
+          tx
+            .select({ examCode: SUGGESTIONS.value })
+            .from(SUGGESTIONS)
+            .where(and(isExam, eq(SUGGESTIONS.status, "rejected")))
+        )
+      )
+    )
+    // An exam that is linked now needs no answer any more, whichever row it was linked or proposed on.
     await tx
-      .insert(LABEL_RELATIONS)
-      .values(labelIds.map((labelId) => ({ groupId: toId, labelId })))
-      .onConflictDoNothing()
+      .update(SUGGESTIONS)
+      .set({
+        status: "accepted",
+        decidedBy: sql`coalesce(${EXAM_LINKS.modifiedBySub}, ${EXAM_LINKS.createdBySub})`,
+        decidedAt: sql`now()`,
+      })
+      .from(EXAM_LINKS)
+      .where(
+        and(
+          isExam,
+          eq(SUGGESTIONS.status, "pending"),
+          eq(EXAM_LINKS.groupId, toId),
+          eq(EXAM_LINKS.examCode, SUGGESTIONS.value)
+        )
+      )
+    const kept = await tx
+      .select({ examCode: EXAM_LINKS.examCode })
+      .from(EXAM_LINKS)
+      .where(eq(EXAM_LINKS.groupId, toId))
+      .orderBy(EXAM_LINKS.examCode)
+    return { labelIds, examCodes: kept.map((link) => link.examCode) }
   }
-  return { labelIds, write }
+  return { labelIds, examCodes, write }
 }
 
 export default createTRPCRouter({
@@ -196,10 +308,11 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       // One transaction, so the recorded state before is the one the upsert replaced.
       const { replaced, moved, before, rows } = await DB.transaction(async (tx) => {
+        await holdOffMatchers(tx) // Before any row, since a move changes exam links and suggestions.
         // A chat that migrated to a supergroup comes back with a new id and the old link: the old row goes, and what
         // hangs off it moves to the new one.
         const replaced = []
-        const moved = new Map<number, number[]>()
+        const moved = new Map<number, { labelIds: number[]; examCodes: string[] }>()
         const listed = new Map<number, Date>()
         const writes = []
         for (const group of input) {
@@ -210,16 +323,15 @@ export default createTRPCRouter({
             .where(and(eq(GROUPS.link, group.link), ne(GROUPS.telegramId, group.telegramId)))
             .for("update")
           if (!old) continue
-          const { labelIds, write } = await moveGroupRows(tx, [old.telegramId], group.telegramId)
+          const { labelIds, examCodes, write } = await moveGroupRows(tx, [old.telegramId], group.telegramId)
           await tx.delete(GROUPS).where(eq(GROUPS.telegramId, old.telegramId))
           // The group keeps the date it was listed, so it didn't leave: without this, `history` would count it twice.
           await tx
             .delete(REMOVED)
             .where(and(eq(REMOVED.telegramId, old.telegramId), eq(REMOVED.removedAt, sql`now()::timestamptz(0)`)))
           listed.set(group.telegramId, old.createdAt)
-          replaced.push({ ...old, labelIds })
-          moved.set(group.telegramId, labelIds)
-          writes.push(write)
+          replaced.push({ ...old, labelIds, examCodes })
+          writes.push({ telegramId: group.telegramId, write })
         }
         const before = await tx
           .select()
@@ -245,7 +357,7 @@ export default createTRPCRouter({
             },
           })
           .returning()
-        for (const write of writes) await write()
+        for (const { telegramId, write } of writes) moved.set(telegramId, await write())
         return { replaced, moved, before, rows }
       })
       // The bot syncs groups often; only what it changes is recorded.
@@ -265,9 +377,7 @@ export default createTRPCRouter({
             : // Several groups are named by their number, with the ids in the input.
               { type: "tg.group", id: null, label: `${input.length} groups` },
         before: [...replaced, ...changed.flatMap((row) => known.get(row.telegramId) ?? [])],
-        after: changed.map((row) =>
-          moved.has(row.telegramId) ? { ...row, labelIds: moved.get(row.telegramId) } : row
-        ),
+        after: changed.map((row) => ({ ...row, ...moved.get(row.telegramId) })),
       })
       announce("tg.groups")
       return rows.map((r) => r.telegramId)

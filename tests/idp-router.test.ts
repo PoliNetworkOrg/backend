@@ -203,6 +203,28 @@ describe("app router", () => {
       expect(policyOf(path)?.policy).toEqual(policyOf("web.projects.editProject")?.policy)
   })
 
+  it("asks for the labels' permission to change exam links, and for the dashboard alone to open the queue", () => {
+    const metaOf = (path: string) => procedures().find(([name]) => name === path)?.[1]._def.meta
+    for (const path of ["groups.exams.link", "groups.exams.unlink", "groups.suggestions.run"])
+      expect(metaOf(path), path).toMatchObject({
+        policy: { user: { scope: "backend:admin", permission: "groups:labels:write" } },
+        audit: { capture: "full" },
+      })
+    // The permission depends on the suggestion's kind: tests/group-suggestions-postgres.fixture.ts checks it on each.
+    const queue = procedures().filter(([path]) => /^groups\.suggestions\.(list|accept|reject)/.test(path))
+    expect(queue.map(([path]) => path.split(".").at(-1)).sort()).toEqual([
+      "accept",
+      "acceptMany",
+      "list",
+      "reject",
+      "rejectMany",
+    ])
+    for (const [path, procedure] of queue)
+      expect(procedure._def.meta?.policy, path).toEqual({
+        user: { scope: "backend:admin", permission: "admin:access" },
+      })
+  })
+
   it("tells an open dashboard about a topic when its user may read it", async () => {
     const [{ TOPIC_PERMISSIONS }, { mayView }] = await Promise.all([
       import("@/websocket/live"),

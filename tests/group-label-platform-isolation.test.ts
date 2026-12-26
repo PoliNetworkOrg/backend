@@ -30,7 +30,7 @@ const state = vi.hoisted(() => {
       insertedTables.push(table)
       return {
         values: (values: unknown) => ({
-          returning: async () => [values],
+          onConflictDoNothing: () => ({ returning: async () => [values] }),
         }),
       }
     },
@@ -50,6 +50,7 @@ const state = vi.hoisted(() => {
 vi.mock("drizzle-orm", () => ({
   and: () => undefined,
   eq: () => undefined,
+  inArray: () => undefined,
   sql: () => undefined,
 }))
 

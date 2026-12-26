@@ -202,6 +202,144 @@ try {
   assert.deepEqual([...removals], [{ id: -10, earlier: true }])
   checked.push("a group that migrates keeps the date it was listed, and isn't counted as removed")
 
+  // Exam links and suggestions follow it too. The new row was matched already: the old one's decision still counts.
+  await group(-19, "https://t.me/algebra", [])
+  await group(-1019, "https://t.me/algebra-new", [])
+  await connection`INSERT INTO wa_groups (group_id, title) OVERRIDING SYSTEM VALUE VALUES (9, 'Algebra')`
+  await connection`INSERT INTO tg_group_exam_links (group_id, exam_code, course_code, source, created_by_sub)
+    VALUES (-19, '100001', 531, 'manual', 'usr_a'), (-19, '100002', null, 'matcher', null)`
+  const suggest = (telegramId: number, value: string, status: string) =>
+    connection`INSERT INTO common_group_suggestions
+      (kind, platform, group_id, value, confidence, source, reason, status, decided_by, decided_at)
+      VALUES ('exam', 'tg', ${telegramId}, ${value}, 'high', 'matcher', 'test', ${status},
+        ${status === "pending" ? null : "usr_a"}, ${status === "pending" ? null : new Date()})`
+  await suggest(-19, "100003", "rejected")
+  await suggest(-19, "100004", "pending")
+  await suggest(-19, "100005", "pending")
+  await suggest(-1019, "100003", "pending")
+  await suggest(-1019, "100005", "rejected")
+  await bot.create([{ title: "Algebra", telegramId: -1019, link: "https://t.me/algebra" }])
+  assert.equal(await exists(-19), false)
+  assert.deepEqual(
+    [
+      ...(await connection`SELECT group_id::int AS id, exam_code, course_code, source, created_by_sub
+        FROM tg_group_exam_links ORDER BY exam_code`),
+    ],
+    [
+      { id: -1019, exam_code: "100001", course_code: 531, source: "manual", created_by_sub: "usr_a" },
+      { id: -1019, exam_code: "100002", course_code: null, source: "matcher", created_by_sub: null },
+    ]
+  )
+  assert.deepEqual(
+    [
+      ...(await connection`SELECT tg_group_id::int AS id, value, status, decided_by
+        FROM common_group_suggestions ORDER BY value`),
+    ],
+    [
+      { id: -1019, value: "100003", status: "rejected", decided_by: "usr_a" },
+      { id: -1019, value: "100004", status: "pending", decided_by: null },
+      { id: -1019, value: "100005", status: "rejected", decided_by: "usr_a" },
+    ]
+  )
+  const linked = await lastEvent()
+  assert.deepEqual(linked.before[0].examCodes, ["100001", "100002"])
+  assert.deepEqual(linked.after[0].examCodes, ["100001", "100002"])
+  checked.push("a group that migrates keeps its exam links and suggestions, decided ones first")
+
+  // Both rows were matched. A person's refusal on either one beats what the matcher linked by itself on the other.
+  await group(-20, "https://t.me/ottica", [])
+  await group(-1020, "https://t.me/ottica-new", [])
+  await connection`INSERT INTO tg_group_exam_links (group_id, exam_code, source, created_by_sub)
+    VALUES (-20, '200002', 'matcher', null), (-1020, '200001', 'matcher', null), (-1020, '200003', 'matcher', null),
+           (-1020, '200004', 'manual', 'usr_b')`
+  const decided = (telegramId: number, value: string, status: string, by: string | null) =>
+    connection`INSERT INTO common_group_suggestions
+      (kind, platform, group_id, value, confidence, source, reason, status, decided_by, decided_at)
+      VALUES ('exam', 'tg', ${telegramId}, ${value}, 'exact', 'matcher', 'test', ${status}, ${by}, now())`
+  await decided(-20, "200001", "rejected", "usr_a")
+  await decided(-1020, "200001", "accepted", null)
+  await decided(-20, "200002", "accepted", null)
+  await decided(-1020, "200002", "rejected", "usr_b")
+  await decided(-1020, "200003", "accepted", null)
+  await decided(-20, "200004", "rejected", "usr_a")
+  await decided(-1020, "200004", "accepted", "usr_b")
+  await bot.create([{ title: "Ottica", telegramId: -1020, link: "https://t.me/ottica" }])
+  assert.deepEqual(
+    [...(await connection`SELECT exam_code FROM tg_group_exam_links WHERE group_id = -1020 ORDER BY 1`)].map(
+      (row) => row.exam_code
+    ),
+    ["200003", "200004"]
+  )
+  assert.deepEqual(
+    [
+      ...(await connection`SELECT value, status, decided_by AS by FROM common_group_suggestions
+        WHERE tg_group_id = -1020 ORDER BY value`),
+    ],
+    [
+      { value: "200001", status: "rejected", by: "usr_a" },
+      { value: "200002", status: "rejected", by: "usr_b" },
+      { value: "200003", status: "accepted", by: null },
+      { value: "200004", status: "accepted", by: "usr_b" },
+    ]
+  )
+  assert.deepEqual((await lastEvent()).after[0].examCodes, ["200003", "200004"])
+  checked.push("a person's refusal on either row outlives an automatic link when a group migrates")
+
+  // The links follow the same rule, with or without a suggestion next to them.
+  await group(-30, "https://t.me/statica", [])
+  await group(-1030, "https://t.me/statica-new", [])
+  await connection`INSERT INTO tg_group_exam_links (group_id, exam_code, course_code, source, created_by_sub)
+    VALUES (-30, '300001', 531, 'manual', 'usr_a'), (-1030, '300001', null, 'matcher', null),
+           (-30, '300002', null, 'manual', 'usr_a'),
+           (-1030, '300003', null, 'manual', 'usr_b'),
+           (-30, '300004', 531, 'manual', 'usr_a'), (-1030, '300004', 532, 'manual', 'usr_b'),
+           (-30, '300005', 531, 'manual', 'usr_a')`
+  await suggest(-1030, "300005", "pending") // The matcher proposed on the new row what a person linked on the old one.
+  await suggest(-1030, "300006", "pending")
+  await decided(-1030, "300002", "rejected", "usr_b")
+  await decided(-30, "300003", "rejected", "usr_a")
+  await bot.create([{ title: "Statica", telegramId: -1030, link: "https://t.me/statica" }])
+  assert.deepEqual(
+    [
+      ...(await connection`SELECT exam_code AS exam, course_code AS course, source, created_by_sub AS by
+        FROM tg_group_exam_links WHERE group_id = -1030 ORDER BY 1`),
+    ],
+    [
+      { exam: "300001", course: 531, source: "manual", by: "usr_a" },
+      { exam: "300003", course: null, source: "manual", by: "usr_b" },
+      { exam: "300004", course: 532, source: "manual", by: "usr_b" },
+      { exam: "300005", course: 531, source: "manual", by: "usr_a" },
+    ]
+  )
+  assert.deepEqual(
+    [
+      ...(await connection`SELECT value, status, decided_by AS by FROM common_group_suggestions
+        WHERE tg_group_id = -1030 ORDER BY 1`),
+    ],
+    [
+      { value: "300002", status: "rejected", by: "usr_b" },
+      { value: "300005", status: "accepted", by: "usr_a" },
+      { value: "300006", status: "pending", by: null },
+    ]
+  )
+  checked.push("a person's link beats an automatic one when a group migrates, and the new group's people the old one's")
+
+  // A refusal while the group migrates either moves with it or is refused: it never gets lost.
+  const { decide } = await import("@/groups/suggestions")
+  for (let id = 40; id < 60; id++) {
+    await group(-id, `https://t.me/moving${id}`, [])
+    await suggest(-id, "400001", "pending")
+    const [{ id: suggestion }] = await connection`SELECT id FROM common_group_suggestions WHERE tg_group_id = ${-id}`
+    const [decision] = await Promise.all([
+      decide(DB, { can: () => true, sub: "usr_a" }, suggestion, "rejected"),
+      bot.create([{ title: "Moving", telegramId: -1000 - id, link: `https://t.me/moving${id}` }]),
+    ])
+    const [{ status }] = await connection`SELECT status FROM common_group_suggestions WHERE tg_group_id = ${-1000 - id}`
+    assert.equal(status, decision.status === "done" ? "rejected" : "pending")
+    assert.ok(decision.status === "done" || decision.reason === "not_found", String(decision.reason))
+  }
+  checked.push("a refusal during the migration is not lost")
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await closeBackend?.()

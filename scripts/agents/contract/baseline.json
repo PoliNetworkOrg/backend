@@ -1012,6 +1012,58 @@
       },
       "type": "mutation"
     },
+    "groups.exams.byCourse": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.exams.forGroup": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.exams.link": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.exams.unlink": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "groups.labels.create": {
       "audit": {
         "capture": "full"
@@ -1177,6 +1229,88 @@
         }
       },
       "type": "query"
+    },
+    "groups.suggestions.accept": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.suggestions.acceptMany": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.suggestions.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.suggestions.reject": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.suggestions.rejectMany": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.suggestions.run": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
     },
     "me.access": {
       "audit": null,

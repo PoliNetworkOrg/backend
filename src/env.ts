@@ -86,6 +86,8 @@ export const env = createEnv({
         }
       })
       .default(DEFAULT_YEAR_SWITCH),
+    /** Off leaves every exam the matchers find for a group in the suggestion queue, exact names included. */
+    GROUPS_EXAM_AUTO_ACCEPT: z.enum(["on", "off"]).default("on"),
     /**
      * On, group search ranks with the daily clicks of the groups' short links and marks the popular ones. Off, nothing is
      * collected and the stored clicks are ignored.

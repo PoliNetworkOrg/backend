@@ -201,6 +201,17 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
       },
     },
     {
+      // Proposes exams for groups and courses for labels (README.md, "Suggestions"): what a new group or a new catalogue
+      // adds is found the next night. One process at a time runs it, and running it again changes nothing.
+      name: "group-matchers",
+      pattern: "0 11 5 * * *",
+      options: { protect: true },
+      run: async () => {
+        const { runMatchersNightly } = await import("./groups/suggestion-run")
+        await runMatchersNightly()
+      },
+    },
+    {
       // Rebuilds the prepared group search text once writes have invalidated it (README.md, "Prepared search"). The
       // refresher never throws or overlaps itself, refreshes at most every 5 s and backs off after failures; processes
       // share the work through a try-lock.
