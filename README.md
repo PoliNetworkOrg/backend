@@ -116,9 +116,9 @@ Values of the [switches](#switches) written with the incident runbook's SQL are 
 keeps the last one, with its reason.
 
 The nightly run of the group matchers (`runMatchersNightly`, the `group-matchers` cron job, see
-[Suggestions](#suggestions)) is not in the log. What it linked by itself is the accepted rows of
-`common_group_suggestions` without a `decided_by`. The same run started from the dashboard, `groups.suggestions.run`, is
-recorded with each link it made.
+[Suggestions](#suggestions)) is not in the log. The exams it linked and the labels it gave by itself are the accepted
+rows of `common_group_suggestions` without a `decided_by`. The same run started from the dashboard,
+`groups.suggestions.run`, is recorded with each link and label.
 
 The sync of the groups' short links (`src/groups/short-links.ts`, see [Short links](#short-links)) is not in the log
 either: it only passes on to polinet.cc the invite links that recorded mutations have changed, and notes in
@@ -963,6 +963,8 @@ as `variant="prepared"`, about 1 % as `compare`, and the others as `live`. `scri
   it for groups people may still look for but that shouldn't be suggested: cohorts older than their course, or an
   old group that still has members after a new one replaced it.
 
+The matchers propose it for both ([Suggestions](#suggestions)), and accepting the first one creates the label.
+
 Junk is **hidden**, not labelled `no-reco`: test groups and closed, duplicated or superseded groups
 (`TEST …`, `[Gruppo chiuso] …`, `… (duplicated)`, `[use the other group]`). Hiding a group needs `tg:groups:manage`
 or `wa:groups:manage`.
@@ -995,7 +997,7 @@ through the code that the direct change uses, and is recorded in the audit log a
 | Kind | Accepting it | Needs |
 | --- | --- | --- |
 | `exam` | links the group to an exam | `groups:labels:write` |
-| `label`, `no_reco` | gives the group a label | `groups:labels:write` |
+| `label`, `no_reco` | gives the group a label, and creates it if it is a new cohort's or `no-reco` | `groups:labels:write` |
 | `label_course` | links a course label to a Politecnico course (`common_group_label_courses`) | `groups:labels:write` |
 | `hide` | hides the group | `tg:groups:manage` or `wa:groups:manage` |
 
@@ -1006,7 +1008,7 @@ through the code that the direct change uses, and is recorded in the audit log a
 - `platform` and `group_id` are null for `label_course`, and `label_id` for the others. `tg_group_id` and `wa_group_id`
   are computed from them only for the foreign keys, which delete a group's suggestions with it.
 
-Two matchers fill the queue (`src/groups/matchers`). They compare names, with no model or network, and run each night
+The matchers fill the queue (`src/groups/matchers`). They compare names, with no model or network, and run each night
 (the `group-matchers` cron job, 05:11) and on `groups.suggestions.run`. A lock lets one run at a time, and a run and
 people's decisions wait for each other (`holdOffMatchers` in `src/groups/changes.ts`).
 
@@ -1015,8 +1017,33 @@ people's decisions wait for each other (`holdOffMatchers` in `src/groups/changes
   for "Analisi Matematica 1", sections ("~ A-CM"), academic years. Groups labelled `extra` are left out.
 - **Courses.** Each `didattica.*` label against the courses' names, level and campuses. A label can be several courses:
   the same one under the old and the new regulation. A cohort label follows its course's label.
+- **Course and cohort labels** (`course-titles.ts`). Each unlabelled group whose title is a course's name and nothing
+  else, apart from the level ("LT", "Magistrale", "MSc"), the campus, the years and words like "Polimi", gets that
+  course's label: `….ingegneria-aerospaziale`, or `….ingegneria-aerospaziale.24-25` when it names a cohort. The course
+  leads to its labels through the crosswalk above; until a person confirms a label's courses, the matcher's guess at the
+  label's own level and campus is used, and nothing is `exact`. A group that has a course's label can only get its
+  cohort. "Polimi Matricole 2026/27" gets `didattica`, which puts it on every course page, while its year is the current
+  one or the next.
+- **Campus and language tags** (`leonardo`, `online`, `ita`, `eng`…), if the label exists and the group has none of its
+  kind: the course's, if it has only one, or else what the title says ("[ENG]", "Bovisa").
+- **Cohorts that are over.** `no-reco` for a group whose last cohort began at least as many academic years ago as its
+  course lasts: 3 for a bachelor, 2 for a master, 5 for a single-cycle course. Not for an exam's group, unless it has a
+  course's label.
+- **Junk** (`hygiene.ts`). `hide` for tests, closed groups and copies, by their title. Groups of one platform with the
+  same title get `no-reco`, or `hide` without an invite link: **all of them do, so accept all but the one to keep**. If
+  their labels differ they are not copies, but one without labels can be a copy of each of them: then keep every group
+  whose labels set it apart, and set aside the one without. Groups labelled `extra` are checked for junk only. A
+  group that a person refused to hide is read like any other, whatever its title says.
 
-| Confidence | Exams |
+A pending suggestion of any kind but `exam` is withdrawn by the next run when it no longer holds: the title changed, a
+person chose the label, the other copy is gone, the matcher reads a label better. One that still holds gets the run's
+confidence and reason, so a label becomes `exact` once a person has confirmed its courses, and goes on waiting for a
+person.
+
+Taking a label off a group (`groups.labels.untagGroup`) rejects its suggestion, or writes a rejected one if nothing had
+suggested it, so the matchers don't bring the label back.
+
+| Confidence | Exams, and courses for labels |
 | --- | --- |
 | `exact` | the title is the exam's name. Every code with that name is linked, unless the title names a course |
 | `high` | the name with typos or with something else next to it, such as "(VENDO)" |
@@ -1027,8 +1054,47 @@ people's decisions wait for each other (`holdOffMatchers` in `src/groups/changes
 decides on everything else, and also on `exact` matches for a group with a course's label, with an exam linked by hand
 or with one already rejected. Set it to `off` to leave every match in the queue.
 
+**Automatic labels.** Off by default, because labels decide what the website shows. The [switch](#switches)
+`groups-label-auto-accept` gives a group its course's or cohort's label at once when the match is `exact`: the course's
+name, only one label that fits, and a crosswalk that a person confirmed. A person still decides on a cohort whose label
+doesn't exist yet or that is over, for a group with a label they refused, and on every suggestion that was already
+waiting.
+
+| Confidence | Labels for groups |
+| --- | --- |
+| `exact` | the course's whole name, or the name without "Ingegneria" next to "Polimi", a level or "Matricole" ("Polimi Aerospaziale"); only one label fits |
+| `high` | the same, through a crosswalk nobody confirmed; the name without "Ingegneria" and nothing next to it; a name that an exam has too ("Polimi Chimica"); tags, tests, closed groups, past cohorts |
+| `medium` | several labels fit (two campuses, two schools, bachelor and master), part of a name, an acronym; groups with the same title |
+
+`tests/group-label-suggester.test.ts` lists the titles, and `tests/group-label-suggestions-postgres.fixture.ts` checks
+the queue, the switch and the audit events in PostgreSQL. For exams and the crosswalk,
 `tests/group-matchers.test.ts` lists the titles and labels the matchers must read, and
 `tests/group-suggestions-postgres.fixture.ts` checks the queue, the permissions and the audit events in PostgreSQL.
+
+### Rollover
+
+Once a year, after `GROUPS_ACADEMIC_YEAR_SWITCH` (1 August by default). It is a review: nothing has to be relabelled.
+
+1. **Check the courses.** The [yearly course update](scripts/polimi-courses/README.md) should be in: a new course has no
+   label until somebody creates it.
+2. **Run the matchers**: `groups.suggestions.run`, or wait for the night. If there are `label_course` suggestions, decide
+   on them first and run the matchers again, since the labels of the groups follow them.
+3. **Accept the new cohort's labels** (`kinds: ["label"]`). The first one accepted for a course creates its label
+   (`….27-28`).
+4. **See what is missing** with `groups.labels.missingCohorts`:
+   - `unconfirmed`: the labels whose courses are still the matcher's guess. Go back to step 2 for these first, because a
+     wrong guess can hide a course from the other two lists.
+   - `labels`: the course labels without a visible group for the new cohort. Create the group, or give the label to the
+     one that exists under another title. When `courses` is empty no course of the catalogue is linked to the label, so
+     check whether it is still taught.
+   - `unlabelled`: the courses that take first-year students and have no label. Create the label with
+     `groups.labels.create` and start again from step 2, which proposes its course.
+5. **Accept `no-reco` for the past cohorts** (`kinds: ["no_reco"], confidence: ["high"]`). Rejecting one is for good.
+   `medium` ones are groups with the same title: decide on those one by one, and keep every group that is really a
+   different one.
+6. **Take `didattica` off last year's freshmen's group.** Nothing proposes to remove a label.
+
+`missingCohorts` takes an `academicYear`, to prepare the next one before the switch date.
 
 ### Recommendations
 

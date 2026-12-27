@@ -178,9 +178,16 @@ try {
   assert.deepEqual(await suggestions(), [])
   checked.push("with GROUPS_EXAM_AUTO_ACCEPT off nothing is linked without a person")
 
+  const none = { exam: 0, labelCourse: 0, label: 0, hide: 0, noReco: 0 }
   const first = await editor.suggestions.run()
   // Links: 7 (two codes with one name), the WhatsApp group and 12. To review: "API", and 11, a course's group.
-  assert.deepEqual(first, { status: "done", pending: { exam: 3, labelCourse: 2 }, accepted: 4 })
+  assert.deepEqual(first, {
+    status: "done",
+    pending: { ...none, exam: 3, labelCourse: 2 },
+    accepted: 4,
+    acceptedLabels: 0,
+    withdrawn: 0,
+  })
   const matched = (examCode: string) => ({ examCode, courseCode: null, source: "matcher", by: null })
   assert.deepEqual(await links("tg", 7), [matched("100001"), matched("100002")])
   assert.deepEqual(await links("wa", 7), [matched("100003")])
@@ -211,7 +218,7 @@ try {
   assert.deepEqual(
     runEvents.map((event) => [event.action, event.type, event.targetId, event.label]),
     [
-      ["groups.suggestions.run", "groups.suggestion", null, "4 exams linked, 5 suggestions to review"],
+      ["groups.suggestions.run", "groups.suggestion", null, "4 exams linked, 0 labels given, 5 suggestions to review"],
       ["groups.exams.link", "tg.group", "7", "Analisi 1 ~ A-CM"],
       ["groups.exams.link", "tg.group", "7", "Analisi 1 ~ A-CM"],
       ["groups.exams.link", "tg.group", "12", "Chimica Organica"],
@@ -225,8 +232,10 @@ try {
   )
   assert.deepEqual(await editor.suggestions.run(), {
     status: "done",
-    pending: { exam: 0, labelCourse: 0 },
+    pending: none,
     accepted: 0,
+    acceptedLabels: 0,
+    withdrawn: 0,
   })
   assert.deepEqual(await events(), [])
   assert.equal((await suggestions()).length, rows.length)
@@ -464,7 +473,7 @@ try {
   await tg(20, "Fisica Tecnica")
   await editor.exams.link({ platform: "tg", groupId: 20, examCode: "100005" })
   await editor.suggestions.run()
-  assert.ok(!(await suggestions()).some((row) => row.groupId === 20))
+  assert.ok(!(await suggestions()).some((row) => row.groupId === 20 && row.kind === "exam"))
   assert.deepEqual(await editor.exams.unlink({ platform: "tg", groupId: 20, examCode: "100005" }), { removed: true })
   assert.equal(await statusOf(await idOf("exam", 20, "100005")), "rejected")
   assert.equal((await editor.suggestions.run()).accepted, 0)
@@ -512,7 +521,9 @@ try {
     run = editor.suggestions.run()
     assert.equal(await Promise.race([run, Bun.sleep(500).then(() => "waiting")]), "waiting")
   })
-  assert.deepEqual(await run, { status: "done", pending: { exam: 1, labelCourse: 0 }, accepted: 0 })
+  assert(run)
+  const { status, pending, accepted } = await run
+  assert.deepEqual([status, pending.exam, accepted], ["done", 1, 0])
   assert.equal(await statusOf(await idOf("exam", 21, "100005")), "pending")
   await connection`DELETE FROM tg_groups WHERE telegram_id = 21`
   checked.push("a run links nothing for a group that a person is deciding on")

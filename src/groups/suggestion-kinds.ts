@@ -14,3 +14,9 @@ export type LinkSource = (typeof LINK_SOURCE)[number]
 /** Best first. The exam matcher's three levels are the first three: exact name, fuzzy name, acronym. */
 export const SUGGESTION_CONFIDENCE = ["exact", "high", "medium", "low"] as const
 export type SuggestionConfidence = (typeof SUGGESTION_CONFIDENCE)[number]
+
+/**
+ * A `no_reco` suggestion's `value` says why: `no-reco` for a cohort that is over, this for a group with another's title.
+ * They are two suggestions, so that keeping a copy today doesn't stop the other one when its cohort ends.
+ */
+export const DUPLICATE_VALUE = "no-reco:duplicate"

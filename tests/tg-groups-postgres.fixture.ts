@@ -285,6 +285,38 @@ try {
   assert.deepEqual((await lastEvent()).after[0].examCodes, ["200003", "200004"])
   checked.push("a person's refusal on either row outlives an automatic link when a group migrates")
 
+  // The same for labels: a refusal on either row takes away what the matcher gave, but not what a person did.
+  const labelIds: number[] = []
+  for (const name of ["old-auto", "new-auto", "by-hand", "agreed"])
+    labelIds.push(
+      (
+        await connection`INSERT INTO common_group_labels (label, color, created_by_sub)
+          VALUES (${`moving.${name}`}, '#ffffff', 'test') RETURNING id`
+      )[0].id
+    )
+  const [oldAuto, newAuto, byHand, agreed] = labelIds
+  await group(-25, "https://t.me/label-move", [oldAuto, byHand, agreed])
+  await group(-1025, "https://t.me/label-move-new", [newAuto])
+  const labelDecided = (telegramId: number, value: string, status: string, by: string | null) =>
+    connection`INSERT INTO common_group_suggestions
+      (kind, platform, group_id, value, confidence, source, reason, status, decided_by, decided_at)
+      VALUES ('label', 'tg', ${telegramId}, ${value}, 'exact', 'matcher', 'test', ${status}, ${by}, now())`
+  await labelDecided(-25, "moving.old-auto", "accepted", null)
+  await labelDecided(-1025, "moving.old-auto", "rejected", "usr_b")
+  await labelDecided(-1025, "moving.new-auto", "accepted", null)
+  await labelDecided(-25, "moving.new-auto", "rejected", "usr_a")
+  await labelDecided(-1025, "moving.by-hand", "rejected", "usr_b")
+  await labelDecided(-25, "moving.agreed", "accepted", null)
+  await bot.create([{ title: "Etichette", telegramId: -1025, link: "https://t.me/label-move" }])
+  assert.deepEqual(
+    [...(await connection`SELECT label_id AS id FROM tg_group_label_relations WHERE group_id = -1025 ORDER BY 1`)].map(
+      (row) => row.id
+    ),
+    [byHand, agreed]
+  )
+  assert.deepEqual((await lastEvent()).after[0].labelIds, [byHand, agreed])
+  checked.push("a person's refusal on either row outlives an automatic label when a group migrates")
+
   // The links follow the same rule, with or without a suggestion next to them.
   await group(-30, "https://t.me/statica", [])
   await group(-1030, "https://t.me/statica-new", [])

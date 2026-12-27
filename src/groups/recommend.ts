@@ -4,6 +4,7 @@
  * public data only, the exam catalogue and the groups' own labels and links; never from who is in them
  * (docs/groups-privacy.md).
  */
+import { SITE_LABEL } from "./matchers/course-titles"
 import { campusName, parseCourseLabel } from "./matchers/courses"
 import {
   collapseDuplicates,
@@ -23,8 +24,6 @@ import {
   titleAcademicYears,
 } from "./ranking"
 
-/** The label of the groups for every course, such as the freshmen's. */
-const SITE_LABEL = "didattica"
 /** The label of the groups about no course: hobbies, flats, books. */
 const EXTRA_LABEL = "extra"
 /** How many groups a popular list has unless the caller says. */

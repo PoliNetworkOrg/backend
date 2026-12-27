@@ -9,6 +9,7 @@ import { announce } from "@/websocket/live"
 import { examCourses, examNames } from "./catalogue"
 import {
   ChangeRefused,
+  createSuggestedLabel,
   hideGroup,
   linkExam,
   linkLabelCourse,
@@ -67,7 +68,7 @@ export const listInputSchema = z.object({
   group: z.object({ platform: z.enum(["tg", "wa"]), groupId: z.int() }).optional(),
   /** `label` suggestions of this label, or `label_course` ones about it. */
   label: z.string().min(1).max(128).optional(),
-  /** The exams this course lists, the groups of its editions, and the labels suggested for it. */
+  /** The exams this course lists, the groups of its editions, and the labels suggested for it or for its groups. */
   courseCode: z.int().positive().optional(),
   /** The last id of the previous page. */
   cursor: z.int().optional(),
@@ -91,7 +92,8 @@ export async function listSuggestions(db: typeof DB, can: Can, input: ListInput)
           )
         )
       ),
-      and(eq(SUGGESTIONS.kind, "label_course"), eq(SUGGESTIONS.value, String(courseCode)))
+      and(eq(SUGGESTIONS.kind, "label_course"), eq(SUGGESTIONS.value, String(courseCode))),
+      and(eq(SUGGESTIONS.kind, "label"), eq(SUGGESTIONS.courseCode, courseCode))
     )
   }
   const filters = and(
@@ -205,8 +207,11 @@ export type Decision = {
   status: "done" | "unchanged" | "failed"
   reason: DecisionReason | null
   /** How the audit log records it: as the same change made directly. */
-  audit: { action: string; target: AuditTarget; before?: unknown; after?: unknown }
+  audit: DecisionAudit
+  /** The label that accepting created, recorded as one created by hand. */
+  created?: DecisionAudit
 }
+type DecisionAudit = { action: string; target: AuditTarget; before?: unknown; after?: unknown }
 
 /** Makes the change a suggestion proposes, through the code the direct change goes through. */
 async function apply(tx: Tx, row: Suggestion, sub: string) {
@@ -237,8 +242,16 @@ async function apply(tx: Tx, row: Suggestion, sub: string) {
     case "label":
     case "no_reco": {
       const label = row.kind === "label" ? row.value : NO_RECO_LABEL
-      const created = await tagGroup(tx, group, label)
-      return { changed: created.length > 0, before: undefined, after: { label } }
+      const newLabel = await createSuggestedLabel(tx, label, sub)
+      const added = await tagGroup(tx, group, label)
+      const created: DecisionAudit | undefined = newLabel
+        ? {
+            action: "groups.labels.create",
+            target: { type: "groups.label", id: newLabel.id, label },
+            after: newLabel,
+          }
+        : undefined
+      return { changed: added.length > 0, before: undefined, after: { label }, created }
     }
   }
 }
@@ -314,6 +327,7 @@ export async function decide(
         status: states.changed ? "done" : "unchanged",
         reason: null,
         audit: { ...audit, before: states.before ?? undefined, after: states.after },
+        created: change && "created" in change ? change.created : undefined,
       }
     })
     // Hidden groups leave the dashboard's lists too.

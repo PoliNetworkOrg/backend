@@ -206,7 +206,7 @@ export function groupAcademicYear(group: Pick<RankableGroup, "title" | "labels">
 }
 
 /** Removes the years from a title, so that "Informatica 26/27" is "Informatica" for an exact match. */
-const withoutYears = (title: string) => title.replace(TITLE_YEARS, " ")
+export const withoutYears = (title: string) => title.replace(TITLE_YEARS, " ")
 
 // --- Score ---
 

@@ -11,6 +11,8 @@ export type CatalogueCourse = {
   /** "96/23", or "270" for the regulation it replaces. */
   regulation: string
   tracks?: readonly string[]
+  /** As the catalogue writes them: "Italiano", "Inglese". */
+  languages?: readonly string[]
 }
 
 /** Words of a course's name, or of a label, that every course can have. */
@@ -26,10 +28,10 @@ export function courseNames(name: string): string[] {
 }
 
 /** "Informatici" and "Aerospaziali" for Informatica and Aerospaziale, but not Elettrotecnica for Elettronica. */
-const isInflected = (a: string, b: string) =>
+export const isInflected = (a: string, b: string) =>
   a === b || (a.length > 5 && b.length > 5 && a.slice(0, -1) === b.slice(0, -1))
 
-const specific = (words: readonly string[]) => words.filter((word) => !GENERIC.has(word))
+export const specific = (words: readonly string[]) => words.filter((word) => !GENERIC.has(word))
 
 export type CourseIndex = {
   /** The courses a part of a title names: "[Gestionale]", "per ing. informatica", "INGMTM", "MAE". */
@@ -86,7 +88,8 @@ export function courseIndex(courses: readonly CatalogueCourse[]): CourseIndex {
 
 // --- Course labels ↔ courses ---
 
-const LEVELS: Record<string, CatalogueCourse["level"]> = {
+/** The level segments labels use, with the level as `polimi_courses` names it. */
+export const LEVELS: Record<string, CatalogueCourse["level"]> = {
   lt: "bachelor",
   triennale: "bachelor",
   bachelor: "bachelor",
@@ -98,7 +101,7 @@ const LEVELS: Record<string, CatalogueCourse["level"]> = {
 }
 
 /** The campus words of a slug, with the campus as `polimi_courses` names it. */
-const CAMPUSES: Record<string, string> = {
+export const CAMPUSES: Record<string, string> = {
   leonardo: "Milano Leonardo",
   bovisa: "Milano Bovisa",
   cremona: "Cremona",
@@ -111,8 +114,8 @@ export const campusName = (label: string): string | null => {
   const word = label.toLowerCase()
   return Object.hasOwn(CAMPUSES, word) ? CAMPUSES[word] : null
 }
-/** Slug words that name no course and no campus: "ingegneria-informatica-online". */
-const SLUG_NOISE = new Set(["milano", "online"])
+/** Slug words that name no course and no campus: "ingegneria-informatica-online", "design-comunicazione-magistrale". */
+const SLUG_NOISE = new Set(["milano", "online", "triennale", "magistrale"])
 
 export type CourseLabel = { labelId: number; label: string }
 export type CourseLabelMatch = {
@@ -127,12 +130,13 @@ export type CourseLabelMatch = {
 /** `didattica.<school>.<level>.<course>`, and the cohort's year when there is one; null for any other label. */
 export function parseCourseLabel(
   label: string
-): { level: string; course: string; path: string; cohort: boolean } | null {
+): { level: string; course: string; path: string; cohort: boolean; year: number | null } | null {
   const [root, school, level, course, ...rest] = label.split(".")
   if (root !== "didattica" || !school || !level || !course || rest.length > 1) return null
   const cohort = rest.length === 1
-  if (cohort && labelAcademicYear(label) === null) return null
-  return { level, course, path: [root, school, level, course].join("."), cohort }
+  const year = cohort ? labelAcademicYear(label) : null
+  if (cohort && year === null) return null
+  return { level, course, path: [root, school, level, course].join("."), cohort, year }
 }
 
 /**
@@ -193,11 +197,21 @@ export function matchCourseLabels(
 const isAcronym = (words: readonly string[], name: readonly string[]) =>
   words.length === 1 && words[0].length >= 3 && words[0] === initials(name)
 
+/** What a word counts when it is only alike: "elettrica" is not quite "elettronica", which has a course of its own. */
+const ALIKE = 0.9
+
 /** How much two names share, 0 to 1: the words in both over the words in either, without the generic ones. */
 function overlap(a: readonly string[], b: readonly string[]): number {
   const [left, right] = [specific(a), specific(b)]
   // "Engineering Science" and "Industrial Engineering" keep a word of their own; a bare "ingegneria" has none.
   if (left.length === 0 || right.length === 0) return 0
-  const shared = left.filter((word) => right.some((other) => isSameWord(word, other))).length
-  return shared / (left.length + right.length - shared)
+  let shared = 0
+  let score = 0
+  for (const word of left) {
+    const same = right.includes(word)
+    if (!same && !right.some((other) => isSameWord(word, other))) continue
+    shared++
+    score += same ? 1 : ALIKE
+  }
+  return score / (left.length + right.length - shared)
 }
