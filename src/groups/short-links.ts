@@ -4,7 +4,7 @@
  * What is left to do is never queued: a code is pending when the link its group should have there differs from
  * `synced_target`, the last one pushed. So whatever fails, or changes meanwhile, is found again by the next run.
  */
-import { eq, max, type SQL, sql } from "drizzle-orm"
+import { type AnyColumn, eq, max, type SQL, sql } from "drizzle-orm"
 import { DB, SCHEMA, VIEWS } from "@/db"
 import { logger as defaultLogger } from "@/logger"
 import { type PolinetccClient, PolinetccError, polinetcc } from "@/polinetcc"
@@ -29,9 +29,13 @@ const UNKNOWN = ""
  * The link a code should have on the shortener; null for none: the group was deleted, has no invite, or its column holds
  * something else than an invite. Hidden groups keep theirs.
  */
-const target = sql<string | null>`CASE WHEN ${GROUPS.link} ~* '^https?://(t[.]me|chat[.]whatsapp[.]com)/.'
-  THEN ${GROUPS.link} END`
+const targetOf = (link: AnyColumn) =>
+  sql<string | null>`CASE WHEN ${link} ~* '^https?://(t[.]me|chat[.]whatsapp[.]com)/.' THEN ${link} END`
+const target = targetOf(GROUPS.link)
 const isPending = sql`${JOIN_LINKS.syncedTarget} IS DISTINCT FROM ${target}`
+
+/** Whether the shortener is known to have the group's current link under its code. `link` is the group's column. */
+export const isSynced = (link: AnyColumn) => sql<boolean>`${JOIN_LINKS.syncedTarget} = ${targetOf(link)}`
 
 type Row = { code: string; platform: "tg" | "wa"; target: string | null; synced: string | null }
 type Mark = Pick<Row, "code" | "target">

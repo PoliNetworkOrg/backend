@@ -3,6 +3,8 @@ import { z } from "zod"
 import { DB, SCHEMA } from "@/db"
 import { env } from "@/env"
 import { logger } from "@/logger"
+import { runCancellable } from "@/runtime/sql"
+import { withinLimit } from "@/utils/wait"
 import { type ExamNames, groupExamNames } from "./exam-names"
 import {
   compareSearches,
@@ -225,19 +227,30 @@ const toGroup = (row: Row): FoundGroup => ({
       : undefined,
 })
 
+/** How long a search waits for the groups of its exams, a read of a few milliseconds, before it answers without them. */
+const EXAM_GROUPS_LIMIT_MS = 1000
+const EXAM_GROUPS_DEADLINES = { statementTimeoutMs: EXAM_GROUPS_LIMIT_MS, lockTimeoutMs: 500 }
+
 /**
  * The groups linked to an exam whose name has the query's words. They are looked up apart from the search itself, so the
- * prepared text stays what it is compared with, and a failure leaves the search without them.
+ * prepared text stays what it is compared with, and a failure or a slow read leaves the search without them.
  */
 async function findByExam(
   search: GroupSearch,
   tokens: readonly QueryToken[],
-  { db = DB, examNames = groupExamNames() }: GroupSearchOptions
+  { db, examNames = groupExamNames() }: GroupSearchOptions
 ): Promise<FoundGroup[]> {
   const exams = await examNames.find(tokens)
   if (exams.size === 0) return []
   try {
-    const rows = (await db.execute(examGroupsQuery(search, [...exams.keys()]))) as unknown as ExamRow[]
+    const query = examGroupsQuery(search, [...exams.keys()])
+    const rows = await withinLimit(
+      async (signal) =>
+        db
+          ? ((await db.execute(query)) as unknown as ExamRow[])
+          : runCancellable<ExamRow>(DB.$client, query, { ...EXAM_GROUPS_DEADLINES, signal }),
+      EXAM_GROUPS_LIMIT_MS
+    )
     return rows.map((row) => ({
       ...toGroup(row),
       examText: Math.max(...row.exam_codes.map((examCode) => exams.get(examCode) ?? 0)),

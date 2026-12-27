@@ -842,7 +842,10 @@ without typos. Turn it on once the links have been reviewed: a wrong link become
   group found by both its title and its exam keeps the higher score.
 - **How it's read.** Each process keeps the names of every loaded year in memory (`src/groups/exam-names.ts`) and reads
   them again every hour. Only a query that matches a name costs one more statement. It is apart from the search's own, so
-  [prepared search](#prepared-search) and its comparison don't change. If either read fails, search goes on without exams.
+  [prepared search](#prepared-search) and its comparison don't change.
+- **Failures.** A search never fails or waits long for exams. If the names can't be read again, the last ones stay and the
+  process tries again a minute later. Without any names yet, or when the exams' groups take more than a second, search goes
+  on without exams.
 - The filters (hidden groups, platforms, labels) are the search's.
 
 `tests/group-exam-names.test.ts` covers the matching, and `tests/groups-search-postgres.fixture.ts` both positions of the
@@ -1117,7 +1120,7 @@ write in their language; an empty section is left out. `limit` applies to each s
 | `cohort` | the groups of the cohort's year. While the current year has none, the previous year's: `academicYear` says which |
 | `examsOfYear` | the exams of one study year, in the catalogue's order, one section a year |
 | `electives` | the exams listed only in elective groups. Those open to every course are left out |
-| `popular` | the groups above with the `popular` badge, most clicked first. Only with the click signals on |
+| `popular` | the groups of all these with the `popular` badge, most clicked first. Only with the click signals on |
 
 - **Tracks are merged.** `tracks` is null when all of them list the exam, and otherwise says which do. With a campus, or a
   label that is only at one, tracks taught only elsewhere are left out.
@@ -1127,10 +1130,11 @@ write in their language; an empty section is left out. `limit` applies to each s
   to codes by `common_group_label_courses`: a label without a row there gets no exams.
 - **`studyYear`** keeps only that year's exams and the electives open to it.
 
-**`related`** returns the groups next to one, each with its reason: `sameExam` first (other sections), then `sameYear` (an
-exam that a course lists in the same study year and track), `course` and `cohort`. The fewer courses list the exams, the
-more specific the relation and the higher the group. With a context whose course lists the exam, only that course counts. A
-group without exams, hidden or unknown gets none.
+**`related`** returns the groups next to one, each with its reason. Groups of the same exam (`sameExam`, such as other
+sections) come first. The others follow by how specific the relation is, whatever its reason: an exam that a course lists
+in the same study year and track (`sameYear`), or a course that lists the exam (`course`, `cohort`). The fewer courses list
+the exams, the higher the group. With a context whose course lists the exam, only that course counts, and so it is for a
+group that is one course's edition. A group without exams, hidden or unknown gets none.
 
 **`popular`** returns the groups with the most clicks in a context, or labelled `extra` without one, optionally of one
 platform. Only groups that earned the badge are listed, never the numbers. It is empty while the click signals are off.
@@ -1138,8 +1142,10 @@ platform. Only groups that earned the badge are listed, never the numbers. It is
 In all three, hidden and `no-reco` groups are left out, and so are duplicates: one group per title on each platform, or
 one in all for popular lists. Of two groups with one title `related` keeps the closer, `forContext` the one with the best
 score, and popular lists the most clicked. A group has its platform, id, title, labels, badges and `joinUrl`, its
-[short link](#short-links). `joinUrl` is null until the link has been pushed to polinet.cc, and always while the shortener
-isn't configured; the invite link itself is never returned.
+[short link](#short-links). `joinUrl` is null until the group's current invite has been pushed to polinet.cc, also after it
+changes, and always while the shortener isn't configured. The invite link itself is never returned.
+
+Exam links count whoever made them, the matcher's [automatic ones](#suggestions) included.
 
 The rules are pure functions in `src/groups/recommend.ts`, over what `src/groups/recommend-store.ts` reads in a fixed number
 of statements. `tests/group-recommendations-postgres.fixture.ts` checks them on a made-up catalogue in PostgreSQL.

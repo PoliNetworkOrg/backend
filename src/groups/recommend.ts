@@ -319,15 +319,22 @@ type RankedSection =
   | { kind: "groups"; reason: GroupsReason; groups: RankedGroup[] }
   | { kind: "exams"; reason: ExamsReason; exams: (ListedExam & { groups: RankedGroup[] })[] }
 
-/** The sections of a course before they are cut to a limit, without the popular one. */
+/**
+ * The sections of a course before they are cut to a limit, without the popular one, and every group that was a candidate
+ * for them: of groups with one title the sections have the best-scoring one, which may not be the most clicked.
+ */
 function rankedSections(
   context: RecommendContext,
   course: ResolvedCourse,
   groups: readonly DirectoryGroup[],
   catalogue: CourseCatalogue,
   ranking: Ranking
-): RankedSection[] {
-  const ranked = (list: readonly DirectoryGroup[]) => rank(list, ranking, searchContext(context, course.labels))
+): { sections: RankedSection[]; candidates: DirectoryGroup[] } {
+  const candidates = new Set<DirectoryGroup>()
+  const ranked = (list: readonly DirectoryGroup[]) => {
+    for (const group of list) candidates.add(group)
+    return rank(list, ranking, searchContext(context, course.labels))
+  }
   const sections: RankedSection[] = []
   const add = (reason: GroupsReason, list: readonly DirectoryGroup[]) => {
     const found = ranked(list)
@@ -374,11 +381,8 @@ function rankedSections(
         !listed.has(examCode) && (only === undefined || electiveYears.length === 0 || electiveYears.includes(only))
     )
   )
-  return sections
+  return { sections, candidates: [...candidates] }
 }
-
-const groupsOf = (section: RankedSection) =>
-  section.kind === "groups" ? section.groups : section.exams.flatMap((exam) => exam.groups)
 
 /** The groups that earned the badge, the most clicked first, one per title whatever its platform. */
 function mostClicked(groups: readonly DirectoryGroup[], ranking: Ranking, limit = POPULAR_LIMIT): RecommendedGroup[] {
@@ -407,11 +411,12 @@ export function sectionsFor(
   ranking: Ranking,
   limit?: number
 ): Section[] {
-  const ranked = rankedSections(context, course, groups, catalogue, ranking)
-  const pointer = ranked.find(
-    (section) => section.kind === "groups" && (section.reason.code === "course" || section.reason.code === "cohort")
+  const { sections: ranked, candidates } = rankedSections(context, course, groups, catalogue, ranking)
+  const [first] = ranked.flatMap((section) =>
+    section.kind === "groups" && (section.reason.code === "course" || section.reason.code === "cohort")
+      ? section.groups
+      : []
   )
-  const [first] = pointer ? groupsOf(pointer) : []
   const courseGroup = first ? { platform: first.type, groupId: first.id } : null
 
   const sections = ranked.map((section): Section => {
@@ -426,14 +431,10 @@ export function sectionsFor(
       })),
     }
   })
-  const popular = mostClicked(inContext(ranked), ranking, limit)
+  const popular = mostClicked(candidates, ranking, limit)
   if (popular.length > 0) sections.push({ kind: "groups", reason: { code: "popular" }, groups: popular })
   return sections
 }
-
-const inContext = (sections: readonly RankedSection[]) => [
-  ...new Map(sections.flatMap(groupsOf).map((group) => [groupKey(group), group as DirectoryGroup])).values(),
-]
 
 // --- Popular ---
 
@@ -449,7 +450,7 @@ export function popularGroups(
 ): RecommendedGroup[] {
   const { context: within, platform } = options
   const candidates = within
-    ? inContext(rankedSections(within.context, within.course, groups, within.catalogue, ranking))
+    ? rankedSections(within.context, within.course, groups, within.catalogue, ranking).candidates
     : groups.filter((group) => group.labels.some((label) => isUnder(label, EXTRA_LABEL)))
   return mostClicked(
     candidates.filter((group) => !platform || group.type === platform),
@@ -490,11 +491,12 @@ export function relatedGroups(
 
   for (const seed of source.exams) {
     const rows = coListed.filter((row) => row.seed === seed.examCode)
-    // One course's edition of an exam relates only to that course, and so does a student's context.
-    const own = seed.courseCode === null ? [] : [seed.courseCode, ...sameCourse(rows, seed.courseCode)]
-    const chosen = [within?.course.codes ?? [], own].find((codes) => rows.some((row) => codes.includes(row.courseCode)))
+    // A student's context relates only to its course if that lists the exam, and one course's edition always does.
+    const inside = within?.course.codes.some((code) => rows.some((row) => row.courseCode === code))
+    const own = seed.courseCode === null ? undefined : sameCourse(seed.courseCode, rows, labelCourses)
+    const chosen = inside ? within?.course.codes : own
     const listing = chosen ? rows.filter((row) => chosen.includes(row.courseCode)) : rows
-    const codes = [...new Set(listing.map((row) => row.courseCode))]
+    const codes = chosen ?? [...new Set(rows.map((row) => row.courseCode))]
 
     // An exam that nine courses list says little about any of them.
     const seedCourses = rows.find((row) => row.examCode === seed.examCode)?.courses ?? 1
@@ -519,7 +521,7 @@ export function relatedGroups(
     }
 
     const weight = 1 / seedCourses
-    const labels = within && chosen === within.course.codes ? within.course.labels : labelsOf(labelCourses, codes)
+    const labels = within && inside ? within.course.labels : labelsOf(labelCourses, codes)
     for (const course of labels) {
       const { main, cohort: enrolled, academicYear } = courseGroups(groups, course, cohort, fallback)
       for (const group of main) relate(group, { weight, reason: { code: "course", course } })
@@ -546,10 +548,17 @@ export function relatedGroups(
     .map(({ group, reason }) => ({ ...toOutput(group, ranking), reason }))
 }
 
-/** The same course's codes under other regulations, among the rows. */
-const sameCourse = (rows: readonly CoListed[], courseCode: number) => {
+/** A course's codes under every regulation: the ones with its name in the catalogue's rows, or with a label of its own. */
+const sameCourse = (courseCode: number, rows: readonly CoListed[], labelCourses: readonly LabelCourse[]) => {
   const names = new Set(rows.filter((row) => row.courseCode === courseCode).map((row) => row.course))
-  return rows.filter((row) => names.has(row.course)).map((row) => row.courseCode)
+  const labels = new Set(labelsOf(labelCourses, [courseCode]))
+  return [
+    ...new Set([
+      courseCode,
+      ...rows.filter((row) => names.has(row.course)).map((row) => row.courseCode),
+      ...labelCourses.filter((row) => labels.has(coursePath(row.label))).map((row) => row.courseCode),
+    ]),
+  ]
 }
 
 const labelsOf = (labelCourses: readonly LabelCourse[], codes: readonly number[]) => [

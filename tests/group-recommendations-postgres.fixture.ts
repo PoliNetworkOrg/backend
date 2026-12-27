@@ -415,6 +415,11 @@ try {
     ["tg:14", "tg:20", "tg:26", "tg:7"],
     "one course's edition"
   )
+  assert.deepEqual(
+    (await related("tg", 22)).map(key).sort(),
+    ["tg:1", "tg:2", "tg:20", "tg:25", "tg:7", "wa:1", "wa:11"],
+    "the edition of a regulation that no longer lists the exam: its course's groups, and no other course's edition"
+  )
   assert.equal((await related("tg", 7, { limit: 2 })).length, 2)
   for (const [platform, id] of [
     ["tg", 24],
@@ -478,6 +483,36 @@ try {
   const withPopular = (await recommendForContext({ context: { course: LEONARDO } }, { ...options, signals })).sections
   assert.deepEqual(withPopular.at(-1)?.reason, { code: "popular" })
   assert.deepEqual(groupsIn(withPopular, "popular"), ["tg:7", "wa:1"])
+  // Of two groups with one title the most clicked is popular, also when the other suits the context better.
+  await add("tg", 44, "Dispense", { exams: [EXAM.informatica], labels: ["eng"] })
+  await add("tg", 45, "Dispense", { exams: [EXAM.informatica] })
+  for (const [id, perDay] of [
+    [44, 1],
+    [45, 5],
+  ])
+    await connection`INSERT INTO common_group_signals_daily (platform, group_id, day, clicks)
+      SELECT 'tg', ${id}, ${"2026-12-11"}::text::date - n, ${perDay}::int FROM generate_series(1, 20) n`
+  await connection`UPDATE tg_groups SET created_at = '2026-01-01'`
+  const twice = {
+    input: { context: { course: LEONARDO, lang: "en" as const } },
+    using: { ...options, signals: createClickSignals({ now: () => now }) },
+  }
+  const dispense = ["tg:44", "tg:45"]
+  const inEnglish = (await recommendForContext(twice.input, twice.using)).sections
+  const listed = exam(inEnglish, 1, EXAM.informatica).groups.map(key)
+  assert.deepEqual(
+    listed.filter((name) => dispense.includes(name)),
+    ["tg:44"]
+  )
+  for (const list of [
+    groupsIn(inEnglish, "popular"),
+    (await recommendPopular(twice.input, twice.using)).groups.map(key),
+  ])
+    assert.deepEqual(
+      list.filter((name) => dispense.includes(name)),
+      ["tg:45"]
+    )
+  await connection`DELETE FROM tg_groups WHERE telegram_id IN (44, 45)`
   checked.push("popular groups of a course or among the extra ones, and none without signals")
 
   // --- The public procedures
@@ -515,6 +550,22 @@ try {
   for (const wrong of ["leonardo", "didattica.3i", "'; DROP TABLE tg_groups"])
     await assert.rejects(website.forContext({ context: { course: wrong } }), { code: "BAD_REQUEST" })
   checked.push("every public procedure gives short URLs only")
+
+  // --- A short URL is given only while it is known to lead to the current invite.
+  const urlOf = async (id: number) =>
+    (await forContext({ course: LEONARDO }))
+      .flatMap((section) => (section.kind === "groups" ? section.groups : []))
+      .find((group) => key(group) === `tg:${id}`)?.joinUrl
+  const current = await urlOf(2)
+  assert.ok(current)
+  await connection`UPDATE tg_groups SET link = 'https://t.me/+other' WHERE telegram_id = 2`
+  assert.equal(await urlOf(2), null, "a new invite that isn't pushed yet")
+  await connection`UPDATE common_group_join_links SET synced_target = '' WHERE platform = 'tg' AND group_id = 2`
+  assert.equal(await urlOf(2), null, "a push whose result isn't known")
+  await connection`UPDATE common_group_join_links SET synced_target = 'https://t.me/+other'
+    WHERE platform = 'tg' AND group_id = 2`
+  assert.equal(await urlOf(2), current)
+  checked.push("no short URL while it may lead to an old invite")
 
   // --- Failures name no context
   const failure = await recommendForContext(
@@ -557,6 +608,31 @@ try {
     assert.equal(found.length, 5, mode)
   }
   checked.push("search finds a group by its exam's Italian or English name")
+
+  // --- A locked table makes search go on without exams, and leaves no statement waiting.
+  const whileLocked = async <T>(table: string, work: () => Promise<T>) => {
+    const locker = await connection.reserve()
+    try {
+      await locker.unsafe(`BEGIN; LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`)
+      const started = performance.now()
+      const result = await work()
+      assert.ok(performance.now() - started < 5000, `${table}: search waits for a limited time`)
+      const [{ waiting }] = await connection`SELECT count(*)::int AS waiting FROM pg_locks
+        WHERE NOT granted AND relation = ${table}::regclass`
+      assert.equal(waiting, 0, `${table}: nothing still waits`)
+      return result
+    } finally {
+      await locker.unsafe("ROLLBACK")
+      locker.release()
+    }
+  }
+  assert.deepEqual(await whileLocked("tg_group_exam_links", () => titles("economia business")), [])
+  assert.deepEqual(await whileLocked("tg_group_exam_links", () => titles("economia")), ["Economia"])
+  const { queryTokens } = await import("@/groups/ranking")
+  const unread = await whileLocked("polimi_exams", () => createExamNames().find(queryTokens("calculus")))
+  assert.equal(unread.size, 0)
+  assert.equal((await titles("calculus 1")).length, 5)
+  checked.push("a slow exam lookup never holds a search")
 
   // --- One course page with 1,000 more groups and 5,000 links reads as much as a small one.
   const count = async (work: () => Promise<unknown>) => {
