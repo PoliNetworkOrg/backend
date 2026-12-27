@@ -361,6 +361,35 @@ try {
   }).catch((error) => assert.equal(error, rollback))
   checked.push("a range of surnames narrows the exams, and a course's group gets only exact ones")
 
+  // An exam with a course's name: the range makes it likely, but the group can still be the course's.
+  await DB.transaction(async (tx) => {
+    await tx.execute(sql`INSERT INTO polimi_exams (academic_year, exam_code, name_it, name_en)
+      VALUES (2026, '100011', 'INFORMATICA', 'COMPUTER SCIENCE')`)
+    await tx.execute(sql`INSERT INTO polimi_track_exams
+      (academic_year, course_code, track_code, study_year, exam_code, cfu, period, position, optional)
+      VALUES (2026, 1, 'I1A', 2, '100011', 10, 'S1', 2, false)`)
+    await tx.execute(sql`INSERT INTO tg_groups (telegram_id, title) VALUES (20, 'API ~ IM-PJ'),
+      (23, 'Informatica 2026/27 ~ IM-PJ'), (24, 'Informatica Leonardo 2026/27 ~ IM-PJ')`)
+    await tx.execute(sql`INSERT INTO tg_group_exam_links (group_id, exam_code, source, created_by_sub)
+      VALUES (20, '100004', 'manual', 'usr_editor')`)
+    await tx.execute(sql`INSERT INTO tg_group_label_relations (group_id, label_id) VALUES (24, ${informatica})`)
+    assert.equal((await runMatchers({ db: tx, autoAccept: true, autoLabel: false })).status, "done")
+    const found = await tx.execute(sql`SELECT group_id::int AS "groupId", kind, value, confidence
+      FROM common_group_suggestions WHERE group_id IN (23, 24) AND (kind = 'exam' OR value LIKE 'didattica.%')
+      ORDER BY group_id, kind, value`)
+    const label = "didattica.3i.triennale.ingegneria-informatica-leonardo.26-27"
+    assert.deepEqual(
+      [...found],
+      [
+        { groupId: 23, kind: "exam", value: "100011", confidence: "high" },
+        { groupId: 23, kind: "label", value: label, confidence: "medium" },
+        { groupId: 24, kind: "label", value: label, confidence: "high" },
+      ]
+    )
+    throw rollback
+  }).catch((error) => assert.equal(error, rollback))
+  checked.push("a likely exam doesn't hide the course and cohort labels")
+
   const ids = async (input: Parameters<typeof everyone.suggestions.list>[0]) =>
     (await everyone.suggestions.list(input)).items.map((item) => item.id)
   assert.deepEqual(await ids({ group: { platform: "tg", groupId: 7 } }), [])

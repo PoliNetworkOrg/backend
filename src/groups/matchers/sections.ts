@@ -1,3 +1,4 @@
+import type { CourseIndex } from "./courses"
 import { type CatalogueExam, LETTER_RANGE } from "./exams"
 
 /*
@@ -14,19 +15,27 @@ export function letterRange(title: string): string | null {
 
 /**
  * The courses each range is for: those that list an exam of every group with that range. A range that groups of
- * different courses share says nothing, and is left out.
+ * different courses share says nothing, and is left out. A link to one course's edition of an exam is only about that
+ * course, under either regulation.
  */
 export function learnSections(
-  groups: readonly { title: string; examCodes: readonly string[] }[],
-  catalogue: readonly CatalogueExam[]
+  groups: readonly { title: string; exams: readonly { examCode: string; courseCode: number | null }[] }[],
+  catalogue: readonly CatalogueExam[],
+  index: CourseIndex
 ): Map<string, ReadonlySet<number>> {
   const coursesOf = new Map<string, Set<number>>()
   for (const { examCode, courseCodes } of catalogue)
     coursesOf.set(examCode, new Set([...(coursesOf.get(examCode) ?? []), ...courseCodes]))
+  const isSame = (code: number, chosen: number) =>
+    code === chosen || (index.single([chosen]) !== null && index.single([code, chosen]) !== null)
   const sections = new Map<string, Set<number>>()
-  for (const { title, examCodes } of groups) {
+  for (const { title, exams } of groups) {
     const range = letterRange(title)
-    const courses = new Set(examCodes.flatMap((code) => [...(coursesOf.get(code) ?? [])]))
+    const courses = new Set(
+      exams.flatMap(({ examCode, courseCode }) =>
+        [...(coursesOf.get(examCode) ?? [])].filter((code) => courseCode === null || isSame(code, courseCode))
+      )
+    )
     if (!range || courses.size === 0) continue
     sections.set(range, sections.get(range)?.intersection(courses) ?? courses)
   }

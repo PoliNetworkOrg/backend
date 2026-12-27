@@ -1023,7 +1023,8 @@ people's decisions wait for each other (`holdOffMatchers` in `src/groups/changes
   with a course's label only gets exams with exactly its title.
 - **Which course an exam is for.** Many exams share a name. A title can name its courses ("[Gestionale]",
   "[Aut – Info]"): then only their exams match, and if none has that name, the one of theirs with every word of the title
-  is proposed ("Elettronica [Informatica]" is "Fondamenti di Elettronica"). Otherwise a range of surnames can tell: a
+  is proposed ("Elettronica [Informatica]" is "Fondamenti di Elettronica"). With an abbreviation of several courses in
+  the list ("Mat" is Matematica and Materiali) a person checks. Otherwise a range of surnames can tell: a
   course splits all its exams by the same ranges, which are learned from the links that people made
   (`matchers/sections.ts`). These matches are at most `high`, since the ranges change over the years.
 - **Courses.** Each `didattica.*` label against the courses' names, level and campuses. A label can be several courses:

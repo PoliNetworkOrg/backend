@@ -140,14 +140,15 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     const curated = new Set<string>()
     /** Groups a person linked to an exam, by hand or by accepting it: they are not a course's. */
     const examGroups = new Set<string>()
-    /** The exams people linked each group to. */
-    const examsByPeople = new Map<string, string[]>()
+    /** The exams people linked each group to, with the course when they chose one. */
+    const examsByPeople = new Map<string, { examCode: string; courseCode: number | null }[]>()
     for (const platform of ["tg", "wa"] as const) {
       const LINKS = linksOf(platform)
       const rows = await tx
         .select({
           groupId: LINKS.groupId,
           examCode: LINKS.examCode,
+          courseCode: LINKS.courseCode,
           source: LINKS.source,
           createdBySub: LINKS.createdBySub,
           modifiedBySub: LINKS.modifiedBySub,
@@ -159,7 +160,8 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
         if (isAutomatic(row)) continue
         const group = key({ platform, groupId: row.groupId })
         examGroups.add(group)
-        examsByPeople.set(group, [...(examsByPeople.get(group) ?? []), row.examCode])
+        const { examCode, courseCode } = row
+        examsByPeople.set(group, [...(examsByPeople.get(group) ?? []), { examCode, courseCode }])
       }
     }
     const refused = await tx
@@ -178,11 +180,13 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     /** Groups a person refused to hide: whatever their title says, they are not junk. */
     const hideRefused = new Set(refused.filter((row) => row.kind === "hide").map((row) => key(row)))
 
-    const match = examMatcher(catalogue.exams, courseIndex(catalogue.courses))
+    const courses = courseIndex(catalogue.courses)
+    const match = examMatcher(catalogue.exams, courses)
     // Only from people's links: the matcher's own would confirm themselves.
     const sections = learnSections(
-      groups.map((group) => ({ title: group.title, examCodes: examsByPeople.get(key(group)) ?? [] })),
-      catalogue.exams
+      groups.map((group) => ({ title: group.title, exams: examsByPeople.get(key(group)) ?? [] })),
+      catalogue.exams,
+      courses
     )
     const proposals: NewSuggestion[] = []
     const examTitles = new Set<string>()
@@ -192,8 +196,11 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
       const ofCourse = group.labels.some(isCourseLabel)
       const mayAccept = autoAccept && !curated.has(key(group)) && !ofCourse
       const likely = sections.get(letterRange(group.title) ?? "")
-      for (const { examCode, courseCode, confidence, reason } of match(group.title, likely)) {
-        if (confidence === "exact" || (likely && confidence === "high")) examTitles.add(key(group))
+      const byTitle = match(group.title)
+      // Only the title says that a group is an exam's, not what a range suggests: a person hasn't checked that yet, and
+      // the group's course and cohort suggestions would be gone.
+      if (byTitle.some(({ confidence }) => confidence === "exact")) examTitles.add(key(group))
+      for (const { examCode, courseCode, confidence, reason } of likely ? match(group.title, likely) : byTitle) {
         if (ofCourse && confidence !== "exact") continue
         if (linked.has(key(group, examCode))) continue
         const accepted = mayAccept && confidence === "exact"
