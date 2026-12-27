@@ -17,6 +17,11 @@ export type MissingCohorts = {
   labels: { label: string; courses: CohortCourse[] }[]
   /** The courses that take first-year students and have no label at all. */
   unlabelled: CohortCourse[]
+  /**
+   * The labels whose courses are the matcher's guess, whether or not they have a group. A wrong guess can keep a course
+   * out of the lists above, so a person decides on these first.
+   */
+  unconfirmed: { label: string; courses: CohortCourse[] }[]
 }
 type CohortCourse = Pick<typeof COURSES.$inferSelect, "name" | "level" | "campuses"> & { courseCode: number }
 
@@ -76,5 +81,11 @@ export async function missingCohorts(
       )
       .map(({ target, courses: taught }) => ({ label: target.path, courses: taught.map(shown) })),
     unlabelled: open.filter((course) => !targets.some((target) => target.courseCodes.has(course.code))).map(shown),
+    unconfirmed: targets
+      .filter((target) => !target.confirmed && target.courseCodes.size > 0)
+      .map((target) => ({
+        label: target.path,
+        courses: courses.filter((course) => target.courseCodes.has(course.code)).map(shown),
+      })),
   }
 }

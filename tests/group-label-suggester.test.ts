@@ -125,17 +125,17 @@ describe("course and cohort labels", () => {
     expect(courseLabels(title)).toEqual([[label, "exact"]])
   })
 
-  it("gives a course that two schools list both its labels", () => {
+  it("leaves a course that two schools list to a person, with both its labels", () => {
     expect(courseLabels("Management of Built Environment")).toEqual([
-      ["magistrale.management-built-environment", "exact"],
-      ["magistrale.management-built-environment", "exact"],
+      ["magistrale.management-built-environment", "medium"],
+      ["magistrale.management-built-environment", "medium"],
     ])
   })
 
-  it("gives a group for two levels both labels", () => {
+  it("leaves a group for two levels to a person, with both labels", () => {
     expect(courseLabels("Design della Comunicazione (Triennale + Magistrale)")).toEqual([
-      ["triennale.design-comunicazione", "exact"],
-      ["magistrale.design-comunicazione-magistrale", "exact"],
+      ["triennale.design-comunicazione", "medium"],
+      ["magistrale.design-comunicazione-magistrale", "medium"],
     ])
   })
 
@@ -180,6 +180,22 @@ describe("course and cohort labels", () => {
     expect(courseLabels("Aero 25/26", [own])).toEqual([["triennale.ingegneria-aerospaziale.25-26", "high"]])
     expect(courseLabels("Aero 25/26", [`${own}.25-26`])).toEqual([])
     expect(courseLabels("Aero 25/26", [`${own}.24-25`])).toEqual([])
+  })
+
+  it("files the cohort under the course a person chose, not the one in the title", () => {
+    const by = (label: string) =>
+      suggest({ title: "Polimi Informatica Leonardo 24/25", labels: [label] })
+        .labels.filter((row) => row.label.startsWith("didattica"))
+        .map((row) => [row.label, row.courseCode])
+    const own = `${I}.triennale.ingegneria-aerospaziale`
+    expect(by(own)).toEqual([[`${own}.24-25`, 514]])
+    expect(by(`${I}.triennale.unknown`)).toEqual([[`${I}.triennale.unknown.24-25`, null]])
+  })
+
+  it("adds no cohort to a label too long for one", () => {
+    const path = (length: number) => `${I}.triennale.`.padEnd(length, "x")
+    expect(courseLabels("Aero 25/26", [path(122)])).toHaveLength(1)
+    expect(courseLabels("Aero 25/26", [path(123)])).toEqual([])
   })
 
   it("puts a freshmen's group on every course page, while it is current", () => {
@@ -252,6 +268,33 @@ describe("campus and language labels", () => {
     expect(tags("Polimi Aerospaziale", ["leonardo"])).toEqual([["ita", "high"]])
   })
 
+  it("guesses a label's courses only at its own level and campus", () => {
+    const label = `${I}.triennale.computer-science-engineering`
+    const labels = [{ labelId: 1, label }]
+    expect(matchCourseLabels(labels, COURSES).map(({ confidence }) => confidence)).toContain("high")
+    const [guess] = courseTargets(labels, COURSES, [], new Set())
+    expect([guess.confirmed, guess.courseCodes.size]).toEqual([false, 0])
+    const { courseCode } = matchCourseLabels(labels, COURSES)[0]
+    const [confirmed] = courseTargets(labels, COURSES, [{ labelId: 1, courseCode, campus: null }], new Set())
+    expect([confirmed.confirmed, [...confirmed.courseCodes]]).toEqual([true, [courseCode]])
+  })
+
+  it("takes a cohort label's courses only when the course has no label", () => {
+    const base = { labelId: 1, label: `${I}.triennale.ingegneria-aerospaziale` }
+    const cohort = { labelId: 2, label: `${base.label}.24-25` }
+    const links = [{ labelId: 2, courseCode: 514, campus: null }]
+    const refused = new Set(COURSES.map((course) => `1:${course.courseCode}`))
+    for (const labels of [
+      [base, cohort],
+      [cohort, base],
+    ]) {
+      const [target] = courseTargets(labels, COURSES, links, refused)
+      expect([target.confirmed, target.courseCodes.size]).toEqual([false, 0])
+    }
+    const [alone] = courseTargets([cohort], COURSES, links, refused)
+    expect([alone.confirmed, [...alone.courseCodes]]).toEqual([true, [514]])
+  })
+
   it("are only labels that exist", () => {
     const bare = labelSuggester({
       courses: COURSES,
@@ -282,6 +325,8 @@ describe("cohorts that are over", () => {
     expect(past("Gruppo", label("triennale.ingegneria-aerospaziale.23-24"))).toBe("high")
     expect(past("Gruppo 20/21", label("triennale.ingegneria-aerospaziale.24-25"))).toBeNull()
     expect(past("Aero 20/21", label("triennale.ingegneria-aerospaziale"))).toBe("high")
+    // The bachelor a person chose lasts three years, whatever master the title names.
+    expect(past("Computer Science and Engineering 24/25", label("triennale.ingegneria-aerospaziale"))).toBeNull()
     expect(past("Polimi Aerospaziale")).toBeNull()
     // An exam's group is not a cohort's.
     expect(past("Economia - Aerospaziale 19/20")).toBeNull()

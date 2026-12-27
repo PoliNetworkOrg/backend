@@ -27,6 +27,8 @@ type Level = CatalogueCourse["level"]
 export const SITE_LABEL = "didattica"
 /** How many years each level lasts. */
 export const COURSE_YEARS: Record<Level, number> = { bachelor: 3, master: 2, "single-cycle": 5 }
+/** The longest label, as `common_group_labels` and `common_group_suggestions` store it. */
+const MAX_LABEL = 128
 const LANGUAGES: Record<string, string> = { Italiano: "ita", Inglese: "eng" }
 export const LANGUAGE_LABELS: readonly string[] = Object.values(LANGUAGES)
 /** An online course has no campus: the website lists `online` among them. */
@@ -131,7 +133,10 @@ export function readCourseTitle(title: string): CourseTitle {
 export type CourseTitleMatch = {
   /** Every course it can be, under every regulation. */
   courses: CatalogueCourse[]
-  /** `exact`: a course's whole name. `high`: the name without "Ingegneria". `medium`: part of a name, or a doubt. */
+  /**
+   * `exact`: a course's whole name, or the name without "Ingegneria" in a title that says to be a course's group, such
+   * as "Polimi Aerospaziale". `high`: that name alone. `medium`: part of a name, or a doubt.
+   */
   confidence: Exclude<SuggestionConfidence, "low">
 }
 export type CourseTitleMatcher = (title: CourseTitle) => CourseTitleMatch | null
@@ -259,7 +264,6 @@ export function courseTitleMatcher(
 /** A course's label, without cohort, with the courses it is about. */
 export type CourseTarget = {
   path: string
-  slug: string
   level: Level | null
   courseCodes: Set<number>
   /** As in `polimi_courses.campuses`; null for every campus of the course. */
@@ -272,8 +276,9 @@ export type CourseTarget = {
 export type LabelCourseLink = { labelId: number; courseCode: number; campus: string | null }
 
 /**
- * The course labels with their courses: those in `links`, or, while a label has none, what the label matcher finds
- * except what a person `refused` (`labelId:courseCode`). A label no course is found for has no codes.
+ * The course labels with their courses: those in `links`, or, while a label has none, what the label matcher finds at
+ * the label's level and campus, except what a person `refused` (`labelId:courseCode`). A label no course is found for
+ * has no codes.
  */
 export function courseTargets(
   labels: readonly CourseLabel[],
@@ -282,9 +287,12 @@ export function courseTargets(
   refused: ReadonlySet<string>
 ): CourseTarget[] {
   const linked = Map.groupBy(links, (link) => link.labelId)
+  const known = new Set(labels.map(({ label }) => label))
   const guessed = Map.groupBy(
     matchCourseLabels(labels, courses).filter(
-      ({ labelId, courseCode, confidence }) => confidence !== "low" && !refused.has(`${labelId}:${courseCode}`)
+      // `high` is the right name at another level or campus.
+      ({ labelId, courseCode, confidence }) =>
+        (confidence === "exact" || confidence === "medium") && !refused.has(`${labelId}:${courseCode}`)
     ),
     (match) => match.labelId
   )
@@ -296,15 +304,15 @@ export function courseTargets(
     const found = own ?? guessed.get(labelId) ?? []
     const target = targets.get(parsed.path) ?? {
       path: parsed.path,
-      slug: parsed.course,
       level: Object.hasOwn(LEVELS, parsed.level) ? LEVELS[parsed.level] : null,
       courseCodes: new Set<number>(),
       campus: null,
       online: parsed.course.split("-").includes(ONLINE),
       confirmed: false,
     }
-    // A cohort label's own courses say nothing about the other cohorts, unless the course has no label itself.
-    if (!parsed.cohort || target.courseCodes.size === 0) {
+    // A cohort label's own courses say nothing about the other cohorts, unless the course has no label itself: one that
+    // has no courses stays without, since a person may have refused them.
+    if (!parsed.cohort || (!known.has(parsed.path) && target.courseCodes.size === 0)) {
       for (const { courseCode } of found) target.courseCodes.add(courseCode)
       target.campus = found[0]?.campus ?? target.campus
       target.confirmed = own !== undefined
@@ -360,10 +368,8 @@ export function labelSuggester(options: {
     )
     const there = about.filter(({ campus }) => campus === null || places.length === 0 || places.includes(campus))
     const chosen = there.length > 0 ? there : about
-    // "(Triennale + Magistrale)" is both, not either. Two schools can list one course: then it has a label in each.
-    const slugs = Map.groupBy(chosen, (target) => (title.levels.length > 1 ? target.level : null))
-    const several = [...slugs.values()].some((same) => new Set(same.map((target) => target.slug)).size > 1)
-    return { chosen, several: several || there.length === 0 }
+    // Also when each may be right, as for a course that two schools list: a person decides on more than one.
+    return { chosen, several: chosen.length > 1 || there.length === 0 }
   }
 
   return ({ title: raw, labels }) => {
@@ -373,7 +379,8 @@ export function labelSuggester(options: {
     const found = match(title)
     const suggestions: LabelMatch[] = []
     const add = (label: string, confidence: SuggestionConfidence, reason: string, courseCode: number | null) => {
-      if (!has.has(label)) suggestions.push({ label, courseCode, confidence, reason })
+      // A course's label may leave no room for the cohort.
+      if (!has.has(label) && label.length <= MAX_LABEL) suggestions.push({ label, courseCode, confidence, reason })
     }
     // A cohort further ahead than the next one is a typo.
     const years = title.years.filter((year) => year <= academicYear + 1)
@@ -383,8 +390,15 @@ export function labelSuggester(options: {
     if (own.length > 0) {
       // A person chose the course: at most the cohort is missing.
       if (years.length === 1 && !own.some((label) => label.cohort))
-        for (const { path } of own)
-          add(`${path}.${cohortSegment(years[0])}`, "high", `The title says ${yearsText(years[0])}`, courseCode)
+        for (const { path } of own) {
+          const ofLabel = targets.find((target) => target.path === path)?.courseCodes ?? []
+          add(
+            `${path}.${cohortSegment(years[0])}`,
+            "high",
+            `The title says ${yearsText(years[0])}`,
+            single([...ofLabel])
+          )
+        }
     } else if (found) {
       const { chosen, several } = targetsOf(title, found)
       for (const { path, confirmed } of chosen) {
@@ -439,16 +453,21 @@ export function labelSuggester(options: {
     const cohorts = own.flatMap(({ level, year }) =>
       year === null ? [] : [{ year, level: Object.hasOwn(LEVELS, level) ? LEVELS[level] : null }]
     )
-    const levels = found
-      ? found.courses.map((course) => course.level)
-      : title.freshers && title.parts.length === 0
-        ? // Without a level it is for all of them: the longest counts.
-          title.levels.length > 0
-          ? title.levels
-          : (Object.keys(COURSE_YEARS) as Level[])
-        : own.flatMap(({ level }) => (Object.hasOwn(LEVELS, level) ? [LEVELS[level]] : []))
-    const fromLabels = cohorts.length > 0
-    if (!fromLabels) for (const year of title.years) for (const level of levels) cohorts.push({ year, level })
+    // The course a person chose comes before the one in the title.
+    const chosen = own.flatMap(({ level }) => (Object.hasOwn(LEVELS, level) ? [LEVELS[level]] : []))
+    const levels =
+      chosen.length > 0
+        ? chosen
+        : found
+          ? found.courses.map((course) => course.level)
+          : title.freshers && title.parts.length === 0
+            ? // Without a level it is for all of them: the longest counts.
+              title.levels.length > 0
+              ? title.levels
+              : (Object.keys(COURSE_YEARS) as Level[])
+            : []
+    const fromLabels = cohorts.length > 0 || chosen.length > 0
+    if (cohorts.length === 0) for (const year of title.years) for (const level of levels) cohorts.push({ year, level })
     if (cohorts.length === 0) return null
     const lasts = ({ level }: { level: Level | null }) => (level ? COURSE_YEARS[level] : COURSE_YEARS["single-cycle"])
     if (cohorts.some((cohort) => academicYear - cohort.year < lasts(cohort))) return null

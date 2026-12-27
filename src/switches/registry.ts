@@ -73,7 +73,7 @@ export const SWITCHES = {
   "groups-label-auto-accept": {
     title: "Label course groups without review",
     description:
-      "Every night, gives a group its course's label, or its cohort's if that label exists, when its title is exactly the course's name. The website then lists the group on that course's page. Off, every label waits in the suggestions.",
+      "Every night, gives a group its course's label, or its cohort's if that label exists, when its title is the course's name, like 'Polimi Aerospaziale', and only one label fits. The website then lists the group on that course's page. Off, every label waits in the suggestions.",
     default: false,
     deletes: false,
     permanent: false,

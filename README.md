@@ -1001,16 +1001,18 @@ people's decisions wait for each other (`holdOffMatchers` in `src/groups/changes
 - **Course and cohort labels** (`course-titles.ts`). Each unlabelled group whose title is a course's name and nothing
   else, apart from the level ("LT", "Magistrale", "MSc"), the campus, the years and words like "Polimi", gets that
   course's label: `….ingegneria-aerospaziale`, or `….ingegneria-aerospaziale.24-25` when it names a cohort. The course
-  leads to its labels through the crosswalk above; until a person confirms a label's courses, the matcher's guess is
-  used and nothing is `exact`. A group that has a course's label can only get its cohort. "Polimi Matricole 2026/27" gets
-  `didattica`, which puts it on every course page, while its year is the current one or the next.
+  leads to its labels through the crosswalk above; until a person confirms a label's courses, the matcher's guess at the
+  label's own level and campus is used, and nothing is `exact`. A group that has a course's label can only get its
+  cohort. "Polimi Matricole 2026/27" gets `didattica`, which puts it on every course page, while its year is the current
+  one or the next.
 - **Campus and language tags** (`leonardo`, `online`, `ita`, `eng`…), if the label exists and the group has none of its
   kind: the course's, if it has only one, or else what the title says ("[ENG]", "Bovisa").
 - **Cohorts that are over.** `no-reco` for a group whose last cohort began at least as many academic years ago as its
   course lasts: 3 for a bachelor, 2 for a master, 5 for a single-cycle course.
 - **Junk** (`hygiene.ts`). `hide` for tests, closed groups and copies, by their title. Groups of one platform with the
   same title get `no-reco`, or `hide` without an invite link: **all of them do, so accept all but the one to keep**. If
-  their labels differ they are not copies. Groups labelled `extra` are checked for junk only.
+  their labels differ they are not copies, but one without labels can be a copy of each of them: then keep every group
+  whose labels set it apart, and set aside the one without. Groups labelled `extra` are checked for junk only.
 
 A pending `label`, `hide` or `no_reco` suggestion is withdrawn by the next run when it no longer holds: the title
 changed, a person chose the label, the other copy is gone.
@@ -1027,15 +1029,15 @@ decides on everything else, and also on `exact` matches for a group with a cours
 or with one already rejected. Set it to `off` to leave every match in the queue.
 
 **Automatic labels.** Off by default, because labels decide what the website shows. The [switch](#switches)
-`groups-label-auto-accept` gives a group its course's or cohort's label at once when the match is `exact`: the whole name,
-one course, a crosswalk that a person confirmed. A person still decides on a cohort whose label doesn't exist yet or
+`groups-label-auto-accept` gives a group its course's or cohort's label at once when the match is `exact`: the course's
+name, only one label that fits, and a crosswalk that a person confirmed. A person still decides on a cohort whose label doesn't exist yet or
 that is over, and for a group with a label they refused.
 
 | Confidence | Labels for groups |
 | --- | --- |
-| `exact` | the title is the course's name, and only one label fits |
-| `high` | the same, through a crosswalk nobody confirmed or without "Ingegneria"; tags, tests, closed groups, past cohorts |
-| `medium` | several labels fit (two campuses, bachelor and master), part of a name, an acronym; groups with the same title |
+| `exact` | the course's whole name, or the name without "Ingegneria" next to "Polimi", a level or "Matricole" ("Polimi Aerospaziale"); only one label fits |
+| `high` | the same, through a crosswalk nobody confirmed; the name without "Ingegneria" and nothing next to it; tags, tests, closed groups, past cohorts |
+| `medium` | several labels fit (two campuses, two schools, bachelor and master), part of a name, an acronym; groups with the same title |
 
 `tests/group-label-suggester.test.ts` lists the titles, and `tests/group-label-suggestions-postgres.fixture.ts` checks
 the queue, the switch and the audit events in PostgreSQL. For exams and the crosswalk,
@@ -1053,13 +1055,16 @@ Once a year, after `GROUPS_ACADEMIC_YEAR_SWITCH` (1 August by default). It is a 
 3. **Accept the new cohort's labels** (`kinds: ["label"]`). The first one accepted for a course creates its label
    (`….27-28`).
 4. **See what is missing** with `groups.labels.missingCohorts`:
+   - `unconfirmed`: the labels whose courses are still the matcher's guess. Go back to step 2 for these first, because a
+     wrong guess can hide a course from the other two lists.
    - `labels`: the course labels without a visible group for the new cohort. Create the group, or give the label to the
      one that exists under another title. When `courses` is empty no course of the catalogue is linked to the label, so
      check whether it is still taught.
    - `unlabelled`: the courses that take first-year students and have no label. Create the label with
      `groups.labels.create` and start again from step 2, which proposes its course.
 5. **Accept `no-reco` for the past cohorts** (`kinds: ["no_reco"], confidence: ["high"]`). Rejecting one is for good.
-   `medium` ones are groups with the same title: decide on those one by one, and keep one of each.
+   `medium` ones are groups with the same title: decide on those one by one, and keep every group that is really a
+   different one.
 6. **Take `didattica` off last year's freshmen's group.** Nothing proposes to remove a label.
 
 `missingCohorts` takes an `academicYear`, to prepare the next one before the switch date.

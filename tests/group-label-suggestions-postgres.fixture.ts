@@ -246,9 +246,16 @@ try {
   await tg(32, "Ingegneria Aerospaziale 25/26")
   await tg(33, "Polimi Aerospaziale 23/24")
   await tg(34, "Polimi Informatica Leonardo")
+  // Once an exam's group, by a suggestion that a person accepted; and one that the matcher linked by itself.
+  await tg(35, "Aerospaziale Polimi LT")
+  await tg(36, "Aerospaziale Polimi Triennale")
+  await connection`INSERT INTO tg_group_exam_links (group_id, exam_code, source, created_by_sub)
+    VALUES (35, '100001', 'matcher', 'usr_a'), (36, '100001', 'matcher', null)`
   await events()
   const automatic = await editor.suggestions.run()
-  assert.equal(automatic.acceptedLabels, 2)
+  assert.equal(automatic.acceptedLabels, 3)
+  assert.deepEqual(await labelsOf(35), [])
+  assert.ok(!(await queue()).some((row) => row.groupId === 35 && row.value === AERO))
   assert.deepEqual(await labelsOf(30), [AERO])
   assert.deepEqual(await labelsOf(31), [`${AERO}.26-27`])
   // A cohort without a label, one that is over, a label whose course nobody confirmed: all wait.
@@ -261,8 +268,9 @@ try {
   assert.deepEqual(ran.map((event) => [event.action, event.targetId, event.after]).slice(1), [
     ["groups.labels.tagGroup", "30", { label: AERO, source: "matcher" }],
     ["groups.labels.tagGroup", "31", { label: `${AERO}.26-27`, source: "matcher" }],
+    ["groups.labels.tagGroup", "36", { label: AERO, source: "matcher" }],
   ])
-  assert.match(String(ran[0].label), /^0 exams linked, 2 labels given, \d+ suggestions to review$/)
+  assert.match(String(ran[0].label), /^0 exams linked, 3 labels given, \d+ suggestions to review$/)
   checked.push("with the switch on, exact labels that exist are given and recorded")
 
   // A label a person takes away stays away.
@@ -285,6 +293,14 @@ try {
   assert.deepEqual(
     gaps.unlabelled.map((course) => course.name),
     ["Food Engineering"]
+  )
+  // A person confirmed the first course only: the others' labels are guesses, those of a course that is over included.
+  assert.deepEqual(
+    gaps.unconfirmed.map((row) => [row.label, row.courses.map((course) => course.courseCode)]),
+    [
+      [INFO, [3]],
+      ["didattica.3i.triennale.mitigazione-rischio", [5]],
+    ]
   )
   await connection`UPDATE tg_groups SET hide = true WHERE telegram_id IN (2, 31)`
   const hidden = await viewer.labels.missingCohorts({ academicYear: 2026 })

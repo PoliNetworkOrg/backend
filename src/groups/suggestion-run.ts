@@ -4,7 +4,7 @@ import { env } from "@/env"
 import { logger } from "@/logger"
 import { switches } from "@/switches"
 import { loadCatalogue } from "./catalogue"
-import { holdOffChanges, linksOf, settleExamSuggestions, type Tx, tagGroup } from "./changes"
+import { holdOffChanges, isAutomatic, linksOf, settleExamSuggestions, type Tx, tagGroup } from "./changes"
 import { courseTargets, labelSuggester } from "./matchers/course-titles"
 import { courseIndex, matchCourseLabels } from "./matchers/courses"
 import { examMatcher } from "./matchers/exams"
@@ -137,19 +137,23 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     const linked = new Set<string>()
     /** Groups whose exams a person has already looked at: nothing is accepted for them without asking. */
     const curated = new Set<string>()
-    /** Groups a person linked to an exam: they are not a course's. */
+    /** Groups a person linked to an exam, by hand or by accepting it: they are not a course's. */
     const examGroups = new Set<string>()
     for (const platform of ["tg", "wa"] as const) {
       const LINKS = linksOf(platform)
       const rows = await tx
-        .select({ groupId: LINKS.groupId, examCode: LINKS.examCode, source: LINKS.source })
+        .select({
+          groupId: LINKS.groupId,
+          examCode: LINKS.examCode,
+          source: LINKS.source,
+          createdBySub: LINKS.createdBySub,
+          modifiedBySub: LINKS.modifiedBySub,
+        })
         .from(LINKS)
       for (const row of rows) {
         linked.add(key({ platform, groupId: row.groupId }, row.examCode))
-        if (row.source === "manual") {
-          curated.add(key({ platform, groupId: row.groupId }))
-          examGroups.add(key({ platform, groupId: row.groupId }))
-        }
+        if (row.source === "manual") curated.add(key({ platform, groupId: row.groupId }))
+        if (!isAutomatic(row)) examGroups.add(key({ platform, groupId: row.groupId }))
       }
     }
     const refused = await tx
