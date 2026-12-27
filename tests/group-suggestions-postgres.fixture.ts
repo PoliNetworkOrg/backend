@@ -349,17 +349,21 @@ try {
   // A person's link says which course the range is for: 100001 is Informatica's, 100002 Gestionale's.
   await DB.transaction(async (tx) => {
     await tx.execute(sql`INSERT INTO tg_groups (telegram_id, title) VALUES (20, 'API ~ IM-PJ'), (21, 'Analisi 1 ~ IM-PJ'),
-      (22, 'Fondamenti Informatica polimi')`)
+      (22, 'Fondamenti Informatica polimi'), (25, 'Analisi 1 ~ IM-PJ')`)
     await tx.execute(sql`INSERT INTO tg_group_exam_links (group_id, exam_code, source, created_by_sub)
       VALUES (20, '100004', 'manual', 'usr_editor')`)
-    await tx.execute(sql`INSERT INTO tg_group_label_relations (group_id, label_id) VALUES (22, ${informatica})`)
+    await tx.execute(sql`INSERT INTO tg_group_label_relations (group_id, label_id) VALUES (22, ${informatica}),
+      (25, ${informatica})`)
     assert.equal((await runMatchers({ db: tx, autoAccept: true })).status, "done")
     const found = await tx.execute(sql`SELECT group_id::int AS "groupId", value, confidence, status
       FROM common_group_suggestions WHERE kind = 'exam' AND group_id >= 20 ORDER BY group_id, value`)
-    assert.deepEqual([...found], [{ groupId: 21, value: "100001", confidence: "high", status: "pending" }])
+    assert.deepEqual(
+      [...found],
+      [21, 25].map((groupId) => ({ groupId, value: "100001", confidence: "high", status: "pending" }))
+    )
     throw rollback
   }).catch((error) => assert.equal(error, rollback))
-  checked.push("a range of surnames narrows the exams, and a course's group gets only exact ones")
+  checked.push("a range of surnames narrows the exams, and a course's group gets only those with exactly its title")
 
   // An exam with a course's name: the range makes it likely, but the group can still be the course's.
   await DB.transaction(async (tx) => {

@@ -197,11 +197,13 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
       const mayAccept = autoAccept && !curated.has(key(group)) && !ofCourse
       const likely = sections.get(letterRange(group.title) ?? "")
       const byTitle = match(group.title)
+      const exactByTitle = new Set(byTitle.flatMap((found) => (found.confidence === "exact" ? [found.examCode] : [])))
       // Only the title says that a group is an exam's, not what a range suggests: a person hasn't checked that yet, and
       // the group's course and cohort suggestions would be gone.
-      if (byTitle.some(({ confidence }) => confidence === "exact")) examTitles.add(key(group))
+      if (exactByTitle.size > 0) examTitles.add(key(group))
       for (const { examCode, courseCode, confidence, reason } of likely ? match(group.title, likely) : byTitle) {
-        if (ofCourse && confidence !== "exact") continue
+        // By the title too: what a range narrows is at most `high`.
+        if (ofCourse && !exactByTitle.has(examCode)) continue
         if (linked.has(key(group, examCode))) continue
         const accepted = mayAccept && confidence === "exact"
         proposals.push({
