@@ -9,6 +9,7 @@ import { courseTargets, labelSuggester } from "./matchers/course-titles"
 import { courseIndex, matchCourseLabels } from "./matchers/courses"
 import { examMatcher } from "./matchers/exams"
 import { findDuplicates, matchJunk } from "./matchers/hygiene"
+import { learnSections, letterRange } from "./matchers/sections"
 import { canonicalWords } from "./matchers/text"
 import { currentAcademicYear, type GroupPlatform, NO_RECO_LABEL } from "./ranking"
 import { DUPLICATE_VALUE, type SuggestionKind } from "./suggestion-kinds"
@@ -139,12 +140,15 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     const curated = new Set<string>()
     /** Groups a person linked to an exam, by hand or by accepting it: they are not a course's. */
     const examGroups = new Set<string>()
+    /** The exams people linked each group to, with the course when they chose one. */
+    const examsByPeople = new Map<string, { examCode: string; courseCode: number | null }[]>()
     for (const platform of ["tg", "wa"] as const) {
       const LINKS = linksOf(platform)
       const rows = await tx
         .select({
           groupId: LINKS.groupId,
           examCode: LINKS.examCode,
+          courseCode: LINKS.courseCode,
           source: LINKS.source,
           createdBySub: LINKS.createdBySub,
           modifiedBySub: LINKS.modifiedBySub,
@@ -153,7 +157,11 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
       for (const row of rows) {
         linked.add(key({ platform, groupId: row.groupId }, row.examCode))
         if (row.source === "manual") curated.add(key({ platform, groupId: row.groupId }))
-        if (!isAutomatic(row)) examGroups.add(key({ platform, groupId: row.groupId }))
+        if (isAutomatic(row)) continue
+        const group = key({ platform, groupId: row.groupId })
+        examGroups.add(group)
+        const { examCode, courseCode } = row
+        examsByPeople.set(group, [...(examsByPeople.get(group) ?? []), { examCode, courseCode }])
       }
     }
     const refused = await tx
@@ -172,15 +180,30 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     /** Groups a person refused to hide: whatever their title says, they are not junk. */
     const hideRefused = new Set(refused.filter((row) => row.kind === "hide").map((row) => key(row)))
 
-    const match = examMatcher(catalogue.exams, courseIndex(catalogue.courses))
+    const courses = courseIndex(catalogue.courses)
+    const match = examMatcher(catalogue.exams, courses)
+    // Only from people's links: the matcher's own would confirm themselves.
+    const sections = learnSections(
+      groups.map((group) => ({ title: group.title, exams: examsByPeople.get(key(group)) ?? [] })),
+      catalogue.exams,
+      courses
+    )
     const proposals: NewSuggestion[] = []
     const examTitles = new Set<string>()
     for (const group of groups) {
       if (isExtra(group)) continue
       // A group with a course's label is that course's group, whatever exam its title resembles.
-      const mayAccept = autoAccept && !curated.has(key(group)) && !group.labels.some(isCourseLabel)
-      for (const { examCode, courseCode, confidence, reason } of match(group.title)) {
-        if (confidence === "exact") examTitles.add(key(group))
+      const ofCourse = group.labels.some(isCourseLabel)
+      const mayAccept = autoAccept && !curated.has(key(group)) && !ofCourse
+      const likely = sections.get(letterRange(group.title) ?? "")
+      const byTitle = match(group.title)
+      const exactByTitle = new Set(byTitle.flatMap((found) => (found.confidence === "exact" ? [found.examCode] : [])))
+      // Only the title says that a group is an exam's, not what a range suggests: a person hasn't checked that yet, and
+      // the group's course and cohort suggestions would be gone.
+      if (exactByTitle.size > 0) examTitles.add(key(group))
+      for (const { examCode, courseCode, confidence, reason } of likely ? match(group.title, likely) : byTitle) {
+        // By the title too: what a range narrows is at most `high`.
+        if (ofCourse && !exactByTitle.has(examCode)) continue
         if (linked.has(key(group, examCode))) continue
         const accepted = mayAccept && confidence === "exact"
         proposals.push({

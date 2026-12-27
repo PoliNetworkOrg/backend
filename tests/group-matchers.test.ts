@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { type CatalogueCourse, courseIndex, courseNames, matchCourseLabels } from "@/groups/matchers/courses"
 import { type CatalogueExam, examMatcher } from "@/groups/matchers/exams"
+import { learnSections, letterRange } from "@/groups/matchers/sections"
 import { canonicalWords, isSameWord, similarity } from "@/groups/matchers/text"
 
 // A small made-up catalogue with the shapes of the real one: equal names under several codes, names with the course in
@@ -28,6 +29,9 @@ const COURSES = [
   course(557, "Music and Acoustic Engineering", "master", ["Cremona"]),
   course(1029, "Product Service System Design", "master", ["Milano Bovisa"]),
   course(508, "Ingegneria per l'Ambiente e il Territorio", "bachelor", ["Milano Leonardo"]),
+  course(519, "Ingegneria dell'Automazione", "bachelor", ["Milano Leonardo"]),
+  course(523, "Ingegneria Elettronica", "bachelor", ["Milano Leonardo"]),
+  course(522, "Ingegneria Elettrica", "bachelor", ["Milano Leonardo"]),
 ]
 const exam = (examCode: string, nameIt: string, nameEn: string, ...courseCodes: number[]): CatalogueExam => ({
   examCode,
@@ -69,8 +73,18 @@ const EXAMS = [
   exam("100025", "WORKSHOP", "WORKSHOP", 1021),
   exam("100026", "PROVA FINALE", "FINAL EXAM", 531),
   exam("100027", "SIGNALS AND SYSTEMS", "SIGNALS AND SYSTEMS", 542),
+  exam("100028", "MISURE", "MEASUREMENTS", 531, 519),
+  exam("100029", "MISURE", "MEASUREMENTS", 508),
+  exam("100030", "FONDAMENTI DI CHIMICA PER L'ELETTRONICA", "CHEMISTRY FOR ELECTRONICS", 523),
+  exam("100031", "FONDAMENTI DI MISURE", "INTRODUCTION TO MEASUREMENTS", 523),
+  exam("100032", "MISURA", "MEASURE", 523),
+  exam("100033", "RETI LOGICHE", "DIGITAL LOGIC DESIGN", 531),
+  exam("100034", "CAMPI", "FIELDS", 523),
+  exam("100035", "CAMPI", "FIELDS", 522),
 ]
-const match = examMatcher(EXAMS, courseIndex(COURSES))
+const INDEX = courseIndex(COURSES)
+const match = examMatcher(EXAMS, INDEX)
+const link = (examCode: string, courseCode: number | null = null) => ({ examCode, courseCode })
 /** The codes a title gets, and the level they share. */
 const found = (title: string) => {
   const matches = match(title)
@@ -166,6 +180,89 @@ describe("exam matcher", () => {
       { examCode: "100004", courseCode: null },
       { examCode: "100005", courseCode: null },
     ])
+  })
+
+  it.each([
+    "Misure [Aut – Info]",
+    "Misure [Info/Autom]",
+    "Misure (Informatica, Automazione)",
+  ])("reads a list of courses: %s", (title) => {
+    expect(found(title)).toEqual({ codes: ["100028"], confidence: "exact" })
+  })
+
+  it("takes a range in brackets for surnames, not for courses", () => {
+    expect(found("Misure [AUT-INF]")).toEqual({ codes: ["100028", "100029"], confidence: "exact" })
+    expect(found("Misure [Aut – Zzz]")).toEqual({ codes: ["100028", "100029"], confidence: "exact" })
+  })
+
+  it("proposes the named course's own exam when no exam of that name is its", () => {
+    expect(match("Fondamenti di Chimica - Elettronici")).toMatchObject([
+      { examCode: "100030", courseCode: 523, confidence: "high" },
+    ])
+    // With the words as they are: "Misura" is another exam.
+    expect(found("Misure [Elettronica]")).toEqual({ codes: ["100031"], confidence: "high" })
+  })
+
+  it("proposes it whether or not another course has an exam of that name", () => {
+    const reti = { examCode: "100033", courseCode: 531, confidence: "high" }
+    expect(match("Reti [Informatica]")).toMatchObject([reti])
+    const withOther = examMatcher([...EXAMS, exam("100099", "RETI", "NETWORKS", 508)], INDEX)
+    expect(withOther("Reti [Informatica]")).toMatchObject([reti])
+    expect(match("Reti")).toEqual([])
+    // A numeral alone is a year or a part, not an exam: "Analisi II" is Gestionale's.
+    expect(match("II [Gestionale]")).toEqual([])
+  })
+
+  it("leaves to a person a list with an abbreviation of several courses", () => {
+    expect(found("Campi [Info/Elettronica]")).toEqual({ codes: ["100034"], confidence: "exact" })
+    expect(found("Campi [Info/Elettro]")).toEqual({ codes: ["100034"], confidence: "exact" })
+    expect(found("Campi [Info/Elett]")).toEqual({ codes: ["100034", "100035"], confidence: "high" })
+  })
+
+  it("learns which courses a range of surnames is for from the groups with exams", () => {
+    expect(["ACSO ~ IM-PJ", "Fisica COS~FR", "ECONOMIA A – CM", "Analisi 1"].map(letterRange)).toEqual([
+      "IM-PJ",
+      "COS-FR",
+      "A-CM",
+      null,
+    ])
+    const sections = learnSections(
+      [
+        { title: "ACSO ~ A-CM", exams: [link("100008")] },
+        { title: "Analisi 1 ~ A-CM", exams: [link("100001")] },
+        // Two courses use this one.
+        { title: "ACSO ~ E-P", exams: [link("100008")] },
+        { title: "Fisica Tecnica ~ E-P", exams: [link("100004")] },
+        { title: "Room Acoustics ~ P-Z", exams: [] },
+        { title: "Room Acoustics", exams: [link("100012")] },
+      ],
+      EXAMS,
+      INDEX
+    )
+    expect(sections).toEqual(new Map([["A-CM", new Set([531])]]))
+  })
+
+  it("learns only the course that a person chose for a shared exam, under both regulations", () => {
+    const learned = (examCode: string, courseCode: number | null) =>
+      learnSections([{ title: "Misure ~ A-CM", exams: [link(examCode, courseCode)] }], EXAMS, INDEX).get("A-CM")
+    expect(learned("100028", null)).toEqual(new Set([531, 519]))
+    expect(learned("100028", 531)).toEqual(new Set([531]))
+    expect(learned("100001", 531)).toEqual(new Set([531, 358]))
+    // A course that doesn't list the exam, or that the catalogue doesn't have, says nothing.
+    expect(learned("100028", 508)).toBeUndefined()
+    expect(learned("100028", 9999)).toBeUndefined()
+  })
+
+  it("prefers the exams of the courses a range is for, and leaves them to a person", () => {
+    const informatica = new Set([531])
+    expect(match("Misure ~ A-CM", informatica)).toMatchObject([
+      { examCode: "100028", courseCode: null, confidence: "high" },
+    ])
+    expect(match("Economia ~ A-CM", new Set([531]))).toEqual([])
+    // The title's own course wins, and a course without the exam says nothing.
+    expect(match("Misure [Ambiente] ~ A-CM", informatica)).toMatchObject([{ examCode: "100029", confidence: "exact" }])
+    expect(found("Misure ~ A-CM").codes).toEqual(["100028", "100029"])
+    expect(match("Room Acoustics ~ A-CM", informatica)).toMatchObject([{ examCode: "100012", confidence: "exact" }])
   })
 
   it("leaves to a person a name with something else in it, and a course that doesn't list the exam", () => {

@@ -1007,6 +1007,8 @@ through the code that the direct change uses, and is recorded in the audit log a
 - `groups.suggestions.list` returns only what the caller could accept, so its policy asks only for the dashboard.
   `accept`, `reject`, `acceptMany` and `rejectMany` check the permission of each suggestion. In a bulk call each one is
   its own transaction, and one that fails doesn't stop the others.
+- An `exam` suggestion says where the exam is taught (`examProgrammes`): each course with its study years, CFU, campuses
+  and languages, in the newest loaded year, and the tables open to many courses that list it.
 - A decided suggestion stays: a source never proposes the same thing twice (`common_group_suggestions_once`).
 - `platform` and `group_id` are null for `label_course`, and `label_id` for the others. `tg_group_id` and `wa_group_id`
   are computed from them only for the foreign keys, which delete a group's suggestions with it.
@@ -1017,7 +1019,14 @@ people's decisions wait for each other (`holdOffMatchers` in `src/groups/changes
 
 - **Exams.** Each visible group's title against the names of every loaded year, in Italian and English. Titles and names
   are first written the same way: case, accents, articles, abbreviations ("Fond.", "Info"), Roman numerals, "Analisi 1"
-  for "Analisi Matematica 1", sections ("~ A-CM"), academic years. Groups labelled `extra` are left out.
+  for "Analisi Matematica 1", sections ("~ A-CM"), academic years. Groups labelled `extra` are left out, and a group
+  with a course's label only gets exams with exactly its title.
+- **Which course an exam is for.** Many exams share a name. A title can name its courses ("[Gestionale]",
+  "[Aut – Info]"): then only their exams match, and if none has that name, the one of theirs with every word of the title
+  is proposed ("Elettronica [Informatica]" is "Fondamenti di Elettronica"). With an abbreviation of several courses in
+  the list ("Mat" is Matematica and Materiali) a person checks. Otherwise a range of surnames can tell: a
+  course splits all its exams by the same ranges, which are learned from the links that people made
+  (`matchers/sections.ts`). These matches are at most `high`, since the ranges change over the years.
 - **Courses.** Each `didattica.*` label against the courses' names, level and campuses. A label can be several courses:
   the same one under the old and the new regulation. A cohort label follows its course's label.
 - **Course and cohort labels** (`course-titles.ts`). Each unlabelled group whose title is a course's name and nothing

@@ -1,4 +1,4 @@
-import { labelAcademicYear } from "@/groups/ranking"
+import { labelAcademicYear, normalizeText } from "@/groups/ranking"
 import type { SuggestionConfidence } from "@/groups/suggestion-kinds"
 import { canonicalWords, initials, isSameWord } from "./text"
 
@@ -34,8 +34,10 @@ export const isInflected = (a: string, b: string) =>
 export const specific = (words: readonly string[]) => words.filter((word) => !GENERIC.has(word))
 
 export type CourseIndex = {
-  /** The courses a part of a title names: "[Gestionale]", "per ing. informatica", "INGMTM", "MAE". */
+  /** The courses a part of a title names: "[Gestionale]", "per ing. informatica", "INGMTM", "MAE", "[Aut – Info]". */
   named: (text: string) => Set<number>
+  /** Whether a list has an abbreviation of several courses: "Mat" is Matematica and Materiali. */
+  isAmbiguous: (text: string) => boolean
   /** Whether a whole text is just a course's name, as in "Polimi Gestionale": a course's group, not an exam's. */
   isCourseName: (text: string) => boolean
   /** The one course these codes are, under its newest regulation (531, not 358); null when they are several courses. */
@@ -48,6 +50,7 @@ export function courseIndex(courses: readonly CatalogueCourse[]): CourseIndex {
     const names = courseNames(course.name).map(canonicalWords)
     return {
       courseCode: course.courseCode,
+      level: course.level,
       identity: [course.level, names.at(1)?.join(" ") ?? names[0].join(" "), ...course.campuses].join("|"),
       old: course.regulation === "270",
       words: names.map(specific).filter((words) => words.length > 0),
@@ -55,19 +58,53 @@ export function courseIndex(courses: readonly CatalogueCourse[]): CourseIndex {
       tracks: new Set(course.tracks?.filter((track) => /^[A-Z]{3}$/.test(track)).map((track) => track.toLowerCase())),
     }
   })
+  const namedAlone = (text: string): Set<number> => {
+    const words = specific(canonicalWords(text))
+    if (words.length === 0) return new Set()
+    const byName = entries.filter((entry) =>
+      entry.words.some((name) => words.every((word) => name.some((other) => isInflected(word, other))))
+    )
+    if (byName.length > 0) return new Set(byName.map((entry) => entry.courseCode))
+    if (words.length > 1) return new Set()
+    const acronym = words[0].replace(/^ing(?=.{3})/, "")
+    const byAcronym = entries.filter((entry) => entry.acronyms.has(acronym))
+    const found = byAcronym.length > 0 ? byAcronym : entries.filter((entry) => entry.tracks.has(acronym))
+    return new Set(found.map((entry) => entry.courseCode))
+  }
+  /** The courses whose name has a word that starts like this one: "Aut", "Elettro". Never "AUT", which can be a surname. */
+  const abbreviated = (text: string): typeof entries => {
+    // The word as it is written: "Autom" stands for Automatica in an exam's name, but here for Automazione.
+    const start = normalizeText(text).split(" ").at(-1) ?? ""
+    if (specific(canonicalWords(text)).length !== 1 || start.length < 3 || text === text.toUpperCase()) return []
+    return entries.filter((entry) => entry.words.some((name) => name.some((word) => word.startsWith(start))))
+  }
+  /** Whether courses of one level have no word in common that starts like the abbreviation. */
+  const isShared = (text: string): boolean => {
+    const start = normalizeText(text).split(" ").at(-1) ?? ""
+    // By level: a bachelor's name is in Italian, and a master's can be only in English.
+    return [...Map.groupBy(abbreviated(text), (entry) => entry.level).values()].some((found) => {
+      const words = found.map((entry) => new Set(entry.words.flat().filter((word) => word.startsWith(start))))
+      return words.reduce((common, own) => common.intersection(own)).size === 0
+    })
+  }
+  const listParts = (text: string) => text.split(/\s*[-–/,+&]\s*/).map((part) => part.trim())
+  const partAlone = (part: string) => (part.length < 3 ? new Set<number>() : namedAlone(part))
   return {
     named(text) {
-      const words = specific(canonicalWords(text))
-      if (words.length === 0) return new Set()
-      const byName = entries.filter((entry) =>
-        entry.words.some((name) => words.every((word) => name.some((other) => isInflected(word, other))))
-      )
-      if (byName.length > 0) return new Set(byName.map((entry) => entry.courseCode))
-      if (words.length > 1) return new Set()
-      const acronym = words[0].replace(/^ing(?=.{3})/, "")
-      const byAcronym = entries.filter((entry) => entry.acronyms.has(acronym))
-      const found = byAcronym.length > 0 ? byAcronym : entries.filter((entry) => entry.tracks.has(acronym))
-      return new Set(found.map((entry) => entry.courseCode))
+      const whole = namedAlone(text)
+      if (whole.size > 0) return whole
+      // A list counts only when every part of it is a course: "Aut – Info", "Elettro - Aut".
+      const parts = listParts(text)
+      if (parts.length < 2) return whole
+      const named = parts.map((part) => {
+        const alone = partAlone(part)
+        return alone.size > 0 ? alone : new Set(abbreviated(part).map((entry) => entry.courseCode))
+      })
+      return named.every((codes) => codes.size > 0) ? new Set(named.flatMap((codes) => [...codes])) : new Set()
+    },
+    isAmbiguous(text) {
+      if (namedAlone(text).size > 0) return false
+      return listParts(text).some((part) => partAlone(part).size === 0 && isShared(part))
     },
     single(courseCodes) {
       const found = entries.filter((entry) => courseCodes.includes(entry.courseCode))
