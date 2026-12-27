@@ -2,7 +2,8 @@ import { and, eq, inArray, sql } from "drizzle-orm"
 import { type DB, SCHEMA } from "@/db"
 import { courses as COURSES, exams as EXAMS } from "@/db/schema/polimi"
 import { ReasonError } from "@/utils/reason"
-import type { GroupPlatform } from "./ranking"
+import { parseCourseLabel } from "./matchers/courses"
+import { type GroupPlatform, NO_RECO_LABEL } from "./ranking"
 import type { LinkSource, SuggestionStatus } from "./suggestion-kinds"
 
 /*
@@ -80,6 +81,36 @@ export async function tagGroup(db: Writer, group: GroupRef, label: string) {
   return group.platform === "tg"
     ? await db.insert(TG_LABELS).values(values).onConflictDoNothing().returning()
     : await db.insert(WA_LABELS).values(values).onConflictDoNothing().returning()
+}
+
+/**
+ * Creates the label a suggestion needs when it is missing: a course's next cohort (`….26-27`), with the colour of the
+ * course's label, or the reserved `no-reco`. Any other missing label is refused by {@link tagGroup}. Returns the new
+ * label, or null when there was nothing to create.
+ */
+export async function createSuggestedLabel(tx: Tx, label: string, sub: string) {
+  const [exists] = await tx.select({ id: LABELS.id }).from(LABELS).where(eq(LABELS.label, label)).limit(1)
+  if (exists) return null
+  let color: string | undefined
+  if (label !== NO_RECO_LABEL) {
+    const parsed = parseCourseLabel(label)
+    if (!parsed?.cohort) return null
+    // The course's label, or another cohort's when the course has none of its own.
+    const [course] = await tx
+      .select({ color: LABELS.color })
+      .from(LABELS)
+      .where(sql`${LABELS.label} = ${parsed.path} OR starts_with(${LABELS.label}, ${`${parsed.path}.`})`)
+      .orderBy(LABELS.label)
+      .limit(1)
+    if (!course) return null
+    color = course.color
+  }
+  const [created] = await tx
+    .insert(LABELS)
+    .values({ label, color, createdBySub: sub })
+    .onConflictDoNothing()
+    .returning()
+  return created ?? null
 }
 
 /** Hides a group from students. */

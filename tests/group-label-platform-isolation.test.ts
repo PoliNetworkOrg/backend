@@ -47,6 +47,8 @@ const state = vi.hoisted(() => {
   return { DB, deletedTables, insertedTables, selectResults, selectedTables, tables }
 })
 
+vi.mock("@/env", () => ({ env: { GROUPS_ACADEMIC_YEAR_SWITCH: "08-01" } }))
+vi.mock("@/groups/cohorts", () => ({ missingCohorts: vi.fn() }))
 vi.mock("drizzle-orm", () => ({
   and: () => undefined,
   eq: () => undefined,
@@ -71,6 +73,7 @@ vi.mock("@/trpc", () => {
         execute: (input: unknown) =>
           handler({ input: schema.parse(input), ctx: { audit: { set: () => {}, skip: () => {} } } }),
       }),
+      query: (handler: () => unknown) => ({ handler }),
     }),
     query: (handler: () => unknown) => ({ handler }),
   }

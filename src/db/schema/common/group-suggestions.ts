@@ -70,9 +70,9 @@ export const groupSuggestions = createTable.common(
     groupId: bigint("group_id", { mode: "number" }),
     /** The label, for `label_course` only. */
     labelId: integer("label_id").references(() => groupLabels.id, { onDelete: "cascade" }),
-    /** An exam code, a label, or a course code; `hide` and `no-reco` for those kinds. */
+    /** An exam code, a label, or a course code; `hide` for that kind, `no-reco` or `DUPLICATE_VALUE` for `no_reco`. */
     value: varchar({ length: 128 }).notNull(),
-    /** `exam` only: the course whose edition of the exam the group is. */
+    /** The course whose edition of the exam the group is, or that a `label` is about; null for the other kinds. */
     courseCode: integer("course_code"),
     /** `label_course` only. */
     campus: text(),

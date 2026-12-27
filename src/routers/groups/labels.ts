@@ -2,7 +2,10 @@ import { and, eq, sql } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
+import { env } from "@/env"
 import { groupAndLabel, tagGroup } from "@/groups/changes"
+import { missingCohorts } from "@/groups/cohorts"
+import { currentAcademicYear } from "@/groups/ranking"
 import { authorOf } from "@/idp/author"
 import { dashboard } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
@@ -22,6 +25,13 @@ export default createTRPCRouter({
 
     return results
   }),
+
+  /** The courses without a visible group for a cohort, this academic year's unless given (README.md, "Rollover"). */
+  missingCohorts: policy(dashboard("admin:access"))
+    .input(z.object({ academicYear: z.int().min(2000).max(2098).optional() }).optional())
+    .query(({ input }) =>
+      missingCohorts(DB, input?.academicYear ?? currentAcademicYear(new Date(), env.GROUPS_ACADEMIC_YEAR_SWITCH))
+    ),
 
   create: policy(dashboard("groups:labels:write"))
     .meta(audit.full())
