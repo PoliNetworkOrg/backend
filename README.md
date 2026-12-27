@@ -1107,13 +1107,16 @@ script of the backend needs:
 | `GROUPS_LLM_PROVIDER` | `anthropic`, the default, or `fake`: always the first candidate, for development, only with `--dry-run` |
 
 1. **Read what would be sent**: `bun scripts/group-suggestions/llm.ts --print-payload`. It prints the exact requests and
-   calls nobody. Look for titles that name a person.
+   calls nobody. Look for titles that name a person. Don't skip this: the filter can't tell a surname that is also a word
+   of the catalogue, or one of two or three capitals next to a known word, and only your reading catches those.
 2. **List those in a file** outside the repository, one a line: a group (`tg:-100123`, `wa:12`) or words of the title. Pass
    it with `--deny <file>` from now on, and check the payload again.
 3. **Try it**: `--dry-run --deny <file>` asks the model and prints a report in Markdown, without writing. The report has the
    titles that were sent, and only counts the others, so it can go on GitHub.
 4. **Run it** without `--dry-run`. It asks again, so its answers can differ from the trial's.
-5. **Review** the suggestions in Admin (`groups.suggestions.list` with `source: "llm"`).
+5. **Review** the suggestions in Admin (`groups.suggestions.list` with `source: "llm"`). They stay when the group is
+   renamed, as the matchers' exam suggestions do, and keep it out of the next run until all of them are decided. If they
+   no longer fit the title, reject them: the next run asks again, without those candidates.
 
 If a request fails, the other answers are written, the report says so and the script exits with 1: run it again, and it
 asks only about the groups still open. The report gives the tokens used. Expect about 1,000 input tokens a group: for 90
