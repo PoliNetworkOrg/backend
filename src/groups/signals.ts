@@ -2,12 +2,10 @@
  * The `GroupSignals` of group search: the score of the stored clicks (`./clicks.ts`), read again every few minutes.
  * README.md, "Click signals".
  */
-import { logger } from "@/logger"
 import { switches } from "@/switches"
-import { withinLimit } from "@/utils/wait"
-import { type ClickData, type ClickSnapshot, clickFeatures, clickSnapshot } from "./clicks"
+import { type ClickData, clickFeatures, clickSnapshot } from "./clicks"
 import { loadClickData } from "./clicks-store"
-import { sqlState } from "./prepared-search"
+import { kept } from "./kept"
 import { type GroupSignals, noSignals } from "./ranking"
 
 /** The totals change once a night, so a process reads them again only this often, and sooner after a failure. */
@@ -28,33 +26,22 @@ export type ClickSignalsOptions = {
  */
 export function createClickSignals({
   load = loadClickData,
-  now = () => new Date(),
+  now,
   readLimitMs = READ_LIMIT_MS,
 }: ClickSignalsOptions = {}): GroupSignals {
-  let snapshot: ClickSnapshot | null = null
-  let refreshAt = 0
-  let loading: Promise<void> | null = null
-  const refresh = async () => {
-    const at = now()
-    try {
-      snapshot = clickSnapshot(await withinLimit((signal) => load(at, signal), readLimitMs))
-      refreshAt = at.getTime() + REFRESH_MS
-    } catch (error) {
-      refreshAt = at.getTime() + RETRY_MS
-      logger.warn({ code: sqlState(error) }, "[groups] could not read the click signals: ranking without new ones")
-    }
-  }
+  const snapshot = kept({
+    load: async (at, signal) => clickSnapshot(await load(at, signal)),
+    refreshMs: REFRESH_MS,
+    retryMs: RETRY_MS,
+    limitMs: readLimitMs,
+    warning: "[groups] could not read the click signals: ranking without new ones",
+    now,
+  })
   return {
     async features(keys) {
       if (keys.length === 0) return new Map()
-      if (now().getTime() >= refreshAt) {
-        loading ??= refresh().finally(() => {
-          loading = null
-        })
-        // Only the first search waits; later ones go on with the clicks they have.
-        if (!snapshot) await loading
-      }
-      return snapshot ? clickFeatures(snapshot, keys) : new Map()
+      const clicks = await snapshot()
+      return clicks ? clickFeatures(clicks, keys) : new Map()
     },
   }
 }

@@ -109,6 +109,11 @@ export const CAMPUSES: Record<string, string> = {
   mantova: "Mantova",
   piacenza: "Piacenza",
 }
+/** A campus as `polimi_courses` names it, from its label (`leonardo`); null for any other word. */
+export const campusName = (label: string): string | null => {
+  const word = label.toLowerCase()
+  return Object.hasOwn(CAMPUSES, word) ? CAMPUSES[word] : null
+}
 /** Slug words that name no course and no campus: "ingegneria-informatica-online", "design-comunicazione-magistrale". */
 const SLUG_NOISE = new Set(["milano", "online", "triennale", "magistrale"])
 
@@ -153,7 +158,7 @@ export function matchCourseLabels(
     if (!parsed || (parsed.cohort && known.has(parsed.path))) return []
     const slug = parsed.course.split("-")
     const campusWord = slug.find((word) => Object.hasOwn(CAMPUSES, word))
-    const campus = campusWord ? CAMPUSES[campusWord] : null
+    const campus = campusWord ? campusName(campusWord) : null
     const words = canonicalWords(
       slug.filter((word) => !Object.hasOwn(CAMPUSES, word) && !SLUG_NOISE.has(word)).join(" ")
     )

@@ -1,6 +1,6 @@
 /**
- * How group search ranks its results: pure functions, shared by the website's and the bot's search (see `./search.ts`)
- * and by the recommendation surfaces that will follow. README.md, "Groups", describes the rules.
+ * How groups are ranked: pure functions, shared by the website's and the bot's search (see `./search.ts`) and by the
+ * recommendations (`./recommend.ts`). README.md, "Groups", describes the rules.
  */
 
 /** A flat label: the group is left out of recommendations and demoted in search. */
@@ -23,6 +23,8 @@ export type RankableGroup = {
   similarity: number
   /** The textual fields as PostgreSQL matched them, when the group comes from a search. */
   searchText?: { title: string; otherWords: string[] }
+  /** The best `examNameScore` of the exams it is linked to, when the search looked for them. */
+  examText?: number
 }
 
 /**
@@ -127,7 +129,7 @@ export function queryTokens(query: string): QueryToken[] {
   })
 }
 
-const words = (text: string) => normalizeText(text).split(" ").filter(Boolean)
+export const words = (text: string) => normalizeText(text).split(" ").filter(Boolean)
 /** A Telegram tag's words: `PoliInformatica_2526` reads as "poli informatica 2526". */
 const tagWords = (tag: string | null) => (tag ? words(tag.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")) : [])
 /** A label path's words: `didattica.ing.lt.ingegneria-informatica` reads as "didattica ing lt ingegneria informatica". */
@@ -223,6 +225,9 @@ export const WEIGHTS = {
   /** Every word found, some only in the tag or the labels; plus a share of `inTitle` for the ones in the title. */
   allWords: 55,
   inTitle: 10,
+  /** The query is the name of an exam the group is for; or the name has every word, plus a share of `wholeWords`. */
+  exactExam: 78,
+  examWords: 60,
   /** Not every word found: trigram similarity times this. */
   similarity: 50,
   /** The current academic year, the next one, and each year back. */
@@ -251,8 +256,28 @@ export type ScoreOptions = {
 
 export type Score = { total: number; text: number; year: number; curation: number; context: number; signals: number }
 
-/** How relevant a group's words are to the query's tokens, from 0 to 100; 0 without tokens. */
-export function textScore(group: RankableGroup, tokens: readonly QueryToken[]): number {
+/** How well an exam's name, as words, answers the query's tokens: 0 unless it has every one that must be found. */
+export function examNameScore(name: readonly string[], tokens: readonly QueryToken[]): number {
+  if (tokens.length === 0) return 0
+  if (name.length === tokens.length && tokens.every((token, i) => token.exact.includes(name[i])))
+    return WEIGHTS.exactExam
+  let whole = 0
+  let required = 0
+  for (const token of tokens) {
+    if (!token.required) continue
+    const match = tokenMatch(token, name)
+    if (match === 0) return 0
+    required++
+    if (match === 1) whole++
+  }
+  return WEIGHTS.examWords + WEIGHTS.wholeWords * (whole / required)
+}
+
+/** How relevant a group is to the query's tokens, by its own words or its exams' names, from 0 to 100; 0 without tokens. */
+export const textScore = (group: RankableGroup, tokens: readonly QueryToken[]): number =>
+  Math.max(ownTextScore(group, tokens), tokens.length > 0 ? (group.examText ?? 0) : 0)
+
+function ownTextScore(group: RankableGroup, tokens: readonly QueryToken[]): number {
   if (tokens.length === 0) return 0
   const searchTitle = group.searchText?.title ?? group.title
   const title = words(searchTitle)
@@ -414,12 +439,18 @@ function clusterBy<T>(list: readonly T[], key: (item: T) => string): T[][] {
   return [...clusters.values()]
 }
 
-/** For recommendation lists: one group per duplicate title, the best-scoring one, and none labelled `no-reco`. */
-export function collapseDuplicates<T extends Ranked<RankableGroup>>(ranked: readonly T[]): T[] {
+/**
+ * For recommendation lists: one group per duplicate title, the best-scoring one, and none labelled `no-reco`. With
+ * `perPlatform`, a Telegram and a WhatsApp group of one title both stay: they are one group's two places to join.
+ */
+export function collapseDuplicates<T extends Ranked<RankableGroup>>(
+  ranked: readonly T[],
+  { perPlatform = false }: { perPlatform?: boolean } = {}
+): T[] {
   const bestByTitle = new Map<string, number>()
   ranked.forEach((group, index) => {
     if (!isRecommendable(group)) return
-    const key = duplicateKey(group.title)
+    const key = (perPlatform ? `${group.type}:` : "") + duplicateKey(group.title)
     const best = bestByTitle.get(key)
     if (best === undefined || group.score.total > ranked[best].score.total) bestByTitle.set(key, index)
   })

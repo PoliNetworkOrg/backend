@@ -3,6 +3,9 @@ import { z } from "zod"
 import { DB, SCHEMA } from "@/db"
 import { env } from "@/env"
 import { logger } from "@/logger"
+import { runCancellable } from "@/runtime/sql"
+import { withinLimit } from "@/utils/wait"
+import { type ExamNames, groupExamNames } from "./exam-names"
 import {
   compareSearches,
   countSearch,
@@ -36,6 +39,8 @@ const TG_GROUPS = SCHEMA.TG.groups
 const TG_LABELS = SCHEMA.TG.tgGroupLabelRelations
 const WA_GROUPS = SCHEMA.WA.waGroups
 const WA_LABELS = SCHEMA.WA.waGroupLabelRelations
+const TG_EXAMS = SCHEMA.TG.tgGroupExamLinks
+const WA_EXAMS = SCHEMA.WA.waGroupExamLinks
 const LABELS = SCHEMA.COMMON.groupLabels
 
 /** The optional `context` input of both search procedures. It only reorders results, and is never logged or stored. */
@@ -63,6 +68,8 @@ export type GroupSearchOptions = {
   now?: Date
   /** `groupSignals()` unless given, which follows the switch `groups-click-signals`. */
   signals?: GroupSignals
+  /** `groupExamNames()` unless given, which follows the switch `groups-exam-name-search`. */
+  examNames?: ExamNames
   db?: Pick<typeof DB, "execute">
   /** `GROUP_SEARCH_SERVING` unless given; tests and the replay set it. */
   serving?: GroupSearchServing
@@ -120,31 +127,54 @@ function wordConditions(search: GroupSearch, tokens: readonly QueryToken[]) {
   return { matches, similarity, normalQuery }
 }
 
-/** The query: every group of the platforms, with its labels, that passes the filters and contains every query word. */
-function groupSearchQuery(search: GroupSearch, tokens: readonly QueryToken[]): SQL {
+/** Every group of the platforms, with its labels, as the filters see it. `examCodes` keeps only the groups linked to them. */
+function groupBranches(search: GroupSearch, examCodes?: SQL): { found: SQL; filters: SQL[] } {
   const labelsOf = (relations: typeof TG_LABELS | typeof WA_LABELS, groupId: SQL) =>
     sql`coalesce((
       SELECT array_agg(${LABELS.label}::text ORDER BY ${LABELS.label})
       FROM ${relations} JOIN ${LABELS} ON ${LABELS.id} = ${relations.labelId}
       WHERE ${relations.groupId} = ${groupId}
     ), '{}'::text[])`
+  const where = (hide: typeof TG_GROUPS.hide | typeof WA_GROUPS.hide, groupId: SQL, links: SQL) => {
+    const conditions: SQL[] = []
+    if (!search.includeHidden) conditions.push(not(hide))
+    if (examCodes) conditions.push(sql`${groupId} IN (SELECT group_id FROM ${links} WHERE exam_code IN (${examCodes}))`)
+    return conditions.length ? sql`WHERE ${sql.join(conditions, sql` AND `)}` : sql``
+  }
   const branches: SQL[] = []
   if (search.platforms.includes("tg"))
     branches.push(sql`SELECT ${TG_GROUPS.telegramId} AS id, 'tg' AS type, ${TG_GROUPS.title} AS title,
       ${TG_GROUPS.tag} AS tag, ${TG_GROUPS.link} AS link, ${TG_GROUPS.hide} AS hide,
       ${labelsOf(TG_LABELS, sql`${TG_GROUPS.telegramId}`)} AS labels
-      FROM ${TG_GROUPS} ${search.includeHidden ? sql`` : sql`WHERE ${not(TG_GROUPS.hide)}`}`)
+      FROM ${TG_GROUPS} ${where(TG_GROUPS.hide, sql`${TG_GROUPS.telegramId}`, sql`${TG_EXAMS}`)}`)
   if (search.platforms.includes("wa"))
     branches.push(sql`SELECT ${WA_GROUPS.id} AS id, 'wa' AS type, ${WA_GROUPS.title} AS title,
       NULL::varchar AS tag, ${WA_GROUPS.link} AS link, ${WA_GROUPS.hide} AS hide,
       ${labelsOf(WA_LABELS, sql`${WA_GROUPS.id}`)} AS labels
-      FROM ${WA_GROUPS} ${search.includeHidden ? sql`` : sql`WHERE ${not(WA_GROUPS.hide)}`}`)
+      FROM ${WA_GROUPS} ${where(WA_GROUPS.hide, sql`${WA_GROUPS.id}`, sql`${WA_EXAMS}`)}`)
   if (branches.length === 0) throw new Error("Group search needs a platform")
 
   const filters: SQL[] = []
   if (search.requiredLabels?.length) filters.push(sql`labels && ${textArray(search.requiredLabels)}`)
   if (search.excludedLabels?.length) filters.push(sql`NOT (labels && ${textArray(search.excludedLabels)})`)
+  return { found: sql.join(branches, sql` UNION ALL `), filters }
+}
 
+/** The groups linked to one of these exams that pass the search's filters, each with the codes it is linked to. */
+function examGroupsQuery(search: GroupSearch, examCodes: readonly string[]): SQL {
+  const codes = sql`SELECT jsonb_array_elements_text(${JSON.stringify(examCodes)}::text::jsonb)`
+  const { found, filters } = groupBranches(search, codes)
+  const linked = (links: typeof TG_EXAMS | typeof WA_EXAMS) =>
+    sql`ARRAY(SELECT ${links.examCode} FROM ${links} WHERE ${links.groupId} = found.id)`
+  return sql`WITH found AS (${found})
+    SELECT found.*, 0 AS similarity, NULL AS search_title, NULL AS search_other_words,
+      CASE type WHEN 'tg' THEN ${linked(TG_EXAMS)} ELSE ${linked(WA_EXAMS)} END AS exam_codes
+    FROM found ${filters.length ? sql`WHERE ${sql.join(filters, sql` AND `)}` : sql``}`
+}
+
+/** The query: every group of the platforms, with its labels, that passes the filters and contains every query word. */
+function groupSearchQuery(search: GroupSearch, tokens: readonly QueryToken[]): SQL {
+  const { found, filters } = groupBranches(search)
   const { matches, similarity, normalQuery } = wordConditions(search, tokens)
   const searchTitle = normalQuery ? foldSearchText(sql`title`) : sql`NULL::text`
   const searchOthers = normalQuery
@@ -152,7 +182,7 @@ function groupSearchQuery(search: GroupSearch, tokens: readonly QueryToken[]): S
         || ' ' || array_to_string(labels, ' ')`)
     : sql`NULL::text`
 
-  return sql`WITH found AS (${sql.join(branches, sql` UNION ALL `)}),
+  return sql`WITH found AS (${found}),
     folded AS (
       SELECT *, ${searchTitle} AS search_title, ${searchOthers} AS search_others FROM found
       ${filters.length ? sql`WHERE ${sql.join(filters, sql` AND `)}` : sql``}
@@ -179,6 +209,7 @@ type Row = {
   search_other_words: string[] | null
 }
 
+type ExamRow = Row & { exam_codes: string[] }
 type GatedRow = Row & { source: "prepared" | "live" | "gate"; ready: boolean | null; stale: number | null }
 
 const toGroup = (row: Row): FoundGroup => ({
@@ -195,6 +226,52 @@ const toGroup = (row: Row): FoundGroup => ({
       ? { title: row.search_title, otherWords: row.search_other_words }
       : undefined,
 })
+
+/** How long a search waits for the groups of its exams, a read of a few milliseconds, before it answers without them. */
+const EXAM_GROUPS_LIMIT_MS = 1000
+const EXAM_GROUPS_DEADLINES = { statementTimeoutMs: EXAM_GROUPS_LIMIT_MS, lockTimeoutMs: 500 }
+
+/**
+ * The groups linked to an exam whose name has the query's words. They are looked up apart from the search itself, so the
+ * prepared text stays what it is compared with, and a failure or a slow read leaves the search without them.
+ */
+async function findByExam(
+  search: GroupSearch,
+  tokens: readonly QueryToken[],
+  { db, examNames = groupExamNames() }: GroupSearchOptions
+): Promise<FoundGroup[]> {
+  const exams = await examNames.find(tokens)
+  if (exams.size === 0) return []
+  try {
+    const query = examGroupsQuery(search, [...exams.keys()])
+    const rows = await withinLimit(
+      async (signal) =>
+        db
+          ? ((await db.execute(query)) as unknown as ExamRow[])
+          : runCancellable<ExamRow>(DB.$client, query, { ...EXAM_GROUPS_DEADLINES, signal }),
+      EXAM_GROUPS_LIMIT_MS
+    )
+    return rows.map((row) => ({
+      ...toGroup(row),
+      examText: Math.max(...row.exam_codes.map((examCode) => exams.get(examCode) ?? 0)),
+    }))
+  } catch (error) {
+    logger.warn({ code: sqlState(error) }, "[groups] could not search by exam name: searching without it")
+    return []
+  }
+}
+
+/** The search's groups, and after them the ones only an exam's name finds. */
+function withExamGroups(found: FoundGroup[], byExam: readonly FoundGroup[]): FoundGroup[] {
+  if (byExam.length === 0) return found
+  const others = new Map(byExam.map((group) => [groupKey(group), group]))
+  const merged = found.map((group) => {
+    const examText = others.get(groupKey(group))?.examText
+    others.delete(groupKey(group))
+    return examText === undefined ? group : { ...group, examText }
+  })
+  return [...merged, ...others.values()]
+}
 
 /**
  * Ranked group search, shared by `groups.search.search` (both platforms) and `tg.groups.search` (Telegram only).
@@ -227,8 +304,9 @@ export async function searchGroups(
       const badges = groupBadges(group, features.get(groupKey(group)))
       return badges ? { ...group, badges } : group
     })
+  const byExam = findByExam(search, tokens, options)
   const served = async (rows: readonly Row[]) => {
-    const groups = rows.map(toGroup)
+    const groups = withExamGroups(rows.map(toGroup), await byExam)
     const features = await signals.features(groups.map(groupKey))
     return page(rank(groups, features), features)
   }
@@ -282,5 +360,5 @@ export async function searchGroups(
     limit: search.limit,
   })
   if (difference) recordDifference(difference)
-  return page(ranked, features)
+  return (await byExam).length > 0 ? served(result.live) : page(ranked, features)
 }

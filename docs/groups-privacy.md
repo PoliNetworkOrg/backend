@@ -121,8 +121,9 @@ counter of our own:
 ### Remembered course
 
 A student can save their course in the browser's `localStorage` by asking for it ("Questo è il mio corso"). Storing what
-the person asked to store needs no consent. The course travels in request bodies to build the page, and the backend neither
-stores nor logs it. It is not counted.
+the person asked to store needs no consent. The browser sends the course in request bodies to build the page, never in a
+URL. The website passes it to `groups.recommend` inside the cluster, and the backend neither stores nor logs it. It is not
+counted.
 
 ## Consent
 
