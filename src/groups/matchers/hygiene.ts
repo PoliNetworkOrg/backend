@@ -11,9 +11,9 @@ const OTHER_GROUP = /\buse the other(?: group)?\b|\bus(?:a|ate) l['’]altro\b/i
 /** A group made to try something: "TEST BOT TS", "gruppo test 2". */
 const TRIAL = /^\P{L}*(?:(?:gruppo|group|search)\s+)?(?:di\s+)?test\b/iu
 const TEST = /\bTEST\b/
-/** Tests that people sit: the entrance test, and language ones. */
+/** Tests that people sit: the entrance test, by any of its names, and language ones. */
 const REAL_TEST =
-  /\b(?:ingress\w*|ammission\w*|admission\w*|tol|preparazion\w*|architettura|design|ingegneria|engineering|medicina|inglese|english|toefl|ielts)\b/i
+  /\b(?:ingress\w*|ammission\w*|admission\w*|tolc?|arched|ofa|preparazion\w*|architettura|design|ingegneria|engineering|medicina|inglese|english|toefl|ielts)\b/i
 /** What is left of a trial's title when it says nothing else. */
 const TRIAL_WORDS = /\b(?:gruppo|group|di|test|bot|prova|\d+)\b|\P{L}+/giu
 

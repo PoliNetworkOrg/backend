@@ -84,6 +84,45 @@ export async function tagGroup(db: Writer, group: GroupRef, label: string) {
 }
 
 /**
+ * Takes a label off a group and rejects every suggestion of it, or writes a rejected one if there was none, so the
+ * matchers don't give it back. Returns the removed relations: none when the group didn't have the label.
+ */
+export async function untagGroup(tx: Tx, group: GroupRef, label: string, sub: string) {
+  await lockGroup(tx, group)
+  const { labelId } = await groupAndLabel(tx, group, label)
+  const { groupId, platform } = group
+  const removed =
+    platform === "tg"
+      ? await tx
+          .delete(TG_LABELS)
+          .where(and(eq(TG_LABELS.groupId, groupId), eq(TG_LABELS.labelId, labelId)))
+          .returning()
+      : await tx
+          .delete(WA_LABELS)
+          .where(and(eq(WA_LABELS.groupId, groupId), eq(WA_LABELS.labelId, labelId)))
+          .returning()
+  if (removed.length === 0) return removed
+  const suggestion = { kind: label === NO_RECO_LABEL ? "no_reco" : "label", platform, groupId, value: label } as const
+  const refused = { status: "rejected", decidedBy: sub, decidedAt: sql`now()` } as const
+  await tx
+    .update(SUGGESTIONS)
+    .set(refused)
+    .where(
+      and(
+        eq(SUGGESTIONS.platform, platform),
+        eq(SUGGESTIONS.groupId, groupId),
+        eq(SUGGESTIONS.kind, suggestion.kind),
+        eq(SUGGESTIONS.value, label)
+      )
+    )
+  await tx
+    .insert(SUGGESTIONS)
+    .values({ ...suggestion, ...refused, confidence: "low", source: "matcher", reason: "Removed by hand" })
+    .onConflictDoNothing()
+  return removed
+}
+
+/**
  * Creates the label a suggestion needs when it is missing: a course's next cohort (`….26-27`), with the colour of the
  * course's label, or the reserved `no-reco`. Any other missing label is refused by {@link tagGroup}. Returns the new
  * label, or null when there was nothing to create.

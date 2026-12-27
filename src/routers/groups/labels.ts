@@ -1,9 +1,9 @@
-import { and, eq, sql } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
 import { env } from "@/env"
-import { groupAndLabel, tagGroup } from "@/groups/changes"
+import { tagGroup, untagGroup } from "@/groups/changes"
 import { missingCohorts } from "@/groups/cohorts"
 import { currentAcademicYear } from "@/groups/ranking"
 import { authorOf } from "@/idp/author"
@@ -156,6 +156,7 @@ export default createTRPCRouter({
       return result
     }),
 
+  /** Also rejects the label for this group, even if nothing suggested it, so the matchers don't bring it back. */
   untagGroup: policy(dashboard("groups:labels:write"))
     .meta(audit.full())
     .input(
@@ -169,16 +170,8 @@ export default createTRPCRouter({
       const { groupId, type, label } = input
       ctx.audit.set({ target: { type: `${type}.group`, id: groupId } })
 
-      const { labelId } = await groupAndLabel(DB, { platform: type, groupId }, label)
-
-      const result =
-        type === "tg"
-          ? await DB.delete(TG_RELATIONS)
-              .where(and(eq(TG_RELATIONS.groupId, groupId), eq(TG_RELATIONS.labelId, labelId)))
-              .returning()
-          : await DB.delete(WA_RELATIONS)
-              .where(and(eq(WA_RELATIONS.groupId, groupId), eq(WA_RELATIONS.labelId, labelId)))
-              .returning()
+      const { sub } = authorOf(ctx.actor)
+      const result = await DB.transaction((tx) => untagGroup(tx, { platform: type, groupId }, label, sub))
       // The group may not have had the label: then nothing changed.
       if (result.length === 0) ctx.audit.skip()
       else ctx.audit.set({ before: { label } })

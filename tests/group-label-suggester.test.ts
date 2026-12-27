@@ -105,7 +105,7 @@ describe("course and cohort labels", () => {
     ["Polimi Aerospaziale LT ✈️", "triennale.ingegneria-aerospaziale"],
     ["Aerospaziale Matricole 24-25", "triennale.ingegneria-aerospaziale.24-25"],
     ["Ingegneria informatica 24/25 PoliMi Cremona", "triennale.ingegneria-informatica-cremona.24-25"],
-    ["Polimi Informatica Leonardo 2026/2027", "triennale.ingegneria-informatica-leonardo.26-27"],
+    ["Ingegneria Informatica Leonardo 2026/2027", "triennale.ingegneria-informatica-leonardo.26-27"],
     ["Polimi Aerospaziale 2025 2026", "triennale.ingegneria-aerospaziale.25-26"],
     ["Ingegneria Informatica Online Polimi", "triennale.ingegneria-informatica-online"],
     ["Polimi Gestionale Bovisa", "triennale.ingegneria-gestionale-bovisa"],
@@ -123,6 +123,13 @@ describe("course and cohort labels", () => {
     ["Polimi Elettronica", "triennale.ingegneria-elettronica"],
   ])("is sure of %s", (title, label) => {
     expect(courseLabels(title)).toEqual([[label, "exact"]])
+  })
+
+  it("is not sure of a name that an exam has too", () => {
+    expect(courseLabels("Polimi Informatica Leonardo 2026/2027")).toEqual([
+      ["triennale.ingegneria-informatica-leonardo.26-27", "high"],
+    ])
+    expect(courseLabels("INFORMATICA LM")).toEqual([["magistrale.computer-science-engineering", "high"]])
   })
 
   it("leaves a course that two schools list to a person, with both its labels", () => {
@@ -395,6 +402,10 @@ describe("junk", () => {
     "Gruppo Preparazione Test Architettura",
     "TEST D'INGRESSO INGEGNERIA 2026",
     "Test di ammissione Design",
+    "Test TOLC 2026",
+    "TEST TOL",
+    "TEST ARCHED 2026",
+    "Test OFA",
     "Software Testing",
     "Statistica - test e stime",
     "Contest di fotografia",

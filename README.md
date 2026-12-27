@@ -1008,14 +1008,21 @@ people's decisions wait for each other (`holdOffMatchers` in `src/groups/changes
 - **Campus and language tags** (`leonardo`, `online`, `ita`, `eng`…), if the label exists and the group has none of its
   kind: the course's, if it has only one, or else what the title says ("[ENG]", "Bovisa").
 - **Cohorts that are over.** `no-reco` for a group whose last cohort began at least as many academic years ago as its
-  course lasts: 3 for a bachelor, 2 for a master, 5 for a single-cycle course.
+  course lasts: 3 for a bachelor, 2 for a master, 5 for a single-cycle course. Not for an exam's group, unless it has a
+  course's label.
 - **Junk** (`hygiene.ts`). `hide` for tests, closed groups and copies, by their title. Groups of one platform with the
   same title get `no-reco`, or `hide` without an invite link: **all of them do, so accept all but the one to keep**. If
   their labels differ they are not copies, but one without labels can be a copy of each of them: then keep every group
-  whose labels set it apart, and set aside the one without. Groups labelled `extra` are checked for junk only.
+  whose labels set it apart, and set aside the one without. Groups labelled `extra` are checked for junk only. A
+  group that a person refused to hide is read like any other, whatever its title says.
 
-A pending `label`, `hide` or `no_reco` suggestion is withdrawn by the next run when it no longer holds: the title
-changed, a person chose the label, the other copy is gone.
+A pending suggestion of any kind but `exam` is withdrawn by the next run when it no longer holds: the title changed, a
+person chose the label, the other copy is gone, the matcher reads a label better. One that still holds gets the run's
+confidence and reason, so a label becomes `exact` once a person has confirmed its courses, and goes on waiting for a
+person.
+
+Taking a label off a group (`groups.labels.untagGroup`) rejects its suggestion, or writes a rejected one if nothing had
+suggested it, so the matchers don't bring the label back.
 
 | Confidence | Exams, and courses for labels |
 | --- | --- |
@@ -1030,13 +1037,14 @@ or with one already rejected. Set it to `off` to leave every match in the queue.
 
 **Automatic labels.** Off by default, because labels decide what the website shows. The [switch](#switches)
 `groups-label-auto-accept` gives a group its course's or cohort's label at once when the match is `exact`: the course's
-name, only one label that fits, and a crosswalk that a person confirmed. A person still decides on a cohort whose label doesn't exist yet or
-that is over, and for a group with a label they refused.
+name, only one label that fits, and a crosswalk that a person confirmed. A person still decides on a cohort whose label
+doesn't exist yet or that is over, for a group with a label they refused, and on every suggestion that was already
+waiting.
 
 | Confidence | Labels for groups |
 | --- | --- |
 | `exact` | the course's whole name, or the name without "Ingegneria" next to "Polimi", a level or "Matricole" ("Polimi Aerospaziale"); only one label fits |
-| `high` | the same, through a crosswalk nobody confirmed; the name without "Ingegneria" and nothing next to it; tags, tests, closed groups, past cohorts |
+| `high` | the same, through a crosswalk nobody confirmed; the name without "Ingegneria" and nothing next to it; a name that an exam has too ("Polimi Chimica"); tags, tests, closed groups, past cohorts |
 | `medium` | several labels fit (two campuses, two schools, bachelor and master), part of a name, an acronym; groups with the same title |
 
 `tests/group-label-suggester.test.ts` lists the titles, and `tests/group-label-suggestions-postgres.fixture.ts` checks

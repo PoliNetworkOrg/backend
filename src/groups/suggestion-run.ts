@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm"
+import { and, eq, getTableColumns, inArray, sql } from "drizzle-orm"
 import { DB, SCHEMA } from "@/db"
 import { env } from "@/env"
 import { logger } from "@/logger"
@@ -15,8 +15,8 @@ import { DUPLICATE_VALUE, type SuggestionKind } from "./suggestion-kinds"
 
 /*
  * The run of the matchers (README.md, "Suggestions"): every visible group and course label against the catalogue, and
- * the groups against each other, each night and on demand. It only adds what its source never proposed, so running it
- * again changes nothing.
+ * the groups against each other, each night and on demand. It adds what its source never proposed, and brings what
+ * still waits for a person up to date, so running it again changes nothing.
  */
 
 const TG_GROUPS = SCHEMA.TG.groups
@@ -169,6 +169,8 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     for (const row of refused) if (row.kind === "exam") curated.add(key(row))
     /** Groups a person refused a label for: the next ones wait for them. */
     const labelRefused = new Set(refused.filter((row) => row.kind === "label").map((row) => key(row)))
+    /** Groups a person refused to hide: whatever their title says, they are not junk. */
+    const hideRefused = new Set(refused.filter((row) => row.kind === "hide").map((row) => key(row)))
 
     const match = examMatcher(catalogue.exams, courseIndex(catalogue.courses))
     const proposals: NewSuggestion[] = []
@@ -233,7 +235,7 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     const junk = new Set<string>()
     for (const group of groups) {
       const about = { platform: group.platform, groupId: group.groupId, source: "matcher" } as const
-      const found = matchJunk(group.title)
+      const found = hideRefused.has(key(group)) ? null : matchJunk(group.title)
       if (found) {
         junk.add(key(group))
         proposals.push({ kind: "hide", value: "hide", ...about, ...found })
@@ -264,7 +266,9 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
           ...(accepted ? { status: "accepted", decidedAt: new Date() } : {}),
         })
       }
-      if (pastCohort && !group.labels.includes(NO_RECO_LABEL))
+      // An exam outlives the cohort its group was made for, unless a person said that the group is the cohort's.
+      const isCohort = !isExam || group.labels.some(isCourseLabel)
+      if (pastCohort && isCohort && !group.labels.includes(NO_RECO_LABEL))
         proposals.push({ kind: "no_reco", value: NO_RECO_LABEL, ...about, ...pastCohort })
     }
     for (const { group, kind, reason } of findDuplicates(groups.filter((group) => !junk.has(key(group)))))
@@ -279,16 +283,7 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
       })
 
     const withdrawn = await withdrawStale(tx, proposals)
-    // What this source proposed before, whatever was decided, stays as it is.
-    const created: (typeof SUGGESTIONS.$inferSelect)[] = []
-    for (let start = 0; start < proposals.length; start += BATCH)
-      created.push(
-        ...(await tx
-          .insert(SUGGESTIONS)
-          .values(proposals.slice(start, start + BATCH))
-          .onConflictDoNothing()
-          .returning())
-      )
+    const created = await writeProposals(tx, proposals)
 
     const titles = new Map(groups.map((group) => [key(group), group.title]))
     const accepted: AcceptedLink[] = []
@@ -324,14 +319,56 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
   })
 }
 
+/** What a source proposes only once, as in `common_group_suggestions_once`. */
+const proposalKey = (row: Pick<NewSuggestion, "kind" | "platform" | "groupId" | "labelId" | "value">) =>
+  [row.kind, row.platform, row.groupId, row.labelId, row.value].map((part) => part ?? "").join("|")
+
 /**
- * Takes back the pending suggestions about groups that no longer hold: the title changed, a person chose the label, or
- * the other copy is gone. Nobody has decided on them, so they can come back. Those about exams and course labels stay.
+ * Writes the proposals and returns the new ones. One that still waits for a person gets today's confidence and reason,
+ * since confirming a label's courses makes its groups' labels surer, and goes on waiting. A decided one stays as it is.
+ */
+async function writeProposals(tx: Tx, proposals: readonly NewSuggestion[]) {
+  // One statement can't update a row twice.
+  const seen = new Set<string>()
+  const unique = proposals.filter((row) => !seen.has(proposalKey(row)) && seen.add(proposalKey(row)))
+  const { confidence, reason, courseCode, campus } = SUGGESTIONS
+  const created: (typeof SUGGESTIONS.$inferSelect)[] = []
+  for (let start = 0; start < unique.length; start += BATCH) {
+    const written = await tx
+      .insert(SUGGESTIONS)
+      .values(unique.slice(start, start + BATCH))
+      .onConflictDoUpdate({
+        target: [
+          SUGGESTIONS.platform,
+          SUGGESTIONS.groupId,
+          SUGGESTIONS.labelId,
+          SUGGESTIONS.kind,
+          SUGGESTIONS.value,
+          SUGGESTIONS.source,
+        ],
+        set: {
+          confidence: sql`excluded.confidence`,
+          reason: sql`excluded.reason`,
+          courseCode: sql`excluded.course_code`,
+          campus: sql`excluded.campus`,
+        },
+        setWhere: sql`${SUGGESTIONS.status} = 'pending' AND (${confidence}, ${reason}, ${courseCode}, ${campus})
+          IS DISTINCT FROM (excluded.confidence, excluded.reason, excluded.course_code, excluded.campus)`,
+      })
+      // PostgreSQL sets `xmax` on a row it updated, not on one it inserted.
+      .returning({ ...getTableColumns(SUGGESTIONS), isNew: sql<boolean>`xmax = 0` })
+    for (const { isNew, ...row } of written) if (isNew) created.push(row)
+  }
+  return created
+}
+
+/**
+ * Takes back the pending suggestions that no longer hold: a group's title changed, a person chose the label, the other
+ * copy is gone, or a label's courses are read better. Nobody has decided on them, so they can come back. Those about
+ * exams stay.
  */
 async function withdrawStale(tx: Tx, proposals: readonly NewSuggestion[]): Promise<number> {
-  const key = (row: Pick<NewSuggestion, "kind" | "platform" | "groupId" | "value">) =>
-    [row.kind, row.platform, row.groupId, row.value].join("|")
-  const current = new Set(proposals.map(key))
+  const current = new Set(proposals.map(proposalKey))
   const waiting = await tx
     .select()
     .from(SUGGESTIONS)
@@ -339,10 +376,10 @@ async function withdrawStale(tx: Tx, proposals: readonly NewSuggestion[]): Promi
       and(
         eq(SUGGESTIONS.source, "matcher"),
         eq(SUGGESTIONS.status, "pending"),
-        inArray(SUGGESTIONS.kind, ["label", "hide", "no_reco"])
+        inArray(SUGGESTIONS.kind, ["label", "label_course", "hide", "no_reco"])
       )
     )
-  const stale = waiting.filter((row) => !current.has(key(row))).map((row) => row.id)
+  const stale = waiting.filter((row) => !current.has(proposalKey(row))).map((row) => row.id)
   for (let start = 0; start < stale.length; start += BATCH)
     await tx.delete(SUGGESTIONS).where(inArray(SUGGESTIONS.id, stale.slice(start, start + BATCH)))
   return stale.length

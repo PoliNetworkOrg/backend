@@ -135,7 +135,8 @@ export type CourseTitleMatch = {
   courses: CatalogueCourse[]
   /**
    * `exact`: a course's whole name, or the name without "Ingegneria" in a title that says to be a course's group, such
-   * as "Polimi Aerospaziale". `high`: that name alone. `medium`: part of a name, or a doubt.
+   * as "Polimi Aerospaziale". `high`: that name alone, or one that an exam has too, such as "Polimi Chimica".
+   * `medium`: part of a name, or a doubt.
    */
   confidence: Exclude<SuggestionConfidence, "low">
 }
@@ -242,7 +243,7 @@ export function courseTitleMatcher(
       (!title.marked && (isExam || title.section))
     return {
       courses: (there.length > 0 ? there : all).map(({ course }) => course),
-      confidence: doubtful ? "medium" : found.how === "full" || title.marked ? "exact" : "high",
+      confidence: doubtful ? "medium" : (found.how === "full" || title.marked) && !isExam ? "exact" : "high",
     }
   }
 

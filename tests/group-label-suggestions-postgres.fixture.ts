@@ -233,6 +233,53 @@ try {
   await idOf(20, "no-reco")
   checked.push("the group kept from two copies is still proposed when its cohort ends")
 
+  // A group that a person refused to hide is not junk, whatever its title says.
+  await tg(22, "[Gruppo chiuso] Bovisa")
+  await run()
+  assert.deepEqual(brief((await queue()).filter((row) => row.groupId === 22)), [[22, "hide", "hide", "high"]])
+  await editor.suggestions.reject({ id: await idOf(22, "hide") })
+  await run()
+  assert.deepEqual(brief((await queue()).filter((row) => row.groupId === 22)), [[22, "label", "bovisa", "high"]])
+  await connection`DELETE FROM tg_groups WHERE telegram_id = 22`
+  checked.push("a group that a person refused to hide gets the other suggestions")
+
+  // A finished cohort sets aside its course's group, not the group of an exam that also names a year.
+  await tg(23, "Ingegneria Aerospaziale 20/21")
+  await tg(24, "Ingegneria Aerospaziale LT 20/21")
+  await connection`INSERT INTO tg_group_exam_links (group_id, exam_code, source, created_by_sub)
+    VALUES (24, '100001', 'manual', 'usr_a')`
+  await run()
+  await idOf(23, "no-reco")
+  assert.ok(!(await queue()).some((row) => row.groupId === 24 && row.kind === "no_reco"))
+  await connection`DELETE FROM tg_groups WHERE telegram_id IN (23, 24)`
+  checked.push("an exam's group is not set aside with a cohort")
+
+  // Confirming a label's courses makes the suggestions that wait surer, and they go on waiting. A course the matcher
+  // no longer finds for a label leaves the queue.
+  await tg(25, "Ingegneria Informatica Leonardo")
+  await run()
+  const waiting = await idOf(25, INFO)
+  assert.equal((await queue()).find((row) => row.id === waiting)?.confidence, "high")
+  await connection`INSERT INTO common_group_label_courses (label_id, course_code, source, created_by_sub)
+    VALUES (${info}, 3, 'manual', 'test')`
+  await connection`INSERT INTO common_group_suggestions (kind, label_id, value, confidence, source, reason)
+    VALUES ('label_course', ${info}, '4', 'exact', 'matcher', 'test'), ('label_course', ${info}, '4', 'low', 'llm', 'test')`
+  const surer = await run({ autoLabel: true })
+  assert.equal(surer.pending.label, 0)
+  assert.equal(await idOf(25, INFO), waiting)
+  assert.equal((await queue()).find((row) => row.id === waiting)?.confidence, "exact")
+  assert.deepEqual(await labelsOf(25), [])
+  assert.deepEqual(
+    [
+      ...(await connection`SELECT source FROM common_group_suggestions
+        WHERE kind = 'label_course' AND label_id = ${info} AND value = '4'`),
+    ].map((row) => row.source),
+    ["llm"]
+  )
+  await connection`DELETE FROM common_group_label_courses WHERE label_id = ${info}`
+  await connection`DELETE FROM tg_groups WHERE telegram_id = 25`
+  checked.push("a waiting suggestion follows the crosswalk, and a wrong course for a label is withdrawn")
+
   // The switch, through the router: exact labels only, and only those that exist and are current.
   await DB.insert(SCHEMA.COMMON.switches).values({
     name: "groups-label-auto-accept",
@@ -277,7 +324,17 @@ try {
   await editor.labels.untagGroup({ type: "tg", groupId: 30, label: AERO })
   assert.equal((await editor.suggestions.run()).acceptedLabels, 0)
   assert.deepEqual(await labelsOf(30), [])
-  checked.push("a label given by the run and removed by a person is not given again")
+  assert.ok((await queue("rejected")).some((row) => row.groupId === 30 && row.value === AERO))
+  // Neither is one that a person gave and took away, which nothing had suggested.
+  await tg(37, "Ingegneria Aerospaziale")
+  await editor.labels.tagGroup({ type: "tg", groupId: 37, label: AERO })
+  await editor.labels.untagGroup({ type: "tg", groupId: 37, label: AERO })
+  await events()
+  assert.deepEqual(await editor.labels.untagGroup({ type: "tg", groupId: 37, label: AERO }), [])
+  assert.deepEqual(await events(), [])
+  assert.equal((await editor.suggestions.run()).acceptedLabels, 0)
+  assert.deepEqual(await labelsOf(37), [])
+  checked.push("a label that a person removed is not given again")
 
   const gaps = await viewer.labels.missingCohorts({ academicYear: 2026 })
   assert.deepEqual([gaps.academicYear, gaps.cohort], [2026, "26-27"])
