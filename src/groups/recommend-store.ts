@@ -15,6 +15,7 @@ import type {
   CoListed,
   CourseCatalogue,
   DirectoryGroup,
+  ExamName,
   LabelCourse,
   LoadedCourse,
   Placement,
@@ -218,6 +219,18 @@ export async function loadCoListed(db: Db, examCodes: readonly string[]): Promis
       JOIN ${EXAMS} ON ${EXAMS.academicYear} = beside.year AND ${EXAMS.examCode} = beside.exam
       LEFT JOIN ${COURSES} ON ${COURSES.code} = beside.code
       ORDER BY 1, 2, 5`
+  )
+}
+
+/** These exams' names in the newest year that has them, whether or not a course lists them. */
+export async function loadExamNames(db: Db, examCodes: readonly string[]): Promise<ExamName[]> {
+  if (examCodes.length === 0) return []
+  return rows<ExamName>(
+    db,
+    sql`SELECT DISTINCT ON (${EXAMS.examCode}) ${EXAMS.examCode} AS "examCode", ${EXAMS.nameIt} AS "nameIt",
+        ${EXAMS.nameEn} AS "nameEn"
+      FROM ${EXAMS} WHERE ${EXAMS.examCode} IN (${listOf(examCodes)})
+      ORDER BY ${EXAMS.examCode}, ${EXAMS.academicYear} DESC`
   )
 }
 

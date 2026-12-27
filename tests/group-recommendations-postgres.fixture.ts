@@ -141,6 +141,7 @@ try {
     CREMONA,
     `${CREMONA}.25-26`,
     GEST,
+    "didattica",
     "didattica.3i",
     "didattica.3i.triennale",
     "no-reco",
@@ -198,6 +199,7 @@ try {
   await add("wa", 11, "Informatica Cremona 25/26", { labels: [`${CREMONA}.25-26`] })
   await add("tg", 12, "Ingegneria 3I", { labels: ["didattica.3i"] })
   await add("tg", 13, "Triennali 3I", { labels: ["didattica.3i.triennale"] })
+  await add("tg", 15, "Matricole Polimi", { labels: ["didattica"] })
   await add("tg", 14, "Ingegneria Gestionale", { labels: [GEST] })
   await add("tg", 7, "Analisi 1 ~ A-CM", { exams: [EXAM.analisi] })
   await add("wa", 7, "Algoritmi", { exams: [EXAM.algoritmi], pushed: false })
@@ -257,6 +259,7 @@ try {
     { code: "course", course: LEONARDO },
     { code: "school", school: "didattica.3i" },
     { code: "level", level: "didattica.3i.triennale" },
+    { code: "everyCourse" },
     { code: "cohort", course: LEONARDO, academicYear: 2026 },
     { code: "examsOfYear", studyYear: 1 },
     { code: "examsOfYear", studyYear: 2 },
@@ -267,6 +270,7 @@ try {
     ["tg:1", "wa:1"],
     "both platforms, no year, no-reco or hidden one"
   )
+  assert.deepEqual(groupsIn(leonardo, "everyCourse"), ["tg:15"])
   assert.deepEqual(groupsIn(leonardo, "cohort"), ["tg:2"])
   checked.push("the sections and their order, without hidden, no-reco and past groups")
 
@@ -421,6 +425,26 @@ try {
     assert.deepEqual(await related(platform, id), [], `nothing for ${platform}:${id}`)
   assert.deepEqual((await related("tg", 28)).map(key).sort(), ["tg:1", "tg:2", "wa:1", "wa:11"], "an exam of 2024 only")
   checked.push("related groups through exams, the most specific first, and none for hidden or unknown groups")
+
+  // Only a table that every course shares lists this exam, and it still has a name.
+  await add("tg", 40, "Scrittura A", { exams: [EXAM.scrittura] })
+  await add("tg", 41, "Scrittura B", { exams: [EXAM.scrittura] })
+  const scrittura = await related("tg", 40)
+  assert.deepEqual(scrittura.map(key), ["tg:41"])
+  assert.deepEqual(scrittura[0].reason, {
+    code: "sameExam",
+    exam: { examCode: EXAM.scrittura, nameIt: "SCRITTURA CREATIVA", nameEn: "CREATIVE WRITING" },
+  })
+  // Of two groups with one title, the closer one stays, even if the other has a better score.
+  await add("tg", 42, "Esercizi", { exams: [EXAM.informatica] })
+  await add("tg", 43, "Esercizi", { exams: [EXAM.robotica, EXAM.analisi], labels: ["eng"] })
+  const english = await related("tg", 25, { context: { course: LEONARDO, lang: "en" } })
+  assert.deepEqual(
+    english.filter(({ title }) => title === "Esercizi").map((group) => [key(group), group.reason.code]),
+    [["tg:42", "sameExam"]]
+  )
+  await connection`DELETE FROM tg_groups WHERE telegram_id BETWEEN 40 AND 43`
+  checked.push("related groups have their exam's name, and the closer of two with one title stays")
 
   // --- Popular groups, from synthetic clicks
   assert.deepEqual(await website.popular({}), { groups: [] }, "the switch is off")

@@ -16,7 +16,7 @@ it.skipIf(!process.env.SEED_TEST_DB_PORT)(
     )
     const lines = stdout.trim().split("\n")
     const result = JSON.parse(lines.at(-1) ?? "{}")
-    expect(result.checked).toHaveLength(14)
+    expect(result.checked).toHaveLength(15)
     // The fixture logs at the lowest level: neither the course asked for nor a group found is ever there.
     const logged = [...lines.slice(0, -1), stderr].join("\n")
     expect(logged).toContain("recommend.forContext")

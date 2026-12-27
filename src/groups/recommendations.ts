@@ -24,7 +24,15 @@ import {
   type Section,
   sectionsFor,
 } from "./recommend"
-import { type Db, loadCatalogue, loadCoListed, loadCourses, loadDirectory, loadLabelCourses } from "./recommend-store"
+import {
+  type Db,
+  loadCatalogue,
+  loadCoListed,
+  loadCourses,
+  loadDirectory,
+  loadExamNames,
+  loadLabelCourses,
+} from "./recommend-store"
 import { groupSignals } from "./signals"
 
 export type RecommendOptions = {
@@ -98,11 +106,10 @@ export const recommendRelated = (
     const source = groups.find((group) => group.type === input.platform && group.id === input.groupId)
     if (!source || source.exams.length === 0) return { groups: [] }
     const { context } = input
-    const [coListed, read, ranking] = await Promise.all([
-      loadCoListed(
-        using.db,
-        source.exams.map((exam) => exam.examCode)
-      ),
+    const examCodes = source.exams.map((exam) => exam.examCode)
+    const [coListed, examNames, read, ranking] = await Promise.all([
+      loadCoListed(using.db, examCodes),
+      loadExamNames(using.db, examCodes),
       context
         ? readContext(context, using)
         : loadLabelCourses(using.db).then((labelCourses) => ({ labelCourses, course: null })),
@@ -110,7 +117,7 @@ export const recommendRelated = (
     ])
     const within = context && read.course ? { context, course: read.course } : undefined
     return {
-      groups: relatedGroups(source, groups, coListed, read.labelCourses, ranking, {
+      groups: relatedGroups(source, groups, coListed, examNames, read.labelCourses, ranking, {
         context: within,
         limit: input.limit,
       }),

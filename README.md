@@ -1047,6 +1047,7 @@ write in their language; an empty section is left out. `limit` applies to each s
 | --- | --- |
 | `course` | the course's groups that name no academic year |
 | `school`, `level` | the groups labelled with exactly the course's school, then its level |
+| `everyCourse` | the groups labelled `didattica`, for the whole university, such as the freshmen's |
 | `cohort` | the groups of the cohort's year. While the current year has none, the previous year's: `academicYear` says which |
 | `examsOfYear` | the exams of one study year, in the catalogue's order, one section a year |
 | `electives` | the exams listed only in elective groups. Those open to every course are left out |
@@ -1069,7 +1070,8 @@ group without exams, hidden or unknown gets none.
 platform. Only groups that earned the badge are listed, never the numbers. It is empty while the click signals are off.
 
 In all three, hidden and `no-reco` groups are left out, and so are duplicates: one group per title on each platform, or
-one in all for popular lists. A group has its platform, id, title, labels, badges and `joinUrl`, its
+one in all for popular lists. Of two groups with one title `related` keeps the closer, `forContext` the one with the best
+score, and popular lists the most clicked. A group has its platform, id, title, labels, badges and `joinUrl`, its
 [short link](#short-links). `joinUrl` is null until the link has been pushed to polinet.cc, and always while the shortener
 isn't configured; the invite link itself is never returned.
 

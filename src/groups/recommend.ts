@@ -23,6 +23,8 @@ import {
   titleAcademicYears,
 } from "./ranking"
 
+/** The label of the groups for every course, such as the freshmen's. */
+const SITE_LABEL = "didattica"
 /** The label of the groups about no course: hobbies, flats, books. */
 const EXTRA_LABEL = "extra"
 /** How many groups a popular list has unless the caller says. */
@@ -112,6 +114,8 @@ export type GroupsReason =
   | { code: "course"; course: string }
   | { code: "school"; school: string }
   | { code: "level"; level: string }
+  /** For every course of the university. */
+  | { code: "everyCourse" }
   | { code: "cohort"; course: string; academicYear: number }
   | { code: "popular" }
 export type ExamsReason = { code: "examsOfYear"; studyYear: number } | { code: "electives" }
@@ -120,9 +124,9 @@ export type Section =
   | { kind: "groups"; reason: GroupsReason; groups: RecommendedGroup[] }
   | { kind: "exams"; reason: ExamsReason; exams: RecommendedExam[] }
 
-type ExamName = { examCode: string; nameIt: string; nameEn: string }
+export type ExamName = { examCode: string; nameIt: string; nameEn: string }
 export type RelatedReason =
-  /** Another group of the same exam, such as another section. Without names if no course lists the exam any more. */
+  /** Another group of the same exam, such as another section. Without names if no loaded year has the exam any more. */
   | { code: "sameExam"; exam: ExamName | { examCode: string; nameIt: null; nameEn: null } }
   /** A group of an exam that a course lists in the same study year and track. */
   | { code: "sameYear"; exam: ExamName }
@@ -342,6 +346,8 @@ function rankedSections(
   ]
   for (const school of parents(2)) add({ code: "school", school }, labelled(school))
   for (const level of parents(3)) add({ code: "level", level }, labelled(level))
+  // Alone it would make an unknown course look like one.
+  if (sections.length > 0 || course.catalogue) add({ code: "everyCourse" }, labelled(SITE_LABEL))
   for (const { label, cohort, academicYear } of byCourse) add({ code: "cohort", course: label, academicYear }, cohort)
 
   const byExam = groupsByExam(groups)
@@ -467,6 +473,7 @@ export function relatedGroups(
   source: DirectoryGroup,
   groups: readonly DirectoryGroup[],
   coListed: readonly CoListed[],
+  examNames: readonly ExamName[],
   labelCourses: readonly LabelCourse[],
   ranking: Ranking,
   options: { context?: { context: RecommendContext; course: ResolvedCourse }; limit: number }
@@ -490,11 +497,13 @@ export function relatedGroups(
     const listing = chosen ? rows.filter((row) => chosen.includes(row.courseCode)) : rows
     const codes = [...new Set(listing.map((row) => row.courseCode))]
 
-    const itself = rows.find((row) => row.examCode === seed.examCode)
     // An exam that nine courses list says little about any of them.
-    const seedCourses = itself?.courses ?? 1
-    const { examCode, nameIt, nameEn } = itself ?? { examCode: seed.examCode, nameIt: null, nameEn: null }
-    const exam = { examCode, nameIt, nameEn } as Extract<RelatedReason, { code: "sameExam" }>["exam"]
+    const seedCourses = rows.find((row) => row.examCode === seed.examCode)?.courses ?? 1
+    const exam = examNames.find((name) => name.examCode === seed.examCode) ?? {
+      examCode: seed.examCode,
+      nameIt: null,
+      nameEn: null,
+    }
     for (const group of editionsOf(byExam, seed.examCode, chosen))
       relate(group, { weight: SAME_EXAM, reason: { code: "sameExam", exam } })
 
@@ -520,14 +529,20 @@ export function relatedGroups(
   }
   related.delete(groupKey(source))
 
-  const ranked = rank(
-    groups.filter((group) => related.has(groupKey(group)) && !isCopy(group, source)),
-    ranking,
-    searchContext(within?.context, within?.course.labels ?? [])
+  const ranked = rankGroups(
+    groups.filter((group) => related.has(groupKey(group)) && isRecommendable(group) && !isCopy(group, source)),
+    undefined,
+    { ...ranking, context: searchContext(within?.context, within?.course.labels ?? []) }
   )
+  // The relation orders the groups before their score does, also among the ones with one title: the first of them stays.
+  const titles = new Set<string>()
   return ranked
     .map((group) => ({ group, ...(related.get(groupKey(group)) as Relation) }))
     .sort((a, b) => b.weight - a.weight)
+    .filter(({ group }) => {
+      const key = `${group.type}:${duplicateKey(group.title)}`
+      return !titles.has(key) && titles.add(key)
+    })
     .slice(0, options.limit)
     .map(({ group, reason }) => ({ ...toOutput(group, ranking), reason }))
 }
