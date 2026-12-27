@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { type CatalogueCourse, courseIndex, courseNames, matchCourseLabels } from "@/groups/matchers/courses"
 import { type CatalogueExam, examMatcher } from "@/groups/matchers/exams"
+import { learnSections, letterRange } from "@/groups/matchers/sections"
 import { canonicalWords, isSameWord, similarity } from "@/groups/matchers/text"
 
 // A small made-up catalogue with the shapes of the real one: equal names under several codes, names with the course in
@@ -28,6 +29,8 @@ const COURSES = [
   course(557, "Music and Acoustic Engineering", "master", ["Cremona"]),
   course(1029, "Product Service System Design", "master", ["Milano Bovisa"]),
   course(508, "Ingegneria per l'Ambiente e il Territorio", "bachelor", ["Milano Leonardo"]),
+  course(519, "Ingegneria dell'Automazione", "bachelor", ["Milano Leonardo"]),
+  course(523, "Ingegneria Elettronica", "bachelor", ["Milano Leonardo"]),
 ]
 const exam = (examCode: string, nameIt: string, nameEn: string, ...courseCodes: number[]): CatalogueExam => ({
   examCode,
@@ -69,6 +72,11 @@ const EXAMS = [
   exam("100025", "WORKSHOP", "WORKSHOP", 1021),
   exam("100026", "PROVA FINALE", "FINAL EXAM", 531),
   exam("100027", "SIGNALS AND SYSTEMS", "SIGNALS AND SYSTEMS", 542),
+  exam("100028", "MISURE", "MEASUREMENTS", 531, 519),
+  exam("100029", "MISURE", "MEASUREMENTS", 508),
+  exam("100030", "FONDAMENTI DI CHIMICA PER L'ELETTRONICA", "CHEMISTRY FOR ELECTRONICS", 523),
+  exam("100031", "FONDAMENTI DI MISURE", "INTRODUCTION TO MEASUREMENTS", 523),
+  exam("100032", "MISURA", "MEASURE", 523),
 ]
 const match = examMatcher(EXAMS, courseIndex(COURSES))
 /** The codes a title gets, and the level they share. */
@@ -166,6 +174,61 @@ describe("exam matcher", () => {
       { examCode: "100004", courseCode: null },
       { examCode: "100005", courseCode: null },
     ])
+  })
+
+  it.each([
+    "Misure [Aut – Info]",
+    "Misure [Info/Autom]",
+    "Misure (Informatica, Automazione)",
+  ])("reads a list of courses: %s", (title) => {
+    expect(found(title)).toEqual({ codes: ["100028"], confidence: "exact" })
+  })
+
+  it("takes a range in brackets for surnames, not for courses", () => {
+    expect(found("Misure [AUT-INF]")).toEqual({ codes: ["100028", "100029"], confidence: "exact" })
+    expect(found("Misure [Aut – Zzz]")).toEqual({ codes: ["100028", "100029"], confidence: "exact" })
+  })
+
+  it("proposes the named course's own exam when no exam of that name is its", () => {
+    expect(match("Fondamenti di Chimica - Elettronici")).toMatchObject([
+      { examCode: "100030", courseCode: 523, confidence: "high" },
+    ])
+    // With the words as they are: "Misura" is another exam.
+    expect(found("Misure [Elettronica]")).toEqual({ codes: ["100031"], confidence: "high" })
+  })
+
+  it("learns which courses a range of surnames is for from the groups with exams", () => {
+    expect(["ACSO ~ IM-PJ", "Fisica COS~FR", "ECONOMIA A – CM", "Analisi 1"].map(letterRange)).toEqual([
+      "IM-PJ",
+      "COS-FR",
+      "A-CM",
+      null,
+    ])
+    const sections = learnSections(
+      [
+        { title: "ACSO ~ A-CM", examCodes: ["100008"] },
+        { title: "Analisi 1 ~ A-CM", examCodes: ["100001"] },
+        // Two courses use this one.
+        { title: "ACSO ~ E-P", examCodes: ["100008"] },
+        { title: "Fisica Tecnica ~ E-P", examCodes: ["100004"] },
+        { title: "Room Acoustics ~ P-Z", examCodes: [] },
+        { title: "Room Acoustics", examCodes: ["100012"] },
+      ],
+      EXAMS
+    )
+    expect(sections).toEqual(new Map([["A-CM", new Set([531])]]))
+  })
+
+  it("prefers the exams of the courses a range is for, and leaves them to a person", () => {
+    const informatica = new Set([531])
+    expect(match("Misure ~ A-CM", informatica)).toMatchObject([
+      { examCode: "100028", courseCode: null, confidence: "high" },
+    ])
+    expect(match("Economia ~ A-CM", new Set([531]))).toEqual([])
+    // The title's own course wins, and a course without the exam says nothing.
+    expect(match("Misure [Ambiente] ~ A-CM", informatica)).toMatchObject([{ examCode: "100029", confidence: "exact" }])
+    expect(found("Misure ~ A-CM").codes).toEqual(["100028", "100029"])
+    expect(match("Room Acoustics ~ A-CM", informatica)).toMatchObject([{ examCode: "100012", confidence: "exact" }])
   })
 
   it("leaves to a person a name with something else in it, and a course that doesn't list the exam", () => {

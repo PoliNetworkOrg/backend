@@ -69,12 +69,14 @@ const withoutCodes = (text: string) =>
 /** More exams than this with one name, found loosely, say nothing ("Workshop"). An exact name has no limit. */
 const MAX_LOOSE_EXAMS = 12
 
-export type ExamMatcher = (title: string) => ExamMatch[]
+/** `likely`: the courses the group is probably for, when the title doesn't name one (`learnSections`). */
+export type ExamMatcher = (title: string, likely?: ReadonlySet<number>) => ExamMatch[]
 
 /**
  * Builds the exam matcher over a catalogue. It links a title to every exam with the matched name, since equal names in
  * different courses are different codes ("Analisi matematica 1" is one group for many of them), and only to the named
- * courses' ones when the title names a course.
+ * courses' ones when the title names a course. When none of these has that name, the exam of the named course with every
+ * word of the title is meant: "Elettronica [Informatica]" is its "Fondamenti di Elettronica". A person checks it.
  *
  * Levels, best first; a title stops at the first that finds something:
  * 1. `exact`: the title, without section, years and course, is an exam's Italian or English name.
@@ -121,10 +123,17 @@ export function examMatcher(catalogue: readonly CatalogueExam[], courses: Course
       found = found === null ? entries : found.intersection(entries)
       if (found.size === 0) return []
     }
-    const list = [...(found ?? [])]
-    const fewest = Math.min(...list.map((entry) => entry.words.length))
-    return list.filter((entry) => entry.words.length === fewest)
+    return shortest([...(found ?? [])])
   }
+
+  /** As `containing`, among the exams of the named courses. No typos: "Elettronica" is almost "Elettrotecnica". */
+  const ownContaining = (words: readonly string[], named: ReadonlySet<number>): Entry[] =>
+    shortest(
+      [...(byWord.get(words[0]) ?? [])].filter(
+        (entry) =>
+          words.every((word) => entry.words.includes(word)) && entry.exam.courseCodes.some((code) => named.has(code))
+      )
+    )
 
   /** The exams of the named courses, or all of them without any; each with the course it is an edition for. */
   const editions = (entries: readonly Entry[], named: ReadonlySet<number>) => {
@@ -171,14 +180,33 @@ export function examMatcher(catalogue: readonly CatalogueExam[], courses: Course
     const usable = reading.courseCodes.size > 0 || plain.length === 0 ? entries : plain
     const confidence =
       reading.courseCodes.size > 0 || plain.length > 0 ? "exact" : reading.words.length > 1 ? "high" : "medium"
+    if (usable.length > 0 && editions(usable, reading.courseCodes).length === 0) {
+      const own = ownContaining(reading.words, reading.courseCodes)
+      if (new Set(own.map((entry) => entry.words.join(" "))).size === 1)
+        return result(own, reading, "high", (name) => `Every word is in ${name}, an exam of the same course`)
+    }
     return result(usable, reading, confidence, (name) => `Same name as ${name}`)
   }
 
-  return (title) => {
+  /** As `exact`, with the likely courses as if the title named them; nothing when they have no such exam. */
+  const exactForLikely = (reading: Reading, likely: ReadonlySet<number>): ExamMatch[] => {
+    const codesOf = new Set(
+      catalogue.filter((exam) => exam.courseCodes.some((code) => likely.has(code))).map((exam) => exam.examCode)
+    )
+    return atMost("high", exact({ ...reading, courseCodes: new Set(likely) }))
+      .filter((match) => codesOf.has(match.examCode))
+      .map((match) => ({ ...match, courseCode: null }))
+  }
+
+  return (title, likely = new Set()) => {
     const readings = readTitle(title, courses)
     const courseGroup = title.search(COURSE_GROUP) >= 0
     /** An exact match, unless the words are a course's name too: "Meccanica" can be either, so a person checks. */
     const exactly = (reading: Reading) => {
+      if (likely.size > 0 && reading.courseCodes.size === 0 && !courseGroup) {
+        const matches = exactForLikely(reading, likely)
+        if (matches.length > 0) return matches
+      }
       if (reading.courseCodes.size > 0 || !courses.isCourseName(reading.words.join(" ")))
         return courseGroup ? atMost("medium", exact(reading)) : exact(reading)
       return courseGroup ? [] : atMost("medium", exact(reading))
@@ -239,6 +267,12 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V) {
   else map.set(key, [value])
 }
 
+/** The entries whose name has the fewest words. */
+function shortest(entries: readonly Entry[]): Entry[] {
+  const fewest = Math.min(...entries.map((entry) => entry.words.length))
+  return entries.filter((entry) => entry.words.length === fewest)
+}
+
 /** A title's parts, split at " - " and ": ". */
 const splitTitle = (title: string) => splitParts(cleanTitle(title))
 const splitParts = (text: string) =>
@@ -282,8 +316,9 @@ export function readTitle(title: string, courses: CourseIndex): Reading[] {
     let explained = true
     for (const leftover of leftOut) {
       const part = leftover.replace(NOISE, " ").trim()
-      if (canonicalWords(withoutSection(` ${part}`)).length === 0) continue
+      // Before the sections: "Aut – Info" has the shape of a range of surnames.
       const named = courses.named(part)
+      if (named.size === 0 && canonicalWords(withoutSection(` ${part}`)).length === 0) continue
       for (const code of named) courseCodes.add(code)
       if (named.size > 0 || PLACE_CODES.has(part)) continue
       if (ACRONYM.test(part)) acronyms.push(part)

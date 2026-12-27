@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { SQL } from "bun"
+import { sql } from "drizzle-orm"
 import type { Context } from "@/trpc"
 import { migratedDb } from "./fixtures/migrated-db"
 
@@ -28,6 +29,7 @@ try {
 
   const { createTRPCRouter } = await import("@/trpc")
   const { runMatchers } = await import("@/groups/suggestion-run")
+  const { examProgrammes } = await import("@/groups/exam-programmes")
   // Under `groups`, so the audit log has the paths the app router gives.
   const router = createTRPCRouter({ groups: (await import("@/routers/groups")).groupsRouter })
   const caller = (...permissions: string[]) =>
@@ -264,6 +266,18 @@ try {
         examCode: "100004",
         nameIt: "ALGORITMI E PRINCIPI DELL'INFORMATICA",
         nameEn: "ALGORITHMS AND PRINCIPLES OF COMPUTER SCIENCE",
+        courses: [
+          {
+            courseCode: 1,
+            name: "Ingegneria Informatica",
+            level: "bachelor",
+            studyYears: [2],
+            cfu: [10],
+            campuses: [],
+            languages: [],
+          },
+        ],
+        sharedTables: [],
       },
       course: null,
       label: null,
@@ -283,6 +297,69 @@ try {
   const everyone = caller("admin:access", "groups:labels:write", "tg:groups:manage", "wa:groups:manage")
   assert.equal((await everyone.suggestions.list({})).total, 7)
   checked.push("the list returns only what the caller could accept, with names")
+
+  // Rolled back: only these exams have an old regulation, a course nobody loaded and several places.
+  await DB.transaction(async (tx) => {
+    await tx.execute(sql`INSERT INTO polimi_courses (code, name, level, school, regulation, active, academic_year)
+      VALUES (4, 'Ingegneria Informatica', 'bachelor', '3i', '270', true, 2026)`)
+    await tx.execute(sql`INSERT INTO polimi_tracks (academic_year, course_code, track_code, name)
+      VALUES (2026, 4, 'I3I', 'Informatica'), (2026, 9, 'X9X', 'Sconosciuto'), (2024, 2, 'G1A', 'Gestionale')`)
+    await tx.execute(sql`INSERT INTO polimi_track_exams
+      (academic_year, course_code, track_code, study_year, exam_code, cfu, campus, languages, position, optional)
+      VALUES (2026, 4, 'I3I', 3, '100004', 5, 'CR', ARRAY['it'], 1, false),
+             (2026, 9, 'X9X', 1, '100005', 6, 'MI', ARRAY['en', 'it'], 1, false),
+             (2024, 2, 'G1A', 1, '100005', 8, 'BV', ARRAY['it'], 1, false)`)
+    const programmes = await examProgrammes(tx, ["100004", "100005", "100006", "100009", "100004"])
+    const informatica = { courseCode: 1, name: "Ingegneria Informatica", level: "bachelor" }
+    assert.deepEqual(
+      programmes,
+      new Map([
+        [
+          "100004",
+          {
+            courses: [{ ...informatica, studyYears: [2, 3], cfu: [5, 10], campuses: ["CR"], languages: ["it"] }],
+            sharedTables: [],
+          },
+        ],
+        [
+          "100005",
+          {
+            courses: [
+              {
+                courseCode: 9,
+                name: null,
+                level: null,
+                studyYears: [1],
+                cfu: [6],
+                campuses: ["MI"],
+                languages: ["en", "it"],
+              },
+              { ...informatica, studyYears: [], cfu: [5], campuses: [], languages: [] },
+            ],
+            sharedTables: [],
+          },
+        ],
+        ["100006", { courses: [], sharedTables: ["SOFT SKILLS"] }],
+      ])
+    )
+    throw rollback
+  }).catch((error) => assert.equal(error, rollback))
+  checked.push("an exam's courses are those of its newest year, with both regulations as one")
+
+  // A person's link says which course the range is for: 100001 is Informatica's, 100002 Gestionale's.
+  await DB.transaction(async (tx) => {
+    await tx.execute(sql`INSERT INTO tg_groups (telegram_id, title) VALUES (20, 'API ~ IM-PJ'), (21, 'Analisi 1 ~ IM-PJ'),
+      (22, 'Fondamenti Informatica polimi')`)
+    await tx.execute(sql`INSERT INTO tg_group_exam_links (group_id, exam_code, source, created_by_sub)
+      VALUES (20, '100004', 'manual', 'usr_editor')`)
+    await tx.execute(sql`INSERT INTO tg_group_label_relations (group_id, label_id) VALUES (22, ${informatica})`)
+    assert.equal((await runMatchers({ db: tx, autoAccept: true })).status, "done")
+    const found = await tx.execute(sql`SELECT group_id::int AS "groupId", value, confidence, status
+      FROM common_group_suggestions WHERE kind = 'exam' AND group_id >= 20 ORDER BY group_id, value`)
+    assert.deepEqual([...found], [{ groupId: 21, value: "100001", confidence: "high", status: "pending" }])
+    throw rollback
+  }).catch((error) => assert.equal(error, rollback))
+  checked.push("a range of surnames narrows the exams, and a course's group gets only exact ones")
 
   const ids = async (input: Parameters<typeof everyone.suggestions.list>[0]) =>
     (await everyone.suggestions.list(input)).items.map((item) => item.id)

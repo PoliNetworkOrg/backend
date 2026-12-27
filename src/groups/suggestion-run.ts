@@ -9,6 +9,7 @@ import { courseTargets, labelSuggester } from "./matchers/course-titles"
 import { courseIndex, matchCourseLabels } from "./matchers/courses"
 import { examMatcher } from "./matchers/exams"
 import { findDuplicates, matchJunk } from "./matchers/hygiene"
+import { learnSections, letterRange } from "./matchers/sections"
 import { canonicalWords } from "./matchers/text"
 import { currentAcademicYear, type GroupPlatform, NO_RECO_LABEL } from "./ranking"
 import { DUPLICATE_VALUE, type SuggestionKind } from "./suggestion-kinds"
@@ -139,6 +140,8 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     const curated = new Set<string>()
     /** Groups a person linked to an exam, by hand or by accepting it: they are not a course's. */
     const examGroups = new Set<string>()
+    /** The exams people linked each group to. */
+    const examsByPeople = new Map<string, string[]>()
     for (const platform of ["tg", "wa"] as const) {
       const LINKS = linksOf(platform)
       const rows = await tx
@@ -153,7 +156,10 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
       for (const row of rows) {
         linked.add(key({ platform, groupId: row.groupId }, row.examCode))
         if (row.source === "manual") curated.add(key({ platform, groupId: row.groupId }))
-        if (!isAutomatic(row)) examGroups.add(key({ platform, groupId: row.groupId }))
+        if (isAutomatic(row)) continue
+        const group = key({ platform, groupId: row.groupId })
+        examGroups.add(group)
+        examsByPeople.set(group, [...(examsByPeople.get(group) ?? []), row.examCode])
       }
     }
     const refused = await tx
@@ -173,14 +179,22 @@ export async function runMatchers(options: RunOptions = {}): Promise<MatcherRun>
     const hideRefused = new Set(refused.filter((row) => row.kind === "hide").map((row) => key(row)))
 
     const match = examMatcher(catalogue.exams, courseIndex(catalogue.courses))
+    // Only from people's links: the matcher's own would confirm themselves.
+    const sections = learnSections(
+      groups.map((group) => ({ title: group.title, examCodes: examsByPeople.get(key(group)) ?? [] })),
+      catalogue.exams
+    )
     const proposals: NewSuggestion[] = []
     const examTitles = new Set<string>()
     for (const group of groups) {
       if (isExtra(group)) continue
       // A group with a course's label is that course's group, whatever exam its title resembles.
-      const mayAccept = autoAccept && !curated.has(key(group)) && !group.labels.some(isCourseLabel)
-      for (const { examCode, courseCode, confidence, reason } of match(group.title)) {
-        if (confidence === "exact") examTitles.add(key(group))
+      const ofCourse = group.labels.some(isCourseLabel)
+      const mayAccept = autoAccept && !curated.has(key(group)) && !ofCourse
+      const likely = sections.get(letterRange(group.title) ?? "")
+      for (const { examCode, courseCode, confidence, reason } of match(group.title, likely)) {
+        if (confidence === "exact" || (likely && confidence === "high")) examTitles.add(key(group))
+        if (ofCourse && confidence !== "exact") continue
         if (linked.has(key(group, examCode))) continue
         const accepted = mayAccept && confidence === "exact"
         proposals.push({

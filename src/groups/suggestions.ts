@@ -18,6 +18,7 @@ import {
   type Tx,
   tagGroup,
 } from "./changes"
+import { examProgrammes } from "./exam-programmes"
 import { NO_RECO_LABEL } from "./ranking"
 import {
   SUGGESTION_CONFIDENCE,
@@ -137,11 +138,10 @@ export async function listSuggestions(db: typeof DB, can: Can, input: ListInput)
   const courseCodes = rows.flatMap(({ suggestion }) =>
     suggestion.kind === "label_course" ? [Number(suggestion.value)] : (suggestion.courseCode ?? [])
   )
-  const [exams, courses] = await Promise.all([
-    examNames(
-      db,
-      rows.flatMap(({ suggestion }) => (suggestion.kind === "exam" ? [suggestion.value] : []))
-    ),
+  const examCodes = rows.flatMap(({ suggestion }) => (suggestion.kind === "exam" ? [suggestion.value] : []))
+  const [exams, programmes, courses] = await Promise.all([
+    examNames(db, examCodes),
+    examProgrammes(db, examCodes),
     courseCodes.length
       ? db
           .select({ courseCode: COURSES.code, name: COURSES.name, level: COURSES.level, campuses: COURSES.campuses })
@@ -170,7 +170,15 @@ export async function listSuggestions(db: typeof DB, can: Can, input: ListInput)
             : null,
         /** The label to give the group, or the one to link to `course`. */
         label: row.kind === "label" ? row.value : row.kind === "no_reco" ? NO_RECO_LABEL : label,
-        exam: row.kind === "exam" ? { examCode: row.value, ...(names ?? { nameIt: null, nameEn: null }) } : null,
+        exam:
+          row.kind === "exam"
+            ? {
+                examCode: row.value,
+                ...(names ?? { nameIt: null, nameEn: null }),
+                /** Which courses it is for: many exams have the same name. */
+                ...(programmes.get(row.value) ?? { courses: [], sharedTables: [] }),
+              }
+            : null,
         course:
           courseCode === null
             ? null
