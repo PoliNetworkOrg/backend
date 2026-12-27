@@ -42,12 +42,14 @@ const TARGET: CourseTarget = {
   online: false,
   confirmed: true,
 }
+/** No course of the catalogue is linked to it, so it can say anything. */
+const UNMAPPED = "didattica.3i.triennale.mario-rossi"
 const index = courseIndex(COURSES)
 const candidates = candidateIndex({
   exams: EXAMS,
   courses: COURSES,
-  targets: [TARGET],
-  known: new Set([INFO, `${INFO}.24-25`]),
+  targets: [TARGET, { ...TARGET, path: UNMAPPED, courseCodes: new Set() }],
+  known: new Set([INFO, `${INFO}.24-25`, UNMAPPED]),
   index,
 })
 const FISICA = "exam:fisica tecnica"
@@ -79,6 +81,7 @@ describe("the title filter", () => {
     "Fond. di Economia [ENG] 24/25 25/26",
     "Polimi Informatica Leonardo 📚",
     "ORGANIZZAZIONE AZIENDALE B",
+    "Economia A",
   ])("lets %s go", (title) => expect(reasonOf(title)).toBeNull())
 
   it.each([
@@ -92,6 +95,8 @@ describe("the title filter", () => {
     "AXO",
     // Not the Latin alphabet: nobody can say here what it is.
     "Экономика",
+    "Economia 李",
+    "王",
     "Economìa Müller",
   ])("keeps %s, which can be a name", (title) => expect(reasonOf(title)).toBe("unknown-word"))
 
@@ -138,6 +143,11 @@ describe("the candidates", () => {
     expect(labelsOf("Informatici 25/26")).toEqual([INFO])
   })
 
+  it("never include a course label without a course, whose text nothing vouches for", () => {
+    expect(ask("Informatici", [`label:${UNMAPPED}`]).labels).toEqual([])
+    expect(candidates.names.some(({ key }) => key.includes("rossi"))).toBe(false)
+  })
+
   it("include what an acronym stands for, and compare the words without years and sections", () => {
     expect(candidates.byAcronym("AXO (ACSO)")).toEqual(["exam:architettura calcolatori sistemi operativi"])
     expect(candidates.textOf("Fond. di Economia 24/25 ~ PJ-ZZZ")).toBe("fondamenti economia")
@@ -162,6 +172,30 @@ describe("the answers", () => {
     expect(proposals("Fisica [Informatica]").map(({ value, courseCode }) => [value, courseCode])).toEqual([
       ["100002", 531],
     ])
+  })
+
+  it("tell apart two names that start with the same code, as an exam that was renamed", () => {
+    const renamed = candidateIndex({
+      exams: [
+        exam("100001", "ECONOMIA AZIENDALE", "ECONOMIA AZIENDALE"),
+        exam("100001", "ECONOMIA INDUSTRIALE", "ECONOMIA INDUSTRIALE"),
+        exam("100002", "ECONOMIA AZIENDALE", "ECONOMIA AZIENDALE"),
+        exam("100003", "ECONOMIA INDUSTRIALE", "ECONOMIA INDUSTRIALE"),
+      ],
+      courses: COURSES,
+      targets: [],
+      known: new Set(),
+      index,
+    })
+    const keys = ["exam:economia aziendale", "exam:economia industriale"]
+    const question = renamed.question(group("Economia"), keys, new Set())
+    expect(question.exams.map(({ value }) => value)).toEqual(["100001", "100001#2"])
+    const codes = (value: string) =>
+      readAnswers([question], [answer(value)], index).flatMap((outcome) =>
+        outcome.status === "proposed" ? outcome.proposals.map((proposal) => proposal.value) : []
+      )
+    expect(codes("100001")).toEqual(["100001", "100002"])
+    expect(codes("100001#2")).toEqual(["100001", "100003"])
   })
 
   it("are dropped when they are not a candidate of that group", () => {

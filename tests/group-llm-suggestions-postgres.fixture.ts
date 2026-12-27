@@ -33,6 +33,7 @@ try {
   const { createTRPCRouter } = await import("@/trpc")
   const { runMatchers } = await import("@/groups/suggestion-run")
   const { describePass, describePlan, planPass, runPass } = await import("../scripts/group-suggestions/run")
+  const { saveProposals } = await import("../scripts/group-suggestions/store")
   const { NO_DENYLIST, parseDenylist } = await import("../scripts/group-suggestions/title-filter")
   const router = createTRPCRouter({ groups: (await import("@/routers/groups")).groupsRouter })
   const editor = router.createCaller({
@@ -189,7 +190,7 @@ try {
   assert.match(report, /invalid, dropped: 1/)
   assert.match(
     report,
-    /\| Economia PJ-ZZZ \| ECONOMIA E ORGANIZZAZIONE AZIENDALE \| 100003, 100004 \| medium \| Test \| new \|/
+    /\| Economia PJ-ZZZ \| ECONOMIA E ORGANIZZAZIONE AZIENDALE \| 100003, 100004 \| medium \| `Test` \| new \|/
   )
   // The report goes on GitHub: no skipped title, no id and no link.
   assert.doesNotMatch(report, /Rossi|prof|70\d\d|secret/)
@@ -273,6 +274,41 @@ try {
     ["wa", 7001, "100003", "pending"],
   ])
   checked.push("a refused exam isn't offered again, and answers about what changed meanwhile are not written")
+
+  // The same checks in a dry run, and for an exam that is still there but that the course doesn't list any more.
+  await tg(7022, "Fisica tecnica [Informatica]")
+  await connection`INSERT INTO polimi_tracks (academic_year, course_code, track_code, name)
+    VALUES (2026, 1, 'AAA', 'Test')`
+  await connection`INSERT INTO polimi_track_exams
+      (academic_year, course_code, track_code, study_year, exam_code, cfu, position, optional)
+    VALUES (2026, 1, 'AAA', 1, '100005', 10, 1, false)`
+  const unlisting = scripted(
+    {
+      "Fisica tecnica [Informatica]": {
+        kind: "exam",
+        value: "100005",
+        reason: "See [this](https://example.com) @someone `x`",
+      },
+    },
+    () => connection`DELETE FROM polimi_track_exams WHERE exam_code = '100005'`
+  )
+  const unlisted = await pass(unlisting.model, true)
+  assert.deepEqual(
+    unlisted.result.sorted.stale.map(({ value, courseCode }) => [value, courseCode]),
+    [["100005", 1]]
+  )
+  const quoted = describePass(unlisted.plan, unlisting.model, unlisted.result)
+  assert.ok(quoted.includes("| `See [this](https://example.com) @someone 'x'` | out of date |"), quoted)
+  checked.push("a dry run checks again too, and what the model writes can't link or mention anybody")
+
+  // More rows than one statement can have, at eight parameters each.
+  const [target] = (await planPass(DB, DENY)).state.groups
+  const proposal = { kind: "exam", value: "100005", courseCode: null, name: "", confidence: "low", reason: "" } as const
+  const many = Array.from({ length: 9000 }, () => ({ ...proposal, group: target }))
+  const queued = (await queue()).length
+  assert.equal((await saveProposals(DB, many, DENY)).fresh.length, 9000)
+  assert.equal((await queue()).length, queued + 1)
+  checked.push("a large run is written in batches")
 
   // The script itself, without a key and with the fake model.
   const script = async (args: string[], env: Record<string, string> = {}) => {

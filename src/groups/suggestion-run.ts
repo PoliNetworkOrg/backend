@@ -27,7 +27,7 @@ const SUGGESTIONS = SCHEMA.COMMON.groupSuggestions
 type NewSuggestion = typeof SUGGESTIONS.$inferInsert
 
 /** PostgreSQL takes 65,535 parameters a statement. */
-const BATCH = 1000
+export const BATCH = 1000
 
 export type AcceptedLink = {
   platform: GroupPlatform

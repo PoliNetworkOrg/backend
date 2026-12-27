@@ -14,7 +14,7 @@ export type Group = { platform: GroupPlatform; groupId: number; title: string; l
 
 /** The exams with one Italian name: courses that share an exam's name have a code each. */
 export type ExamCandidate = {
-  /** The first of `codes`, which the model answers with. */
+  /** What the model answers with: the first of `codes`, numbered when another candidate of the question has it too. */
   value: string
   nameIt: string
   nameEn: string
@@ -68,7 +68,7 @@ export function candidateIndex(options: {
     if (acronym.length >= 3) acronyms.set(acronym, (acronyms.get(acronym) ?? new Set()).add(key))
   }
 
-  const exams = new Map<string, ExamCandidate>()
+  const exams = new Map<string, Omit<ExamCandidate, "value">>()
   for (const [name, all] of Map.groupBy(options.exams, (exam) => canonicalWords(exam.nameIt).join(" "))) {
     const codes = [...new Map(all.map(({ examCode, courseCodes }) => [examCode, { examCode, courseCodes }])).values()]
     if (!name || codes.length > MAX_CODES) continue
@@ -77,7 +77,6 @@ export function candidateIndex(options: {
       (code) => courseOf.get(code) ?? []
     )
     exams.set(key, {
-      value: codes[0].examCode,
       nameIt: all[0].nameIt,
       nameEn: all[0].nameEn,
       courses: [...new Set(listing.toSorted(newest).map((course) => course.name))].slice(0, MAX_COURSES),
@@ -90,6 +89,8 @@ export function candidateIndex(options: {
   for (const target of options.targets) {
     const key = `label:${target.path}`
     const courses = [...target.courseCodes].flatMap((code) => courseOf.get(code) ?? []).toSorted(newest)
+    // Anybody who can edit labels can write one, and its path is sent: only a course of the catalogue vouches for it.
+    if (courses.length === 0) continue
     const course = [...new Set(courses.map(({ name }) => name))].slice(0, 2).join(" or ")
     targets.set(key, { ...target, course, courseCode: options.index.single([...target.courseCodes]) })
     addName("label", key, target.path.split(".").at(-1)?.replaceAll("-", " ") ?? "")
@@ -113,7 +114,7 @@ export function candidateIndex(options: {
         if (exam) {
           // Without the codes a person already refused for the group.
           const codes = exam.codes.filter(({ examCode }) => !refused.has(valueKey("exam", examCode)))
-          if (codes.length > 0) question.exams.push({ ...exam, codes, value: codes[0].examCode })
+          if (codes.length > 0) question.exams.push({ ...exam, codes, value: unusedValue(question, codes[0].examCode) })
         }
         const target = targets.get(key)
         if (!target) continue
@@ -124,6 +125,14 @@ export function candidateIndex(options: {
       return question
     },
   }
+}
+
+/** An exam renamed over the years is a candidate under each name, with the same code. */
+function unusedValue({ exams }: Question, examCode: string): string {
+  const used = new Set(exams.map(({ value }) => value))
+  let value = examCode
+  for (let n = 2; used.has(value); n++) value = `${examCode}#${n}`
+  return value
 }
 
 export type Proposal = {

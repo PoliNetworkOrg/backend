@@ -79,7 +79,8 @@ export function titleFilter(
     let short = false
     for (const word of words) {
       const normal = normalizeText(word)
-      if (/^\d+$/.test(normal) || normal.length === 1 || STOP_WORDS.has(normal)) continue
+      // One Latin letter is a section ("Economia A"); one Chinese character can be a whole surname.
+      if (/^\d+$/.test(normal) || /^[a-z]$/.test(normal) || STOP_WORDS.has(normal)) continue
       if (known.has(normal) || (word === word.toUpperCase() && acronyms.has(normal))) meaningful = true
       // A section ("PJ-ZZZ") or an acronym. A surname can be as short, so it needs a word that is known next to it.
       else if (/^[A-Z]{2,3}$/.test(word)) short = true

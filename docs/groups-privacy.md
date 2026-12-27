@@ -127,7 +127,8 @@ model, to find which exam or course they are about. A maintainer runs it by hand
   not a recipient of personal data, and the policy doesn't name it.
 - **The filter fails closed**: a title with a word that isn't in the catalogue or on a short fixed list stays here, because
   it can be a name. Only two or three capitals next to a known word may go, as in "Economia PJ-ZZZ". The maintainer reads
-  the exact payload before the first request, and lists what else must stay.
+  the exact payload right before the requests, and lists what else must stay. A group added or renamed in between has only
+  the filter.
 - **Sending anything more** (titles that may name people, descriptions, messages) makes the provider a processor. It needs
   a contract, a basis for the transfer to the US and a change to the policy first, through the Direttivo.
 

@@ -1080,7 +1080,9 @@ Some groups stay without a suggestion, or with an unsure one: renamed exams ("Me
 abbreviations ("Progetto di API"), sections ("Economia PJ-ZZZ"). `scripts/group-suggestions/llm.ts` asks a language model
 about them. It is a batch that a maintainer runs by hand, not a service: **after each
 [yearly import](scripts/polimi-courses/README.md)**, once the matchers have run on it, or when many groups are left. Its
-answers are pending suggestions with the source `llm`, and nothing ever accepts them but a person.
+answers are pending suggestions with the source `llm`, for a person to decide on. The matchers never accept one for what
+the model said. But if the group gets the exam's exact name later, they link the exam by themselves, as they do for any
+group, and that settles the model's suggestion of it too.
 
 - **Which groups.** The visible ones without an exam or a course's label, except those labelled `extra` and those with a
   pending `exact` match, proposal to hide them for what their title says, or earlier answer of the model.
@@ -1088,7 +1090,8 @@ answers are pending suggestions with the source `llm`, and nothing ever accepts 
   what an acronym in the title stands for, and the cohorts of those labels for the years it names. What a person refused
   for the group is left out. An answer that isn't a candidate is dropped, and so is one that no longer holds when it is
   written. "None" is an answer too. A chosen exam is suggested with every code of that name, or only with those of the
-  course that the title names, as the matchers do.
+  course that the title names, as the matchers do. A label without a course of the catalogue is never a candidate: link it
+  to its course first.
 - **What is sent.** The titles, the campus and language labels, and names and codes of the catalogue and of our course
   labels: no ids, links, tags or anything about members. No personal data may go to the provider, which the privacy policy
   doesn't list ([groups-privacy](docs/groups-privacy.md#titles-sent-to-a-language-model)).
@@ -1108,7 +1111,9 @@ script of the backend needs:
 
 1. **Read what would be sent**: `bun scripts/group-suggestions/llm.ts --print-payload`. It prints the exact requests and
    calls nobody. Look for titles that name a person. Don't skip this: the filter can't tell a surname that is also a word
-   of the catalogue, or one of two or three capitals next to a known word, and only your reading catches those.
+   of the catalogue, or one of two or three capitals next to a known word, and only your reading catches those. Do steps
+   3 and 4 right after: each run reads the titles again, so for a group added or renamed since your reading there is only
+   the filter. If time has passed, read the payload again first.
 2. **List those in a file** outside the repository, one a line: a group (`tg:-100123`, `wa:12`) or words of the title. Pass
    it with `--deny <file>` from now on, and check the payload again.
 3. **Try it**: `--dry-run --deny <file>` asks the model and prints a report in Markdown, without writing. The report has the

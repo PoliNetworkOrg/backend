@@ -1,7 +1,7 @@
 import type { DB } from "@/db"
 import type { SuggestionModel, Usage } from "./model"
 import { type Outcome, type Proposal, type Question, readAnswers } from "./questions"
-import { readState, type Sorted, type State, saveProposals, shortlist, sortProposals } from "./store"
+import { checkProposals, readState, type Sorted, type State, saveProposals, shortlist } from "./store"
 import type { Denylist } from "./title-filter"
 
 /** Groups in one request. More of them share the instructions, but a failed request loses them all. */
@@ -57,13 +57,15 @@ export async function runPass(options: {
     }
   }
   const proposals = outcomes.flatMap((outcome) => (outcome.status === "proposed" ? outcome.proposals : []))
-  const sorted = dryRun ? sortProposals(plan.state, proposals) : await saveProposals(db, proposals, denylist)
+  const sorted = await (dryRun ? checkProposals : saveProposals)(db, proposals, denylist)
   return { written: !dryRun, outcomes, sorted, usage, failures }
 }
 
 // --- What the script prints ---
 
 const cell = (text: string) => text.replace(/\s+/g, " ").replaceAll("|", "\\|").trim()
+/** Text that the provider wrote, as code: on GitHub it can't become a link or mention anybody. */
+const quoted = (text: string) => (cell(text) ? `\`${cell(text).replaceAll("`", "'")}\`` : "")
 
 /**
  * How many groups were left out. Never a title: it may be a person's name, and the report goes on GitHub. The ids of the
@@ -101,7 +103,7 @@ export function describePass(plan: Plan, model: SuggestionModel, result: PassRes
     `- Suggestions ${written ? "written" : "to write"}: ${sorted.fresh.length}; already waiting: ${sorted.waiting.length}; out of date: ${sorted.stale.length}`,
     `- Tokens: ${usage.inputTokens} in, ${usage.outputTokens} out`,
     ...failures.map(
-      ({ groups, reason }) => `- **Failed request**, ${groups} groups without an answer: ${cell(reason)}`
+      ({ groups, reason }) => `- **Failed request**, ${groups} groups without an answer: ${quoted(reason)}`
     ),
     ...(proposed.length > 0
       ? [
@@ -112,12 +114,12 @@ export function describePass(plan: Plan, model: SuggestionModel, result: PassRes
             const [{ group, kind, name, confidence, reason }] = proposals
             const codes = kind === "exam" ? proposals.map(({ value }) => value).join(", ") : ""
             const states = [...new Set(proposals.map((proposal) => stateOf.get(proposal) ?? ""))].join(", ")
-            return `| ${[group.title, name, codes, confidence, reason, states].map(cell).join(" | ")} |`
+            return `| ${[...[group.title, name, codes, confidence].map(cell), quoted(reason), states].join(" | ")} |`
           }),
         ]
       : []),
     ...(none.length > 0
-      ? ["", "None:", "", ...none.map(({ group, reason }) => `- ${cell(group.title)}: ${cell(reason)}`)]
+      ? ["", "None:", "", ...none.map(({ group, reason }) => `- ${cell(group.title)}: ${quoted(reason)}`)]
       : []),
   ].join("\n")
 }

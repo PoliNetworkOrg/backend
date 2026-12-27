@@ -5,7 +5,7 @@ import { holdOffChanges, linksOf, type Tx } from "@/groups/changes"
 import { courseTargets } from "@/groups/matchers/course-titles"
 import { type CourseIndex, courseIndex } from "@/groups/matchers/courses"
 import type { GroupPlatform } from "@/groups/ranking"
-import { isCourseLabel, isExtra, loadGroups } from "@/groups/suggestion-run"
+import { BATCH, isCourseLabel, isExtra, loadGroups } from "@/groups/suggestion-run"
 import { type CandidateIndex, candidateIndex, type Group, type Proposal, type Question, valueKey } from "./questions"
 import { type Denylist, type SkipReason, titleFilter } from "./title-filter"
 
@@ -24,7 +24,8 @@ export type State = {
   skipped: (Ref & { reason: SkipReason })[]
   /** The exams and labels already suggested for each group, whoever suggested them, by `valueKey`. */
   suggestedOf: (group: Ref) => Suggested
-  examCodes: ReadonlySet<string>
+  /** The courses that list each exam of the catalogue. */
+  examCourses: ReadonlyMap<string, readonly number[]>
   labels: ReadonlySet<string>
   index: CourseIndex
   candidates: CandidateIndex
@@ -89,7 +90,7 @@ export async function readState(tx: Tx, denylist: Denylist): Promise<State> {
     groups,
     skipped,
     suggestedOf: (group) => suggested.get(refOf(group)) ?? { pending: new Set(), rejected: new Set() },
-    examCodes: new Set(catalogue.exams.map(({ examCode }) => examCode)),
+    examCourses: new Map(catalogue.exams.map(({ examCode, courseCodes }) => [examCode, courseCodes])),
     labels: known,
     index,
     candidates: candidateIndex({ ...catalogue, targets, known, index }),
@@ -148,9 +149,13 @@ export function sortProposals(state: State, proposals: readonly Proposal[]): Sor
   const titles = new Map(state.groups.map((group) => [refOf(group), group.title]))
   const sorted: Sorted = { fresh: [], waiting: [], stale: [] }
   for (const proposal of proposals) {
-    const { group, kind, value } = proposal
+    const { group, kind, value, courseCode } = proposal
     const { pending, rejected } = state.suggestedOf(group)
-    const exists = kind === "exam" ? state.examCodes.has(value) : state.labels.has(value)
+    const listing = state.examCourses.get(value)
+    const exists =
+      kind === "exam"
+        ? listing !== undefined && (courseCode === null || listing.includes(courseCode))
+        : state.labels.has(value)
     if (!exists || titles.get(refOf(group)) !== group.title || rejected.has(valueKey(kind, value)))
       sorted.stale.push(proposal)
     else if (pending.has(valueKey(kind, value))) sorted.waiting.push(proposal)
@@ -158,6 +163,13 @@ export function sortProposals(state: State, proposals: readonly Proposal[]): Sor
   }
   return sorted
 }
+
+/** What `saveProposals` would do now, without doing it. */
+export const checkProposals = (
+  db: Pick<typeof DB, "transaction">,
+  proposals: readonly Proposal[],
+  denylist: Denylist
+): Promise<Sorted> => db.transaction(async (tx) => sortProposals(await readState(tx, denylist), proposals))
 
 /** Puts the proposals in the queue for a person, after checking them against what the database says now. */
 export async function saveProposals(
@@ -169,21 +181,20 @@ export async function saveProposals(
     // The same lock as a run of the matchers: nobody links, labels or decides between the check and the write.
     await holdOffChanges(tx)
     const sorted = sortProposals(await readState(tx, denylist), proposals)
-    if (sorted.fresh.length > 0)
+    const rows = sorted.fresh.map(({ group, kind, value, courseCode, confidence, reason }) => ({
+      kind,
+      platform: group.platform,
+      groupId: group.groupId,
+      value,
+      courseCode,
+      confidence,
+      reason,
+      source: "llm" as const,
+    }))
+    for (let start = 0; start < rows.length; start += BATCH)
       await tx
         .insert(SUGGESTIONS)
-        .values(
-          sorted.fresh.map(({ group, kind, value, courseCode, confidence, reason }) => ({
-            kind,
-            platform: group.platform,
-            groupId: group.groupId,
-            value,
-            courseCode,
-            confidence,
-            reason,
-            source: "llm" as const,
-          }))
-        )
+        .values(rows.slice(start, start + BATCH))
         .onConflictDoNothing()
     return sorted
   })
