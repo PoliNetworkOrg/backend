@@ -21,9 +21,16 @@ const GROUPS = SCHEMA.TG.groups
 const REMOVED = SCHEMA.TG.removedGroups
 const LABEL_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
 const EXAM_LINKS = SCHEMA.TG.tgGroupExamLinks
+const LABELS = SCHEMA.COMMON.groupLabels
 const SUGGESTIONS = SCHEMA.COMMON.groupSuggestions
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
+
+type LabelDecision = Pick<typeof SUGGESTIONS.$inferSelect, "kind" | "value" | "status" | "decidedBy">
+const isGivenByMatcher = (rows: readonly LabelDecision[], label: string) =>
+  rows.some((row) => row.kind === "label" && row.value === label && row.status === "accepted" && row.decidedBy === null)
+const isRefused = (rows: readonly LabelDecision[], label: string) =>
+  rows.some((row) => row.kind === "label" && row.value === label && row.status === "rejected")
 
 /**
  * Moves what hangs off the groups `fromIds` to the group `toId`, when their chat migrated to a supergroup. Called
@@ -36,8 +43,9 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
   // The caller locked the old groups, so nobody can decide on their suggestions between these reads and the delete.
   await lockGroup(tx, { platform: "tg", groupId: toId })
   const labels = await tx
-    .select({ labelId: LABEL_RELATIONS.labelId })
+    .select({ labelId: LABEL_RELATIONS.labelId, label: LABELS.label })
     .from(LABEL_RELATIONS)
+    .innerJoin(LABELS, eq(LABELS.id, LABEL_RELATIONS.labelId))
     .where(inArray(LABEL_RELATIONS.groupId, fromIds))
   const labelIds = [...new Set(labels.map((label) => label.labelId))]
   const links = await tx
@@ -54,10 +62,35 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
   for (const fromId of fromIds) await movePromotionGroup(tx, fromId, toId)
   await moveGroupClicks(tx, fromIds, toId)
   const write = async () => {
-    if (labelIds.length > 0)
+    // A label the matcher gave by itself on one row gives way to a person's refusal on the other.
+    const own = await tx
+      .select()
+      .from(SUGGESTIONS)
+      .where(and(eq(SUGGESTIONS.tgGroupId, toId), eq(SUGGESTIONS.kind, "label")))
+    const kept = labels.filter(({ label }) => !(isGivenByMatcher(suggestions, label) && isRefused(own, label)))
+    const keptIds = [...new Set(kept.map((label) => label.labelId))]
+    const dropped = own
+      .map((row) => row.value)
+      .filter(
+        (label) =>
+          isGivenByMatcher(own, label) && isRefused(suggestions, label) && !kept.some((row) => row.label === label)
+      )
+    if (dropped.length > 0)
+      await tx
+        .delete(LABEL_RELATIONS)
+        .where(
+          and(
+            eq(LABEL_RELATIONS.groupId, toId),
+            inArray(
+              LABEL_RELATIONS.labelId,
+              tx.select({ id: LABELS.id }).from(LABELS).where(inArray(LABELS.label, dropped))
+            )
+          )
+        )
+    if (keptIds.length > 0)
       await tx
         .insert(LABEL_RELATIONS)
-        .values(labelIds.map((labelId) => ({ groupId: toId, labelId })))
+        .values(keptIds.map((labelId) => ({ groupId: toId, labelId })))
         .onConflictDoNothing()
     // What people decided wins over what the matcher did by itself, on either row, and the new row's people over the
     // old one's: an exam they rejected takes no link from the old row, and one they linked no rejection.
@@ -149,12 +182,12 @@ async function moveGroupRows(tx: Tx, fromIds: number[], toId: number) {
           eq(EXAM_LINKS.examCode, SUGGESTIONS.value)
         )
       )
-    const kept = await tx
+    const exams = await tx
       .select({ examCode: EXAM_LINKS.examCode })
       .from(EXAM_LINKS)
       .where(eq(EXAM_LINKS.groupId, toId))
       .orderBy(EXAM_LINKS.examCode)
-    return { labelIds, examCodes: kept.map((link) => link.examCode) }
+    return { labelIds: keptIds, examCodes: exams.map((link) => link.examCode) }
   }
   return { labelIds, examCodes, write }
 }

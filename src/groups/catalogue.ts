@@ -60,6 +60,7 @@ export async function loadCatalogue(db: Reader): Promise<{ courses: CatalogueCou
       level: course.level,
       campuses: course.campuses,
       regulation: course.regulation,
+      languages: course.languages,
       tracks: tracksOf.get(course.code)?.map((track) => track.trackCode) ?? [],
     })),
     exams: names.map((exam) => ({

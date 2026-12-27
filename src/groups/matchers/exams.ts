@@ -35,7 +35,7 @@ const INTEGRATED = /[([]\s*(?:C\.?\s?I\.?|I\.?\s?C\.?)(?:\s+module)?\s*[)\]]/gi
 const BRACKETS = /[([{]([^)\]}]*)[)\]}]/g
 
 /** The part of a title that says which students of an exam it is for: "~ A-CM", "SAZ-ZZZ", "- ME~ROT", "Sez. B". */
-const LETTER_RANGE = /(?:^|[\s,:~-])\s*[A-Z][A-Za-z]{0,3}\s?[-–~]\s?[A-Z][A-Za-z]{0,3}\s*$/
+export const LETTER_RANGE = /(?:^|[\s,:~-])\s*[A-Z][A-Za-z]{0,3}\s?[-–~]\s?[A-Z][A-Za-z]{0,3}\s*$/
 const TILDE = /~.*$/
 const SECTION = /\b(?:sez(?:ione|ioni)?|section|scaglione|squadra|prof(?:essor|essore|\.ssa)?|docente)\b.*$/i
 /** A single letter at the end, except the numerals I and V: "INFORMATICA B". */

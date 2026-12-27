@@ -70,6 +70,17 @@ export const SWITCHES = {
     waitsFor: "The daily clicks must be collected from polinet.cc (PoliNetworkOrg/backend#214).",
     issue: "https://github.com/PoliNetworkOrg/backend/pull/304",
   },
+  "groups-label-auto-accept": {
+    title: "Label course groups without review",
+    description:
+      "Every night, gives a group its course's label, or its cohort's if that label exists, when its title is the course's name, like 'Polimi Aerospaziale', and only one label fits. The website then lists the group on that course's page. Off, every label waits in the suggestions.",
+    default: false,
+    deletes: false,
+    permanent: false,
+    reviewBy: "2027-10-31",
+    waitsFor: "A person must have reviewed the first run's label suggestions and found the exact ones right.",
+    issue: "https://github.com/PoliNetworkOrg/backend/issues/209",
+  },
 } as const satisfies SwitchRegistry
 
 export type SwitchName = keyof typeof SWITCHES

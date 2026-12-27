@@ -54,6 +54,7 @@ function answer(recorder: AuditRecorder, decision: Decision) {
     })
   // The group had the label, the exam or the setting already: nothing changed but the queue.
   if (decision.status === "unchanged") recorder.skip()
+  if (decision.created) recorder.add(decision.created)
   return { status: decision.status }
 }
 
@@ -61,7 +62,8 @@ function answer(recorder: AuditRecorder, decision: Decision) {
 function answerMany(recorder: AuditRecorder, decisions: readonly Decision[]) {
   const count = (status: Decision["status"]) => decisions.filter((row) => row.status === status).length
   if (count("unchanged") === decisions.length) recorder.skip()
-  for (const { status, reason, audit } of decisions)
+  for (const { status, reason, audit, created } of decisions) {
+    if (created) recorder.add(created)
     if (status !== "unchanged")
       recorder.add({
         action: audit.action,
@@ -71,6 +73,7 @@ function answerMany(recorder: AuditRecorder, decisions: readonly Decision[]) {
         error: reason,
         denied: reason === "missing_permission",
       })
+  }
   recorder.set({
     target: {
       type: "groups.suggestion",
@@ -131,24 +134,31 @@ export default createTRPCRouter({
       return answerMany(ctx.audit, decisions)
     }),
 
-  /** Runs the catalogue matchers now, as the nightly job does. */
+  /** Runs the matchers now, as the nightly job does. */
   run: policy(dashboard(LABELS_WRITE))
     .meta(audit.full())
     .mutation(async ({ ctx }) => {
-      const { status, pending, accepted } = await runMatchers()
-      const result = { status, pending, accepted: accepted.length }
-      if (accepted.length + pending.exam + pending.labelCourse === 0) ctx.audit.skip()
+      const { status, pending, accepted, acceptedLabels, withdrawn } = await runMatchers()
+      const result = { status, pending, accepted: accepted.length, acceptedLabels: acceptedLabels.length, withdrawn }
+      const toReview = Object.values(pending).reduce((sum, count) => sum + count, 0)
+      if (accepted.length + acceptedLabels.length + withdrawn + toReview === 0) ctx.audit.skip()
       for (const { platform, groupId, title, examCode, courseCode } of accepted)
         ctx.audit.add({
           action: "groups.exams.link",
           target: { type: `${platform}.group`, id: groupId, label: title },
           after: { examCode, courseCode, source: "matcher" },
         })
+      for (const { platform, groupId, title, label } of acceptedLabels)
+        ctx.audit.add({
+          action: "groups.labels.tagGroup",
+          target: { type: `${platform}.group`, id: groupId, label: title },
+          after: { label, source: "matcher" },
+        })
       ctx.audit.set({
         target: {
           type: "groups.suggestion",
           id: null,
-          label: `${accepted.length} exams linked, ${pending.exam + pending.labelCourse} suggestions to review`,
+          label: `${accepted.length} exams linked, ${acceptedLabels.length} labels given, ${toReview} suggestions to review`,
         },
         after: result,
       })
