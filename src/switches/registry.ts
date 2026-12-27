@@ -70,6 +70,17 @@ export const SWITCHES = {
     waitsFor: "The daily clicks must be collected from polinet.cc (PoliNetworkOrg/backend#214).",
     issue: "https://github.com/PoliNetworkOrg/backend/pull/304",
   },
+  "groups-exam-name-search": {
+    title: "Search groups by exam name",
+    description:
+      'Group search, on the website and in the bot, also finds the groups linked to an exam by the exam\'s Italian or English name: "Calculus 1" finds the group of Analisi e Geometria 1. Off, it reads only titles, tags and labels.',
+    default: false,
+    deletes: false,
+    permanent: false,
+    reviewBy: "2027-06-30",
+    waitsFor: "Groups must be linked to their exams: the matchers' links and suggestions reviewed in Admin.",
+    issue: "https://github.com/PoliNetworkOrg/backend/issues/211",
+  },
 } as const satisfies SwitchRegistry
 
 export type SwitchName = keyof typeof SWITCHES

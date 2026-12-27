@@ -1146,6 +1146,111 @@
       },
       "type": "mutation"
     },
+    "groups.recommend.forContext": {
+      "audit": null,
+      "input": {
+        "context": {
+          "campus?": "string",
+          "cohort?": "number",
+          "course": {
+            "anyOf": ["number", "string"]
+          },
+          "lang?": "enum(en|it)",
+          "studyYear?": "number"
+        },
+        "limit?": "number"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "sections": {
+            "[]": "empty"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "groups.recommend.popular": {
+      "audit": null,
+      "input": {
+        "context?": {
+          "campus?": "string",
+          "cohort?": "number",
+          "course": {
+            "anyOf": ["number", "string"]
+          },
+          "lang?": "enum(en|it)",
+          "studyYear?": "number"
+        },
+        "limit?": "number",
+        "platform?": "enum(tg|wa)"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "groups": {
+            "[]": "empty"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "groups.recommend.related": {
+      "audit": null,
+      "input": {
+        "context?": {
+          "campus?": "string",
+          "cohort?": "number",
+          "course": {
+            "anyOf": ["number", "string"]
+          },
+          "lang?": "enum(en|it)",
+          "studyYear?": "number"
+        },
+        "groupId": "number",
+        "limit?": "number",
+        "platform": "enum(tg|wa)"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "groups": {
+            "[]": "empty"
+          }
+        }
+      },
+      "type": "query"
+    },
     "groups.search.getAll": {
       "audit": null,
       "input": null,

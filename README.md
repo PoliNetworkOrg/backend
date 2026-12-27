@@ -722,8 +722,8 @@ one, and a report about the new link itself stays open.
 ### Join codes
 
 Every group of both platforms has a permanent code, such as `K7MX3P`, in `common_group_join_links`. It will be the last
-part of the group's public URL (`polinet.cc/g/K7MX3P`), so it never changes when the invite link does. No procedure
-returns it yet; `groups_view` has it as `code`.
+part of the group's public URL (`polinet.cc/g/K7MX3P`), so it never changes when the invite link does. Only the
+[recommendations](#recommendations) return it, inside `joinUrl`; `groups_view` has it as `code`.
 
 - **Format.** Six random characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, which leaves out 0, O, 1, I and L. Stored in
   upper case. With 2,000 groups, a random guess finds one about every 440,000 tries.
@@ -794,7 +794,8 @@ where every group with an invite link has a permanent short URL, `polinet.cc/g/<
 
 The website's `groups.search.search` (both platforms, with labels, at most 20 results) and the bot's
 `tg.groups.search` (Telegram only, with the `@tag`; the bot asks for 9) share one search, `searchGroups` in
-`src/groups/search.ts`. Their inputs and outputs are unchanged, plus an optional `context`.
+`src/groups/search.ts`. Their inputs and outputs are unchanged, plus an optional `context`. With a
+[switch](#switches) on, they also find groups by the [names of their exams](#exam-names).
 
 - **Matching.** Every word of the query must be found, in any order, in the title, the `@tag` (`PoliInformatica_2526`
   reads as "poli informatica 2526") or the labels' words (`ingegneria-informatica`), ignoring case and accents. A word
@@ -806,7 +807,8 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
 - **Ranking**, in `src/groups/ranking.ts`, as a sum of points (`WEIGHTS`):
   - text: the title without years is the query (100), every word in the title (80, plus up to 18 for the words in
     sequence, the title starting with the first word and whole words), every word found with some only in the tag or
-    labels (55 to 65), otherwise the trigram similarity (up to 50);
+    labels (55 to 65), otherwise the trigram similarity (up to 50). An [exam's name](#exam-names) gives 60 to 78, when that
+    is more;
   - academic year, read from titles (`24/25`, `2024/2025`, `2024-25`) and cohort labels (`.24-25`): the current
     cohort +20, the next one +8, each year back −8 down to −40, groups without a year 0. The year changes on
     `GROUPS_ACADEMIC_YEAR_SWITCH` (`MM-DD`, UTC, default `08-01`). Use a date that occurs every year.
@@ -828,6 +830,23 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
 on synthetic groups against PostgreSQL (`informatica` puts the current cohort first, `basi di dati` keeps its sections
 together even when a context boost scores them apart, `analisi 1` excludes Analisi 2, `fisica` keeps cross-platform
 duplicates together and a past cohort's section down): run it after changing a weight or the clustering.
+
+### Exam names
+
+A group is often known by another name than its title: "Calculus 1" is the English name of "Analisi e Geometria 1". With the
+[switch](#switches) `groups-exam-name-search` on (off by default), both searches also return the groups
+[linked](#exam-links) to an exam whose Italian or English name has every word of the query, by the same rules as titles but
+without typos. Turn it on once the links have been reviewed: a wrong link becomes a wrong result.
+
+- **Score.** 78 when the query is the exam's whole name, otherwise 60 to 65. So a title with every word comes first, and a
+  group found by both its title and its exam keeps the higher score.
+- **How it's read.** Each process keeps the names of every loaded year in memory (`src/groups/exam-names.ts`) and reads
+  them again every hour. Only a query that matches a name costs one more statement. It is apart from the search's own, so
+  [prepared search](#prepared-search) and its comparison don't change. If either read fails, search goes on without exams.
+- The filters (hidden groups, platforms, labels) are the search's.
+
+`tests/group-exam-names.test.ts` covers the matching, and `tests/groups-search-postgres.fixture.ts` both positions of the
+switch.
 
 ### Click signals
 
@@ -940,7 +959,7 @@ as `variant="prepared"`, about 1 % as `compare`, and the others as `live`. `scri
 ### Reserved labels
 
 - `no-reco`: the group stays searchable but is demoted (−50) and never pulled up next to a group with its title or
-  family, and is left out of recommendation lists (`collapseDuplicates`, for the recommendation surfaces to come). Use
+  family, and is left out of the [recommendations](#recommendations). Use
   it for groups people may still look for but that shouldn't be suggested: cohorts older than their course, or an
   old group that still has members after a new one replaced it.
 
@@ -1011,13 +1030,59 @@ or with one already rejected. Set it to `off` to leave every match in the queue.
 `tests/group-matchers.test.ts` lists the titles and labels the matchers must read, and
 `tests/group-suggestions-postgres.fixture.ts` checks the queue, the permissions and the audit events in PostgreSQL.
 
+### Recommendations
+
+`groups.recommend` has three public queries (`backend:public:read`), for the website's course pages and the bot. They keep
+no state: what the caller says of the student is never stored, logged or counted, and a failure logs its SQLSTATE only.
+They use the public catalogue, the groups' labels and [exam links](#exam-links), and the [clicks](#click-signals); nothing
+from Telegram ([rules](docs/groups-privacy.md)).
+
+A `context` has a `course` (a course label or a Politecnico code) and optionally `campus` (its label), `lang`, `studyYear`
+and `cohort`, the first calendar year of the academic year of enrolment.
+
+**`forContext`** returns a course's sections in the order to show them. Each has a `reason` with a code, for clients to
+write in their language; an empty section is left out. `limit` applies to each section.
+
+| Reason | What is in it |
+| --- | --- |
+| `course` | the course's groups that name no academic year |
+| `school`, `level` | the groups labelled with exactly the course's school, then its level |
+| `cohort` | the groups of the cohort's year. While the current year has none, the previous year's: `academicYear` says which |
+| `examsOfYear` | the exams of one study year, in the catalogue's order, one section a year |
+| `electives` | the exams listed only in elective groups. Those open to every course are left out |
+| `popular` | the groups above with the `popular` badge, most clicked first. Only with the click signals on |
+
+- **Tracks are merged.** `tracks` is null when all of them list the exam, and otherwise says which do. With a campus, or a
+  label that is only at one, tracks taught only elsewhere are left out.
+- **An exam without a group** stays, with `groups: []` and the course's first group in `courseGroup`.
+- **Another course's edition** of an exam (the link's `course_code`) is never shown.
+- **Old and new regulation.** A label reads the newest catalogue of the current one; a code reads its own. Labels are matched
+  to codes by `common_group_label_courses`: a label without a row there gets no exams.
+- **`studyYear`** keeps only that year's exams and the electives open to it.
+
+**`related`** returns the groups next to one, each with its reason: `sameExam` first (other sections), then `sameYear` (an
+exam that a course lists in the same study year and track), `course` and `cohort`. The fewer courses list the exams, the
+more specific the relation and the higher the group. With a context whose course lists the exam, only that course counts. A
+group without exams, hidden or unknown gets none.
+
+**`popular`** returns the groups with the most clicks in a context, or labelled `extra` without one, optionally of one
+platform. Only groups that earned the badge are listed, never the numbers. It is empty while the click signals are off.
+
+In all three, hidden and `no-reco` groups are left out, and so are duplicates: one group per title on each platform, or
+one in all for popular lists. A group has its platform, id, title, labels, badges and `joinUrl`, its
+[short link](#short-links). `joinUrl` is null until the link has been pushed to polinet.cc, and always while the shortener
+isn't configured; the invite link itself is never returned.
+
+The rules are pure functions in `src/groups/recommend.ts`, over what `src/groups/recommend-store.ts` reads in a fixed number
+of statements. `tests/group-recommendations-postgres.fixture.ts` checks them on a made-up catalogue in PostgreSQL.
+
 ### Exam catalogue
 
 `polimi_exams` and the tables around it (`src/db/schema/polimi/index.ts`) hold the exams of each Politecnico course,
 from the public manifesti: Italian and English names, tracks, study year or elective group, campus, period, CFU and
 languages. Two academic years are loaded: 2026/27, and 2024/25 for the last full catalogue of the old `270` courses,
 whose names groups made years ago still use. Association promotions read them to target exam groups
-(`src/associations/promotion-sources.ts`).
+(`src/associations/promotion-sources.ts`), and [recommendations](#recommendations) and [search](#exam-names) read them too.
 
 The import is run by hand once a year. Its runbook is
 ["Yearly exam update"](scripts/polimi-courses/README.md#yearly-exam-update):

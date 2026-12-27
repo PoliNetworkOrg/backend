@@ -11,8 +11,9 @@ const admin = new SQL({ ...config, password, database: "postgres" })
 await admin.unsafe(`CREATE DATABASE ${database}`)
 const connection = new SQL({ ...config, password, database })
 const checked: string[] = []
-/** Set by the test, which runs everything with and without click signals. */
+/** Set by the test, which runs everything with and without click signals and exam names. */
 const withClicks = process.env.SIGNALS === "on"
+const withExamNames = withClicks
 let closeBackend: (() => Promise<void>) | undefined
 try {
   Object.assign(process.env, {
@@ -27,12 +28,11 @@ try {
   const { DB, SCHEMA } = await migratedDb() // Applies every migration first, the search one included.
   closeBackend = () => DB.$client.close()
   const { switches } = await import("@/switches")
-  await DB.insert(SCHEMA.COMMON.switches).values({
-    name: "groups-click-signals",
-    on: withClicks,
-    changedBy: "usr_ada",
-    changedAt: new Date(),
-  })
+  const changed = { changedBy: "usr_ada", changedAt: new Date() }
+  await DB.insert(SCHEMA.COMMON.switches).values([
+    { name: "groups-click-signals", on: withClicks, ...changed },
+    { name: "groups-exam-name-search", on: withExamNames, ...changed },
+  ])
   await switches.refresh()
   const { searchGroups } = await import("@/groups/search")
 
@@ -142,6 +142,21 @@ try {
   // The Telegram group with id 1 is junk; the WhatsApp group with the same id is not.
   await label("tg", 1, "no-reco")
   await label("wa", 1, `${COURSE}.26-27`, "leonardo", "ita")
+
+  // Exam links stored either way, to exams of the catalogue the migrations load, and ignored when off.
+  const exam = async (platform: "tg" | "wa", groupId: number, nameIt: string) => {
+    const linked = await connection.unsafe(
+      `INSERT INTO ${platform}_group_exam_links (group_id, exam_code, source)
+       SELECT DISTINCT $1::bigint, exam_code, 'matcher' FROM polimi_exams WHERE name_it = $2 RETURNING 1`,
+      [groupId, nameIt]
+    )
+    assert.ok(linked.length > 0, `the catalogue has ${nameIt}`)
+  }
+  for (const id of [-1030, -1031, -1032]) await exam("tg", id, "ANALISI MATEMATICA 1")
+  await exam("tg", -1033, "ANALISI MATEMATICA 2")
+  await exam("tg", -1035, "ANALISI E GEOMETRIA 1")
+  await exam("tg", -1008, "FONDAMENTI DI INFORMATICA")
+  await exam("wa", 2, "BASI DI DATI")
 
   // Clicks stored either way, and ignored when off. The more, the further down a group should be: past cohorts, no-reco
   // copies and other sections get far more than the group each golden query puts first.
@@ -256,6 +271,14 @@ try {
   assert.deepEqual(await titles("zzzz"), [])
   for (const symbols of ["???", "@", "-", "©"]) assert.deepEqual(await titles(symbols), [], `nothing for ${symbols}`)
   checked.push("accents, the tag, labels, typos and word order")
+
+  // The English name of a linked exam finds its groups, and never the next course's.
+  assert.deepEqual(await titles("calculus 1"), withExamNames ? ["Analisi e Geometria 1"] : [])
+  assert.deepEqual(
+    (await titles("mathematical analysis 1")).sort(),
+    withExamNames ? ["Analisi I", "Analisi Matematica 1 - Sez. A-K", "Analisi Matematica 1 - Sez. L-Z"] : []
+  )
+  checked.push("calculus 1: the groups linked to that exam, when the switch is on")
 
   // Ids collide across platforms: each group keeps its own labels.
   const ones = await search("", { limit: 100 })
