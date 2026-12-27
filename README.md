@@ -1074,6 +1074,54 @@ the queue, the switch and the audit events in PostgreSQL. For exams and the cros
 `tests/group-matchers.test.ts` lists the titles and labels the matchers must read, and
 `tests/group-suggestions-postgres.fixture.ts` checks the queue, the permissions and the audit events in PostgreSQL.
 
+### Language model pass
+
+Some groups stay without a suggestion, or with an unsure one: renamed exams ("Measurement Systems for Industry 5.0"),
+abbreviations ("Progetto di API"), sections ("Economia PJ-ZZZ"). `scripts/group-suggestions/llm.ts` asks a language model
+about them. It is a batch that a maintainer runs by hand, not a service: **after each
+[yearly import](scripts/polimi-courses/README.md)**, once the matchers have run on it, or when many groups are left. Its
+answers are pending suggestions with the source `llm`, and nothing ever accepts them but a person.
+
+- **Which groups.** The visible ones without an exam or a course's label, except those labelled `extra` and those with a
+  pending `exact` match, proposal to hide them for what their title says, or earlier answer of the model.
+- **What the model chooses from.** The 15 exam names and 6 course labels closest to the title by trigrams (`pg_trgm`),
+  what an acronym in the title stands for, and the cohorts of those labels for the years it names. What a person refused
+  for the group is left out. An answer that isn't a candidate is dropped, and so is one that no longer holds when it is
+  written. "None" is an answer too. A chosen exam is suggested with every code of that name, or only with those of the
+  course that the title names, as the matchers do.
+- **What is sent.** The titles, the campus and language labels, and names and codes of the catalogue and of our course
+  labels: no ids, links, tags or anything about members. No personal data may go to the provider, which the privacy policy
+  doesn't list ([groups-privacy](docs/groups-privacy.md#titles-sent-to-a-language-model)).
+- **Titles that can be a person's name stay here.** A title goes only if the catalogue, or a short list in
+  `title-filter.ts`, has every word of it, apart from short acronyms and sections in capitals. So a misspelt word keeps its
+  group here too: place those by hand. Titles with "Prof.", an `@`, a link or a phone number stay as well.
+
+Set these in the shell, never in a file of the repository, next to the `DB_*` variables and `ENCRYPTION_KEY` that every
+script of the backend needs:
+
+| Variable | Value |
+| --- | --- |
+| `GROUPS_LLM_MODEL` | the model, such as `claude-opus-5-6` |
+| `GROUPS_LLM_API_KEY` | a key of the Anthropic API; `--print-payload` works without it |
+| `GROUPS_LLM_EFFORT` | optional: `low`, `medium`, `high`, `xhigh` or `max`; the model's default otherwise |
+| `GROUPS_LLM_PROVIDER` | `anthropic`, the default, or `fake`: always the first candidate, for development, only with `--dry-run` |
+
+1. **Read what would be sent**: `bun scripts/group-suggestions/llm.ts --print-payload`. It prints the exact requests and
+   calls nobody. Look for titles that name a person.
+2. **List those in a file** outside the repository, one a line: a group (`tg:-100123`, `wa:12`) or words of the title. Pass
+   it with `--deny <file>` from now on, and check the payload again.
+3. **Try it**: `--dry-run --deny <file>` asks the model and prints a report in Markdown, without writing. The report has the
+   titles that were sent, and only counts the others, so it can go on GitHub.
+4. **Run it** without `--dry-run`. It asks again, so its answers can differ from the trial's.
+5. **Review** the suggestions in Admin (`groups.suggestions.list` with `source: "llm"`).
+
+If a request fails, the other answers are written, the report says so and the script exits with 1: run it again, and it
+asks only about the groups still open. The report gives the tokens used. Expect about 1,000 input tokens a group: for 90
+groups, about a dollar or less with Claude Opus 5.6 and a few cents with Claude Haiku 5.5, at the prices of December 2026.
+
+`tests/group-llm-suggestions.test.ts` checks the filter, the candidates, the answers and the payload, and
+`tests/group-llm-suggestions-postgres.fixture.ts` the whole pass in PostgreSQL, both with a fake model.
+
 ### Rollover
 
 Once a year, after `GROUPS_ACADEMIC_YEAR_SWITCH` (1 August by default). It is a review: nothing has to be relabelled.
@@ -1081,7 +1129,8 @@ Once a year, after `GROUPS_ACADEMIC_YEAR_SWITCH` (1 August by default). It is a 
 1. **Check the courses.** The [yearly course update](scripts/polimi-courses/README.md) should be in: a new course has no
    label until somebody creates it.
 2. **Run the matchers**: `groups.suggestions.run`, or wait for the night. If there are `label_course` suggestions, decide
-   on them first and run the matchers again, since the labels of the groups follow them.
+   on them first and run the matchers again, since the labels of the groups follow them. For the groups that are left,
+   run the [language model pass](#language-model-pass).
 3. **Accept the new cohort's labels** (`kinds: ["label"]`). The first one accepted for a course creates its label
    (`….27-28`).
 4. **See what is missing** with `groups.labels.missingCohorts`:

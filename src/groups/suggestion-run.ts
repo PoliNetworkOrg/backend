@@ -60,7 +60,13 @@ export type RunOptions = {
   now?: Date
 }
 
-type Candidate = { platform: GroupPlatform; groupId: number; title: string; link: string | null; labels: string[] }
+export type Candidate = {
+  platform: GroupPlatform
+  groupId: number
+  title: string
+  link: string | null
+  labels: string[]
+}
 
 const COUNTED: Record<SuggestionKind, keyof PendingCounts> = {
   exam: "exam",
@@ -76,11 +82,12 @@ function countPending(rows: readonly { kind: SuggestionKind; status: string }[])
 }
 
 /** `extra` groups are about no course and no exam. */
-const isExtra = ({ labels }: Candidate) => labels.some((label) => label === "extra" || label.startsWith("extra."))
-const isCourseLabel = (label: string) => label.startsWith("didattica.")
+export const isExtra = ({ labels }: Candidate) =>
+  labels.some((label) => label === "extra" || label.startsWith("extra."))
+export const isCourseLabel = (label: string) => label.startsWith("didattica.")
 
 /** The groups the matchers read. Hidden ones are junk or closed. */
-async function loadGroups(tx: Tx): Promise<Candidate[]> {
+export async function loadGroups(tx: Tx): Promise<Candidate[]> {
   // The lock keeps the groups until the suggestions that name them are written; renaming one doesn't wait for it.
   const tg = await tx
     .select({ groupId: TG_GROUPS.telegramId, title: TG_GROUPS.title, link: TG_GROUPS.link })
