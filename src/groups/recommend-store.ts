@@ -10,6 +10,7 @@ import {
   trackGroups as TRACK_GROUPS,
   tracks as TRACKS,
 } from "@/db/schema/polimi"
+import { syncedCode } from "./join-urls"
 import type { GroupPlatform } from "./ranking"
 import type {
   CoListed,
@@ -21,7 +22,6 @@ import type {
   Placement,
   Track,
 } from "./recommend"
-import { isSynced } from "./short-links"
 
 export type Db = Pick<typeof DB, "execute">
 
@@ -59,9 +59,6 @@ type DirectoryRow = {
  * a client. `joinUrl` makes the URL of a join code; null while the shortener is off.
  */
 export async function loadDirectory(db: Db, joinUrl: ((code: string) => string) | null): Promise<DirectoryGroup[]> {
-  // Until the sync has pushed a changed invite, the short URL may lead to the old one.
-  const codeOf = (link: typeof TG_GROUPS.link | typeof WA_GROUPS.link) =>
-    sql`CASE WHEN ${isSynced(link)} THEN ${JOIN_LINKS.code} END AS code`
   const labelsOf = (relations: typeof TG_LABELS | typeof WA_LABELS) =>
     sql`(SELECT ${relations.groupId} AS id, array_agg(${LABELS.label}::text ORDER BY ${LABELS.label}) AS labels
       FROM ${relations} JOIN ${LABELS} ON ${LABELS.id} = ${relations.labelId} GROUP BY 1)`
@@ -72,7 +69,7 @@ export async function loadDirectory(db: Db, joinUrl: ((code: string) => string) 
   const found = await rows<DirectoryRow>(
     db,
     sql`SELECT ${TG_GROUPS.telegramId} AS id, 'tg' AS type, ${TG_GROUPS.title} AS title, ${TG_GROUPS.tag} AS tag,
-        ${codeOf(TG_GROUPS.link)},
+        ${syncedCode(TG_GROUPS.link)} AS code,
         labelled.labels, linked.exams
       FROM ${TG_GROUPS}
       LEFT JOIN ${JOIN_LINKS} ON ${JOIN_LINKS.platform} = 'tg' AND ${JOIN_LINKS.groupId} = ${TG_GROUPS.telegramId}
@@ -80,7 +77,7 @@ export async function loadDirectory(db: Db, joinUrl: ((code: string) => string) 
       LEFT JOIN ${examsOf(TG_EXAMS)} linked ON linked.id = ${TG_GROUPS.telegramId}
       WHERE NOT ${TG_GROUPS.hide}
       UNION ALL
-      SELECT ${WA_GROUPS.id}, 'wa', ${WA_GROUPS.title}, NULL, ${codeOf(WA_GROUPS.link)}, labelled.labels, linked.exams
+      SELECT ${WA_GROUPS.id}, 'wa', ${WA_GROUPS.title}, NULL, ${syncedCode(WA_GROUPS.link)}, labelled.labels, linked.exams
       FROM ${WA_GROUPS}
       LEFT JOIN ${JOIN_LINKS} ON ${JOIN_LINKS.platform} = 'wa' AND ${JOIN_LINKS.groupId} = ${WA_GROUPS.id}
       LEFT JOIN ${labelsOf(WA_LABELS)} labelled ON labelled.id = ${WA_GROUPS.id}

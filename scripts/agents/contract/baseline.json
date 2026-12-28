@@ -1308,6 +1308,27 @@
       },
       "type": "query"
     },
+    "groups.search.getByJoinCode": {
+      "audit": null,
+      "input": {
+        "code": "string"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": "null"
+      },
+      "type": "query"
+    },
     "groups.search.search": {
       "audit": null,
       "input": {
@@ -4516,6 +4537,7 @@
           "[]": {
             "createdAt": "date",
             "hide": "boolean",
+            "joinUrl": "null",
             "link": "string",
             "tag": "string",
             "telegramId": "number",
@@ -4546,6 +4568,7 @@
         "service": {
           "createdAt": "date",
           "hide": "boolean",
+          "joinUrl": "null",
           "link": "string",
           "tag": "string",
           "telegramId": "number",
@@ -4575,6 +4598,7 @@
         "service": {
           "createdAt": "date",
           "hide": "boolean",
+          "joinUrl": "null",
           "link": "string",
           "tag": "string",
           "telegramId": "number",
@@ -4604,6 +4628,7 @@
         "service": {
           "createdAt": "date",
           "hide": "boolean",
+          "joinUrl": "null",
           "link": "string",
           "tag": "string",
           "telegramId": "number",
@@ -6106,6 +6131,7 @@
             "id": "string",
             "telegramGroup": {
               "hide": "boolean",
+              "joinUrl": "string",
               "link": "string",
               "telegramId": "number",
               "title": "string"

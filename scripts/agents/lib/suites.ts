@@ -93,6 +93,7 @@ export const AREAS: readonly Area[] = [
     tests: [
       "tests/tg-*.test.ts",
       "tests/telegram-*.test.ts",
+      "tests/group-short-links-public*.test.ts",
       "tests/cipher.test.ts",
       "tests/idp-socket-auth.test.ts",
       "tests/cron-*.test.ts",
@@ -108,6 +109,7 @@ export const AREAS: readonly Area[] = [
       "tests/documents*.test.ts",
       "tests/faqs*.test.ts",
       "tests/freshman.test.ts",
+      "tests/group-short-links-public*.test.ts",
       "tests/guides*.test.ts",
       "tests/project*.test.ts",
     ],

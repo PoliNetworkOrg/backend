@@ -133,8 +133,8 @@ const observeMiddleware = t.middleware((opts) =>
   })
 )
 
-/** What handlers see: the token's enforced actor. */
-type ActorContext = { actor: Actor; can: (permission: string) => boolean }
+/** What handlers see: the token's enforced actor and scopes. */
+type ActorContext = { actor: Actor; scopes: ReadonlySet<string>; can: (permission: string) => boolean }
 
 const REJECTION_CODES = { 401: "UNAUTHORIZED", 403: "FORBIDDEN", 503: "SERVICE_UNAVAILABLE" } as const
 
@@ -169,7 +169,7 @@ const enforcePolicy = t.middleware(async ({ ctx, meta, path, next }) => {
   const can = (permission: string) => ctx.access?.has(actor, permission) ?? false
   if (rule.permission && !can(rule.permission)) deny(path, actor, "Missing permission", rule.permission)
 
-  const enforced: ActorContext = { actor, can }
+  const enforced: ActorContext = { actor, scopes, can }
   return next({ ctx: enforced })
 })
 

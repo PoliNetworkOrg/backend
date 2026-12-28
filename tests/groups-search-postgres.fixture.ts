@@ -336,7 +336,7 @@ try {
   assert.equal(site.count, site.groups.length)
   assert.ok(site.count > 3 && site.count <= 20)
   for (const { badges, ...group } of site.groups) {
-    assert.deepEqual(Object.keys(group).sort(), ["hide", "labels", "link", "telegramId", "title", "type"])
+    assert.deepEqual(Object.keys(group).sort(), ["hide", "joinUrl", "labels", "link", "telegramId", "title", "type"])
     // The mark only, when on; never the clicks or the score.
     const popular = withClicks && group.telegramId < -1001 && group.telegramId !== -1006
     assert.deepEqual(badges, popular && !group.labels.includes("no-reco") ? ["popular"] : undefined, group.title)

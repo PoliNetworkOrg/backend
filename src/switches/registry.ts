@@ -81,6 +81,17 @@ export const SWITCHES = {
     waitsFor: "Groups must be linked to their exams: the matchers' links and suggestions reviewed in Admin.",
     issue: "https://github.com/PoliNetworkOrg/backend/issues/211",
   },
+  "groups-short-links-only": {
+    title: "Never give the website an invite link",
+    description:
+      "The website gets each group's short link (polinet.cc). This decides about a group that has none, or whose new invite hasn't reached polinet.cc yet. On, the website gets no link and leaves the group out until it does. Off, it gets the Telegram or WhatsApp invite, which anyone can then collect.",
+    default: false,
+    deletes: false,
+    permanent: false,
+    reviewBy: "2027-06-30",
+    waitsFor: "Every group with an invite must have its short link on polinet.cc: no links pending.",
+    issue: "https://github.com/PoliNetworkOrg/backend/issues/149",
+  },
   "groups-label-auto-accept": {
     title: "Label course groups without review",
     description:

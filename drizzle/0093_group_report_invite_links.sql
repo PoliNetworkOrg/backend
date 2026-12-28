@@ -1,0 +1,1 @@
+ALTER TABLE "web_group_link_reports" ADD COLUMN "invite_link" varchar(256);
