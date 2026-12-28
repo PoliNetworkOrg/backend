@@ -4,7 +4,7 @@ import { procedureEntries } from "../scripts/agents/contract/inventory"
 import { withMigrationDatabase } from "./fixtures/migration-postgres"
 
 const checked: string[] = []
-const INVITE = /(t|telegram)\.me\/(\+|joinchat\/)|chat\.whatsapp\.com\//i
+const INVITE = /(t|telegram)\.me(:\d+)?\/(\+|joinchat\/)|chat\.whatsapp\.com(:\d+)?\//i
 
 /**
  * An input for every procedure a token with only `backend:public:read` may call, chosen so that the groups below come
@@ -49,6 +49,8 @@ await withMigrationDatabase("group_links_public", async (db) => {
     VALUES (-1, '085887', 'manual', 'fixture'), (-2, '085887', 'manual', 'fixture')`
   // One slot of the freshmen's page is linked to a group, the others keep the links of migration 0026.
   await sql`UPDATE web_freshman_cards SET telegram_group_id = -1, href = '' WHERE id = 'telegram-1'`
+  await sql`UPDATE web_freshman_cards SET href = 'https://t.me:443/+porta' WHERE id = 'telegram-2'`
+  await sql`UPDATE web_freshman_cards SET href = 'https://chat.whatsapp.com:443/risorsa' WHERE id = 'featured-1'`
 
   Object.assign(process.env, {
     // Where the shortener is the in-memory one without any setting.
@@ -131,10 +133,29 @@ await withMigrationDatabase("group_links_public", async (db) => {
     await shortLinks.pushPending()
     assert.deepEqual(await leaks(), [])
     await shortLinksOnly(false)
-    const legacy = (await website.web.freshman.getContent()).telegram.filter((slot) => INVITE.test(slot.href))
+    const content = await website.web.freshman.getContent()
+    assert.equal(content.resources[0].href, "https://chat.whatsapp.com:443/risorsa")
+    const legacy = content.telegram.filter((slot) => INVITE.test(slot.href))
     assert.ok(legacy.length > 0 && legacy.every((slot) => slot.telegramGroup === null))
     assert.deepEqual(await leaks(), ["web.freshman.getContent"])
-    checked.push("with short URLs only the freshmen's slots without a group have an invite, until the switch is on")
+    const { isInviteLink } = await import("@/groups/join-urls")
+    for (const link of [
+      "https://t.me/+a",
+      "https://t.me:443/+a",
+      "https://T.me/%2Ba",
+      "http://telegram.me/joinchat/a",
+      "https://chat.whatsapp.com:443/a",
+    ])
+      assert.ok(isInviteLink(link), link)
+    for (const link of [
+      "https://t.me/polinetwork",
+      "https://t.me.example.com/+a",
+      "https://example.com/t.me/+a",
+      "/guide",
+      "",
+    ])
+      assert.ok(!isInviteLink(link), link)
+    checked.push("with short URLs only links typed for the freshmen can be invites, until the switch is on")
 
     const [analisi, chimica, disegno] = [await urlOf("tg", -1), await urlOf("tg", 1), await urlOf("wa", 1)]
     const all = await website.groups.search.getAll()
@@ -222,9 +243,21 @@ await withMigrationDatabase("group_links_public", async (db) => {
     await modify("https://chat.whatsapp.com/disegno?mode=copy")
     assert.deepEqual(await reportsOf("pending"), reported)
     await modify("https://chat.whatsapp.com/disegno2")
+    await shortLinks.pushPending()
     assert.deepEqual(await reportsOf("resolved"), reported)
     assert.deepEqual(await report(disegno), { ok: true })
-    assert.deepEqual(await reportsOf("pending"), [[disegno, "https://chat.whatsapp.com/disegno2", "Gruppo Disegno"]])
+    const [latest] = await reportsOf("pending")
+    assert.deepEqual(latest, [disegno, "https://chat.whatsapp.com/disegno2", "Gruppo Disegno"])
+    // The group has another invite, but the short URL still leads to the one before; then nobody knows where it leads.
+    await sql`UPDATE wa_groups SET link = 'https://chat.whatsapp.com/disegno3' WHERE group_id = 1`
+    await report(disegno)
+    await sql`UPDATE common_group_join_links SET synced_target = '' WHERE platform = 'wa' AND group_id = 1`
+    await report(disegno)
+    assert.deepEqual(await reportsOf("pending"), [latest, latest, [disegno, null, "Gruppo Disegno"]])
+    await assert.rejects(
+      website.web.reports.create({ reportType: "broken_link", type: "wa", groupId: 99, reportedLink: disegno }),
+      /Group not found/
+    )
     checked.push("a report of a short URL keeps the invite it led to, and a new invite resolves it")
   } finally {
     await DB.$client.close()

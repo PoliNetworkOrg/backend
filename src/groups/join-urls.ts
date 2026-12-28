@@ -67,5 +67,11 @@ export function linksFor(
 }
 
 /** Whether a link lets anyone into a private group, unlike a public username such as `t.me/polinetwork`. */
-export const isInviteLink = (link: string) =>
-  /^https?:\/\/((t|telegram)\.me\/(\+|joinchat\/)|chat\.whatsapp\.com\/)./i.test(link)
+export function isInviteLink(link: string): boolean {
+  // Parsed, since `https://t.me:443/+x` opens the same group as `https://t.me/+x`.
+  if (!URL.canParse(link)) return false
+  const { protocol, hostname, pathname } = new URL(link)
+  if (protocol !== "https:" && protocol !== "http:") return false
+  if (/^(www\.)?(t|telegram)\.me$/.test(hostname)) return /^\/+(\+|%2b|joinchat\/)./i.test(pathname)
+  return hostname === "chat.whatsapp.com" && /^\/+[^/]/.test(pathname)
+}

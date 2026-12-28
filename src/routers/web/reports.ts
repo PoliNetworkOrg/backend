@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm"
 import z from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA, VIEWS } from "@/db"
-import { isInviteLink } from "@/groups/join-urls"
+import { isInviteLink, joinLinkOf } from "@/groups/join-urls"
 import { dashboard, SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import { MonthsSchema, monthOf, monthStart, romeMonths } from "@/utils/calendar"
@@ -13,19 +13,32 @@ const REPORTS = SCHEMA.WEB.groupLinkReports
 const GROUPS = VIEWS.GROUPS.groupsView
 const TG_GROUPS = SCHEMA.TG.groups
 const WA_GROUPS = SCHEMA.WA.waGroups
+const JOIN_LINKS = SCHEMA.COMMON.groupJoinLinks
 
 const groupType = z.enum(["tg", "wa"])
 const amount = z.int().nonnegative()
 const reportStatus = z.enum(["pending", "resolved", "dismissed"])
 
-/** The group's current invite link; throws if there is no such group. */
-async function inviteLinkOf(groupId: number, type: "tg" | "wa") {
+/**
+ * The invite the group's short URL leads to: the last one pushed to polinet.cc, which the group may have replaced since.
+ * Null while that is unknown. Throws if there is no such group.
+ */
+async function shortUrlTarget(groupId: number, type: "tg" | "wa") {
+  const target = { invite: JOIN_LINKS.syncedTarget }
   const [group] =
     type === "tg"
-      ? await DB.select({ link: TG_GROUPS.link }).from(TG_GROUPS).where(eq(TG_GROUPS.telegramId, groupId)).limit(1)
-      : await DB.select({ link: WA_GROUPS.link }).from(WA_GROUPS).where(eq(WA_GROUPS.id, groupId)).limit(1)
+      ? await DB.select(target)
+          .from(TG_GROUPS)
+          .leftJoin(JOIN_LINKS, joinLinkOf("tg", TG_GROUPS.telegramId))
+          .where(eq(TG_GROUPS.telegramId, groupId))
+          .limit(1)
+      : await DB.select(target)
+          .from(WA_GROUPS)
+          .leftJoin(JOIN_LINKS, joinLinkOf("wa", WA_GROUPS.id))
+          .where(eq(WA_GROUPS.id, groupId))
+          .limit(1)
   if (!group) throw new Error("Group not found")
-  return group.link
+  return group.invite || null // Empty while a push is under way.
 }
 
 /** One report by its id; several by their number, with the ids in the input. */
@@ -60,8 +73,8 @@ export const reports = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       let inviteLink: string | null = null
       if (input.reportType === "broken_link") {
-        const current = await inviteLinkOf(input.groupId, input.type)
-        inviteLink = isInviteLink(input.reportedLink) ? input.reportedLink : current
+        const target = await shortUrlTarget(input.groupId, input.type)
+        inviteLink = isInviteLink(input.reportedLink) ? input.reportedLink : target
       }
 
       const [report] = await DB.insert(REPORTS)
@@ -76,7 +89,7 @@ export const reports = createTRPCRouter({
       return { ok: true as const }
     }),
 
-  /** `inviteLink` is the invite a broken link led to when it was reported, `reportedLink` what the website showed. */
+  /** `inviteLink` is the invite a broken link led to when it was reported, null if unknown; `reportedLink` what the website showed. */
   list: policy(dashboard("web:reports:manage"))
     .input(
       z.object({

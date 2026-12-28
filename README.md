@@ -804,14 +804,16 @@ Raw invite links are only for the bot (`backend:tg:read`) and the dashboard. A c
 | `joinUrl` | The short URL | The short URL |
 
 - **Where.** `tg.groups` (`getAll`, `getById`, `getByTag`, `getByInviteLink`, `search`), `wa.groups` (`getAll`, `getById`,
-  `getByInviteLink`), `groups.search` and the Telegram slots of `web.freshman.getContent`. `groups.recommend` returns only
+  `getByInviteLink`), `groups.search` and `web.freshman.getContent`. `groups.recommend` returns only
   `joinUrl`. What `wa.groups.add` and `modify` return has no `joinUrl`: the new invite isn't on polinet.cc yet.
 - **`joinUrl` is null** until polinet.cc has the group's current invite, also for the moments after it changes, and always
   while the shortener is off. A group with a `link` and no `joinUrl` is one still to push.
 - **A group without a short URL.** The switch `groups-short-links-only` decides what the public scope gets as `link`. Off,
   the default, it is the invite link, so no group disappears while the short links are filled in. On, it is null, and the
-  website leaves the group out until its link is pushed. Turn it on when `groups.shortLinks.status` has nothing pending.
-- **Freshmen's slots without a group** still have a link typed by hand: the switch hides those too, if they are invites.
+  website leaves the group out until its link is pushed. Turn it on when `groups.shortLinks.status` is
+  `enabled` with nothing `pending`: while the shortener is off nothing is pending either, and every group would disappear.
+- **Freshmen's links typed by hand**, in the resource cards and in the Telegram slots without a group: the switch hides
+  those too, if they are invites.
   Public usernames such as `t.me/polinetwork` always stay.
 - **Not covered:** links that editors and associations write in their own content (FAQs, projects, association profiles
   and events) are returned as written.

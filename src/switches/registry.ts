@@ -89,7 +89,8 @@ export const SWITCHES = {
     deletes: false,
     permanent: false,
     reviewBy: "2027-06-30",
-    waitsFor: "Every group with an invite must have its short link on polinet.cc: no links pending.",
+    waitsFor:
+      "The website's groups must already open polinet.cc links, and no group's link may be pending. If polinet.cc is off, nothing is pending either, and every group would disappear.",
     issue: "https://github.com/PoliNetworkOrg/backend/issues/149",
   },
   "groups-label-auto-accept": {

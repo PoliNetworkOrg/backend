@@ -13,8 +13,8 @@ export const groupLinkReports = createTable.web("group_link_reports", {
   /** What the website showed: the group's short URL, or an invite link. */
   reportedLink: varchar("reported_link", { length: 256 }),
   /**
-   * The invite link a broken link is about: `reportedLink` if it is one, otherwise the group's when it was reported. Null
-   * in the reports from before this column, whose `reportedLink` is the invite.
+   * The invite link a broken link is about: `reportedLink` if it is one, otherwise the one its short URL led to when it
+   * was reported. Null if that was unknown, and in the reports from before this column, whose `reportedLink` is the invite.
    */
   inviteLink: varchar("invite_link", { length: 256 }),
   label: varchar("label", { length: 256 }),

@@ -58,6 +58,8 @@ export default createTRPCRouter({
               })
             return { slot, ...row }
           })
+          // A link typed by hand has no short URL, so an invite follows the rule of a group without one.
+          const typed = (href: string) => (isInviteLink(href) ? (linksFor(ctx, href, null).link ?? "") : href)
           const resources = rows
             .filter(({ slot }) => slot.section === "resources")
             .map(({ slot, card }) => ({
@@ -68,14 +70,12 @@ export default createTRPCRouter({
               titleEn: card.titleEn,
               descriptionEn: card.descriptionEn,
               icon: card.icon,
-              href: card.href,
+              href: typed(card.href),
             }))
           const telegram = rows
             .filter(({ slot }) => slot.section === "telegram")
             .map(({ slot, card, group: linked, joinCode }) => {
               const group = linked && { ...linked, ...linksFor(ctx, linked.link, joinUrlOf(joinCode)) }
-              // A linked group is the only source of the slot's link; the stored one is a legacy fallback.
-              const legacy = isInviteLink(card.href) ? (linksFor(ctx, card.href, null).link ?? "") : card.href
               return {
                 id: slot.id,
                 group: slot.group,
@@ -85,7 +85,8 @@ export default createTRPCRouter({
                 titleEn: card.titleEn,
                 descriptionEn: card.descriptionEn,
                 icon: card.icon,
-                href: group ? (group.link ?? "") : legacy,
+                // A linked group is the only source of the slot's link; the stored one is a legacy fallback.
+                href: group ? (group.link ?? "") : typed(card.href),
                 customTitle: card.title,
                 telegramGroup: group,
               }
