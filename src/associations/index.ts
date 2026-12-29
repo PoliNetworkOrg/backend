@@ -219,7 +219,7 @@ export async function associationFreshAddress(sub: string) {
 }
 
 /** An account's address, and its name if it has one, as the portal shows them when it is read. */
-export async function associationContact(sub: string, { wait = true }: { wait?: boolean } = {}) {
+export async function associationContact(sub: string, { wait = true }: { wait?: boolean | "first" } = {}) {
   const account = await directoryAccount(sub, wait)
   return { email: account?.email ?? undefined, name: account?.name || undefined }
 }

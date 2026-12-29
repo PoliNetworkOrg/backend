@@ -48,6 +48,7 @@ const t = initTRPC
           zodError: error.cause instanceof ZodError ? z.treeifyError(error.cause) : null,
           /** Why it failed, for errors that say (see `ReasonError`): clients map it to their own copy. */
           reason: error.cause instanceof ReasonError ? error.cause.reason : null,
+          issues: error.cause instanceof ReasonError ? error.cause.issues : null,
         },
       }
     },

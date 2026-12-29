@@ -659,6 +659,13 @@
       "when": 1798468830060,
       "tag": "0093_group_report_invite_links",
       "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1798567195370,
+      "tag": "0094_blog_posts",
+      "breakpoints": true
     }
   ]
 }
