@@ -242,6 +242,10 @@ try {
   assert.deepEqual([await held(winner), (await heldWa(winner)).toSorted()], [[50], [30, 31]])
   await command(reviewer, winner, { action: "reject", reason: "No" })
   assert.deepEqual([await held(winner), await heldWa(winner)], [[], []])
+  // Left by an older release, which knows only Telegram's table: it holds nothing.
+  await sql`INSERT INTO web_association_promotion_whatsapp_group VALUES (${winner}, 30, ${inDays(10)})`
+  const stale = { promotionId: crossed.find((id) => id !== winner) as string, groups: waGroup(30), at: inDays(10) }
+  assert.deepEqual((await promotions.checkGroups(reviewer, stale)).whatsappConflicts, [])
   checked.push("WhatsApp bookings and concurrent approvals")
 
   // Chosen groups: titles from the directory, also when a creation is retried after one was renamed.
@@ -376,6 +380,14 @@ try {
   assert.deepEqual(
     (await saved(choosing))?.map(({ platform, id }) => ({ platform, id })),
     [tg(-35), wa(35)]
+  )
+  // One that chose both the old chat and its supergroup has it once.
+  const chats = await submitted(alfa, { targets: examGroups(tg(36), tg(37)) })
+  await sql`DELETE FROM tg_groups WHERE telegram_id = 37`
+  await toSupergroup(36, 37)
+  assert.deepEqual(
+    (await saved(chats))?.map(({ platform, id }) => ({ platform, id })),
+    [tg(37)]
   )
   checked.push("approvals while the group migrates")
 

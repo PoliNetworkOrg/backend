@@ -191,7 +191,8 @@ export const BEFORE_PUBLICATION: PromotionStatus[] = [
   "scheduled",
 ]
 const EDITABLE: PromotionStatus[] = ["draft", "changes_requested"]
-const HOLDS_GROUPS: PromotionStatus[] = ["approved", "scheduled", "published"]
+/** What the 15-day rule counts. */
+export const HOLDS_GROUPS: PromotionStatus[] = ["approved", "scheduled", "published"]
 
 /** When a promotion is (or was) in its groups: published, else scheduled, else desired. */
 export const effectiveAt = (p: Pick<StoredPromotion, "published" | "scheduledAt" | "content">) =>

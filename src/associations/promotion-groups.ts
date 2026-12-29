@@ -52,8 +52,12 @@ export function isLinkedToTarget(
 ) {
   switch (target.kind) {
     case "levelGeneral":
-      return group.levels.some((level) =>
-        target.level === "bachelor-master" ? level !== "single-cycle" : level === target.level
+      // A course's group is of its level too, but not one of the level's general groups, which cost less.
+      return (
+        !group.courses.length &&
+        group.levels.some((level) =>
+          target.level === "bachelor-master" ? level !== "single-cycle" : level === target.level
+        )
       )
     case "courseAll": {
       const degree = degreeCodes([target.courseCode], catalogue)

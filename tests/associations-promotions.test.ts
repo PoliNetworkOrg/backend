@@ -630,12 +630,14 @@ describe("The groups a request chooses", () => {
       exam(tg(GROUPS.exam), tg(GROUPS.math)),
       // Its degree under another code.
       { kind: "courseAll", courseCode: 531, groups: [wa(WHATSAPP.info)] },
+      // A course's group is not one of its level's general ones.
       { kind: "levelGeneral", level: "bachelor", groups: [tg(GROUPS.info)] },
       { kind: "levelGeneral", level: "single-cycle", groups: [wa(WHATSAPP.exam)] },
     ]
     const id = await t.submitted(await t.association(), { targets })
     expect((await t.promotions.get(reviewer, id)).unlinkedGroups).toEqual([
       { targetIndex: 0, platform: "tg", id: GROUPS.math },
+      { targetIndex: 2, platform: "tg", id: GROUPS.info },
       { targetIndex: 3, platform: "wa", id: WHATSAPP.exam },
     ])
     expect((await t.promotions.get(owner, id)).unlinkedGroups).toEqual([])
@@ -648,6 +650,19 @@ describe("The groups a request chooses", () => {
         { targetIndex: 3, telegramId: null, whatsappId: WHATSAPP.exam, title: "Fondamenti WA" },
       ],
     })
+  })
+
+  it("ties a group of the whole level to its general target, not to another level's", async () => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    const unlinked = async (level: "bachelor" | "master" | "bachelor-master") => {
+      const targets: PromotionTarget[] = [{ kind: "levelGeneral", level, groups: [tg(GROUPS.math)] }]
+      const id = await t.submitted(associationId, { targets })
+      return (await t.promotions.get(reviewer, id)).unlinkedGroups.map((g) => g.id)
+    }
+    expect(await unlinked("master")).toEqual([])
+    expect(await unlinked("bachelor-master")).toEqual([])
+    expect(await unlinked("bachelor")).toEqual([GROUPS.math])
   })
 
   it("counts an exam group of the course asked for only when its link is not another course's", async () => {

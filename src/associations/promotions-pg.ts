@@ -37,6 +37,7 @@ import {
   effectiveAt,
   GROUP_GAP_MS,
   type GroupRow,
+  HOLDS_GROUPS,
   heldGroups,
   type PromotionStore,
   type StoredPromotion,
@@ -160,6 +161,8 @@ async function readGroups(reader: Reader, groups: GroupRef[], at: string, except
       .where(
         and(
           inArray(id, ids),
+          // An older release that rejects or withdraws a promotion leaves its WhatsApp bookings.
+          inArray(associationPromotion.status, HOLDS_GROUPS),
           except ? ne(table.promotionId, except) : undefined,
           gt(table.at, new Date(Date.parse(at) - GROUP_GAP_MS))
         )
@@ -292,11 +295,16 @@ export async function movePromotionGroup(tx: Tx, from: number, to: number) {
   const moved = <T extends { telegramId: number | null }>(group: T): T =>
     group.telegramId === from ? { ...group, telegramId: to } : group
   for (const p of rows) {
+    // A request that chose both chats keeps the group once, in the first target that named it.
+    const chosen = new Set<string>()
+    const once = (g: GroupRef) => !chosen.has(groupKey(g)) && !!chosen.add(groupKey(g))
     const targets = p.content.targets.map((target) =>
       "groups" in target && target.groups
         ? {
             ...target,
-            groups: target.groups.map((g) => (g.platform === "tg" && g.id === from ? { ...g, id: to } : g)),
+            groups: target.groups
+              .map((g) => (g.platform === "tg" && g.id === from ? { ...g, id: to } : g))
+              .filter(once),
           }
         : target
     )
