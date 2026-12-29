@@ -45,7 +45,7 @@ export const SWITCHES = {
     permanent: true,
     reviewBy: null,
     waitsFor: "The backend must have the key and region of an Azure Translator resource.",
-    issue: "https://github.com/PoliNetworkOrg/backend/pull/282",
+    issue: "https://github.com/PoliNetworkOrg/backend/pull/335",
   },
   "tg-users-cleanup": {
     title: "Delete old Telegram profiles",
