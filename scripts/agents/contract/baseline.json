@@ -6304,6 +6304,231 @@
       },
       "type": "query"
     },
+    "web.posts.admin.create": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.delete": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.admin.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.admin.pendingCount": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:publish",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.admin.publish": {
+      "audit": {
+        "capture": "full",
+        "fields": ["at", "id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:publish",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.requestReview": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.saveDraft": {
+      "audit": {
+        "capture": "none",
+        "why": "The editor saves every few seconds while someone writes; publishing is recorded"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.sendBack": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:publish",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.setSlug": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision", "slug"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.unpublish": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:publish",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.withdrawReview": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.tags.create": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.tags.delete": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.tags.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.tags.update": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "web.projectPortal.claim": {
       "audit": {
         "capture": "full",

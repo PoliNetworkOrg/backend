@@ -438,7 +438,7 @@ describe("People tRPC contract", () => {
       input: undefined,
       ctx: undefined,
     })
-    expect(plain.data).toMatchObject({ reason: null })
+    expect(plain.data).toMatchObject({ reason: null, issues: null })
   })
   it("records a deletion with what was deleted, keeping its free text and profile out of the log", async () => {
     const h = harness()

@@ -1,0 +1,232 @@
+// The blog's contract (`web.posts`): permissions, limits, inputs and outputs.
+import { z } from "zod"
+import { PROJECT_SLUG_MAX_LENGTH, projectSlugSchema } from "@/utils/slug"
+
+/** Create posts, edit one's own drafts, ask for a review, delete one's own posts that were never published. */
+export const POSTS_WRITE = "web:posts:write"
+/** Open every post, publish, schedule and unpublish it, or send it back. Alone it changes no text. */
+export const POSTS_PUBLISH = "web:posts:publish"
+/** Edit and delete anyone's posts, manage the tags. In PoliNetwork Auth it implies the other two. */
+export const POSTS_MANAGE = "web:posts:manage"
+
+/** The longest each text can be, in UTF-16 units as browsers count them. */
+export const POST_LIMITS = {
+  title: 150,
+  summary: 400,
+  body: 50_000,
+  coverAlt: 300,
+  reviewNote: 2_000,
+  slug: PROJECT_SLUG_MAX_LENGTH,
+  tagName: 50,
+  /** Tags on a post. */
+  tags: 10,
+} as const
+
+/** Pages of the website under `/blog`: a draft's preview is `/blog/anteprima/<token>`. */
+export const RESERVED_POST_SLUGS = ["anteprima"] as const
+
+/**
+ * Why a call failed, in `error.data.reason`; the message says the same in English. Clients map the reason to their own
+ * copy.
+ */
+export const POST_REASONS = [
+  /** No such post, or not one the caller may read. */
+  "POST_NOT_FOUND",
+  /** The caller can open the post, but not do this to it. */
+  "NOT_ALLOWED",
+  /** Someone else's post already has the id. */
+  "POST_ID_TAKEN",
+  /** The draft changed since it was read: reload it. */
+  "STALE_REVISION",
+  /** Texts missing to publish, all of them in `error.data.issues`. */
+  "INCOMPLETE",
+  /** A body contains what a post can't, each with its line in `error.data.issues`. */
+  "INVALID_MARKDOWN",
+  /** The cover is not an image uploaded for this post. */
+  "COVER_NOT_FOUND",
+  "TAG_NOT_FOUND",
+  /** Another post has, or had, this address, or the website uses it for something else. */
+  "SLUG_TAKEN",
+  "TAG_SLUG_TAKEN",
+  /** The post isn't waiting for a review. */
+  "NOT_IN_REVIEW",
+  /** The draft is what is already published or scheduled: there is nothing to review. */
+  "NO_CHANGES",
+  /** The post is neither online nor scheduled. */
+  "NOT_PUBLISHED",
+  /** Only a post that isn't online can be scheduled. */
+  "ALREADY_ONLINE",
+  /** The date to publish at has passed. */
+  "DATE_IN_PAST",
+  /** The author's account has no name in PoliNetwork Auth, or is no longer there. */
+  "AUTHOR_WITHOUT_NAME",
+  /** PoliNetwork Auth can't say the author's name now: try again later. A tRPC `SERVICE_UNAVAILABLE`. */
+  "DIRECTORY_UNAVAILABLE",
+] as const
+export type PostReason = (typeof POST_REASONS)[number]
+
+/** What a body can't contain; `docs/blog.md` has the syntax. */
+export const MARKDOWN_PROBLEMS = [
+  "RAW_HTML",
+  /** The title is the page's level 1. */
+  "HEADING_LEVEL",
+  /** Not http(s), mailto or a path of the site. */
+  "LINK_ADDRESS",
+  /** Not `image:<id>`. */
+  "IMAGE_ADDRESS",
+  /** Not an image uploaded for this post. */
+  "IMAGE_NOT_FOUND",
+  /** Too many lines, or too much nesting or formatting in one place. */
+  "TOO_COMPLEX",
+] as const
+export type MarkdownProblem = (typeof MARKDOWN_PROBLEMS)[number]
+/** One of `error.data.issues`: `missing` is empty, or an English text identical to the Italian one. */
+export type PostIssue =
+  | { field: PostField; problem: "missing" }
+  | { field: PostField; problem: MarkdownProblem; line: number }
+
+const storedText = <T extends z.ZodType<string>>(schema: T) =>
+  schema
+    .refine((value) => !value.includes("\u0000"), "Text cannot contain NUL characters")
+    .refine((value) => value.isWellFormed(), "Text must be valid Unicode")
+const line = (max: number) =>
+  storedText(
+    z
+      .string()
+      .trim()
+      .max(max)
+      .regex(/^[^\r\n]*$/, "Use a single line")
+  )
+/** The id columns are PostgreSQL integers. */
+const idSchema = z.int32().positive()
+const at = z.iso.datetime()
+
+export const postSlugSchema = projectSlugSchema.refine(
+  (slug) => !(RESERVED_POST_SLUGS as readonly string[]).includes(slug),
+  "The website uses this address"
+)
+
+export const POST_FIELDS = [
+  "titleIt",
+  "titleEn",
+  "summaryIt",
+  "summaryEn",
+  "bodyIt",
+  "bodyEn",
+  "coverAltIt",
+  "coverAltEn",
+] as const
+export type PostField = (typeof POST_FIELDS)[number]
+
+/** A working draft: any text can be empty until the post is published. */
+export const postDraftSchema = z.object({
+  titleIt: line(POST_LIMITS.title),
+  titleEn: line(POST_LIMITS.title),
+  /** Plain text, for the list and the link previews. */
+  summaryIt: storedText(z.string().trim().max(POST_LIMITS.summary)),
+  summaryEn: storedText(z.string().trim().max(POST_LIMITS.summary)),
+  /** Markdown, as `docs/blog.md` describes. */
+  bodyIt: storedText(z.string().max(POST_LIMITS.body)),
+  bodyEn: storedText(z.string().max(POST_LIMITS.body)),
+  tagIds: z
+    .array(idSchema)
+    .max(POST_LIMITS.tags)
+    .refine((ids) => new Set(ids).size === ids.length, "Duplicate tags"),
+  /** An image uploaded for the post, with its alternative text. */
+  cover: z
+    .object({ imageId: idSchema, altIt: line(POST_LIMITS.coverAlt), altEn: line(POST_LIMITS.coverAlt) })
+    .nullable(),
+})
+export type PostDraft = z.infer<typeof postDraftSchema>
+
+/**
+ * Worked out when the post is read. `review` wins over the others, so that it lists what waits for a review; whether
+ * the post is online meanwhile is in `publication`. `changed` is online, with a draft that isn't published yet.
+ */
+export const POST_STATES = ["draft", "review", "scheduled", "published", "changed"] as const
+export const postStateSchema = z.enum(POST_STATES)
+export type PostState = z.infer<typeof postStateSchema>
+
+export const postRefSchema = z.object({ id: z.uuid().toLowerCase() })
+const revision = z.int32().nonnegative()
+/** The post, and the `revision` of the draft the caller read. */
+export const postRevisionSchema = postRefSchema.extend({ revision })
+export const saveDraftSchema = postRevisionSchema.extend({ draft: postDraftSchema })
+export const sendBackSchema = postRefSchema.extend({
+  note: storedText(z.string().trim().min(1).max(POST_LIMITS.reviewNote)),
+})
+export const publishSchema = postRevisionSchema.extend({
+  /** When it goes online, only for a post that isn't online; now when left out. */
+  at: z.iso.datetime({ offset: true }).optional(),
+})
+export const setSlugSchema = postRevisionSchema.extend({ slug: postSlugSchema })
+export const listPostsSchema = z.object({
+  state: postStateSchema.optional(),
+  author: z.string().min(1).max(200).optional(),
+  tagId: idSchema.optional(),
+  /** Part of either title. */
+  search: storedText(z.string().trim().max(POST_LIMITS.title)).optional(),
+  page: z.int32().positive().max(10_000).default(1),
+  limit: z.int32().positive().max(100).default(25),
+})
+
+/** Who did something. `name` is null when PoliNetwork Auth has none: then a post can't be published. */
+const personSchema = z.object({ sub: z.string(), name: z.string().nullable() })
+export const tagSchema = z.object({ id: idSchema, slug: z.string(), nameIt: z.string(), nameEn: z.string() })
+export type PostTag = z.infer<typeof tagSchema>
+
+/** A post without its texts, as the list shows it and every change returns it. */
+export const postSummarySchema = z.object({
+  id: z.uuid(),
+  titleIt: z.string(),
+  titleEn: z.string(),
+  /** The address, `/blog/<slug>` and `/en/blog/<slug>`; null until someone sets it or the post is published. */
+  slug: z.string().nullable(),
+  author: personSchema,
+  /** Whether the caller is the author. */
+  mine: z.boolean(),
+  tags: z.array(tagSchema),
+  state: postStateSchema,
+  revision,
+  reviewRequestedAt: at.nullable(),
+  /** What is online or scheduled; null for a post that is neither. */
+  publication: z
+    .object({
+      online: z.boolean(),
+      /** When it goes, or went, online. */
+      at,
+      /** When the post was first published: publishing it again never changes it. */
+      firstAt: at,
+      /** When what is online was last published: later than `firstAt` once the post has been updated. */
+      updatedAt: at,
+      /** The draft isn't what is published. */
+      hasChanges: z.boolean(),
+    })
+    .nullable(),
+  createdAt: at,
+  updatedAt: at,
+})
+export type PostSummary = z.infer<typeof postSummarySchema>
+
+export const postDetailSchema = postSummarySchema.extend({
+  draft: postDraftSchema,
+  /** The address that publishing gives a post without one, from its Italian title; null without a title. */
+  suggestedSlug: z.string().nullable(),
+  /** The last note of whoever sent the post back, until it is published. */
+  reviewNote: z.object({ text: z.string(), by: personSchema, at }).nullable(),
+  /** Texts still missing to publish. */
+  missing: z.array(z.enum(POST_FIELDS)),
+  /** What the caller can do to it. */
+  can: z.object({ edit: z.boolean(), publish: z.boolean(), setSlug: z.boolean(), delete: z.boolean() }),
+})
+export type PostDetail = z.infer<typeof postDetailSchema>
+
+export const postListSchema = z.object({ items: z.array(postSummarySchema), total: z.int().nonnegative() })
+export const savedDraftSchema = z.object({ id: z.uuid(), revision })
+
+const tagName = line(POST_LIMITS.tagName).refine((name) => name !== "", "Write a name")
+export const createTagSchema = z.object({ slug: projectSlugSchema, nameIt: tagName, nameEn: tagName })
+export const updateTagSchema = createTagSchema.partial().extend({ id: idSchema })
+export const tagRefSchema = z.object({ id: idSchema })
+/** `posts`: how many drafts have the tag. */
+export const tagListSchema = z.array(tagSchema.extend({ posts: z.int().nonnegative() }))

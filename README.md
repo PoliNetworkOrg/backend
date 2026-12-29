@@ -59,6 +59,7 @@ was merged since lands on the user it became.
     is `into`'s once; where both have a claim waiting on the same project, `into`'s stays and `from`'s closes. A claim
     waiting on a project the other account managed closes. Emails not sent yet go to `into`, and an invitation `from`
     accepted counts as accepted by `into`.
+  - **Blog posts** are not repointed: they keep the subject they were written under, and belong to the account it is now.
   - **Dashboard favorites:** what `from` starred is added to `into`'s favorites, once each (`src/favorites/merge.ts`).
 - **Columns recording who did something** (`*_by`, `actor_sub`, `created_by_sub`, …) keep the old subject. `from` is
   kept in `common_merged_subjects` (a chain of merges points at the last user): names shown for it resolve to `into`,
@@ -1232,6 +1233,50 @@ Stop accepting acknowledgements writes on the old backend and let in-flight writ
 `0061`. Keep legacy writes disabled until all old backend instances are retired. Once the migration succeeds, use
 the new dashboard to restore any project links you want to keep before directing public traffic to the new website.
 The migrated links start empty.
+
+## Blog
+
+`web.posts` ([`src/posts`](src/posts)) is the blog's articles: written and reviewed in the dashboard, in Italian and
+English, and shown by the website (PoliNetworkOrg/admin#298). [docs/blog.md](docs/blog.md) has the Markdown a body can
+contain.
+
+**Who.** Every call needs `admin:access` and one of three permissions, created by hand in PoliNetwork Auth:
+
+| Permission | What it allows |
+| --- | --- |
+| `web:posts:write` | Create posts. On one's own: edit, ask for a review, set the address and delete, until it is published or scheduled for the first time |
+| `web:posts:publish` | On every post: open, publish, schedule, unpublish, send back, set the address once it is published or scheduled. No text |
+| `web:posts:manage` | Everything on every post, and the tags. In Auth it must imply the other two |
+
+A post belongs to the account that created it. Another writer's post is `POST_NOT_FOUND`. `admin.get` says in `can` what
+the caller can do to it. Scheduling counts as publishing here: from then on a publisher sets the address and a manager
+deletes. Cancelling the schedule before its date gives both back to the author.
+
+**Draft and versions.** `web_posts` has the working draft, `web_post_versions` a copy of what was published each time,
+never changed afterwards. Saving changes only the draft, so the website keeps the published version until the next
+`publish`. The state is not stored: `review` (a review was asked for, whether or not the post is online), `draft`,
+`scheduled`, `published`, or `changed` (online, with a draft that isn't published).
+
+- **`revision`** goes up with every change to the draft, and to the address until the first publication. `saveDraft`,
+  `requestReview`, `setSlug` and `publish` take the one the caller read, and answer `STALE_REVISION` (a `CONFLICT`) if it
+  has changed: nobody writes over somebody else's text, and what was reviewed is what goes online. Saving the same draft
+  again always succeeds, so a lost answer can be retried.
+- **`publish`** refuses a draft with something missing (`INCOMPLETE`), and names every missing text in `error.data.issues`:
+  title, summary and body in both languages, and the cover's alternative text if there is a cover. An English text that is
+  the same as the Italian one counts as missing.
+- **Dates.** `at` schedules a post that isn't online. No job is needed: a version is online once `published_at` has passed,
+  so **every public read must check it**. `first_published_at` never changes once it has passed. A post that is online
+  changes at once and keeps both dates.
+- **Author's name.** `publish` reads it from Auth's directory and saves it in the version, so a public read never waits for
+  Auth. An account without a name can't have a post published (`AUTHOR_WITHOUT_NAME`).
+
+**Addresses.** `/blog/<slug>`, the same in both languages, by the projects' rule. A post without one gets it from its
+Italian title when it is published (`suggestedSlug` shows it before). An address that was online stays in `web_post_slugs`,
+so no other post ever gets it. While its post exists, the website can redirect it to the current address. Once the post
+is deleted it leads nowhere (`post_id` is null). `anteprima` is the website's.
+
+**Audit log.** `saveDraft` is not recorded, since the editor saves every few seconds. Everything else is, without the
+texts or the reviewer's note. The target's label is the title.
 
 ## Freshman content
 

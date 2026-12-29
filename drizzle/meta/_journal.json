@@ -666,6 +666,13 @@
       "when": 1798567531366,
       "tag": "0094_association_credits_switch",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1798569855518,
+      "tag": "0095_blog_posts",
+      "breakpoints": true
     }
   ]
 }

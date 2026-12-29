@@ -111,10 +111,12 @@ export const AREAS: readonly Area[] = [
       "tests/freshman.test.ts",
       "tests/group-short-links-public*.test.ts",
       "tests/guides*.test.ts",
+      "tests/posts-*.test.ts",
       "tests/project*.test.ts",
     ],
     contract: true,
   },
+  { name: "blog", paths: ["src/posts/**"], tests: ["tests/posts-*.test.ts"], contract: true },
   {
     name: "whatsapp",
     paths: ["src/routers/wa/**"],

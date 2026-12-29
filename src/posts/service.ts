@@ -1,0 +1,698 @@
+import { TRPCError } from "@trpc/server"
+import { and, asc, count, desc, eq, exists, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm"
+import type { AuditTarget } from "@/audit/option"
+import type { DB } from "@/db"
+import { postSlugs, posts, postTagLinks, postTags, postVersions } from "@/db/schema/web/posts"
+import { violatedUnique } from "@/utils/db"
+import { ReasonError } from "@/utils/reason"
+import { freeSlug, slugFromTitle } from "@/utils/slug"
+import {
+  type PostDetail,
+  type PostDraft,
+  type PostField,
+  type PostIssue,
+  type PostReason,
+  type PostState,
+  type PostSummary,
+  type PostTag,
+  RESERVED_POST_SLUGS,
+} from "./contract"
+import { MAX_ISSUES, readMarkdown } from "./markdown"
+
+/** Who is calling, with the posts permissions they hold. `manage` comes with the other two (see `contract.ts`). */
+export type Viewer = { sub: string; write: boolean; publish: boolean; manage: boolean }
+
+type Database = typeof DB
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0]
+
+export type PostsDependencies = {
+  db: Database
+  accounts: {
+    /** The account a subject belongs to now, after the merges in PoliNetwork Auth. */
+    resolve(sub: string): Promise<string>
+    /** The subjects merged into an account, which its older posts still have. */
+    former(sub: string): Promise<string[]>
+    /** An account's name to show, null when it has none or it can't be known now. */
+    name(sub: string): Promise<string | null>
+    /**
+     * The name to publish under, read from PoliNetwork Auth for this call. Null when the account has none or no longer
+     * exists; fails with `DIRECTORY_UNAVAILABLE` when Auth doesn't answer.
+     */
+    currentName(sub: string): Promise<string | null>
+  }
+  /** Which of these images were uploaded for the post. */
+  uploadedImages(tx: Tx, postId: string, ids: number[]): Promise<ReadonlySet<number>>
+  now?: () => Date
+}
+
+const FAILURES: Record<
+  PostReason,
+  ["BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "SERVICE_UNAVAILABLE", string]
+> = {
+  POST_NOT_FOUND: ["NOT_FOUND", "Post not found"],
+  NOT_ALLOWED: ["FORBIDDEN", "This account can't do this to the post"],
+  POST_ID_TAKEN: ["CONFLICT", "Another post already has this id"],
+  STALE_REVISION: ["CONFLICT", "The draft changed in the meantime. Reload it before continuing."],
+  INCOMPLETE: ["BAD_REQUEST", "Italian and English are both required to publish"],
+  INVALID_MARKDOWN: ["BAD_REQUEST", "The text contains something a post can't"],
+  COVER_NOT_FOUND: ["BAD_REQUEST", "The cover is not an image uploaded for this post"],
+  TAG_NOT_FOUND: ["NOT_FOUND", "Tag not found"],
+  SLUG_TAKEN: ["CONFLICT", "Another post has, or had, this address"],
+  TAG_SLUG_TAKEN: ["CONFLICT", "Another tag already uses this slug"],
+  NOT_IN_REVIEW: ["CONFLICT", "The post isn't waiting for a review"],
+  NO_CHANGES: ["CONFLICT", "The draft is what is already published"],
+  NOT_PUBLISHED: ["CONFLICT", "The post is neither online nor scheduled"],
+  ALREADY_ONLINE: ["CONFLICT", "Only a post that isn't online can be scheduled"],
+  DATE_IN_PAST: ["BAD_REQUEST", "The date to publish at has passed"],
+  AUTHOR_WITHOUT_NAME: ["CONFLICT", "The author's account has no name in PoliNetwork Auth"],
+  DIRECTORY_UNAVAILABLE: ["SERVICE_UNAVAILABLE", "PoliNetwork Auth can't be read now: try again later"],
+}
+
+/** Fails a call with a stable reason (`error.data.reason`) and what it is about (`error.data.issues`). */
+export function fail(reason: PostReason, issues?: PostIssue[]): never {
+  const [code, text] = FAILURES[reason]
+  const details = issues?.map((issue) =>
+    issue.problem === "missing" ? issue.field : `${issue.field} line ${issue.line} ${issue.problem}`
+  )
+  const message = details ? `${text}: ${details.join(", ")}` : text
+  throw new TRPCError({ code, message, cause: new ReasonError(reason, message, issues) })
+}
+
+const draftColumns = {
+  titleIt: posts.titleIt,
+  titleEn: posts.titleEn,
+  summaryIt: posts.summaryIt,
+  summaryEn: posts.summaryEn,
+  bodyIt: posts.bodyIt,
+  bodyEn: posts.bodyEn,
+  coverImageId: posts.coverImageId,
+  coverAltIt: posts.coverAltIt,
+  coverAltEn: posts.coverAltEn,
+}
+/** What the list and every rule need: all but the texts. */
+const headColumns = {
+  id: posts.id,
+  titleIt: posts.titleIt,
+  titleEn: posts.titleEn,
+  slug: posts.slug,
+  authorSub: posts.authorSub,
+  revision: posts.revision,
+  reviewRequestedAt: posts.reviewRequestedAt,
+  publishedAt: posts.publishedAt,
+  firstPublishedAt: posts.firstPublishedAt,
+  versionRevision: postVersions.revision,
+  versionAuthorName: postVersions.authorName,
+  versionCreatedAt: postVersions.createdAt,
+  createdAt: posts.createdAt,
+  updatedAt: posts.updatedAt,
+}
+const fullColumns = {
+  ...headColumns,
+  ...draftColumns,
+  reviewNote: posts.reviewNote,
+  reviewNoteBySub: posts.reviewNoteBySub,
+  reviewNoteAt: posts.reviewNoteAt,
+}
+
+/** A post's state in SQL, for the list to show it and to filter by it alike. */
+const stateAt = (now: Date) => sql<PostState>`CASE
+  WHEN ${posts.reviewRequestedAt} IS NOT NULL THEN 'review'
+  WHEN ${posts.publishedVersionId} IS NULL THEN 'draft'
+  WHEN ${posts.publishedAt} > ${now.toISOString()}::timestamptz THEN 'scheduled'
+  WHEN ${posts.revision} <> ${postVersions.revision} THEN 'changed'
+  ELSE 'published' END`
+
+const headQuery = (tx: Pick<Tx, "select">, now: Date) =>
+  tx
+    .select({ ...headColumns, state: stateAt(now) })
+    .from(posts)
+    .leftJoin(postVersions, eq(posts.publishedVersionId, postVersions.id))
+const fullQuery = (tx: Pick<Tx, "select">, now: Date) =>
+  tx
+    .select({ ...fullColumns, state: stateAt(now) })
+    .from(posts)
+    .leftJoin(postVersions, eq(posts.publishedVersionId, postVersions.id))
+type Head = Awaited<ReturnType<typeof headQuery>>[number]
+type Full = Awaited<ReturnType<typeof fullQuery>>[number]
+
+const tagColumns = { id: postTags.id, slug: postTags.slug, nameIt: postTags.nameIt, nameEn: postTags.nameEn }
+
+const isOnline = (row: Head, now: Date) => row.publishedAt !== null && row.publishedAt <= now
+/** Whether its address has ever been public. A post scheduled for later has a first date, but not yet. */
+const wasOnline = (row: Head, now: Date) => row.firstPublishedAt !== null && row.firstPublishedAt <= now
+
+function publicationOf(row: Head, now: Date): PostSummary["publication"] {
+  if (!row.publishedAt || !row.firstPublishedAt || !row.versionCreatedAt) return null
+  return {
+    online: isOnline(row, now),
+    at: row.publishedAt.toISOString(),
+    firstAt: row.firstPublishedAt.toISOString(),
+    // A scheduled post is new on the day it goes online, not on the day someone scheduled it.
+    updatedAt: (row.versionCreatedAt > row.publishedAt ? row.versionCreatedAt : row.publishedAt).toISOString(),
+    hasChanges: row.revision !== row.versionRevision,
+  }
+}
+
+const sameText = (a: string, b: string) => a.trim().replace(/\s+/g, " ") === b.trim().replace(/\s+/g, " ")
+
+/**
+ * The texts a draft still lacks to be published: both languages are required, with the cover's alternative text when
+ * there is a cover. An English text that is the Italian one was copied, not translated.
+ */
+export function missingTexts(draft: PostDraft): PostField[] {
+  const pairs: [PostField, string, PostField, string][] = [
+    ["titleIt", draft.titleIt, "titleEn", draft.titleEn],
+    ["summaryIt", draft.summaryIt, "summaryEn", draft.summaryEn],
+    ["bodyIt", draft.bodyIt, "bodyEn", draft.bodyEn],
+  ]
+  if (draft.cover) pairs.push(["coverAltIt", draft.cover.altIt, "coverAltEn", draft.cover.altEn])
+  return pairs.flatMap(([it, italian, en, english]) => [
+    ...(italian.trim() ? [] : [it]),
+    ...(english.trim() && !sameText(italian, english) ? [] : [en]),
+  ])
+}
+
+const draftOf = (row: Full, tagIds: number[]): PostDraft => ({
+  titleIt: row.titleIt,
+  titleEn: row.titleEn,
+  summaryIt: row.summaryIt,
+  summaryEn: row.summaryEn,
+  bodyIt: row.bodyIt,
+  bodyEn: row.bodyEn,
+  tagIds,
+  cover: row.coverImageId === null ? null : { imageId: row.coverImageId, altIt: row.coverAltIt, altEn: row.coverAltEn },
+})
+/** The columns a draft is saved in, tags apart. */
+const contentOf = ({ tagIds: _, cover, ...texts }: PostDraft) => ({
+  ...texts,
+  coverImageId: cover?.imageId ?? null,
+  coverAltIt: cover?.altIt ?? "",
+  coverAltEn: cover?.altEn ?? "",
+})
+function sameDraft(a: PostDraft, b: PostDraft) {
+  const [left, right] = [contentOf(a), contentOf(b)]
+  return (
+    (Object.keys(left) as (keyof typeof left)[]).every((key) => left[key] === right[key]) &&
+    a.tagIds.length === b.tagIds.length &&
+    a.tagIds.every((id) => b.tagIds.includes(id))
+  )
+}
+
+const postTarget = (row: { id: string; titleIt: string; titleEn: string }): AuditTarget => ({
+  type: "web.post",
+  id: row.id,
+  label: row.titleIt || row.titleEn || null,
+})
+const tagTarget = (tag: PostTag): AuditTarget => ({ type: "web.postTag", id: tag.id, label: tag.nameIt })
+/** What the audit log keeps of a post: never its texts. */
+const auditState = (row: Head) => ({
+  state: row.state,
+  slug: row.slug,
+  revision: row.revision,
+  publishedAt: row.publishedAt,
+  firstPublishedAt: row.firstPublishedAt,
+})
+
+/**
+ * The addresses in use: every write that gives, changes or retires one takes this lock, since a post's current and
+ * former addresses are in two tables.
+ */
+const lockSlugs = (tx: Tx) => tx.execute(sql`select pg_advisory_xact_lock(hashtext('web_post_slugs'))`)
+
+/** The first free address for a title. Every address is read, as `web.projects` does: `freeSlug` may shorten it. */
+async function slugFor(tx: Tx, post: { id: string; titleIt: string }) {
+  const rows = await tx
+    .select({ slug: posts.slug })
+    .from(posts)
+    .where(and(isNotNull(posts.slug), ne(posts.id, post.id)))
+    .unionAll(tx.select({ slug: postSlugs.slug }).from(postSlugs))
+  const taken = new Set([...RESERVED_POST_SLUGS, ...rows.flatMap((row) => row.slug ?? [])])
+  return freeSlug(slugFromTitle(post.titleIt, "post"), taken, "post")
+}
+
+/** The blog's posts and tags for the dashboard; see README.md, "Blog". */
+export function createPostsService({ db, accounts, uploadedImages, now: clock = () => new Date() }: PostsDependencies) {
+  /** The viewer with every subject their posts may have: a merge in PoliNetwork Auth leaves the posts as they are. */
+  async function identify(viewer: Viewer) {
+    const sub = await accounts.resolve(viewer.sub)
+    const subs = [sub, ...(await accounts.former(sub))]
+    return { ...viewer, sub, subs, owns: (row: Head) => subs.includes(row.authorSub) }
+  }
+  type Identified = Awaited<ReturnType<typeof identify>>
+
+  const canOpen = (viewer: Identified, row: Head) => viewer.publish || (viewer.write && viewer.owns(row))
+  const canEdit = (viewer: Identified, row: Head) => viewer.manage || (viewer.write && viewer.owns(row))
+  /** Before the first publication the address is part of the draft; after it, it is what the website shows. */
+  const canSetSlug = (viewer: Identified, row: Head) => (row.firstPublishedAt ? viewer.publish : canEdit(viewer, row))
+  const canDelete = (viewer: Identified, row: Head) =>
+    viewer.manage || (viewer.write && viewer.owns(row) && !row.firstPublishedAt)
+
+  async function person(sub: string) {
+    const current = await accounts.resolve(sub)
+    return { sub: current, name: await accounts.name(current) }
+  }
+
+  async function tagsOf(tx: Pick<Tx, "select">, ids: string[]) {
+    const tags = new Map<string, PostTag[]>()
+    if (!ids.length) return tags
+    const rows = await tx
+      .select({ postId: postTagLinks.postId, tag: tagColumns })
+      .from(postTagLinks)
+      .innerJoin(postTags, eq(postTagLinks.tagId, postTags.id))
+      .where(inArray(postTagLinks.postId, ids))
+      .orderBy(asc(postTags.nameIt), asc(postTags.id))
+    for (const { postId, tag } of rows) tags.set(postId, [...(tags.get(postId) ?? []), tag])
+    return tags
+  }
+
+  async function summarize(viewer: Identified, rows: Head[], tags: Map<string, PostTag[]>, now: Date) {
+    const authors = new Map(
+      await Promise.all(
+        [...new Set(rows.map((row) => row.authorSub))].map(async (sub) => [sub, await person(sub)] as const)
+      )
+    )
+    return rows.map(
+      (row): PostSummary => ({
+        id: row.id,
+        titleIt: row.titleIt,
+        titleEn: row.titleEn,
+        slug: row.slug,
+        author: authors.get(row.authorSub) ?? { sub: row.authorSub, name: null },
+        mine: viewer.owns(row),
+        tags: tags.get(row.id) ?? [],
+        state: row.state,
+        revision: row.revision,
+        reviewRequestedAt: row.reviewRequestedAt?.toISOString() ?? null,
+        publication: publicationOf(row, now),
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: (row.updatedAt ?? row.createdAt).toISOString(),
+      })
+    )
+  }
+
+  /**
+   * Locks a post the viewer can open for a change, and reads it as the lock found it. The time is the lock's too: while
+   * the change waited, a scheduled post may have gone online.
+   */
+  async function lock(tx: Tx, viewer: Identified, id: string) {
+    // Apart from the read: a locked row waits for another change, whose version a joined read would not see.
+    await tx.select({ id: posts.id }).from(posts).where(eq(posts.id, id)).for("update")
+    const now = clock()
+    const [row] = await fullQuery(tx, now).where(eq(posts.id, id))
+    if (!row || !canOpen(viewer, row)) fail("POST_NOT_FOUND")
+    return { row, now }
+  }
+
+  /**
+   * Changes one post under its lock. `work` returns the columns to change, or null when nothing changes: then the call
+   * is a repeated one, and the audit log skips it.
+   */
+  async function change(
+    caller: Viewer,
+    id: string,
+    work: (tx: Tx, row: Full, viewer: Identified, now: Date) => Promise<Partial<typeof posts.$inferInsert> | null>
+  ) {
+    const viewer = await identify(caller)
+    const { before, after, tags, now } = await db.transaction(async (tx) => {
+      const { row: before, now } = await lock(tx, viewer, id)
+      const values = await work(tx, before, viewer, now)
+      if (values) await tx.update(posts).set(values).where(eq(posts.id, id))
+      const [after] = values ? await headQuery(tx, now).where(eq(posts.id, id)) : [before]
+      if (!after) throw new Error("The post disappeared under its lock")
+      return { before, after: values ? after : null, tags: await tagsOf(tx, [id]), now }
+    })
+    const [post] = await summarize(viewer, [after ?? before], tags, now)
+    return {
+      post,
+      target: postTarget(before),
+      before: auditState(before),
+      /** Null when nothing changed. */
+      after: after && auditState(after),
+    }
+  }
+
+  const sameRevision = (row: Head, revision: number) => {
+    if (row.revision !== revision) fail("STALE_REVISION")
+  }
+
+  /** Refuses a body with something a post can't contain, or with an image that isn't the post's. */
+  async function checkBodies(tx: Tx, postId: string, bodies: ReturnType<typeof readBodies>) {
+    const known = await uploadedImages(tx, postId, [...new Set(bodies.flatMap((b) => b.images.map((i) => i.id)))])
+    const issues = bodies.flatMap(({ field, issues, images }): PostIssue[] =>
+      [
+        ...issues.map((issue) => ({ field, ...issue })),
+        ...images
+          .filter((image) => !known.has(image.id))
+          .map(({ line }) => ({ field, problem: "IMAGE_NOT_FOUND" as const, line })),
+      ].slice(0, MAX_ISSUES)
+    )
+    if (issues.length) fail("INVALID_MARKDOWN", issues)
+  }
+  const readBodies = (draft: PostDraft) =>
+    (["bodyIt", "bodyEn"] as const).map((field) => ({ field, ...readMarkdown(draft[field]) }))
+
+  return {
+    async list(
+      caller: Viewer,
+      input: { state?: PostState; author?: string; tagId?: number; search?: string; page: number; limit: number }
+    ) {
+      const viewer = await identify(caller)
+      const now = clock()
+      const conditions: (SQL | undefined)[] = []
+      if (!viewer.publish) conditions.push(inArray(posts.authorSub, viewer.subs))
+      if (input.author) {
+        const author = await accounts.resolve(input.author)
+        conditions.push(inArray(posts.authorSub, [author, ...(await accounts.former(author))]))
+      }
+      if (input.state) conditions.push(sql`${stateAt(now)} = ${input.state}`)
+      if (input.tagId)
+        conditions.push(
+          exists(
+            db
+              .select({ one: sql`1` })
+              .from(postTagLinks)
+              .where(and(eq(postTagLinks.postId, posts.id), eq(postTagLinks.tagId, input.tagId)))
+          )
+        )
+      if (input.search) {
+        const pattern = `%${input.search.replace(/[\\%_]/g, (char) => `\\${char}`)}%`
+        conditions.push(or(sql`${posts.titleIt} ILIKE ${pattern}`, sql`${posts.titleEn} ILIKE ${pattern}`))
+      }
+      const { rows, total, tags } = await db.transaction(
+        async (tx) => {
+          const rows = await headQuery(tx, now)
+            .where(and(...conditions))
+            .orderBy(desc(sql`coalesce(${posts.updatedAt}, ${posts.createdAt})`), desc(posts.id))
+            .limit(input.limit)
+            .offset((input.page - 1) * input.limit)
+          const [{ total }] = await tx
+            .select({ total: count() })
+            .from(posts)
+            .leftJoin(postVersions, eq(posts.publishedVersionId, postVersions.id))
+            .where(and(...conditions))
+          return {
+            rows,
+            total,
+            tags: await tagsOf(
+              tx,
+              rows.map((row) => row.id)
+            ),
+          }
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" }
+      )
+      return { items: await summarize(viewer, rows, tags, now), total }
+    },
+
+    async get(caller: Viewer, id: string): Promise<PostDetail> {
+      const viewer = await identify(caller)
+      const now = clock()
+      // One snapshot, so that the revision is the one of these tags too.
+      const { row, tags, suggestedSlug } = await db.transaction(
+        async (tx) => {
+          const [row] = await fullQuery(tx, now).where(eq(posts.id, id))
+          if (!row || !canOpen(viewer, row)) fail("POST_NOT_FOUND")
+          return {
+            row,
+            tags: await tagsOf(tx, [id]),
+            suggestedSlug: row.titleIt.trim() ? await slugFor(tx, row) : null,
+          }
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" }
+      )
+      const [summary] = await summarize(viewer, [row], tags, now)
+      const draft = draftOf(
+        row,
+        summary.tags.map((tag) => tag.id)
+      )
+      return {
+        ...summary,
+        draft,
+        suggestedSlug,
+        reviewNote:
+          row.reviewNote !== null && row.reviewNoteBySub && row.reviewNoteAt
+            ? { text: row.reviewNote, by: await person(row.reviewNoteBySub), at: row.reviewNoteAt.toISOString() }
+            : null,
+        missing: missingTexts(draft),
+        can: {
+          edit: canEdit(viewer, row),
+          publish: viewer.publish,
+          setSlug: canSetSlug(viewer, row),
+          delete: canDelete(viewer, row),
+        },
+      }
+    },
+
+    /** An empty draft under the id the browser generated: the same call again finds it. */
+    async create(caller: Viewer, id: string) {
+      const viewer = await identify(caller)
+      const now = clock()
+      const [created] = await db
+        .insert(posts)
+        .values({ id, authorSub: viewer.sub })
+        .onConflictDoNothing({ target: posts.id })
+        .returning({ id: posts.id })
+      const [row] = await headQuery(db, now).where(eq(posts.id, id))
+      if (!row || !viewer.owns(row)) fail("POST_ID_TAKEN")
+      const [post] = await summarize(viewer, [row], await tagsOf(db, [id]), now)
+      return { post, target: postTarget(row), after: created ? auditState(row) : null }
+    },
+
+    /** Saves the whole draft. The same draft again changes nothing, so a retry whose answer was lost succeeds. */
+    async saveDraft(caller: Viewer, { id, revision, draft }: { id: string; revision: number; draft: PostDraft }) {
+      const viewer = await identify(caller)
+      // Before the lock: a long text takes a while to parse.
+      const bodies = readBodies(draft)
+      return db.transaction(async (tx) => {
+        const { row } = await lock(tx, viewer, id)
+        if (!canEdit(viewer, row)) fail("NOT_ALLOWED")
+        const tags = (await tagsOf(tx, [id])).get(id) ?? []
+        const saved = draftOf(
+          row,
+          tags.map((tag) => tag.id)
+        )
+        if (sameDraft(saved, draft)) return { id, revision: row.revision }
+        sameRevision(row, revision)
+        await checkBodies(tx, id, bodies)
+        const { cover } = draft
+        if (cover && !(await uploadedImages(tx, id, [cover.imageId])).has(cover.imageId)) fail("COVER_NOT_FOUND")
+        if (draft.tagIds.length) {
+          // Shared locks: a tag deleted meanwhile would fail the insert below instead.
+          const found = await tx
+            .select({ id: postTags.id })
+            .from(postTags)
+            .where(inArray(postTags.id, draft.tagIds))
+            .for("key share")
+          if (found.length !== draft.tagIds.length) fail("TAG_NOT_FOUND")
+        }
+        await tx.delete(postTagLinks).where(eq(postTagLinks.postId, id))
+        if (draft.tagIds.length)
+          await tx.insert(postTagLinks).values(draft.tagIds.map((tagId) => ({ postId: id, tagId })))
+        await tx
+          .update(posts)
+          .set({ ...contentOf(draft), revision: row.revision + 1 })
+          .where(eq(posts.id, id))
+        return { id, revision: row.revision + 1 }
+      })
+    },
+
+    requestReview: (caller: Viewer, { id, revision }: { id: string; revision: number }) =>
+      change(caller, id, async (_, row, viewer, now) => {
+        if (!canEdit(viewer, row)) fail("NOT_ALLOWED")
+        sameRevision(row, revision)
+        if (row.reviewRequestedAt) return null
+        if (row.publishedAt && row.revision === row.versionRevision) fail("NO_CHANGES")
+        return { reviewRequestedAt: now }
+      }),
+
+    withdrawReview: (caller: Viewer, id: string) =>
+      change(caller, id, async (_, row, viewer) => {
+        if (!canEdit(viewer, row)) fail("NOT_ALLOWED")
+        return row.reviewRequestedAt ? { reviewRequestedAt: null } : null
+      }),
+
+    sendBack: (caller: Viewer, { id, note }: { id: string; note: string }) =>
+      change(caller, id, async (_, row, viewer, now) => {
+        if (!viewer.publish) fail("NOT_ALLOWED")
+        if (!row.reviewRequestedAt) fail("NOT_IN_REVIEW")
+        return { reviewRequestedAt: null, reviewNote: note, reviewNoteBySub: viewer.sub, reviewNoteAt: now }
+      }),
+
+    /**
+     * Puts the draft the caller reviewed online, now or at a date. A post that is online already changes at once, and
+     * keeps its dates.
+     */
+    async publish(caller: Viewer, { id, revision, at: date }: { id: string; revision: number; at?: string }) {
+      const at = date ? new Date(date) : null
+      const viewer = await identify(caller)
+      const [found] = await headQuery(db, clock()).where(eq(posts.id, id))
+      if (!found || !canOpen(viewer, found)) fail("POST_NOT_FOUND")
+      if (!viewer.publish) fail("NOT_ALLOWED")
+      // Before the lock, which must not wait for Auth. An answer that may not be needed is judged only after the rest.
+      const authorName = await accounts.currentName(found.authorSub).then(
+        (name) => ({ name }),
+        (error: unknown) => ({ error })
+      )
+      return change(caller, id, async (tx, row, _, now) => {
+        sameRevision(row, revision)
+        const online = isOnline(row, now)
+        const repeated =
+          row.publishedAt !== null &&
+          row.versionRevision === revision &&
+          !row.reviewRequestedAt &&
+          (at ? at.getTime() === row.publishedAt.getTime() : online) &&
+          "name" in authorName &&
+          authorName.name === row.versionAuthorName
+        if (repeated) return null
+        if (at && online) fail("ALREADY_ONLINE")
+        if (at && at <= now) fail("DATE_IN_PAST")
+        const tagIds = ((await tagsOf(tx, [id])).get(id) ?? []).map((tag) => tag.id)
+        const draft = draftOf(row, tagIds)
+        const missing = missingTexts(draft)
+        if (missing.length)
+          fail(
+            "INCOMPLETE",
+            missing.map((field) => ({ field, problem: "missing" }))
+          )
+        if ("error" in authorName) throw authorName.error
+        if (!authorName.name) fail("AUTHOR_WITHOUT_NAME")
+
+        let slug = row.slug
+        if (!slug) {
+          await lockSlugs(tx)
+          slug = await slugFor(tx, row)
+        }
+        const [version] = await tx
+          .insert(postVersions)
+          .values({
+            postId: id,
+            ...contentOf(draft),
+            tagIds,
+            revision,
+            authorName: authorName.name,
+            publishedBySub: viewer.sub,
+            createdAt: now,
+          })
+          .returning({ id: postVersions.id })
+        const publishedAt = online && row.publishedAt ? row.publishedAt : (at ?? now)
+        return {
+          slug,
+          publishedVersionId: version.id,
+          publishedAt,
+          // The date of a schedule that never came is no publication.
+          firstPublishedAt: wasOnline(row, now) ? row.firstPublishedAt : publishedAt,
+          reviewRequestedAt: null,
+          reviewNote: null,
+          reviewNoteBySub: null,
+          reviewNoteAt: null,
+        }
+      })
+    },
+
+    /** Takes a post offline, or cancels its schedule: its draft and its versions stay. */
+    unpublish: (caller: Viewer, id: string) =>
+      change(caller, id, async (_, row, viewer, now) => {
+        if (!viewer.publish) fail("NOT_ALLOWED")
+        if (!row.publishedAt) fail("NOT_PUBLISHED")
+        return {
+          publishedVersionId: null,
+          publishedAt: null,
+          firstPublishedAt: wasOnline(row, now) ? row.firstPublishedAt : null,
+        }
+      }),
+
+    /**
+     * Changes the address, the same in both languages. Until the first publication it is part of what is reviewed, so
+     * it raises the revision; after it, it changes at once and the old one leads to the post.
+     */
+    setSlug: (caller: Viewer, { id, revision, slug }: { id: string; revision: number; slug: string }) =>
+      change(caller, id, async (tx, row, viewer, now) => {
+        if (!canSetSlug(viewer, row)) fail("NOT_ALLOWED")
+        sameRevision(row, revision)
+        if (row.slug === slug) return null
+        await lockSlugs(tx)
+        const [current] = await tx
+          .select({ id: posts.id })
+          .from(posts)
+          .where(and(eq(posts.slug, slug), ne(posts.id, id)))
+        const [former] = await tx
+          .select({ slug: postSlugs.slug })
+          .from(postSlugs)
+          .where(and(eq(postSlugs.slug, slug), or(isNull(postSlugs.postId), ne(postSlugs.postId, id))))
+        if (current || former) fail("SLUG_TAKEN")
+        // The post can take back an address of its own.
+        await tx.delete(postSlugs).where(eq(postSlugs.slug, slug))
+        if (row.slug && wasOnline(row, now)) await tx.insert(postSlugs).values({ slug: row.slug, postId: id })
+        return { slug, ...(row.firstPublishedAt ? {} : { revision: row.revision + 1 }) }
+      }),
+
+    /** Deletes a post with its versions. An address that was online is never given to another post. */
+    async remove(caller: Viewer, id: string) {
+      const viewer = await identify(caller)
+      const row = await db.transaction(async (tx) => {
+        const { row, now } = await lock(tx, viewer, id)
+        if (!canDelete(viewer, row)) fail("NOT_ALLOWED")
+        await tx.delete(posts).where(eq(posts.id, id))
+        if (row.slug && wasOnline(row, now)) {
+          await lockSlugs(tx)
+          await tx.insert(postSlugs).values({ slug: row.slug })
+        }
+        return row
+      })
+      return { target: postTarget(row), before: auditState(row) }
+    },
+
+    /** Posts waiting for a review. */
+    async pendingCount() {
+      const [{ pending }] = await db.select({ pending: count() }).from(posts).where(isNotNull(posts.reviewRequestedAt))
+      return pending
+    },
+
+    tags: {
+      list: () =>
+        db
+          .select({ ...tagColumns, posts: count(postTagLinks.postId) })
+          .from(postTags)
+          .leftJoin(postTagLinks, eq(postTagLinks.tagId, postTags.id))
+          .groupBy(postTags.id)
+          .orderBy(asc(postTags.nameIt), asc(postTags.id)),
+
+      async create(caller: Viewer, input: Omit<PostTag, "id">) {
+        const [tag] = await db
+          .insert(postTags)
+          .values({ ...input, createdBySub: caller.sub })
+          .onConflictDoNothing({ target: postTags.slug })
+          .returning(tagColumns)
+        if (!tag) fail("TAG_SLUG_TAKEN")
+        return { tag, target: tagTarget(tag) }
+      },
+
+      async update(caller: Viewer, { id, ...fields }: { id: number } & Partial<Omit<PostTag, "id">>) {
+        const { before, tag } = await db
+          .transaction(async (tx) => {
+            const [before] = await tx.select(tagColumns).from(postTags).where(eq(postTags.id, id)).for("update")
+            if (!before) fail("TAG_NOT_FOUND")
+            const [tag] = await tx
+              .update(postTags)
+              .set({ ...fields, modifiedBySub: caller.sub })
+              .where(eq(postTags.id, id))
+              .returning(tagColumns)
+            return { before, tag }
+          })
+          .catch((error: unknown) => {
+            if (violatedUnique(error) === "web_post_tags_slug_unique") fail("TAG_SLUG_TAKEN")
+            throw error
+          })
+        return { tag, before, target: tagTarget(tag) }
+      },
+
+      /** Takes the tag off every post, published versions included: they name it by its id. */
+      async remove(id: number) {
+        const [before] = await db.delete(postTags).where(eq(postTags.id, id)).returning(tagColumns)
+        if (!before) fail("TAG_NOT_FOUND")
+        return { before, target: tagTarget(before) }
+      },
+    },
+  }
+}
+export type PostsService = ReturnType<typeof createPostsService>
