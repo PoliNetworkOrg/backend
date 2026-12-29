@@ -36,7 +36,7 @@ A refused save changes nothing. It answers `INVALID_MARKDOWN` in `error.data.rea
 | `LINK_ADDRESS` | An address other than the ones below |
 | `IMAGE_ADDRESS` | An image by anything but `image:<id>`, or by reference (`![a][b]`) |
 | `IMAGE_NOT_FOUND` | An id that isn't an image uploaded for this post |
-| `TOO_COMPLEX` | More than 5,000 lines, 10 quotes or lists opened on one line, or 1,000 formatting marks without a blank line between them. The parser would hold up the whole backend |
+| `TOO_COMPLEX` | More than 5,000 lines, 10 quotes or lists opened on one line, or, without a blank line in between, 10,000 characters or 1,000 formatting marks (`*`, `_`, `~`, backticks, square brackets, `<!`, `<?`, `www.`). The parser would hold up the whole backend |
 
 ### Addresses
 

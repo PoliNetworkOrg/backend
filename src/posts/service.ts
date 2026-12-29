@@ -17,7 +17,7 @@ import {
   type PostTag,
   RESERVED_POST_SLUGS,
 } from "./contract"
-import { readMarkdown } from "./markdown"
+import { MAX_ISSUES, readMarkdown } from "./markdown"
 
 /** Who is calling, with the posts permissions they hold. `manage` comes with the other two (see `contract.ts`). */
 export type Viewer = { sub: string; write: boolean; publish: boolean; manage: boolean }
@@ -290,13 +290,17 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
     )
   }
 
-  /** Locks a post the viewer can open for a change, and reads it as the lock found it. */
-  async function lock(tx: Tx, viewer: Identified, id: string, now: Date) {
+  /**
+   * Locks a post the viewer can open for a change, and reads it as the lock found it. The time is the lock's too: while
+   * the change waited, a scheduled post may have gone online.
+   */
+  async function lock(tx: Tx, viewer: Identified, id: string) {
     // Apart from the read: a locked row waits for another change, whose version a joined read would not see.
     await tx.select({ id: posts.id }).from(posts).where(eq(posts.id, id)).for("update")
+    const now = clock()
     const [row] = await fullQuery(tx, now).where(eq(posts.id, id))
     if (!row || !canOpen(viewer, row)) fail("POST_NOT_FOUND")
-    return row
+    return { row, now }
   }
 
   /**
@@ -309,14 +313,13 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
     work: (tx: Tx, row: Full, viewer: Identified, now: Date) => Promise<Partial<typeof posts.$inferInsert> | null>
   ) {
     const viewer = await identify(caller)
-    const now = clock()
-    const { before, after, tags } = await db.transaction(async (tx) => {
-      const before = await lock(tx, viewer, id, now)
+    const { before, after, tags, now } = await db.transaction(async (tx) => {
+      const { row: before, now } = await lock(tx, viewer, id)
       const values = await work(tx, before, viewer, now)
       if (values) await tx.update(posts).set(values).where(eq(posts.id, id))
       const [after] = values ? await headQuery(tx, now).where(eq(posts.id, id)) : [before]
       if (!after) throw new Error("The post disappeared under its lock")
-      return { before, after: values ? after : null, tags: await tagsOf(tx, [id]) }
+      return { before, after: values ? after : null, tags: await tagsOf(tx, [id]), now }
     })
     const [post] = await summarize(viewer, [after ?? before], tags, now)
     return {
@@ -335,12 +338,14 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
   /** Refuses a body with something a post can't contain, or with an image that isn't the post's. */
   async function checkBodies(tx: Tx, postId: string, bodies: ReturnType<typeof readBodies>) {
     const known = await uploadedImages(tx, postId, [...new Set(bodies.flatMap((b) => b.images.map((i) => i.id)))])
-    const issues = bodies.flatMap(({ field, issues, images }): PostIssue[] => [
-      ...issues.map((issue) => ({ field, ...issue })),
-      ...images
-        .filter((image) => !known.has(image.id))
-        .map(({ line }) => ({ field, problem: "IMAGE_NOT_FOUND" as const, line })),
-    ])
+    const issues = bodies.flatMap(({ field, issues, images }): PostIssue[] =>
+      [
+        ...issues.map((issue) => ({ field, ...issue })),
+        ...images
+          .filter((image) => !known.has(image.id))
+          .map(({ line }) => ({ field, problem: "IMAGE_NOT_FOUND" as const, line })),
+      ].slice(0, MAX_ISSUES)
+    )
     if (issues.length) fail("INVALID_MARKDOWN", issues)
   }
   const readBodies = (draft: PostDraft) =>
@@ -459,7 +464,7 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
       // Before the lock: a long text takes a while to parse.
       const bodies = readBodies(draft)
       return db.transaction(async (tx) => {
-        const row = await lock(tx, viewer, id, clock())
+        const { row } = await lock(tx, viewer, id)
         if (!canEdit(viewer, row)) fail("NOT_ALLOWED")
         const tags = (await tagsOf(tx, [id])).get(id) ?? []
         const saved = draftOf(
@@ -624,9 +629,8 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
     /** Deletes a post with its versions. An address that was online is never given to another post. */
     async remove(caller: Viewer, id: string) {
       const viewer = await identify(caller)
-      const now = clock()
       const row = await db.transaction(async (tx) => {
-        const row = await lock(tx, viewer, id, now)
+        const { row, now } = await lock(tx, viewer, id)
         if (!canDelete(viewer, row)) fail("NOT_ALLOWED")
         await tx.delete(posts).where(eq(posts.id, id))
         if (row.slug && wasOnline(row, now)) {

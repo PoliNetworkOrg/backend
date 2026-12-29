@@ -398,6 +398,41 @@ await withMigrationDatabase("posts", async (db) => {
       assert.equal(online.publication?.updatedAt, online.publication?.at)
       assert.equal((await lead.admin.list({ state: "published" })).items.filter((p) => p.id === id).length, 1)
       await it.admin.delete({ id })
+
+      // The date passes while a change waits for another one: the post was online, whatever the time when it was asked.
+      for (const [name, act] of [
+        ["Attesa", (id: string) => lead.admin.unpublish({ id })],
+        ["Attesa cancellata", (id: string) => it.admin.delete({ id })],
+      ] as const) {
+        const id = await write(ada, text(name))
+        const at = inHours(1)
+        const { slug } = await lead.admin.publish({ id, revision: 1, at })
+        let waiting: Promise<unknown> | undefined
+        await DB.transaction(async (tx) => {
+          await tx.select({ id: posts.id }).from(posts).where(eq(posts.id, id)).for("update")
+          waiting = act(id)
+          // Handled below: a failure while the lock is held must not end the process first.
+          waiting.catch(() => undefined)
+          const blocked = sql`select 1 from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock' and query ilike '%web_posts%for update%'`
+          const deadline = performance.now() + 5_000
+          while (![...(await tx.execute(blocked))].length) {
+            assert.ok(performance.now() < deadline, "the change never waited for the lock")
+            await new Promise((resolve) => setTimeout(resolve, 20))
+          }
+          later(2)
+        })
+        await waiting
+        const [row] = await DB.select({ first: posts.firstPublishedAt }).from(posts).where(eq(posts.id, id))
+        if (row) {
+          assert.equal(row.first?.toISOString(), at)
+          await lead.admin.setSlug({ id, revision: 1, slug: "attesa-finita" })
+        }
+        const taker = await write(bruno, text("Altro"))
+        assert.ok(slug)
+        // It was online under this address, so neither a move nor a deletion frees it.
+        assert.equal(await reason(bruno.admin.setSlug({ id: taker, revision: 1, slug })), "SLUG_TAKEN")
+      }
     }
     checked.push("a scheduled post goes online by its date alone")
 
@@ -494,6 +529,14 @@ await withMigrationDatabase("posts", async (db) => {
         { field: "bodyEn", problem: "IMAGE_NOT_FOUND", line: 3 },
       ])
       assert.equal((await ada.admin.get({ id })).revision, 1)
+      // Twenty for each body, whatever they are.
+      const many = "![x](image:1)\n\n".repeat(21)
+      const capped = await failure(save({ bodyIt: `# Uno\n\n${many}`, bodyEn: many }))
+      const fields = capped.issues?.map((issue) => `${issue.field} ${issue.problem}`) ?? []
+      assert.equal(fields[0], "bodyIt HEADING_LEVEL")
+      assert.equal(fields.filter((field) => field === "bodyIt IMAGE_NOT_FOUND").length, 19)
+      assert.equal(fields.filter((field) => field === "bodyEn IMAGE_NOT_FOUND").length, 20)
+      assert.equal(fields.length, 40)
       await save({ bodyIt: "![Il cortile](image:7)" })
       for (const draft of [
         { titleIt: "x".repeat(151) },

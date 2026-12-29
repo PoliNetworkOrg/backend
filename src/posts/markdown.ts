@@ -10,7 +10,7 @@ export type MarkdownIssue = { problem: MarkdownProblem; line: number }
 export type MarkdownImage = { id: number; line: number }
 
 /** Enough to correct a body by, whatever was pasted into it. */
-const MAX_ISSUES = 20
+export const MAX_ISSUES = 20
 const site = new URL("https://site.invalid")
 
 /**
@@ -20,18 +20,23 @@ const site = new URL("https://site.invalid")
 const MAX_LINES = 5_000
 /** Quotes and lists opened on one line. */
 const MAX_NESTING = 10
-/** Runs of `*`, `_` and `~`, and square brackets, between two blank lines. */
+/** Emphasis marks, backticks, square brackets, `<!`, `<?` and `www.` between two blank lines. */
 const MAX_DELIMITERS = 1_000
+/** Characters between two blank lines: after an open bracket, every word is checked against all the text before it. */
+const MAX_BLOCK = 10_000
 
 /** The first line of what would take too long to parse, null when nothing does. */
 function tooComplex(source: string) {
   let delimiters = 0
+  let block = 0
   for (const [index, text] of source.split(/\r\n|\r|\n/).entries()) {
     if (index >= MAX_LINES) return index + 1
-    delimiters = text.trim() ? delimiters + (text.match(/[*_~]+|[[\]]/g)?.length ?? 0) : 0
+    const blank = !text.trim()
+    delimiters = blank ? 0 : delimiters + (text.match(/[*_~`[\]]|<[!?]|www\./g)?.length ?? 0)
+    block = blank ? 0 : block + text.length
     const containers = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)))+/.exec(text)?.[0]
     const nesting = containers?.match(/[>+*-]|\d+/g)?.length ?? 0
-    if (delimiters > MAX_DELIMITERS || nesting > MAX_NESTING) return index + 1
+    if (delimiters > MAX_DELIMITERS || block > MAX_BLOCK || nesting > MAX_NESTING) return index + 1
   }
   return null
 }

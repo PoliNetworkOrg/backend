@@ -1242,12 +1242,13 @@ contain.
 
 | Permission | What it allows |
 | --- | --- |
-| `web:posts:write` | Create posts. On one's own: edit, ask for a review, set the address until the first publication, delete if never published |
-| `web:posts:publish` | On every post: open, publish, schedule, unpublish, send back, set the address after the first publication. No text |
+| `web:posts:write` | Create posts. On one's own: edit, ask for a review, set the address and delete, until it is published or scheduled for the first time |
+| `web:posts:publish` | On every post: open, publish, schedule, unpublish, send back, set the address once it is published or scheduled. No text |
 | `web:posts:manage` | Everything on every post, and the tags. In Auth it must imply the other two |
 
 A post belongs to the account that created it. Another writer's post is `POST_NOT_FOUND`. `admin.get` says in `can` what
-the caller can do to it.
+the caller can do to it. Scheduling counts as publishing here: from then on a publisher sets the address and a manager
+deletes. Cancelling the schedule before its date gives both back to the author.
 
 **Draft and versions.** `web_posts` has the working draft, `web_post_versions` a copy of what was published each time,
 never changed afterwards. Saving changes only the draft, so the website keeps the published version until the next
@@ -1268,8 +1269,9 @@ never changed afterwards. Saving changes only the draft, so the website keeps th
   Auth. An account without a name can't have a post published (`AUTHOR_WITHOUT_NAME`).
 
 **Addresses.** `/blog/<slug>`, the same in both languages, by the projects' rule. A post without one gets it from its
-Italian title when it is published (`suggestedSlug` shows it before). An address that was online stays in `web_post_slugs`
-when the post moves or is deleted, so the website can redirect it and no other post gets it. `anteprima` is the website's.
+Italian title when it is published (`suggestedSlug` shows it before). An address that was online stays in `web_post_slugs`,
+so no other post ever gets it. While its post exists, the website can redirect it to the current address. Once the post
+is deleted it leads nowhere (`post_id` is null). `anteprima` is the website's.
 
 **Audit log.** `saveDraft` is not recorded, since the editor saves every few seconds. Everything else is, without the
 texts or the reviewer's note. The target's label is the title.

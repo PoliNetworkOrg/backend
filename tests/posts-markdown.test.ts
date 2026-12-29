@@ -41,10 +41,7 @@ A [reference][ref].
 
   it("refuses raw HTML, wherever it is", () => {
     for (const html of ["<script>alert(1)</script>", "a <b>b</b>", "- <br>", "> <!-- x -->", "| a |\n|-|\n| <i> |"])
-      expect(
-        problems(html).every((problem) => problem.endsWith("RAW_HTML")),
-        html
-      ).toBe(true)
+      expect(new Set(readMarkdown(html).issues.map(({ problem }) => problem)), html).toEqual(new Set(["RAW_HTML"]))
     expect(problems("Uno\n\ndue <img src=x onerror=alert(1)>")).toEqual(["3 RAW_HTML"])
   })
 
@@ -84,11 +81,27 @@ A [reference][ref].
 
   it("stops at what would hold up the server, before parsing it", () => {
     const start = performance.now()
-    for (const source of [">".repeat(50_000), ">- ".repeat(16_000), "*a_ ".repeat(12_000), "[".repeat(50_000)])
-      expect(problems(source)).toEqual(["1 TOO_COMPLEX"])
+    for (const source of [
+      ">".repeat(50_000),
+      ">- ".repeat(16_000),
+      "*a_ ".repeat(12_000),
+      "[".repeat(50_000),
+      // One run on each side: the closing one is matched mark by mark.
+      `${"*".repeat(25_000)}a${"*".repeat(24_999)}`,
+      // HTML that never ends.
+      `a ${"<?".repeat(24_999)}`,
+      `a ${"<!--".repeat(12_499)}`,
+      `a ${"<!A".repeat(16_666)}`,
+      "\\``".repeat(16_666),
+      "_www.".repeat(10_000),
+      `[${"a ".repeat(24_999)}`,
+    ])
+      expect(problems(source), source.slice(0, 10)).toEqual(["1 TOO_COMPLEX"])
     expect(problems("a\n=\n".repeat(12_000))).toEqual(["5001 TOO_COMPLEX"])
     // Seconds to a minute each when they are parsed.
     expect(performance.now() - start).toBeLessThan(2_000)
     expect(problems("<b>\n\n".repeat(100))).toHaveLength(20)
+    // The limits are for what has no blank line in it, not for a long article.
+    expect(problems("Una **parola** e un [link](/progetti).\n\n".repeat(1_200))).toEqual([])
   })
 })
