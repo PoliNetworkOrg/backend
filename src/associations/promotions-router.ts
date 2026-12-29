@@ -51,11 +51,21 @@ export function createAssociationPromotionRouter(
       .input(C.promotionCommandSchema)
       .output(C.refSchema)
       .mutation(async ({ ctx, input }) => {
-        const { id, associationId, from, to, targets, groups, credits } = await promotions.command(ctx.viewer, input)
+        const { id, associationId, from, to, targets, groups, whatsappGroups, credits } = await promotions.command(
+          ctx.viewer,
+          input
+        )
         ctx.audit.set({
           target: { type: "web.association.promotion", id },
           before: { associationId, status: from },
-          after: { associationId, status: to, targets, groups, ...(credits && { credits }) },
+          after: {
+            associationId,
+            status: to,
+            targets,
+            groups,
+            ...(whatsappGroups.length > 0 && { whatsappGroups }),
+            ...(credits && { credits }),
+          },
         })
         return { id }
       }),
@@ -69,6 +79,16 @@ export function createAssociationPromotionRouter(
       .input(C.promotionGroupSearchSchema)
       .output(C.promotionGroupListSchema)
       .query(({ ctx, input }) => promotions.searchGroups(ctx.viewer, input.query)),
+    /** Telegram and WhatsApp groups to choose for a target, for who asks for promotions: never hidden, and without links. */
+    searchTargetGroups: scoped
+      .input(C.promotionTargetGroupSearchSchema)
+      .output(C.promotionTargetGroupListSchema)
+      .query(({ ctx, input }) => promotions.searchTargetGroups(ctx.viewer, input)),
+    /** The first date the 15-day rule leaves the chosen groups free, without saying who holds them. */
+    firstFreeDate: scoped
+      .input(C.promotionFreeDateInputSchema)
+      .output(C.promotionFreeDateSchema)
+      .query(({ ctx, input }) => promotions.firstFreeDate(ctx.viewer, input)),
     /** Politecnico's exams of the current academic year, public data, by code or name. */
     searchExams: scoped
       .input(C.promotionExamSearchSchema)

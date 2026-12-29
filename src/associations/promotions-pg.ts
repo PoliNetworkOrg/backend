@@ -1,6 +1,22 @@
-import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
-import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, type SQL, sql } from "drizzle-orm"
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  exists,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  lte,
+  ne,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm"
 import type { DB } from "@/db"
 import {
   associationEvent,
@@ -8,20 +24,24 @@ import {
   associationPromotion,
   associationPromotionGroup,
   associationPromotionTransition,
+  associationPromotionWhatsappGroup,
   associationRegistry,
 } from "@/db/schema/web/association-portal"
 import type { StoredCreditEntry } from "./credits"
 import { lockedBook, postEntries } from "./credits-pg"
 import { requireLiveAssociationActor } from "./live-actor"
-import { knownGroups } from "./promotion-sources"
+import { byGroup, chosenGroups, type GroupRef, groupKey, knownGroups, uniqueGroups } from "./promotion-groups"
 import {
   BEFORE_PUBLICATION,
+  confirmedGroup,
   effectiveAt,
   GROUP_GAP_MS,
   type GroupRow,
+  HOLDS_GROUPS,
   heldGroups,
   type PromotionStore,
   type StoredPromotion,
+  sameContent,
   withdrawForAssociation,
 } from "./promotions"
 
@@ -107,46 +127,79 @@ async function lockOwner(tx: Tx, associationId: string) {
     .for("share")
   return row?.state ?? null
 }
-/** One at a time per Telegram group, until the transaction ends. Always in ascending order, so that two never deadlock. */
-async function lockGroups(tx: Tx, telegramIds: number[]) {
-  for (const id of [...telegramIds].sort((a, b) => a - b))
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`web_association_promotion_group:${id}`}, 0))`)
+/** The bookings of each platform's groups. */
+const BOOKINGS = {
+  tg: { table: associationPromotionGroup, id: associationPromotionGroup.telegramId },
+  wa: { table: associationPromotionWhatsappGroup, id: associationPromotionWhatsappGroup.whatsappId },
+}
+const PLATFORMS = ["tg", "wa"] as const
+const LOCKS = { tg: "web_association_promotion_group", wa: "web_association_promotion_whatsapp_group" }
+/** One at a time per group, until the transaction ends. Always in `byGroup` order, so that two never deadlock. */
+async function lockGroups(tx: Tx, groups: GroupRef[]) {
+  for (const { platform, id } of groups.toSorted(byGroup))
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`${LOCKS[platform]}:${id}`}, 0))`)
 }
 /** The promotions other than `except` in these groups, from 15 days before `at` on: all that can clash, then or later. */
-async function readGroups(reader: Reader, telegramIds: number[], at: string, except: string): Promise<GroupRow[]> {
-  if (!telegramIds.length) return []
-  const rows = await reader
-    .select({
-      promotionId: associationPromotionGroup.promotionId,
-      telegramId: associationPromotionGroup.telegramId,
-      at: associationPromotionGroup.at,
-      resolution: associationPromotion.resolution,
-      associationName: sql<string>`${associationRegistry.state}->'profile'->>'name'`,
-    })
-    .from(associationPromotionGroup)
-    .innerJoin(associationPromotion, eq(associationPromotion.id, associationPromotionGroup.promotionId))
-    .innerJoin(associationRegistry, eq(associationRegistry.id, associationPromotion.associationId))
-    .where(
-      and(
-        inArray(associationPromotionGroup.telegramId, telegramIds),
-        ne(associationPromotionGroup.promotionId, except),
-        gt(associationPromotionGroup.at, new Date(Date.parse(at) - GROUP_GAP_MS))
+async function readGroups(reader: Reader, groups: GroupRef[], at: string, except: string | null): Promise<GroupRow[]> {
+  const found: GroupRow[] = []
+  // One after the other: a transaction has one connection.
+  for (const platform of PLATFORMS) {
+    const { table, id } = BOOKINGS[platform]
+    const ids = groups.filter((group) => group.platform === platform).map((group) => group.id)
+    if (!ids.length) continue
+    const rows = await reader
+      .select({
+        promotionId: table.promotionId,
+        id,
+        at: table.at,
+        resolution: associationPromotion.resolution,
+        associationName: sql<string>`${associationRegistry.state}->'profile'->>'name'`,
+      })
+      .from(table)
+      .innerJoin(associationPromotion, eq(associationPromotion.id, table.promotionId))
+      .innerJoin(associationRegistry, eq(associationRegistry.id, associationPromotion.associationId))
+      .where(
+        and(
+          inArray(id, ids),
+          // An older release that rejects or withdraws a promotion leaves its WhatsApp bookings.
+          inArray(associationPromotion.status, HOLDS_GROUPS),
+          except ? ne(table.promotionId, except) : undefined,
+          gt(table.at, new Date(Date.parse(at) - GROUP_GAP_MS))
+        )
       )
+    found.push(
+      ...rows.map(({ resolution, ...row }) => {
+        const key = groupKey({ platform, id: row.id })
+        const confirmed = resolution?.groups.find((choice) => {
+          const group = confirmedGroup(choice)
+          return group && groupKey(group) === key
+        })
+        return { ...row, platform, at: row.at.toISOString(), title: confirmed?.title ?? String(row.id) }
+      })
     )
-  return rows.map(({ resolution, ...row }) => ({
-    ...row,
-    at: row.at.toISOString(),
-    title: resolution?.groups.find((group) => group.telegramId === row.telegramId)?.title ?? String(row.telegramId),
-  }))
+  }
+  return found
 }
 /** The groups the promotion holds now, and when it is there. */
 async function saveGroups(tx: Tx, p: StoredPromotion) {
-  await tx.delete(associationPromotionGroup).where(eq(associationPromotionGroup.promotionId, p.id))
+  for (const platform of PLATFORMS) {
+    const { table } = BOOKINGS[platform]
+    await tx.delete(table).where(eq(table.promotionId, p.id))
+  }
   const held = heldGroups(p)
   if (!held.length) return
   await lockGroups(tx, held)
   const at = new Date(effectiveAt(p))
-  await tx.insert(associationPromotionGroup).values(held.map((telegramId) => ({ promotionId: p.id, telegramId, at })))
+  const telegram = held.filter((group) => group.platform === "tg")
+  const whatsapp = held.filter((group) => group.platform === "wa")
+  if (telegram.length)
+    await tx
+      .insert(associationPromotionGroup)
+      .values(telegram.map(({ id }) => ({ promotionId: p.id, telegramId: id, at })))
+  if (whatsapp.length)
+    await tx
+      .insert(associationPromotionWhatsappGroup)
+      .values(whatsapp.map(({ id }) => ({ promotionId: p.id, whatsappId: id, at })))
 }
 
 const creditLedger = (tx: Tx, associationId: string) => ({
@@ -210,32 +263,64 @@ export async function movePromotions(tx: Tx, from: string, into: string) {
  * its lock finds it gone, and is refused.
  */
 export async function movePromotionGroup(tx: Tx, from: number, to: number) {
-  const holding = async () =>
-    (
-      await tx
-        .select({ promotion: associationPromotion })
-        .from(associationPromotion)
-        .innerJoin(associationPromotionGroup, eq(associationPromotionGroup.promotionId, associationPromotion.id))
-        .where(eq(associationPromotionGroup.telegramId, from))
-        .orderBy(associationPromotion.id)
-        .for("update", { of: associationPromotion })
-    ).map(({ promotion }) => toPromotion(promotion))
+  const locked = async (where: SQL | undefined) =>
+    (await tx.select().from(associationPromotion).where(where).orderBy(associationPromotion.id).for("update")).map(
+      (row) => toPromotion(row)
+    )
+  const booking = exists(
+    tx
+      .select({ id: associationPromotionGroup.promotionId })
+      .from(associationPromotionGroup)
+      .where(
+        and(
+          eq(associationPromotionGroup.promotionId, associationPromotion.id),
+          eq(associationPromotionGroup.telegramId, from)
+        )
+      )
+  )
+  // Also the ones that only ask for it. One being saved now keeps `from`, and is refused at submission.
+  const choosing = sql`${associationPromotion.content} @> ${JSON.stringify({
+    targets: [{ groups: [{ platform: "tg", id: from }] }],
+  })}::text::jsonb`
   // The promotions first, then the groups, as when a promotion changes. Always `from`, even with no promotion there: an
   // approval may be booking it now.
-  const booked = await holding()
-  await lockGroups(tx, [...new Set([from, to, ...booked.flatMap(heldGroups)])])
+  const before = await locked(or(booking, choosing))
+  const ends: GroupRef[] = [
+    { platform: "tg", id: from },
+    { platform: "tg", id: to },
+  ]
+  await lockGroups(tx, uniqueGroups([...ends, ...before.flatMap(heldGroups)]))
   // Read again: the approvals that held the lock before have committed, and no other can book `from` any more.
-  const rows = await holding()
+  const rows = [...new Map([...before, ...(await locked(booking))].map((p) => [p.id, p])).values()]
   const moved = <T extends { telegramId: number | null }>(group: T): T =>
     group.telegramId === from ? { ...group, telegramId: to } : group
   for (const p of rows) {
+    const chose = p.content.targets.flatMap(chosenGroups).some((g) => g.platform === "tg" && g.id === from)
+    // A request that chose both chats keeps the group once, in the first target that named it.
+    const chosen = new Set<string>()
+    const once = (g: GroupRef) => !chosen.has(groupKey(g)) && !!chosen.add(groupKey(g))
+    const targets = p.content.targets.map((target) =>
+      "groups" in target && target.groups
+        ? {
+            ...target,
+            groups: target.groups
+              .map((g) => (g.platform === "tg" && g.id === from ? { ...g, id: to } : g))
+              .filter(once),
+          }
+        : target
+    )
+    p.content = { ...p.content, targets }
     if (p.resolution) p.resolution = { ...p.resolution, groups: p.resolution.groups.map(moved) }
     if (p.published) p.published = { ...p.published, links: p.published.links.map(moved) }
-  }
-  for (const p of rows) {
     await tx
       .update(associationPromotion)
-      .set({ resolution: p.resolution, published: p.published })
+      .set({
+        content: p.content,
+        resolution: p.resolution,
+        published: p.published,
+        // So a save that read the old chat before this is refused, instead of putting it back.
+        revision: chose ? p.revision + 1 : p.revision,
+      })
       .where(eq(associationPromotion.id, p.id))
     await saveGroups(tx, p)
   }
@@ -267,7 +352,7 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
         },
         { isolationLevel: "repeatable read", accessMode: "read only" }
       ),
-    groups: (telegramIds, at, except) => readGroups(db, telegramIds, at, except),
+    groups: (groups, at, except) => readGroups(db, groups, at, except),
     create({ id, associationId, eventId }, actor, operation) {
       return db.transaction(async (tx) => {
         await requireLiveAssociationActor(tx, actor)
@@ -302,7 +387,7 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
               message: "This promotion ID is already in use. Reload and try again.",
             })
           // A retry that carries other content would lose it silently: the promotion was saved, but not like this.
-          if (!isDeepStrictEqual(existing.content, p.content))
+          if (!sameContent(existing.content, p.content))
             throw new TRPCError({
               code: "CONFLICT",
               message: "The promotion was already saved. Reload it before changing it.",
@@ -343,11 +428,11 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
         const { mail, result } = await operation(
           p,
           owner,
-          async (telegramIds, at) => {
-            await lockGroups(tx, telegramIds)
+          async (groups, at) => {
+            await lockGroups(tx, groups)
             // One after the other, on the transaction's connection. Read under the lock a migration of the group takes.
-            const rows = await readGroups(tx, telegramIds, at, id)
-            return { rows, known: await knownGroups(tx, telegramIds) }
+            const rows = await readGroups(tx, groups, at, id)
+            return { rows, known: await knownGroups(tx, groups) }
           },
           {
             ...creditLedger(tx, owner.id),

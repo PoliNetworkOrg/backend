@@ -16,6 +16,7 @@ import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
 import { createEventService, ownUpcoming } from "./events"
 import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
+import { groupTitle, readDirectoryGroups } from "./promotion-groups"
 import { pgPromotionExams } from "./promotion-sources"
 import { createPromotionService } from "./promotions"
 import { createPromotionStore } from "./promotions-pg"
@@ -91,6 +92,14 @@ export const associationPromotions = createPromotionService({
         tag: g.tag,
         labels: g.labels,
       })),
+    searchPublic: async (query) =>
+      (await searchGroups({ query, limit: 20, includeHidden: false, platforms: ["tg", "wa"] })).map((g) => ({
+        platform: g.type,
+        id: g.id,
+        title: groupTitle(g.title),
+        labels: g.labels,
+      })),
+    read: (groups) => readDirectoryGroups(DB, groups),
   },
   credits: { pricing: creditPricing, bonusBalances: (ids) => creditStore.bonusBalances(ids) },
   isUpload,

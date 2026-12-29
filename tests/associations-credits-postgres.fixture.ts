@@ -54,7 +54,7 @@ try {
     event: async () => null,
     catalogue,
     exams,
-    groups: { search: async () => [] },
+    groups: { search: async () => [], searchPublic: async () => [], read: async () => new Map() },
     credits: { pricing, bonusBalances: (ids) => creditStore.bonusBalances(ids) },
     isUpload: () => false,
     dashboardUrl,

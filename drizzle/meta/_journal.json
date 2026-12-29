@@ -673,6 +673,13 @@
       "when": 1798569855518,
       "tag": "0095_blog_posts",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1798570758541,
+      "tag": "0096_promotion_whatsapp_groups",
+      "breakpoints": true
     }
   ]
 }

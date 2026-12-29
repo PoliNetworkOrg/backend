@@ -15,7 +15,16 @@ import {
 } from "@/associations/credits"
 import type { Viewer } from "@/associations/service"
 import { collaborator, outsider, owner, staff } from "./associations-fixture"
-import { course, GROUPS, infoGroup, manager, promotionHarness, reviewer } from "./associations-promotions-fixture"
+import {
+  course,
+  GROUPS,
+  inDays,
+  infoGroup,
+  manager,
+  promotionHarness,
+  reviewer,
+  WHATSAPP,
+} from "./associations-promotions-fixture"
 
 const ON = { ...DEFAULT_CREDIT_RULES, enabled: true }
 const PERIOD = "2027-02-01"
@@ -34,6 +43,17 @@ const exam = (courseCode: number | null): PromotionTarget => ({
   courseCode,
   examCode: "088983",
 })
+
+/** A target with groups chosen on both platforms, Telegram's and WhatsApp's in turn. */
+const chose = (target: PromotionTarget, count: number): PromotionTarget =>
+  ({
+    ...target,
+    groups: Array.from({ length: count }, (_, i) => ({
+      platform: i % 2 ? "wa" : "tg",
+      id: i + 1,
+      title: `Gruppo ${i}`,
+    })),
+  }) as PromotionTarget
 
 describe("The cost of a promotion", () => {
   const catalogue = [
@@ -56,6 +76,18 @@ describe("The cost of a promotion", () => {
     ["PoliAssociazioni is free", { kind: "poliassociazioni" }, {}, 0, false],
     ["a level's general group", level, {}, 200, false],
     ["a level's general groups, each", level, { groupCount: three }, 600, false],
+    ["the exam groups chosen, each", chose(exam(null), 2), {}, 100, false],
+    ["the exam groups chosen, half in an own course", chose(exam(null), 2), { courses: [531] }, 50, true],
+    ["the level's groups chosen, each", chose(level, 2), {}, 400, false],
+    ["some of a course's groups, as all", chose({ kind: "courseAll", courseCode: 362 }, 2), {}, 300, false],
+    [
+      "some of an own course's groups, as all",
+      chose({ kind: "courseAll", courseCode: 362 }, 2),
+      { courses: [362] },
+      150,
+      true,
+    ],
+    ["the confirmed groups, not the chosen ones", chose(exam(null), 2), { groupCount: three }, 150, false],
     ["all of a course's groups, flat", { kind: "courseAll", courseCode: 362 }, { groupCount: three }, 300, false],
     ["a course's broadcast channel, flat", broadcast(362), { groupCount: three }, 100, false],
     ["an exam group", exam(null), {}, 50, false],
@@ -432,6 +464,36 @@ describe("Promotions and credits", () => {
       [together, all],
     ])
       expect(expectedUsage(read, r, pricing, 150)).toEqual({ general: 150, bonus: 50 })
+  })
+
+  it("charges what it estimated when the chosen groups are confirmed, a WhatsApp one as a Telegram one", async () => {
+    // Its own course's exam: half of 0.5 credits for each group.
+    const t = await open()
+    const groups = [
+      { platform: "tg" as const, id: GROUPS.exam, title: "" },
+      { platform: "wa" as const, id: WHATSAPP.exam, title: "" },
+    ]
+    const id = await t.submitted(t.associationId, { targets: [{ ...exam(null), groups } as PromotionTarget] })
+    expect((await t.promotions.get(owner, id)).cost).toMatchObject({ estimate: 50 })
+    // The submitted request counts its own groups against the others.
+    expect((await t.credits.account(owner, t.associationId)).expected).toEqual({ general: 50, bonus: 0 })
+    const single = await t.submitted(t.associationId, { targets: [exam(null)], desiredAt: inDays(40) })
+    expect((await t.credits.account(owner, t.associationId)).expected).toEqual({ general: 75, bonus: 0 })
+    await t.command(reviewer, id, {
+      action: "approve",
+      groups: [
+        { targetIndex: 0, telegramId: GROUPS.exam, title: "Fondamenti" },
+        { targetIndex: 0, telegramId: null, whatsappId: WHATSAPP.exam, title: "Fondamenti WA" },
+      ],
+    })
+    expect(t.promotionRows.get(id)!.cost?.amount).toBe(50)
+    expect(t.balance(t.associationId, "general")).toBe(250)
+    // One WhatsApp group, confirmed instead of the Telegram one.
+    await t.command(reviewer, single, {
+      action: "approve",
+      groups: [{ targetIndex: 0, telegramId: null, whatsappId: WHATSAPP.info, title: "Informatica WA" }],
+    })
+    expect(t.balance(t.associationId, "general")).toBe(225)
   })
 
   it("prices a request still to send with the bonus the submitted ones leave, as when it is sent", async () => {
