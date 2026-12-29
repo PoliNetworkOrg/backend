@@ -1,10 +1,12 @@
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm"
+import { and, eq, getTableColumns, inArray, isNull, ne, type SQL, sql } from "drizzle-orm"
 import { z } from "zod"
 import { movePromotionGroup } from "@/associations/promotions-pg"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
 import { holdOffMatchers, isAutomatic, lockGroup } from "@/groups/changes"
 import { moveGroupClicks } from "@/groups/clicks-store"
+import { joinLinkOf, joinUrlsOf, linksFor, syncedCode, withJoinUrl } from "@/groups/join-urls"
+import { groupKey } from "@/groups/ranking"
 import { searchContextSchema, searchGroups } from "@/groups/search"
 import { shortLinks } from "@/groups/short-links"
 import { describeActor } from "@/idp/actor-info"
@@ -23,6 +25,18 @@ const LABEL_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
 const EXAM_LINKS = SCHEMA.TG.tgGroupExamLinks
 const LABELS = SCHEMA.COMMON.groupLabels
 const SUGGESTIONS = SCHEMA.COMMON.groupSuggestions
+const JOIN_LINKS = SCHEMA.COMMON.groupJoinLinks
+
+/** The groups with their short URLs, once mapped with `withJoinUrl`: for callers who may see the invite links too. */
+const selectGroups = () =>
+  DB.select({ ...getTableColumns(GROUPS), joinCode: syncedCode(GROUPS.link) })
+    .from(GROUPS)
+    .leftJoin(JOIN_LINKS, joinLinkOf("tg", GROUPS.telegramId))
+
+async function readGroup(where: SQL) {
+  const [group] = await selectGroups().where(where).limit(1)
+  return group ? withJoinUrl(group) : null
+}
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 
@@ -199,11 +213,11 @@ export default createTRPCRouter({
   // instance or some other way of bridging the two parts together.
   getAll: policy(botReadOrDashboard("admin:access")).query(async () => {
     const beforeMs = performance.now()
-    const results = await DB.select().from(GROUPS)
+    const results = await selectGroups()
     const afterMs = performance.now()
 
     logger.warn({ queryMs: afterMs - beforeMs }, "Call to trpc.tg.groups.getAll, performance monitoring...")
-    return results
+    return results.map(withJoinUrl)
   }),
 
   /** How many groups `getAll` lists, hidden ones included: the dashboard's total, without loading them. */
@@ -238,7 +252,10 @@ export default createTRPCRouter({
         .orderBy(sql`measured.month`)
     }),
 
-  /** The bot's `/search`. Ranked by `searchGroups` (README.md, "Groups"); `context` is never logged. */
+  /**
+   * The bot's `/search`. Ranked by `searchGroups` (README.md, "Groups"); `context` is never logged. With the public scope
+   * alone, `link` is the short URL.
+   */
   search: policy({ service: { scope: [SCOPE.tgRead, SCOPE.publicRead] }, ...dashboard("admin:access") })
     .input(
       z.object({
@@ -263,11 +280,12 @@ export default createTRPCRouter({
         },
         { observe: ctx.observe }
       )
+      const joinUrls = await joinUrlsOf(found)
       const groups = found.map((group) => ({
         telegramId: group.id,
         title: group.title,
         tag: group.tag,
-        link: group.link,
+        ...linksFor(ctx, group.link, joinUrls.get(groupKey(group)) ?? null),
         hide: group.hide,
         ...(group.badges && { badges: group.badges }),
       }))
@@ -284,15 +302,7 @@ export default createTRPCRouter({
         telegramId: z.number(),
       })
     )
-    .query(async ({ input }) => {
-      const res = await DB.select()
-        .from(GROUPS)
-        .limit(1)
-        .where((t) => eq(t.telegramId, input.telegramId))
-
-      if (res.length === 0) return null
-      return res[0]
-    }),
+    .query(({ input }) => readGroup(eq(GROUPS.telegramId, input.telegramId))),
 
   getByInviteLink: policy(botReadOrDashboard("admin:access"))
     .input(
@@ -300,15 +310,7 @@ export default createTRPCRouter({
         inviteLink: z.url(),
       })
     )
-    .query(async ({ input }) => {
-      const res = await DB.select()
-        .from(GROUPS)
-        .limit(1)
-        .where((t) => eq(t.link, input.inviteLink))
-
-      if (res.length === 0) return null
-      return res[0]
-    }),
+    .query(({ input }) => readGroup(eq(GROUPS.link, input.inviteLink))),
 
   getByTag: policy(botReadOrDashboard("admin:access"))
     .input(
@@ -316,15 +318,7 @@ export default createTRPCRouter({
         tag: z.string(),
       })
     )
-    .query(async ({ input }) => {
-      const res = await DB.select()
-        .from(GROUPS)
-        .limit(1)
-        .where((t) => eq(lower(t.tag), input.tag.toLowerCase().replace("@", "")))
-
-      if (res.length === 0) return null
-      return res[0]
-    }),
+    .query(({ input }) => readGroup(eq(lower(GROUPS.tag), input.tag.toLowerCase().replace("@", "")))),
 
   create: policy({ service: { scope: SCOPE.tgGroupsSync } })
     .meta(audit.full())

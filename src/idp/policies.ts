@@ -25,6 +25,14 @@ export function botReadOrDashboard(permission: string): Policy {
 /** Public website data, also readable in the dashboard. */
 export const publicData: Policy = { service: { scope: SCOPE.publicRead }, ...dashboard("admin:access") }
 
+/**
+ * Raw invite links are for the dashboard and the bot's lookups. A client with only `backend:public:read` gets the short
+ * URLs instead (README.md, "Links for clients").
+ */
+export function seesInviteLinks({ actor, scopes }: { actor: Actor; scopes: ReadonlySet<string> }): boolean {
+  return actor.kind === "user" || scopes.has(SCOPE.tgRead)
+}
+
 /** Hidden groups are dashboard data (RFC v3 §8). */
 export function seesHiddenGroups(actor: Actor): boolean {
   return actor.kind === "user"

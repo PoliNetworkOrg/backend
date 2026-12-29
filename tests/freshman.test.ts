@@ -25,7 +25,13 @@ vi.mock("@/audit/store", () => ({ writeAuditEvent: events.write }))
 const db = vi.hoisted(() => ({ transaction: vi.fn(), set: vi.fn(), update: vi.fn() }))
 vi.mock("@/db", async () => ({
   DB: { transaction: db.transaction, update: db.update },
-  SCHEMA: { WEB: (await import("@/db/schema/web")).schema, TG: (await import("@/db/schema/tg")).schema },
+  SCHEMA: {
+    COMMON: (await import("@/db/schema/common")).schema,
+    TG: (await import("@/db/schema/tg")).schema,
+    WA: (await import("@/db/schema/wa")).schema,
+    WEB: (await import("@/db/schema/web")).schema,
+  },
+  VIEWS: { GROUPS: (await import("@/db/schema/views")).views },
 }))
 
 import freshman from "@/routers/web/freshman"
@@ -127,7 +133,7 @@ describe("Freshman authorization", () => {
         .map((slot) => ({
           ...card(slot.id, slot.group),
           customTitle: "",
-          telegramGroup: { telegramId: -1001, title: "Title", link: "https://t.me/+abc", hide: false },
+          telegramGroup: { telegramId: -1001, title: "Title", link: "https://t.me/+abc", joinUrl: null, hide: false },
         })),
       faqs: Array.from({ length: 5 }, (_, index) => ({
         faqId: index + 1,

@@ -353,6 +353,7 @@ try {
         title: g.title,
         type: g.type,
         link: g.link,
+        joinUrl: null, // The shortener is off here.
         hide: g.hide,
         labels: g.labels,
       })),
@@ -361,17 +362,24 @@ try {
     "website"
   )
   for (const group of site.groups)
-    assert.deepEqual(Object.keys(group), ["telegramId", "title", "type", "link", "hide", "labels"])
+    assert.deepEqual(Object.keys(group), ["telegramId", "title", "type", "link", "joinUrl", "hide", "labels"])
   assert.deepEqual(Object.keys(site), ["groups", "count"])
   const botResult = await telegram.search({ query: "informatica", limit: 9, showHidden: true })
   Math.random = random
   const liveBot = await searchGroups(bot("informatica"), { serving: { mode: "live", percent: 0 } })
   assert.deepEqual(botResult, {
-    groups: liveBot.map((g) => ({ telegramId: g.id, title: g.title, tag: g.tag, link: g.link, hide: g.hide })),
+    groups: liveBot.map((g) => ({
+      telegramId: g.id,
+      title: g.title,
+      tag: g.tag,
+      link: g.link,
+      joinUrl: null,
+      hide: g.hide,
+    })),
     count: liveBot.length,
   })
   for (const group of botResult.groups)
-    assert.deepEqual(Object.keys(group), ["telegramId", "title", "tag", "link", "hide"])
+    assert.deepEqual(Object.keys(group), ["telegramId", "title", "tag", "link", "joinUrl", "hide"])
   assert.ok([...site.groups, ...botResult.groups].every((group) => !group.hide))
   assert.equal(counters().prepared - servedBefore, 2)
   checked.push("both procedures served from the prepared text keep their output keys, key order and hidden-group rules")

@@ -717,13 +717,16 @@ Other labels are flat: a campus (`leonardo`), a language (`ita`, `eng`) or a res
 
 Giving a WhatsApp group another invite link (`wa.groups.modify`) also resolves the open reports of its broken link, in the
 same transaction, each recorded in the audit log as `web.reports.resolve`. A link with the same invite code is not a new
-one, and a report about the new link itself stays open.
+one, and a report about the new link itself stays open. The website reports the link it showed, usually the group's
+[short URL](#links-for-clients), which stays the same whatever the invite is. So `web.reports.create` also saves the invite
+it led to, and `web.reports.list` returns both, as `reportedLink` and `inviteLink`.
 
 ### Join codes
 
-Every group of both platforms has a permanent code, such as `K7MX3P`, in `common_group_join_links`. It will be the last
-part of the group's public URL (`polinet.cc/g/K7MX3P`), so it never changes when the invite link does. Only the
-[recommendations](#recommendations) return it, inside `joinUrl`; `groups_view` has it as `code`.
+Every group of both platforms has a permanent code, such as `K7MX3P`, in `common_group_join_links`. It is the last part of
+the group's public URL (`polinet.cc/g/K7MX3P`), so it never changes when the invite link does. Clients get it inside
+`joinUrl` ([Links for clients](#links-for-clients)), and `groups.search.getByJoinCode` finds a group by it, for the bot and
+the dashboard. `groups_view` has it as `code`.
 
 - **Format.** Six random characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, which leaves out 0, O, 1, I and L. Stored in
   upper case. With 2,000 groups, a random guess finds one about every 440,000 tries.
@@ -789,6 +792,34 @@ where every group with an invite link has a permanent short URL, `polinet.cc/g/<
   the release candidate of `@ts-rest/core` 3.53, the first version with zod 4.
 
 `tests/group-short-links-postgres.fixture.ts` checks the sync with the real routers and the in-memory shortener.
+
+### Links for clients
+
+Raw invite links are only for the bot (`backend:tg:read`) and the dashboard. A client with nothing but
+`backend:public:read`, such as the website, gets the short URLs instead (`src/groups/join-urls.ts`).
+
+| Field | Bot and dashboard | Public scope only |
+| --- | --- | --- |
+| `link` | The invite link | The short URL, the same as `joinUrl` |
+| `joinUrl` | The short URL | The short URL |
+
+- **Where.** `tg.groups` (`getAll`, `getById`, `getByTag`, `getByInviteLink`, `search`), `wa.groups` (`getAll`, `getById`,
+  `getByInviteLink`), `groups.search` and `web.freshman.getContent`. `groups.recommend` returns only
+  `joinUrl`. What `wa.groups.add` and `modify` return has no `joinUrl`: the new invite isn't on polinet.cc yet.
+- **`joinUrl` is null** until polinet.cc has the group's current invite, also for the moments after it changes, and always
+  while the shortener is off. A group with a `link` and no `joinUrl` is one still to push.
+- **A group without a short URL.** The switch `groups-short-links-only` decides what the public scope gets as `link`. Off,
+  the default, it is the invite link, so no group disappears while the short links are filled in. On, it is null, and the
+  website leaves the group out until its link is pushed. Turn it on when `groups.shortLinks.status` is
+  `enabled` with nothing `pending`: while the shortener is off nothing is pending either, and every group would disappear.
+- **Freshmen's links typed by hand**, in the resource cards and in the Telegram slots without a group: the switch hides
+  those too, if they are invites.
+  Public usernames such as `t.me/polinetwork` always stay.
+- **Not covered:** links that editors and associations write in their own content (FAQs, projects, association profiles
+  and events) are returned as written.
+
+`tests/group-short-links-public-postgres.fixture.ts` calls every procedure of the public scope and looks for invite links. A
+new public procedure fails it until it is added there.
 
 ### Search
 
@@ -1205,8 +1236,8 @@ The migrated links start empty.
 `web.freshman` exposes fixed-slot content for the website and authorized admin editors. Migration
 `0026_freshman_content` initializes 10 resources, 8 Telegram links and 5 existing/new FAQs, preserving matching
 catalog entries. Selected FAQs/categories must be replaced in Freshman before deleting them from the catalog.
-Each Telegram slot links a group from `tg_groups` (`updateTelegramCard`): the website gets the group's current invite
-link, and the group's title unless the editor set a display name. A slot whose group is deleted has no link until an
+Each Telegram slot links a group from `tg_groups` (`updateTelegramCard`): the website gets the group's
+[short URL](#links-for-clients), and the group's title unless the editor set a display name. A slot whose group is deleted has no link until an
 editor picks another. Migration `0046_freshman_telegram_groups` linked the slots whose link matched a group's invite
 link or public tag; the others keep their old link until an editor picks a group.
 Cards keep their Italian texts in `title` and `description` and the English ones in `titleEn` and `descriptionEn` (a

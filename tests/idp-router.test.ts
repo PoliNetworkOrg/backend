@@ -379,8 +379,8 @@ describe("groups.search", () => {
     const result = await callers.website().search({ query: "analisi 1", limit: 20 })
     expect(result).toEqual({
       groups: [
-        { telegramId: 7, title: "Analisi 1", type: "tg", link: "t", hide: false, labels: [] },
-        { telegramId: 7, title: "Analisi 1", type: "wa", link: "w", hide: false, labels: ["ita"] },
+        { telegramId: 7, title: "Analisi 1", type: "tg", link: "t", joinUrl: null, hide: false, labels: [] },
+        { telegramId: 7, title: "Analisi 1", type: "wa", link: "w", joinUrl: null, hide: false, labels: ["ita"] },
       ],
       count: 2,
     })
@@ -432,7 +432,7 @@ describe("tg.groups.search", () => {
       { id: "-100", type: "tg", title: "Fisica", tag: "PoliFisica", link: "t", hide: false, labels: [], similarity: 1 },
     ]
     await expect(bot().search({ query: "fisica", limit: 9, showHidden: true })).resolves.toEqual({
-      groups: [{ telegramId: -100, title: "Fisica", tag: "PoliFisica", link: "t", hide: false }],
+      groups: [{ telegramId: -100, title: "Fisica", tag: "PoliFisica", link: "t", joinUrl: null, hide: false }],
       count: 1,
     })
     expect(lastQuery()).toMatch(/\bnot "tg_groups"\."hide"/)

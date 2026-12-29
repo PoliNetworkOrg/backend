@@ -175,11 +175,18 @@ await withMigrationDatabase("group_join_links", async (db) => {
     await assertComplete()
     checked.push("a WhatsApp group added again with its link has the code it had, one with another link does not")
 
-    // The dashboard's reads of the view return what they did before it had the code.
+    // The shortener is off here, so the dashboard's reads have no URL to put the code in.
     const byId = await user.search.getById({ telegramId: -1001 })
-    assert.deepEqual(byId, { id: -1001, title: "Analisi 1", link: "https://t.me/+a4", hide: false, type: "tg" })
+    assert.deepEqual(byId, {
+      id: -1001,
+      title: "Analisi 1",
+      link: "https://t.me/+a4",
+      hide: false,
+      type: "tg",
+      joinUrl: null,
+    })
     assert.deepEqual(await user.search.getByInviteLink({ inviteLink: "https://t.me/+a4" }), byId)
-    checked.push("no read returns the code")
+    checked.push("no read returns the code while the shortener is off")
 
     // The short URL's state follows the code, so the next sync pushes the new link, or removes the short URL.
     await sql`UPDATE common_group_join_links SET synced_target = 'https://t.me/+a4', synced_at = now() WHERE code = ${analisi}`
