@@ -331,9 +331,9 @@ await withMigrationDatabase("post_short_links", async (db) => {
     assert.deepEqual(await links.syncAll(), { ...NOTHING, pushed: 2, removed: 1 })
     assert.deepEqual(await original.list(), all())
     assert.deepEqual(errors, [])
-    for (let n = 0; n < 11; n++) await original.upsert(`NEWER${n}`, `${SITE}/blog/${n}`, ["it"])
+    for (let n = 0; n < 5; n++) await original.upsert(`NEWER${n}`, `${SITE}/blog/${n}`, ["it"])
     await links.syncAll()
-    assert.equal((await original.list()).length, 15)
+    assert.equal((await original.list()).length, 9)
     assert.equal(errors.length, 1)
     assert.match(errors[0], /^\[posts\] short links: .*none of them was deleted$/)
     checked.push("the nightly run repairs the shortener, and deletes nothing when the database has lost posts")
@@ -346,7 +346,7 @@ await withMigrationDatabase("post_short_links", async (db) => {
     await Promise.all(crowd.map((id) => service.remove(viewer, id)))
     assert.equal((await churn)?.error, null)
     await links.pushPending()
-    assert.equal((await original.list()).length, 15)
+    assert.equal((await original.list()).length, 9)
     checked.push("posts are deleted while the sync runs")
 
     const off = createPostShortLinks({ client: null, db: DB, websiteUrl: SITE, logger })
@@ -361,11 +361,11 @@ await withMigrationDatabase("post_short_links", async (db) => {
     const namespace: PolinetccClient = createMemoryPolinetcc({ links: await original.list() })
     await sql`DELETE FROM web_posts`
     const emptied = createPostShortLinks({ client: namespace, db: DB, websiteUrl: SITE, logger, now: () => now })
-    for (let n = 0; n < 10; n++) await namespace.remove(`NEWER${n}`)
+    for (let n = 0; n < 4; n++) await namespace.remove(`NEWER${n}`)
     assert.equal((await emptied.syncAll())?.pending, 0)
     assert.deepEqual(
       (await namespace.list()).map(({ code }) => code),
-      ["NEWER10"]
+      ["NEWER4"]
     )
     checked.push("it does nothing while off, catches up once on, and never empties the namespace")
   } finally {

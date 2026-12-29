@@ -191,7 +191,17 @@ export function createPostShortLinks({
   }
 
   return {
-    ...createLinkSync({ client, db, store, queue: "blog_short_links", label: "[posts] short links", logger, now }),
+    ...createLinkSync({
+      client,
+      db,
+      store,
+      queue: "blog_short_links",
+      label: "[posts] short links",
+      // Two posts: even an old backup lacks only a few, and deleting their links would lose the clicks for good.
+      maxStrangers: 4,
+      logger,
+      now,
+    }),
     enabled: client !== null,
     urls,
   }

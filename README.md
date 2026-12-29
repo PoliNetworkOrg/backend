@@ -1337,7 +1337,8 @@ and of the pages their short links lead to.
 **Short links.** Each published post has two, `polinet.cc/b/<code>`, one for each language, since `/blog/<slug>` is the
 Italian page and `/en/blog/<slug>` the English one. `src/posts/short-links.ts` keeps them, as
 [Short links](#short-links) says for the groups, with the job `blog-short-links` every 5 minutes and
-`blog-short-links-full` at 04:52.
+`blog-short-links-full` at 04:52, which deletes nothing when polinet.cc has more than 4 links that this database never
+had.
 
 - **Codes** have five characters of the groups' alphabet. Each run gives them to the posts that are online without any, so
   a scheduled post gets its links within 5 minutes of its date, and turning the shortener on covers every post. They never

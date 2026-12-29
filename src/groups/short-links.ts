@@ -75,7 +75,16 @@ export function createShortLinkSync({ client, db = DB, logger = defaultLogger, n
   }
 
   return {
-    ...createLinkSync({ client, db, store, queue: "group_short_links", label: "[groups] short links", logger, now }),
+    ...createLinkSync({
+      client,
+      db,
+      store,
+      queue: "group_short_links",
+      label: "[groups] short links",
+      maxStrangers: 10,
+      logger,
+      now,
+    }),
 
     async status(): Promise<ShortLinkStatus> {
       const [row] = await db.select({ lastSyncedAt: max(JOIN_LINKS.syncedAt) }).from(JOIN_LINKS)

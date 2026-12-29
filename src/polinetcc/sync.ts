@@ -15,11 +15,6 @@ import { type PolinetccClient, PolinetccError } from "./types"
 const BATCH = 500
 /** How long links may stay pending before it is worth an alert. */
 const ALERT_MS = 60 * 60 * 1000
-/**
- * The most links with a code this database never gave that the nightly run deletes. Codes are never deleted here, so more
- * of them than a person adds by hand mean that the database lost some, such as after restoring an old backup.
- */
-const MAX_STRANGERS = 10
 /** What is stored as pushed while nobody knows what the shortener has: a write was sent, its result not yet recorded. */
 export const UNKNOWN = ""
 
@@ -63,11 +58,16 @@ export type LinkSyncOptions = {
   queue: string
   /** Starts every log line. */
   label: string
+  /**
+   * The most links with a code this database never gave that the nightly run deletes. Codes are never deleted here, so
+   * more of them than a person adds by hand mean that the database lost some, such as after restoring an old backup.
+   */
+  maxStrangers: number
   logger: Pick<typeof defaultLogger, "info" | "warn" | "error">
   now: () => number
 }
 
-export function createLinkSync({ client, db, store, queue, label, logger, now }: LinkSyncOptions) {
+export function createLinkSync({ client, db, store, queue, label, maxStrangers, logger, now }: LinkSyncOptions) {
   let pendingSince: number | null = null
   let alertedAt: number | null = null
   let last: Promise<unknown> = Promise.resolve()
@@ -131,13 +131,13 @@ export function createLinkSync({ client, db, store, queue, label, logger, now }:
     const known = new Set(rows.map(({ code }) => code))
     const present = new Set((await client.list({ signal })).map(({ code }) => code))
     const strangers = [...present].filter((code) => !known.has(code)).length
-    if (strangers > MAX_STRANGERS)
+    if (strangers > maxStrangers)
       logger.error(
         { strangers, present: present.size, known: known.size },
         `${label}: polinet.cc has many links that this database never had, so none of them was deleted`
       )
     // Deleting a link deletes its clicks too, for good. An empty list would delete them all.
-    const prune = wanted.length > 0 && strangers <= MAX_STRANGERS
+    const prune = wanted.length > 0 && strangers <= maxStrangers
 
     if (wanted.length > 0) {
       signal?.throwIfAborted()
