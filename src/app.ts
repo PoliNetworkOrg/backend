@@ -15,6 +15,7 @@ import { esign } from "./esign"
 import { agentRoutes } from "./esign/agent-routes"
 import { authenticateRequest, idp } from "./idp"
 import { logger } from "./logger"
+import { MAX_POST_IMAGE_BYTES } from "./posts/contract"
 import { MAX_PROJECT_LOGO_BYTES } from "./projects/contract"
 import { publicRoutes } from "./public"
 import { redis } from "./redis"
@@ -70,7 +71,9 @@ export function createApp(options: { readonly readiness: Readiness }) {
         : procedures.includes("associationEvents.uploadPoster") ||
             procedures.includes("associationPromotions.uploadPoster")
           ? MAX_POSTER_BYTES
-          : null
+          : procedures.includes("web.posts.images.upload")
+            ? MAX_POST_IMAGE_BYTES
+            : null
     if (uploadLimit !== null) {
       const request = await limitRequestBody(c.req.raw, uploadLimit + 32 * 1024)
       if (request instanceof Response) return request

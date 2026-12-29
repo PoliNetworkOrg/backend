@@ -29,8 +29,9 @@ and answers with the image: its `id`, `width` and `height`, and its `copies`. An
 for, and no other post can show it. In a body its address is `image:<id>`: whoever shows the post finds the id in the
 `images` that come with it, and picks a copy.
 
-- **`copies`** are WebP, 640, 1280 and 1920 pixels wide, the narrowest first. None is wider than the image: the last copy
-  of one narrower than 1920 pixels has its own width.
+- **`copies`** are WebP, at most 640, 1280 and 1920 pixels wide, the narrowest first. None is wider than the image: the
+  last copy of one narrower than 1920 pixels has its own width. A WebP can't be taller than 16,383 pixels, so the copies
+  of a very tall image can be narrower than that: read each one's `width` and `height`.
 - **`linkPreviewUrl`** is a 1200×630 JPEG cropped around the centre, for the link previews of a post that has it as cover.
 
 An image without alternative text (`![](image:123)`) can be saved, not published. `admin.get` lists them in `missingAlts`,

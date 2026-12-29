@@ -55,14 +55,14 @@ const msg = (text: string) => (line: Line) => line.msg === text
 const READY = JSON.stringify({ status: "ready", checks: [{ name: "db", ok: true }] })
 const released = (server: Running) =>
   server.lines.filter((line) => line.msg === "[PROCESS] released").map((line) => line.resource)
-const upload = (port: number) =>
+const upload = (port: number, procedure = "associationPortal.uploadLogo", length = 2000) =>
   rawRequest(
     port,
     [
-      "POST /api/trpc/associationPortal.uploadLogo HTTP/1.1",
+      `POST /api/trpc/${procedure} HTTP/1.1`,
       "Host: backend",
       "Content-Type: multipart/form-data; boundary=x",
-      "Content-Length: 2000",
+      `Content-Length: ${length}`,
       "Connection: close",
     ].join("\r\n"),
     "-".repeat(100)
@@ -153,6 +153,8 @@ describe.skipIf(!dbPort)("the server bundle", () => {
       /pn_rpc_calls_total\{procedure="tg\.groups\.count",caller="unauthenticated",outcome="denied"/
     )
     expect((await get(port, "/internal/metrics")).status).toBe(401)
+    // An image over the limit is refused on its declared length, before its body arrives.
+    expect(await upload(port, "web.posts.images.upload", 11 * 1024 * 1024).response).toMatch(/^HTTP\/1\.1 413/)
     server.signal("SIGTERM")
     expect(await server.exit()).toBe(0)
     expect(released(server)).toContain("telemetry")
