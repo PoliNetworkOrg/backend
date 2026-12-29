@@ -67,6 +67,11 @@ export const env = createEnv({
           )
           .refine((drives) => new Set(drives.map((d) => d.id)).size === drives.length, "Each drive needs its own id")
       ),
+    /** The public website's origin, for the addresses of the blog's posts and of the previews of their drafts. */
+    WEBSITE_URL: z
+      .url({ protocol: /^https?$/ })
+      .refine((url) => URL.parse(url)?.href === `${URL.parse(url)?.origin}/`, "Only the origin, without a path")
+      .default("https://polinetwork.org"),
     /** Dashboard origin, for links in signature emails. */
     ESIGN_DASHBOARD_URL: z.url().default("https://admin.polinetwork.org"),
     /**

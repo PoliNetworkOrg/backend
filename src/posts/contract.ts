@@ -29,8 +29,10 @@ export const MAX_POST_IMAGE_SIDE = 20_000
 /** The most pixels of a progressive JPEG or an interlaced PNG, which have to be decoded whole in memory. */
 export const MAX_POST_PROGRESSIVE_IMAGE_PIXELS = 16_000_000
 
-/** Pages of the website under `/blog`: a draft's preview is `/blog/anteprima/<token>`. */
-export const RESERVED_POST_SLUGS = ["anteprima"] as const
+/** A draft's preview is `/blog/anteprima/<token>`. */
+export const PREVIEW_SLUG = "anteprima"
+/** Pages of the website under `/blog`, which no post can take. */
+export const RESERVED_POST_SLUGS = [PREVIEW_SLUG] as const
 
 /**
  * Why a call failed, in `error.data.reason`; the message says the same in English. Clients map the reason to their own
@@ -236,6 +238,11 @@ export const postSummarySchema = z.object({
       hasChanges: z.boolean(),
     })
     .nullable(),
+  /**
+   * The article's addresses on the website, null without a slug. They work only while the post is online.
+   */
+  urlIt: z.url().nullable(),
+  urlEn: z.url().nullable(),
   createdAt: at,
   updatedAt: at,
 })
@@ -253,12 +260,77 @@ export const postDetailSchema = postSummarySchema.extend({
   missingAlts: z.array(z.object({ field: z.enum(["bodyIt", "bodyEn"]), line: z.int().positive() })),
   /** The images the draft shows, its cover too. */
   images: z.array(postImageSchema),
+  /** Preview links that still work. */
+  previewLinks: z.int().nonnegative(),
   /** What the caller can do to it. */
   can: z.object({ edit: z.boolean(), publish: z.boolean(), setSlug: z.boolean(), delete: z.boolean() }),
 })
 export type PostDetail = z.infer<typeof postDetailSchema>
 
 export const postListSchema = z.object({ items: z.array(postSummarySchema), total: z.int().nonnegative() })
+/** What is online or scheduled, to compare it with the draft; null for a post that is neither. */
+export const publishedContentSchema = postDraftSchema
+  .omit({ tagIds: true })
+  .extend({ tags: z.array(tagSchema), authorName: z.string(), images: z.array(postImageSchema) })
+  .nullable()
+export type PublishedContent = z.infer<typeof publishedContentSchema>
+
+/** A link that shows the draft on the website to whoever has it. It is given only once: just its hash is stored. */
+export const previewLinkSchema = z.object({ url: z.url(), expiresAt: at })
+
+const publicTagSchema = tagSchema.omit({ id: true })
+/** A published post without its bodies, as anyone can read it: nothing about its draft or its accounts. */
+export const publicPostSummarySchema = z.object({
+  slug: z.string(),
+  titleIt: z.string(),
+  titleEn: z.string(),
+  summaryIt: z.string(),
+  summaryEn: z.string(),
+  cover: z.object({ image: postImageSchema, altIt: z.string(), altEn: z.string() }).nullable(),
+  tags: z.array(publicTagSchema),
+  authorName: z.string(),
+  /** When it was first published. */
+  publishedAt: at,
+  /** When what is online was published: the same as `publishedAt` for a post that was never updated. */
+  updatedAt: at,
+  readingMinutesIt: z.int().positive(),
+  readingMinutesEn: z.int().positive(),
+})
+export type PublicPostSummary = z.infer<typeof publicPostSummarySchema>
+export const publicPostSchema = publicPostSummarySchema.extend({
+  bodyIt: z.string(),
+  bodyEn: z.string(),
+  /** The images of both bodies, by the id in their `image:<id>` addresses. The cover may be among them. */
+  images: z.array(postImageSchema),
+})
+export type PublicPost = z.infer<typeof publicPostSchema>
+/** A draft in the shape of a published post, with what it still lacks: any text can be empty. */
+export const postPreviewSchema = publicPostSchema.extend({
+  slug: z.string().nullable(),
+  authorName: z.string().nullable(),
+  /** Null until the post has been online: a date that is only scheduled isn't told. */
+  publishedAt: at.nullable(),
+  missing: z.array(z.enum(POST_FIELDS)),
+  missingAlts: z.array(z.object({ field: z.enum(["bodyIt", "bodyEn"]), line: z.int().positive() })),
+})
+export type PostPreview = z.infer<typeof postPreviewSchema>
+
+export const publicListSchema = z.object({
+  /** A tag's slug. */
+  tag: z.string().min(1).max(PROJECT_SLUG_MAX_LENGTH).optional(),
+  page: z.int32().positive().max(10_000).default(1),
+  limit: z.int32().positive().max(50).default(12),
+})
+export const publicPostListSchema = z.object({
+  items: z.array(publicPostSummarySchema),
+  total: z.int().nonnegative(),
+})
+export const publicPostRefSchema = z.object({ slug: z.string().min(1).max(PROJECT_SLUG_MAX_LENGTH) })
+/** Tags with published posts, and how many. */
+export const publicTagListSchema = z.array(publicTagSchema.extend({ posts: z.int().positive() }))
+export const publicIndexSchema = z.array(z.object({ slug: z.string(), updatedAt: at }))
+export const previewRefSchema = z.object({ token: z.string().min(1).max(200) })
+
 export const savedDraftSchema = z.object({ id: z.uuid(), revision })
 
 const tagName = line(POST_LIMITS.tagName).refine((name) => name !== "", "Write a name")

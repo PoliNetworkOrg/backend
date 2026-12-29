@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
 import type { PostDraft, PostImage } from "@/posts/contract"
 import type { ImageFile } from "@/posts/images"
@@ -58,7 +58,9 @@ await withMigrationDatabase("posts", async (db) => {
         for (const url of urls) assert.ok(storage.files.delete(url), `${url} is deleted once`)
       },
     }
-    const router = createPostsRouter(createPostsService({ db: DB, accounts, images, now: () => now }))
+    const router = createPostsRouter(
+      createPostsService({ db: DB, accounts, images, website: "https://sito.example.org", now: () => now })
+    )
     const as = (sub: string, ...permissions: string[]) =>
       router.createCaller({
         auth: {
@@ -183,6 +185,9 @@ await withMigrationDatabase("posts", async (db) => {
           await it.admin.publish({ id, revision: 1 })
           return c.admin.delete({ id })
         },
+        published: (c, id) => c.admin.published({ id }),
+        createPreviewLink: (c, id) => c.admin.createPreviewLink({ id }),
+        revokePreviewLinks: (c, id) => c.admin.revokePreviewLinks({ id }),
         list: (c) => c.admin.list({}),
         pendingCount: (c) => c.admin.pendingCount(),
         create: (c) => c.admin.create({ id: randomUUID() }),
@@ -198,11 +203,13 @@ await withMigrationDatabase("posts", async (db) => {
       const only = (...names: string[]) =>
         Object.fromEntries(all.map((name) => [name, names.includes(name) ? "ok" : DENIED]))
       const anywhere = ["list", "tags.list"]
+      const anyOpened = ["get", "published", "createPreviewLink", "revokePreviewLinks"]
       const writerOwn = only(
         ...anywhere,
-        ...["get", "create", "saveDraft", "uploadImage", "requestReview", "withdrawReview", "setSlug", "delete"]
+        ...anyOpened,
+        ...["create", "saveDraft", "uploadImage", "requestReview", "withdrawReview", "setSlug", "delete"]
       )
-      const publisher = [...anywhere, "get", "pendingCount", "sendBack", "publish", "unpublish", "setSlugOnline"]
+      const publisher = [...anywhere, ...anyOpened, "pendingCount", "sendBack", "publish", "unpublish", "setSlugOnline"]
       const callers: [string, string[], { own: Record<string, string>; other: Record<string, string> }][] = [
         ["nothing", ["admin:access", "web:content:write"], { own: only(), other: only() }],
         ["alone", [WRITE, PUBLISH, MANAGE], { own: only(), other: only() }],
@@ -216,7 +223,7 @@ await withMigrationDatabase("posts", async (db) => {
               // Somebody else's post might as well not exist.
               ...Object.fromEntries(
                 ["get", "saveDraft", "uploadImage", "requestReview", "withdrawReview", "setSlug", "setSlugOnline"]
-                  .concat("delete", "deleteOnline")
+                  .concat("delete", "deleteOnline", ...anyOpened)
                   .map((name) => [name, "POST_NOT_FOUND"])
               ),
             },
@@ -755,6 +762,9 @@ await withMigrationDatabase("posts", async (db) => {
       await ada.admin.requestReview({ id, revision: 1 })
       await ada.admin.requestReview({ id, revision: 1 })
       await lead.admin.sendBack({ id, note: "SEGRETO" })
+      const link = await ada.admin.createPreviewLink({ id })
+      await lead.admin.revokePreviewLinks({ id })
+      await lead.admin.revokePreviewLinks({ id })
       const at = inHours(2)
       await lead.admin.publish({ id, revision: 1, at })
       await reason(ada.admin.delete({ id }))
@@ -767,6 +777,8 @@ await withMigrationDatabase("posts", async (db) => {
           ["images.upload", "success"],
           ["admin.requestReview", "success"],
           ["admin.sendBack", "success"],
+          ["admin.createPreviewLink", "success"],
+          ["admin.revokePreviewLinks", "success"],
           ["admin.publish", "success"],
           ["admin.delete", "denied"],
           ["admin.delete", "success"],
@@ -787,6 +799,11 @@ await withMigrationDatabase("posts", async (db) => {
         firstPublishedAt: at,
       })
       assert.doesNotMatch(JSON.stringify(rows), /SEGRETO|SECRET/)
+      const [made] = rows.filter((row) => row.action === "admin.createPreviewLink")
+      assert.deepEqual([made.targetId, made.input, made.after], [id, { id }, { expiresAt: link.expiresAt }])
+      const token = link.url.split("/").at(-1) ?? ""
+      for (const secret of [token, createHash("sha256").update(token).digest("hex")])
+        assert.ok(!JSON.stringify(rows).includes(secret))
       // The schedule was never reached: its address is free.
       assert.equal(await DB.$count(postSlugs, and(eq(postSlugs.slug, "registro-in-italiano"))), 0)
     }

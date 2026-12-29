@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { audit } from "@/audit/option"
-import { SCOPE } from "@/idp/policies"
+import { publicData, SCOPE } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import * as C from "./contract"
 import type { PostsService, Viewer } from "./service"
@@ -47,6 +47,11 @@ export function createPostsRouter(service: PostsService) {
         .input(C.postRefSchema)
         .output(C.postDetailSchema)
         .query(({ ctx, input }) => service.get(ctx.viewer, input.id)),
+      /** What the website shows, or will show at its date, to compare the draft with. */
+      published: anyone
+        .input(C.postRefSchema)
+        .output(C.publishedContentSchema)
+        .query(({ ctx, input }) => service.published(ctx.viewer, input.id)),
       /** Posts waiting for a review. */
       pendingCount: publish.output(z.int()).query(() => service.pendingCount()),
 
@@ -104,7 +109,47 @@ export function createPostsRouter(service: PostsService) {
           ctx.audit.set(await service.remove(ctx.viewer, input.id))
           return { id: input.id }
         }),
+      /** For whoever can open the post: it works for 7 days, without an account. */
+      createPreviewLink: anyone
+        .meta(audit.full({ fields: ["id"] }))
+        .input(C.postRefSchema)
+        .output(C.previewLinkSchema)
+        .mutation(async ({ ctx, input }) => {
+          const { link, target } = await service.createPreviewLink(ctx.viewer, input.id)
+          ctx.audit.set({ target, after: { expiresAt: link.expiresAt } })
+          return link
+        }),
+      revokePreviewLinks: anyone
+        .meta(audit.full({ fields: ["id"] }))
+        .input(C.postRefSchema)
+        .output(z.object({ revoked: z.int().nonnegative() }))
+        .mutation(async ({ ctx, input }) => {
+          const { revoked, target } = await service.revokePreviewLinks(ctx.viewer, input.id)
+          if (revoked) ctx.audit.set({ target, after: { revoked } })
+          else ctx.audit.skip()
+          return { revoked }
+        }),
     }),
+
+    /** Published posts, the newest first. */
+    list: policy(publicData)
+      .input(C.publicListSchema)
+      .output(C.publicPostListSchema)
+      .query(({ input }) => service.public.list(input)),
+    /** A published post by its address. A former address answers with the post, whose `slug` is the current one. */
+    get: policy(publicData)
+      .input(C.publicPostRefSchema)
+      .output(C.publicPostSchema)
+      .query(({ input }) => service.public.get(input.slug)),
+    /** Every published post, for the sitemap. */
+    index: policy(publicData)
+      .output(C.publicIndexSchema)
+      .query(() => service.public.index()),
+    /** The draft a preview link shows. An unknown, expired or revoked token is the same `POST_NOT_FOUND`. */
+    preview: policy(publicData)
+      .input(C.previewRefSchema)
+      .output(C.postPreviewSchema)
+      .query(({ input }) => service.public.preview(input.token)),
 
     images: createTRPCRouter({
       /** A PNG or JPEG for the caller's draft; its address in a body is `image:<id>`. */
@@ -126,6 +171,10 @@ export function createPostsRouter(service: PostsService) {
 
     tags: createTRPCRouter({
       list: anyone.output(C.tagListSchema).query(() => service.tags.list()),
+      /** The website's: only the tags of published posts. */
+      published: policy(publicData)
+        .output(C.publicTagListSchema)
+        .query(() => service.public.tags()),
       create: manage
         .meta(audit.full())
         .input(C.createTagSchema)

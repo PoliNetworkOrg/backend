@@ -192,6 +192,8 @@ describe.skipIf(!testPort)("database seed", () => {
         UNION ALL SELECT 'acknowledgements', count(*)::int FROM web_acknowledgement_credits
         UNION ALL SELECT 'document_versions', count(*)::int FROM web_document_versions
         UNION ALL SELECT 'grants', count(*)::int FROM tg_grants
+        UNION ALL SELECT 'posts_online', count(*)::int FROM web_posts WHERE published_at <= now()
+        UNION ALL SELECT 'posts', count(*)::int FROM web_posts
         ORDER BY name`)
     const expected = [
       { name: "acknowledgements", count: 25 },
@@ -200,6 +202,8 @@ describe.skipIf(!testPort)("database seed", () => {
       { name: "faqs", count: 9 },
       { name: "grants", count: 11 },
       { name: "messages", count: 60000 },
+      { name: "posts", count: 4 },
+      { name: "posts_online", count: 2 },
       { name: "users", count: 2000 },
     ]
     expect(await counts()).toEqual(expected)

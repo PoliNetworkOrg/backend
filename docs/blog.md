@@ -35,6 +35,9 @@ in the `images` that come with it, and picks a copy.
   megapixels, so those of a very tall image are narrower: read each one's `width` and `height`.
 - **`linkPreviewUrl`** is a 1200×630 JPEG cropped around the centre, for the link previews of a post that has it as cover.
 
+The website gets them in the same way: `web.posts.get` and `web.posts.preview` give `images` too, and the cover may be
+among them.
+
 An image without alternative text (`![](image:123)`) can be saved, not published. `admin.get` lists the first 20 of each
 body in `missingAlts`, and `publish` answers `INCOMPLETE` with an issue `{ field, problem: "missingAlt", line }` for
 each.

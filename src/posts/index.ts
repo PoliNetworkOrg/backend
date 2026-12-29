@@ -1,5 +1,6 @@
 import { associationContact, reserveImageUpload } from "@/associations"
 import { DB } from "@/db"
+import { env } from "@/env"
 import { idp } from "@/idp"
 import { formerSubjects, resolveSubject } from "@/idp/merged-subjects"
 import { logger } from "@/logger"
@@ -29,5 +30,6 @@ export const postsService = createPostsService({
     store: storeImageFile,
     remove: removeImageFiles,
   },
+  website: env.WEBSITE_URL,
 })
 export const postsRouter = createPostsRouter(postsService)

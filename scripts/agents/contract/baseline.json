@@ -6343,6 +6343,21 @@
       },
       "type": "mutation"
     },
+    "web.posts.admin.createPreviewLink": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "web.posts.admin.delete": {
       "audit": {
         "capture": "full",
@@ -6409,6 +6424,18 @@
       },
       "type": "mutation"
     },
+    "web.posts.admin.published": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "web.posts.admin.requestReview": {
       "audit": {
         "capture": "full",
@@ -6419,6 +6446,21 @@
       "policy": {
         "user": {
           "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.revokePreviewLinks": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
           "scope": ["backend:admin"]
         }
       },
@@ -6499,6 +6541,81 @@
       },
       "type": "mutation"
     },
+    "web.posts.get": {
+      "audit": null,
+      "input": {
+        "slug": "string"
+      },
+      "output": {
+        "authorName": "string",
+        "bodyEn": "string",
+        "bodyIt": "string",
+        "cover": {
+          "altEn": "string",
+          "altIt": "string",
+          "image": {
+            "copies": {
+              "[]": {
+                "height": "number",
+                "url": "string",
+                "width": "number"
+              }
+            },
+            "height": "number",
+            "id": "number",
+            "linkPreviewUrl": "string",
+            "width": "number"
+          }
+        },
+        "images": {
+          "[]": {
+            "copies": {
+              "[]": {
+                "height": "number",
+                "url": "string",
+                "width": "number"
+              }
+            },
+            "height": "number",
+            "id": "number",
+            "linkPreviewUrl": "string",
+            "width": "number"
+          }
+        },
+        "publishedAt": "string",
+        "readingMinutesEn": "number",
+        "readingMinutesIt": "number",
+        "slug": "string",
+        "summaryEn": "string",
+        "summaryIt": "string",
+        "tags": {
+          "[]": {
+            "nameEn": "string",
+            "nameIt": "string",
+            "slug": "string"
+          }
+        },
+        "titleEn": "string",
+        "titleIt": "string",
+        "updatedAt": "string"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
     "web.posts.images.upload": {
       "audit": {
         "capture": "full",
@@ -6513,6 +6630,184 @@
         }
       },
       "type": "mutation"
+    },
+    "web.posts.index": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "[]": {
+          "slug": "string",
+          "updatedAt": "string"
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "[]": {
+            "slug": "string",
+            "updatedAt": "string"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.list": {
+      "audit": null,
+      "input": {
+        "limit?": "number",
+        "page?": "number",
+        "tag?": "string"
+      },
+      "output": {
+        "items": {
+          "[]": {
+            "authorName": "string",
+            "cover": {
+              "altEn": "string",
+              "altIt": "string",
+              "image": {
+                "copies": {
+                  "[]": {
+                    "height": "number",
+                    "url": "string",
+                    "width": "number"
+                  }
+                },
+                "height": "number",
+                "id": "number",
+                "linkPreviewUrl": "string",
+                "width": "number"
+              }
+            },
+            "publishedAt": "string",
+            "readingMinutesEn": "number",
+            "readingMinutesIt": "number",
+            "slug": "string",
+            "summaryEn": "string",
+            "summaryIt": "string",
+            "tags": {
+              "[]": {
+                "nameEn": "string",
+                "nameIt": "string",
+                "slug": "string"
+              }
+            },
+            "titleEn": "string",
+            "titleIt": "string",
+            "updatedAt": "string"
+          }
+        },
+        "total": "number"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.preview": {
+      "audit": null,
+      "input": {
+        "token": "string"
+      },
+      "output": {
+        "authorName": "string",
+        "bodyEn": "string",
+        "bodyIt": "string",
+        "cover": {
+          "altEn": "string",
+          "altIt": "string",
+          "image": {
+            "copies": {
+              "[]": {
+                "height": "number",
+                "url": "string",
+                "width": "number"
+              }
+            },
+            "height": "number",
+            "id": "number",
+            "linkPreviewUrl": "string",
+            "width": "number"
+          }
+        },
+        "images": {
+          "[]": {
+            "copies": {
+              "[]": {
+                "height": "number",
+                "url": "string",
+                "width": "number"
+              }
+            },
+            "height": "number",
+            "id": "number",
+            "linkPreviewUrl": "string",
+            "width": "number"
+          }
+        },
+        "missing": {
+          "[]": "enum(bodyEn|bodyIt|coverAltEn|coverAltIt|summaryEn|summaryIt|titleEn|titleIt)"
+        },
+        "missingAlts": {
+          "[]": {
+            "field": "enum(bodyEn|bodyIt)",
+            "line": "number"
+          }
+        },
+        "publishedAt": "string",
+        "readingMinutesEn": "number",
+        "readingMinutesIt": "number",
+        "slug": "string",
+        "summaryEn": "string",
+        "summaryIt": "string",
+        "tags": {
+          "[]": {
+            "nameEn": "string",
+            "nameIt": "string",
+            "slug": "string"
+          }
+        },
+        "titleEn": "string",
+        "titleIt": "string",
+        "updatedAt": "string"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
     },
     "web.posts.tags.create": {
       "audit": {
@@ -6550,6 +6845,34 @@
         "user": {
           "permission": "admin:access",
           "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.tags.published": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "[]": {
+          "nameEn": "string",
+          "nameIt": "string",
+          "posts": "number",
+          "slug": "string"
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
         }
       },
       "type": "query"

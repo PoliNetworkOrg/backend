@@ -55,19 +55,26 @@ function imageId(url: string) {
   return id <= 2_147_483_647 ? id : null
 }
 
+/** What can be in the middle of a word: any other node starts a new one. */
+const INLINE = new Set<Nodes["type"]>(["text", "inlineCode", "emphasis", "strong", "delete", "link", "linkReference"])
+
 /**
  * Reads a body as the dashboard and the website do (CommonMark and GFM, see `docs/blog.md`) and returns what it can't
- * contain, with the images it shows. Whether those exist is the caller's to check.
+ * contain, with the images it shows and how many words it has, without the Markdown. Whether the images exist is the
+ * caller's to check.
  */
-export function readMarkdown(source: string): { issues: MarkdownIssue[]; images: MarkdownImage[] } {
+export function readMarkdown(source: string): { issues: MarkdownIssue[]; images: MarkdownImage[]; words: number } {
   const complex = tooComplex(source)
-  if (complex !== null) return { issues: [{ problem: "TOO_COMPLEX", line: complex }], images: [] }
+  if (complex !== null) return { issues: [{ problem: "TOO_COMPLEX", line: complex }], images: [], words: 0 }
   const issues: MarkdownIssue[] = []
   const images: MarkdownImage[] = []
+  let text = ""
   // A stack rather than recursion: quotes and lists can be nested as deep as the text is long.
   const nodes: Nodes[] = [fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })]
   for (let node = nodes.pop(); node && issues.length < MAX_ISSUES; node = nodes.pop()) {
     const line = node.position?.start.line ?? 1
+    if (!INLINE.has(node.type)) text += " "
+    if (node.type === "text" || node.type === "inlineCode" || node.type === "code") text += node.value
     if (node.type === "html") issues.push({ problem: "RAW_HTML", line })
     if (node.type === "heading" && node.depth === 1) issues.push({ problem: "HEADING_LEVEL", line })
     if ((node.type === "link" || node.type === "definition") && !isAllowedLink(node.url))
@@ -82,5 +89,9 @@ export function readMarkdown(source: string): { issues: MarkdownIssue[]; images:
     // Reversed, so that they are read in the order of the text.
     if ("children" in node) nodes.push(...node.children.toReversed())
   }
-  return { issues, images }
+  return { issues, images, words: text.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length }
 }
+
+/** An adult reads about 200 to 250 words of prose a minute. */
+const WORDS_PER_MINUTE = 200
+export const readingMinutes = (words: number) => Math.max(1, Math.round(words / WORDS_PER_MINUTE))

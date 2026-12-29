@@ -228,7 +228,7 @@ The scaling release's rollout switches (`DB_MIGRATE_ON_START`, `ASSOCIATION_DELI
 `[PROCESS] ignoring settings of earlier releases` with their names.
 
 The nightly retention job counts the last six days of Telegram messages by day (see [Dashboard counts](#dashboard-counts)),
-then deletes expired Telegram messages, moderation records and audit events in batches of 5,000
+then deletes expired Telegram messages, moderation records, audit events and links to blog drafts in batches of 5,000
 rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. In the same way it
 clears the contact details of project requests decided more than 30 days ago (`docs/projects/README.md`) and what the
 bot's moderation cards said (see [Telegram moderation](#telegram-moderation)). It skips rows
@@ -1268,7 +1268,7 @@ never changed afterwards. Saving changes only the draft, so the website keeps th
   title, summary and body in both languages, and the cover's alternative text if there is a cover. An English text that is
   the same as the Italian one counts as missing. It names the images without alternative text too, by their line.
 - **Dates.** `at` schedules a post that isn't online. No job is needed: a version is online once `published_at` has passed,
-  so **every public read must check it**. `first_published_at` never changes once it has passed. A post that is online
+  and the public reads check it. `first_published_at` never changes once it has passed. A post that is online
   changes at once and keeps both dates.
 - **Author's name.** `publish` reads it from Auth's directory and saves it in the version, so a public read never waits for
   Auth. An account without a name can't have a post published (`AUTHOR_WITHOUT_NAME`).
@@ -1290,8 +1290,41 @@ image belongs to one post, and is deleted with it.
 
 **Addresses.** `/blog/<slug>`, the same in both languages, by the projects' rule. A post without one gets it from its
 Italian title when it is published (`suggestedSlug` shows it before). An address that was online stays in `web_post_slugs`,
-so no other post ever gets it. While its post exists, the website can redirect it to the current address. Once the post
-is deleted it leads nowhere (`post_id` is null). `anteprima` is the website's.
+so no other post ever gets it. While its post is online, `web.posts.get` answers to it with the post, whose `slug` is the
+current one: the website redirects. Once the post is deleted it leads nowhere (`post_id` is null). `anteprima` is the
+website's.
+
+**What the website reads.** These take `backend:public:read`, or `admin:access` in the dashboard. A post that isn't online
+is the same `POST_NOT_FOUND` as one that never existed, and nothing says that one is scheduled. No answer has an account's
+subject, an email address or a reviewer's note.
+
+| Procedure | What it gives |
+| --- | --- |
+| `web.posts.list` | A page of posts without their bodies, by first publication, the newest first. An unknown `tag` gives none |
+| `web.posts.get` | One post, by its address or by one it had |
+| `web.posts.index` | Every address with its last change, for the sitemap |
+| `web.posts.tags.published` | The tags of the published posts, and how many each has |
+| `web.posts.preview` | The draft that a preview link shows |
+
+- **`publishedAt`** is the first publication, **`updatedAt`** the date of what is online.
+- **Tags** are those the published version had, with the names they have today. A deleted one disappears.
+- **Reading time.** 200 words a minute, without the Markdown, and never less than one. `publish` counts it and the version
+  keeps it, so the list reads no body.
+
+`admin.published` gives the dashboard what is online or scheduled, to compare the draft with.
+
+**Preview links.** Whoever can open a post in the dashboard can make a link to its draft (`admin.createPreviewLink`) and
+end all of the post's links (`admin.revokePreviewLinks`). A link shows the draft as it is at each visit, without an
+account.
+
+- **The token** has 256 random bits and is only in that answer: `web_post_preview_links` has its SHA-256. The audit log
+  names the post and the expiry, never the link. Logs, traces and error events never have inputs or query strings, and
+  `tests/telemetry-privacy.test.ts` checks it with a token.
+- **A link lasts 7 days** (`POST_PREVIEW_LINK_DAYS`) or until its post is deleted. An unknown, expired or revoked one is
+  `POST_NOT_FOUND`. The nightly retention job deletes the expired rows.
+- **20 for each post** can work at the same time: one more ends the oldest.
+
+`WEBSITE_URL` (default `https://polinetwork.org`) is the origin of these links and of the posts' `urlIt` and `urlEn`.
 
 **Audit log.** `saveDraft` is not recorded, since the editor saves every few seconds. Everything else is, without the
 texts or the reviewer's note. The target's label is the title.

@@ -99,6 +99,9 @@ export const postVersions = createTable.web(
     /** The author's name in PoliNetwork Auth at the time, so that public reads never wait for it. */
     authorName: text("author_name").notNull(),
     publishedBySub: text("published_by_sub").notNull(),
+    /** Counted when it is published, so that the website's list reads no body. The default is for versions from before. */
+    readingMinutesIt: integer("reading_minutes_it").notNull().default(1),
+    readingMinutesEn: integer("reading_minutes_en").notNull().default(1),
     /** When someone published it, which for a scheduled post is before it goes online. */
     createdAt: at("created_at").notNull(),
   },
@@ -166,4 +169,24 @@ export const postSlugs = createTable.web(
     createdAt: at("created_at").notNull().defaultNow(),
   },
   (t) => [index("web_post_slugs_post_idx").on(t.postId)]
+)
+
+/**
+ * Links that show a post's draft on the website to whoever has them. Only the hash of a link's token is stored. The
+ * audit log says who made one.
+ */
+export const postPreviewLinks = createTable.web(
+  "post_preview_links",
+  {
+    /** SHA-256 of the token, in hexadecimal. */
+    tokenHash: text("token_hash").primaryKey(),
+    postId: uuid("post_id")
+      .notNull()
+      .references(() => posts.id, { onDelete: "cascade" }),
+    expiresAt: at("expires_at").notNull(),
+  },
+  (t) => [
+    index("web_post_preview_links_post_idx").on(t.postId),
+    index("web_post_preview_links_expires_idx").on(t.expiresAt),
+  ]
 )
