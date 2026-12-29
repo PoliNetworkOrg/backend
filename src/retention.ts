@@ -5,6 +5,7 @@ import {
   MESSAGES_RETENTION_DAYS,
   MODERATION_ITEM_CONTENT_RETENTION_DAYS,
   MODERATION_RETENTION_MONTHS,
+  POST_IMAGES_RETENTION_DAYS,
   PROJECT_VERIFICATION_RETENTION_DAYS,
   REGULATIONS_COMPILE_RETENTION_DAYS,
   TG_USERS_RETENTION_DAYS,
@@ -17,10 +18,11 @@ import { messages } from "./db/schema/tg/messages"
 import { moderationItems } from "./db/schema/tg/moderation-items"
 import { removedUserDays } from "./db/schema/tg/removed-user-days"
 import { users } from "./db/schema/tg/users"
+import { postImages, posts } from "./db/schema/web/posts"
 import { projectRequests } from "./db/schema/web/project-portal"
 import { env } from "./env"
 import { logger } from "./logger"
-import { compilesCutoff, unseenProfiles, unusedCompileRefs, unusedCompiles } from "./retention-rules"
+import { compilesCutoff, unseenProfiles, unusedCompileRefs, unusedCompiles, unusedPostImages } from "./retention-rules"
 import { type CancellableClient, type Deadlines, runCancellable } from "./runtime/sql"
 import { switches } from "./switches"
 import type { DeletingSwitchName } from "./switches/registry"
@@ -49,6 +51,8 @@ export type BatchOptions = Deadlines & {
   readonly first?: SQL
   /** Asked before each batch: false stops the run there. */
   readonly proceed?: () => Promise<boolean>
+  /** Given what each batch's statement returned, once it is committed. */
+  readonly committed?: (row: unknown) => Promise<void>
 }
 
 export type RetentionRun = {
@@ -100,6 +104,7 @@ async function repeatBatches(client: CancellableClient, statement: SQL, options:
     batches++
     const count = row?.deleted ?? 0
     deleted += count
+    if (row) await options.committed?.(row)
     if (count < options.batchSize) return { deleted, batches, complete: true }
   }
   return { deleted, batches, complete: false }
@@ -120,7 +125,7 @@ async function clean(
   name: string,
   noun: string,
   target: RetentionTarget | ((batchSize: number) => SQL),
-  options: CleanOptions & Pick<BatchOptions, "first" | "proceed">
+  options: CleanOptions & Pick<BatchOptions, "first" | "proceed" | "committed">
 ) {
   try {
     const batches: BatchOptions = {
@@ -130,6 +135,7 @@ async function clean(
       signal: options.signal,
       first: options.first,
       proceed: options.proceed,
+      committed: options.committed,
     }
     const run =
       typeof target === "function"
@@ -397,4 +403,51 @@ export async function cleanRegulationsCompiles(options: CleanOptions) {
     }
   )
   return { refs, compiles: pdfs }
+}
+
+/** Images per batch: writing to the blog waits for a batch, and each one has up to four files to delete after it. */
+const POST_IMAGE_BATCH_SIZE = 100
+
+/**
+ * The images uploaded for a blog post at least {@link POST_IMAGES_RETENTION_DAYS} days ago that neither its draft nor any
+ * of its versions shows, older ones and those of a post that is offline included. Their files go once the rows are gone:
+ * a failure is logged with the addresses, and leaves only a file that nothing shows.
+ *
+ * Each batch locks the posts against changes, for as long as it takes to delete its rows: a draft being saved with an
+ * image is either saved before, and the image stays, or refused because the image is no longer there.
+ *
+ * Does nothing (null) unless the switch `post-images-cleanup` is on, and stops before the next batch once it is off.
+ */
+export async function cleanPostImages(options: CleanOptions & { readonly remove?: (urls: string[]) => Promise<void> }) {
+  const proceed = switchedOn("post-images-cleanup")
+  if (!(await proceed())) return null
+
+  logger.info(`[CRON] START(cleanPostImages) retention days = ${POST_IMAGES_RETENTION_DAYS}`)
+  const remove = options.remove ?? (await import("./posts/image-files")).removeImageFiles
+  const batch = sql.identifier("batch")
+  const gone = sql.identifier("gone")
+  return clean(
+    "cleanPostImages",
+    "blog image(s)",
+    (batchSize) => sql`with ${batch} as (
+        select ${postImages.id} from ${postImages}
+        where ${unusedPostImages(options.now ?? new Date())}
+        order by ${postImages.id}
+        limit ${batchSize} for update skip locked
+      ), ${gone} as (
+        delete from ${postImages} using ${batch} where ${postImages.id} = ${batch}."id"
+        returning ${postImages.copies} as "copies", ${postImages.linkPreviewUrl} as "preview"
+      ), "files" as (
+        select "preview" as "url" from ${gone}
+        union all select "copy"->>'url' from ${gone}, jsonb_array_elements("copies") as "copy"
+      ) select (select count(*) from ${gone})::int as "deleted",
+        (select coalesce(json_agg("url"), '[]') from "files") as "files"`,
+    {
+      ...options,
+      batchSize: options.batchSize ?? POST_IMAGE_BATCH_SIZE,
+      proceed,
+      first: sql`lock table ${posts} in exclusive mode`,
+      committed: (row) => remove((row as { files: string[] }).files),
+    }
+  )
 }

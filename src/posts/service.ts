@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server"
 import { and, asc, count, desc, eq, exists, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm"
 import type { AuditTarget } from "@/audit/option"
 import type { DB } from "@/db"
-import { postSlugs, posts, postTagLinks, postTags, postVersions } from "@/db/schema/web/posts"
+import { postImages, postSlugs, posts, postTagLinks, postTags, postVersions } from "@/db/schema/web/posts"
 import { violatedUnique } from "@/utils/db"
 import { ReasonError } from "@/utils/reason"
 import { freeSlug, slugFromTitle } from "@/utils/slug"
@@ -10,6 +10,7 @@ import {
   type PostDetail,
   type PostDraft,
   type PostField,
+  type PostImage,
   type PostIssue,
   type PostReason,
   type PostState,
@@ -17,6 +18,7 @@ import {
   type PostTag,
   RESERVED_POST_SLUGS,
 } from "./contract"
+import { type ImageFile, type PreparedImage, prepareImage } from "./images"
 import { MAX_ISSUES, readMarkdown } from "./markdown"
 
 /** Who is calling, with the posts permissions they hold. `manage` comes with the other two (see `contract.ts`). */
@@ -40,22 +42,30 @@ export type PostsDependencies = {
      */
     currentName(sub: string): Promise<string | null>
   }
-  /** Which of these images were uploaded for the post. */
-  uploadedImages(tx: Tx, postId: string, ids: number[]): Promise<ReadonlySet<number>>
+  images: {
+    /** Counts an upload in the account's hourly limit: false once it is reached. */
+    reserve(sub: string): Promise<boolean>
+    /** Stores a file and returns its public address. */
+    store(file: ImageFile): Promise<string>
+    /** Deletes stored files. Never fails: their rows are gone already. */
+    remove(urls: string[]): Promise<void>
+  }
   now?: () => Date
 }
 
 const FAILURES: Record<
   PostReason,
-  ["BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "SERVICE_UNAVAILABLE", string]
+  ["BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "TOO_MANY_REQUESTS" | "SERVICE_UNAVAILABLE", string]
 > = {
   POST_NOT_FOUND: ["NOT_FOUND", "Post not found"],
   NOT_ALLOWED: ["FORBIDDEN", "This account can't do this to the post"],
   POST_ID_TAKEN: ["CONFLICT", "Another post already has this id"],
   STALE_REVISION: ["CONFLICT", "The draft changed in the meantime. Reload it before continuing."],
-  INCOMPLETE: ["BAD_REQUEST", "Italian and English are both required to publish"],
+  INCOMPLETE: ["BAD_REQUEST", "Italian and English are both required to publish, with every image's alternative text"],
   INVALID_MARKDOWN: ["BAD_REQUEST", "The text contains something a post can't"],
   COVER_NOT_FOUND: ["BAD_REQUEST", "The cover is not an image uploaded for this post"],
+  INVALID_IMAGE: ["BAD_REQUEST", "Choose a valid PNG or JPEG image up to 10 MiB and 50 megapixels"],
+  TOO_MANY_UPLOADS: ["TOO_MANY_REQUESTS", "Too many images uploaded: try again later"],
   TAG_NOT_FOUND: ["NOT_FOUND", "Tag not found"],
   SLUG_TAKEN: ["CONFLICT", "Another post has, or had, this address"],
   TAG_SLUG_TAKEN: ["CONFLICT", "Another tag already uses this slug"],
@@ -109,6 +119,7 @@ const headColumns = {
 const fullColumns = {
   ...headColumns,
   ...draftColumns,
+  imageIds: posts.imageIds,
   reviewNote: posts.reviewNote,
   reviewNoteBySub: posts.reviewNoteBySub,
   reviewNoteAt: posts.reviewNoteAt,
@@ -134,6 +145,25 @@ const fullQuery = (tx: Pick<Tx, "select">, now: Date) =>
     .leftJoin(postVersions, eq(posts.publishedVersionId, postVersions.id))
 type Head = Awaited<ReturnType<typeof headQuery>>[number]
 type Full = Awaited<ReturnType<typeof fullQuery>>[number]
+
+const imageColumns = {
+  id: postImages.id,
+  width: postImages.width,
+  height: postImages.height,
+  copies: postImages.copies,
+  linkPreviewUrl: postImages.linkPreviewUrl,
+}
+const imageFiles = (image: Pick<PostImage, "copies" | "linkPreviewUrl">) => [
+  ...image.copies.map((copy) => copy.url),
+  image.linkPreviewUrl,
+]
+/** Those of these images that were uploaded for the post. */
+const imagesOf = (tx: Pick<Tx, "select">, postId: string, ids: number[]) =>
+  tx
+    .select(imageColumns)
+    .from(postImages)
+    .where(and(eq(postImages.postId, postId), inArray(postImages.id, ids)))
+    .orderBy(asc(postImages.id))
 
 const tagColumns = { id: postTags.id, slug: postTags.slug, nameIt: postTags.nameIt, nameEn: postTags.nameEn }
 
@@ -171,6 +201,13 @@ export function missingTexts(draft: PostDraft): PostField[] {
     ...(english.trim() && !sameText(italian, english) ? [] : [en]),
   ])
 }
+
+const readBodies = (draft: Pick<PostDraft, "bodyIt" | "bodyEn">) =>
+  (["bodyIt", "bodyEn"] as const).map((field) => ({ field, ...readMarkdown(draft[field]) }))
+type Bodies = ReturnType<typeof readBodies>
+/** The images without alternative text: a body in each language shows its own. */
+const missingAlts = (bodies: Bodies) =>
+  bodies.flatMap(({ field, images }) => images.filter((i) => !i.hasAlt).map(({ line }) => ({ field, line })))
 
 const draftOf = (row: Full, tagIds: number[]): PostDraft => ({
   titleIt: row.titleIt,
@@ -231,7 +268,7 @@ async function slugFor(tx: Tx, post: { id: string; titleIt: string }) {
 }
 
 /** The blog's posts and tags for the dashboard; see README.md, "Blog". */
-export function createPostsService({ db, accounts, uploadedImages, now: clock = () => new Date() }: PostsDependencies) {
+export function createPostsService({ db, accounts, images, now: clock = () => new Date() }: PostsDependencies) {
   /** The viewer with every subject their posts may have: a merge in PoliNetwork Auth leaves the posts as they are. */
   async function identify(viewer: Viewer) {
     const sub = await accounts.resolve(viewer.sub)
@@ -335,9 +372,18 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
     if (row.revision !== revision) fail("STALE_REVISION")
   }
 
-  /** Refuses a body with something a post can't contain, or with an image that isn't the post's. */
-  async function checkBodies(tx: Tx, postId: string, bodies: ReturnType<typeof readBodies>) {
-    const known = await uploadedImages(tx, postId, [...new Set(bodies.flatMap((b) => b.images.map((i) => i.id)))])
+  /**
+   * Refuses a body with something a post can't contain, or an image that isn't the post's, and returns every image the
+   * draft shows. The post is locked, so the cleanup deletes none of them meanwhile (`cleanPostImages`).
+   */
+  async function checkImages(tx: Tx, postId: string, bodies: Bodies, cover: PostDraft["cover"]) {
+    const ids = [
+      ...new Set([
+        ...bodies.flatMap((body) => body.images.map((image) => image.id)),
+        ...(cover ? [cover.imageId] : []),
+      ]),
+    ]
+    const known = new Set(ids.length ? (await imagesOf(tx, postId, ids)).map((image) => image.id) : [])
     const issues = bodies.flatMap(({ field, issues, images }): PostIssue[] =>
       [
         ...issues.map((issue) => ({ field, ...issue })),
@@ -347,9 +393,26 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
       ].slice(0, MAX_ISSUES)
     )
     if (issues.length) fail("INVALID_MARKDOWN", issues)
+    if (cover && !known.has(cover.imageId)) fail("COVER_NOT_FOUND")
+    return ids
   }
-  const readBodies = (draft: PostDraft) =>
-    (["bodyIt", "bodyEn"] as const).map((field) => ({ field, ...readMarkdown(draft[field]) }))
+
+  /** Stores every file of an image, or none. */
+  async function storeImage({ width, height, copies, linkPreview }: PreparedImage) {
+    const results = await Promise.allSettled([...copies, linkPreview].map((file) => images.store(file)))
+    const urls = results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []))
+    const failed = results.find((result) => result.status === "rejected")
+    if (failed) {
+      await images.remove(urls)
+      throw failed.reason
+    }
+    return {
+      width,
+      height,
+      copies: copies.map((copy, index) => ({ url: urls[index], width: copy.width, height: copy.height })),
+      linkPreviewUrl: urls[copies.length],
+    }
+  }
 
   return {
     async list(
@@ -408,13 +471,14 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
       const viewer = await identify(caller)
       const now = clock()
       // One snapshot, so that the revision is the one of these tags too.
-      const { row, tags, suggestedSlug } = await db.transaction(
+      const { row, tags, shown, suggestedSlug } = await db.transaction(
         async (tx) => {
           const [row] = await fullQuery(tx, now).where(eq(posts.id, id))
           if (!row || !canOpen(viewer, row)) fail("POST_NOT_FOUND")
           return {
             row,
             tags: await tagsOf(tx, [id]),
+            shown: row.imageIds.length ? await imagesOf(tx, id, row.imageIds) : [],
             suggestedSlug: row.titleIt.trim() ? await slugFor(tx, row) : null,
           }
         },
@@ -434,6 +498,9 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
             ? { text: row.reviewNote, by: await person(row.reviewNoteBySub), at: row.reviewNoteAt.toISOString() }
             : null,
         missing: missingTexts(draft),
+        // Only a draft that shows images is worth reading again.
+        missingAlts: shown.length ? missingAlts(readBodies(draft)) : [],
+        images: shown,
         can: {
           edit: canEdit(viewer, row),
           publish: viewer.publish,
@@ -473,9 +540,7 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
         )
         if (sameDraft(saved, draft)) return { id, revision: row.revision }
         sameRevision(row, revision)
-        await checkBodies(tx, id, bodies)
-        const { cover } = draft
-        if (cover && !(await uploadedImages(tx, id, [cover.imageId])).has(cover.imageId)) fail("COVER_NOT_FOUND")
+        const imageIds = await checkImages(tx, id, bodies, draft.cover)
         if (draft.tagIds.length) {
           // Shared locks: a tag deleted meanwhile would fail the insert below instead.
           const found = await tx
@@ -490,7 +555,7 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
           await tx.insert(postTagLinks).values(draft.tagIds.map((tagId) => ({ postId: id, tagId })))
         await tx
           .update(posts)
-          .set({ ...contentOf(draft), revision: row.revision + 1 })
+          .set({ ...contentOf(draft), imageIds, revision: row.revision + 1 })
           .where(eq(posts.id, id))
         return { id, revision: row.revision + 1 }
       })
@@ -548,12 +613,14 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
         if (at && at <= now) fail("DATE_IN_PAST")
         const tagIds = ((await tagsOf(tx, [id])).get(id) ?? []).map((tag) => tag.id)
         const draft = draftOf(row, tagIds)
-        const missing = missingTexts(draft)
-        if (missing.length)
-          fail(
-            "INCOMPLETE",
-            missing.map((field) => ({ field, problem: "missing" }))
-          )
+        const missing: PostIssue[] = [
+          ...missingTexts(draft).map((field) => ({ field, problem: "missing" as const })),
+          ...(row.imageIds.length ? missingAlts(readBodies(draft)) : []).map((alt) => ({
+            ...alt,
+            problem: "missingAlt" as const,
+          })),
+        ]
+        if (missing.length) fail("INCOMPLETE", missing)
         if ("error" in authorName) throw authorName.error
         if (!authorName.name) fail("AUTHOR_WITHOUT_NAME")
 
@@ -567,6 +634,7 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
           .values({
             postId: id,
             ...contentOf(draft),
+            imageIds: row.imageIds,
             tagIds,
             revision,
             authorName: authorName.name,
@@ -626,20 +694,48 @@ export function createPostsService({ db, accounts, uploadedImages, now: clock = 
         return { slug, ...(row.firstPublishedAt ? {} : { revision: row.revision + 1 }) }
       }),
 
-    /** Deletes a post with its versions. An address that was online is never given to another post. */
+    /** Deletes a post with its versions and its images. An address that was online is never given to another post. */
     async remove(caller: Viewer, id: string) {
       const viewer = await identify(caller)
-      const row = await db.transaction(async (tx) => {
+      const { row, files } = await db.transaction(async (tx) => {
         const { row, now } = await lock(tx, viewer, id)
         if (!canDelete(viewer, row)) fail("NOT_ALLOWED")
+        const uploaded = await tx.select(imageColumns).from(postImages).where(eq(postImages.postId, id))
         await tx.delete(posts).where(eq(posts.id, id))
         if (row.slug && wasOnline(row, now)) {
           await lockSlugs(tx)
           await tx.insert(postSlugs).values({ slug: row.slug })
         }
-        return row
+        return { row, files: uploaded.flatMap(imageFiles) }
       })
+      await images.remove(files)
       return { target: postTarget(row), before: auditState(row) }
+    },
+
+    /** Adds an image to a post, for whoever can edit it. The draft shows it once it is saved with its id. */
+    async uploadImage(caller: Viewer, { id, file }: { id: string; file: File }) {
+      const viewer = await identify(caller)
+      const [found] = await headQuery(db, clock()).where(eq(posts.id, id))
+      if (!found || !canOpen(viewer, found)) fail("POST_NOT_FOUND")
+      if (!canEdit(viewer, found)) fail("NOT_ALLOWED")
+      if (!(await images.reserve(viewer.sub))) fail("TOO_MANY_UPLOADS")
+      const prepared = await prepareImage(Buffer.from(await file.arrayBuffer()), file.type)
+      if (!prepared) fail("INVALID_IMAGE")
+      const stored = await storeImage(prepared)
+      try {
+        return await db.transaction(async (tx) => {
+          // It may have been deleted while the files were uploading.
+          const { row, now } = await lock(tx, viewer, id)
+          const [image] = await tx
+            .insert(postImages)
+            .values({ postId: id, ...stored, uploadedBySub: viewer.sub, createdAt: now })
+            .returning(imageColumns)
+          return { image, target: postTarget(row) }
+        })
+      } catch (error) {
+        await images.remove(imageFiles(stored))
+        throw error
+      }
     },
 
     /** Posts waiting for a review. */

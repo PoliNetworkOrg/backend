@@ -22,7 +22,19 @@ the same way: use them, with their default options. The title and the summary ar
 | Notes | `text[^1]` and `[^1]: the note` | |
 | Separators | `---` | |
 
-There is nowhere to upload an image yet (PoliNetworkOrg/backend#324), so until then every image is refused.
+### Images
+
+`web.posts.images.upload` takes a form with the post's `id` and the `file`, a PNG or JPEG up to 10 MiB and 50 megapixels,
+and answers with the image: its `id`, `width` and `height`, and its `copies`. An image belongs to the post it was uploaded
+for, and no other post can show it. In a body its address is `image:<id>`: whoever shows the post finds the id in the
+`images` that come with it, and picks a copy.
+
+- **`copies`** are WebP, 640, 1280 and 1920 pixels wide, the narrowest first. None is wider than the image: the last copy
+  of one narrower than 1920 pixels has its own width.
+- **`linkPreviewUrl`** is a 1200×630 JPEG cropped around the centre, for the link previews of a post that has it as cover.
+
+An image without alternative text (`![](image:123)`) can be saved, not published. `admin.get` lists them in `missingAlts`,
+and `publish` answers `INCOMPLETE` with an issue `{ field, problem: "missingAlt", line }` for each.
 
 ## Refused
 

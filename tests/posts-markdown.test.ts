@@ -36,7 +36,7 @@ A [reference][ref].
 [^1]: The note.
 `)
     expect(issues).toEqual([])
-    expect(images).toEqual([{ id: 12, line: 18 }])
+    expect(images).toEqual([{ id: 12, line: 18, hasAlt: true }])
   })
 
   it("refuses raw HTML, wherever it is", () => {

@@ -106,6 +106,24 @@ export function createPostsRouter(service: PostsService) {
         }),
     }),
 
+    images: createTRPCRouter({
+      /** A PNG or JPEG for the caller's draft; its address in a body is `image:<id>`. */
+      upload: write
+        .meta(audit.full({ fields: ["id"] }))
+        .input(
+          z
+            .instanceof(FormData)
+            .transform((form) => ({ id: form.get("id"), file: form.get("file") }))
+            .pipe(C.uploadImageSchema)
+        )
+        .output(C.postImageSchema)
+        .mutation(async ({ ctx, input }) => {
+          const { image, target } = await service.uploadImage(ctx.viewer, input)
+          ctx.audit.set({ target, after: { imageId: image.id, width: image.width, height: image.height } })
+          return image
+        }),
+    }),
+
     tags: createTRPCRouter({
       list: anyone.output(C.tagListSchema).query(() => service.tags.list()),
       create: manage

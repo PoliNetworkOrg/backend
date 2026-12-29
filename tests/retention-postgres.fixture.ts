@@ -647,6 +647,87 @@ try {
     checked.push("the count equals the compiles the next complete run deletes")
   }
 
+  {
+    // The blog's images: what no draft and no version shows, after 7 days.
+    const { cleanPostImages } = await import("@/retention")
+    const { createDeletions } = await import("@/switches/deletions")
+    const count = createDeletions(client, () => NOW)["post-images-cleanup"]
+    const removed: string[] = []
+    const remove = async (urls: string[]) => void removed.push(...urls)
+    const clean = (from: CancellableClient = client) =>
+      cleanPostImages({ client: from, signal: live(), now: NOW, batchSize: 2, remove })
+    const post = "00000000-0000-4000-8000-000000000001"
+    await client.unsafe("insert into web_posts (id, author_sub) values ($1, 'usr_ada')", [post])
+    const ids: Record<string, number> = {}
+    for (const [name, days] of [
+      ["draft", 60],
+      ["older-version", 60],
+      ["current-version", 60],
+      ["recent", 6],
+      ["unused-1", 8],
+      ["unused-2", 60],
+      ["unused-3", 60],
+      ["being-saved", 60],
+    ] as const) {
+      const [row] = (await client.unsafe(
+        `insert into web_post_images (post_id, width, height, copies, link_preview_url, uploaded_by_sub, created_at)
+         values ($1, 700, 350, jsonb_build_array(jsonb_build_object('url', $2 || '-640'), jsonb_build_object('url', $2 || '-700')),
+           $2 || '-preview', 'usr_ada', $3) returning id`,
+        [post, name, new Date(NOW.getTime() - days * DAY)]
+      )) as [{ id: number }]
+      ids[name] = row.id
+    }
+    const left = async () =>
+      (
+        (await client.unsafe("select link_preview_url as url from web_post_images order by id")) as { url: string }[]
+      ).map((row) => row.url.replace("-preview", ""))
+    const draftShows = (...names: string[]) => `update web_posts set image_ids = '{${names.map((name) => ids[name])}}'`
+    await client.unsafe(draftShows("draft"))
+    for (const [index, name] of ["older-version", "current-version"].entries())
+      await client.unsafe(
+        `insert into web_post_versions (post_id, revision, author_name, published_by_sub, tag_ids, created_at, image_ids)
+         values ($1, $2, 'Ada', 'usr_ada', '{}', now(), $3::int[])`,
+        [post, index + 1, `{${ids[name]}}`]
+      )
+
+    // Off until someone turns it on.
+    assert.equal(await clean(), null)
+    assert.equal((await left()).length, 8)
+    assert.deepEqual(await count(), { count: 4, unit: "blog images" })
+    await client.unsafe(
+      `insert into common_switches (name, "on", changed_by, changed_at) values ('post-images-cleanup', true, 'usr_ada', now())`
+    )
+    // A draft is being saved with an old image when the cleanup starts: it waits, then finds the image in use.
+    const saved = await hold(draftShows("draft", "being-saved"))
+    const running = clean()
+    await waitingForLock(1)
+    await saved()
+    const run = await running
+    assert.deepEqual([run?.deleted, run?.complete], [3, true])
+    assert.deepEqual(await left(), ["draft", "older-version", "current-version", "recent", "being-saved"])
+    assert.deepEqual(
+      removed.sort(),
+      ["unused-1", "unused-2", "unused-3"].flatMap((name) => ["640", "700", "preview"].map((end) => `${name}-${end}`))
+    )
+    assert.equal((await count()).count, 0)
+    checked.push("blog images go with their files, except recent ones and those a draft or any version shows")
+
+    // No file goes when its row stays.
+    await client.unsafe(draftShows("draft"))
+    removed.length = 0
+    const failing: CancellableClient = {
+      begin: (work) =>
+        client.begin(async (tx) => {
+          await work(tx)
+          throw new Error("commit failed")
+        }),
+    }
+    await clean(failing).catch(() => null)
+    assert.deepEqual(removed, [])
+    assert.ok((await left()).includes("being-saved"))
+    checked.push("a batch of blog images that isn't committed deletes no file")
+  }
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await closeBackend?.()

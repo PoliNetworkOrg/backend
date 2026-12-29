@@ -54,6 +54,7 @@ vi.mock("@/retention", () => {
     cleanAuditEvents: record("auditEvents"),
     cleanProjectVerifications: record("projectVerifications"),
     cleanRegulationsCompiles: record("regulationsCompiles"),
+    cleanPostImages: record("postImages"),
   }
 })
 
@@ -226,6 +227,7 @@ describe("cron", () => {
       "auditEvents",
       "projectVerifications",
       "regulationsCompiles",
+      "postImages",
     ])
     expect(state.retention.every((call) => call.client === state.client && call.signal instanceof AbortSignal)).toBe(
       true

@@ -34,3 +34,6 @@ export const PROJECT_VERIFICATION_RETENTION_DAYS = 30
  * with their PDFs, unless they are a draft's current or last good one.
  */
 export const REGULATIONS_COMPILE_RETENTION_DAYS = 30
+
+/** How old an image that its blog post doesn't show gets before it is deleted; see `cleanPostImages`. */
+export const POST_IMAGES_RETENTION_DAYS = 7

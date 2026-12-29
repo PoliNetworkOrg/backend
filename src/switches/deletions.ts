@@ -1,7 +1,8 @@
 import { type SQL, sql } from "drizzle-orm"
 import { compiles } from "@/db/schema/regulations"
 import { users } from "@/db/schema/tg/users"
-import { unseenProfiles, unusedCompileRefs, unusedCompiles } from "@/retention-rules"
+import { postImages } from "@/db/schema/web/posts"
+import { unseenProfiles, unusedCompileRefs, unusedCompiles, unusedPostImages } from "@/retention-rules"
 import { type CancellableClient, runCancellable } from "@/runtime/sql"
 import { endedMeasures } from "@/utils/audit-log"
 import type { DeletingSwitchName } from "./registry"
@@ -40,5 +41,7 @@ export function createDeletions(client: CancellableClient, now = () => new Date(
         sql`select count(*)::int as "count" from ${compiles} where ${unusedCompiles(at, kept)}`
       )
     },
+    "post-images-cleanup": () =>
+      count("blog images", sql`select count(*)::int as "count" from ${postImages} where ${unusedPostImages(now())}`),
   } satisfies Record<DeletingSwitchName, CountDeletion>
 }
