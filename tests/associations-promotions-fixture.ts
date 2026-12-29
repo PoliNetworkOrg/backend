@@ -15,6 +15,7 @@ import {
   createPricing,
   DEFAULT_CREDIT_RULES,
   getsCredits,
+  rulesToSave,
   type StoredCreditEntry,
   type StoredCreditPeriod,
 } from "@/associations/credits"
@@ -111,12 +112,9 @@ export function promotionHarness() {
     rules: async () => structuredClone(credit.rules),
     async saveRules(rules, _actor, from) {
       const before = credit.rules
-      if (rules.enabled !== before.enabled)
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Turn credits on and off in Switches" })
-      if (from && !isDeepStrictEqual(before, rules) && !isDeepStrictEqual(before, { ...from, enabled: before.enabled }))
-        throw new TRPCError({ code: "CONFLICT", message: "The credit rules changed in the meantime" })
-      credit.rules = structuredClone(rules)
-      return { before, changed: JSON.stringify(before) !== JSON.stringify(rules) }
+      const saved = rulesToSave(before, rules, from)
+      credit.rules = structuredClone(saved)
+      return { rules: saved, before, changed: !isDeepStrictEqual(before, saved) }
     },
     book: async (associationId) => book(associationId),
     bonusBalances: async (ids) => new Map(ids.map((id) => [id, balance(id, "bonus")])),

@@ -615,7 +615,7 @@ export const creditCostKinds = [
   "poliassociazioni",
 ] as const
 export const creditRulesSchema = z.object({
-  /** The switch `association-credits`. Read only: saving rules with another value is refused. */
+  /** The switch `association-credits`. Read only: saving rules that change it is refused. */
   enabled: z.boolean(),
   /** What every registered association gets each semester (c. 4): it doesn't accumulate. */
   semesterGrant: credits,

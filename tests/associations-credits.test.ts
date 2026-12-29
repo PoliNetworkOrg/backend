@@ -765,7 +765,17 @@ describe("Managing credits", () => {
     expect(await t.credits.rules()).toEqual(now)
     // The switch may have been flipped since the page was loaded: that is no conflict.
     const dearer = { ...now, costs: { ...now.costs, examGroup: 100 } }
-    expect(await t.credits.saveRules(manager, dearer, { ...now, enabled: !enabled })).toMatchObject({ changed: true })
+    const stale = { ...now, enabled: !enabled }
+    const saved = await t.credits.saveRules(manager, { ...dearer, enabled: !enabled }, stale)
+    expect(saved).toEqual({ rules: dearer, before: now, changed: true })
     expect(await t.credits.rules()).toEqual(dearer)
+    // Nothing else changed: the page only had the old state.
+    expect(
+      await t.credits.saveRules(manager, { ...dearer, enabled: !enabled }, { ...dearer, enabled: !enabled })
+    ).toEqual({ rules: dearer, before: dearer, changed: false })
+    // The page has the new state, and still asks for the other one.
+    await expect(t.credits.saveRules(manager, { ...dearer, enabled: !enabled }, dearer)).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    })
   })
 })

@@ -20,6 +20,7 @@ import {
   DEFAULT_CREDIT_RULES,
   getsCredits,
   mayGiveBonus,
+  rulesToSave,
   type StoredCreditEntry,
   type StoredSanction,
   settlementEntries,
@@ -145,14 +146,10 @@ export function createCreditStore(db: typeof DB): CreditStore {
         // One save at a time, so that each records the rules it replaced; never halfway through an opening.
         await lockPeriods(tx, "exclusive")
         const before = await readRules(tx)
-        if (rules.enabled !== before.enabled)
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Turn credits on and off in Switches" })
-        if (isDeepStrictEqual(before, rules)) return { before, changed: false }
-        // Not a change of the rules: the switch may have moved since they were read.
-        if (from && !isDeepStrictEqual(before, { ...from, enabled: before.enabled }))
-          throw new TRPCError({ code: "CONFLICT", message: "The credit rules changed in the meantime" })
-        await tx.insert(associationCreditRules).values({ rules, actorSub: actor })
-        return { before, changed: true }
+        const saved = rulesToSave(before, rules, from)
+        if (isDeepStrictEqual(before, saved)) return { rules: before, before, changed: false }
+        await tx.insert(associationCreditRules).values({ rules: saved, actorSub: actor })
+        return { rules: saved, before, changed: true }
       })
     },
     book: (associationId) => snapshot((tx) => readBook(tx, associationId)),

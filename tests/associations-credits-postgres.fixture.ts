@@ -199,6 +199,14 @@ try {
   assert.equal((await creditStore.book(alfa)).rules.enabled, true)
   assert.deepEqual(await entries(alfa), [])
   await assert.rejects(credits.saveRules(manager, { ...DEFAULT_CREDIT_RULES, costs }), refused)
+  // A page opened before the switch was turned on saves prices, and the rules stay on.
+  const stale = { ...DEFAULT_CREDIT_RULES, costs }
+  assert.deepEqual(await credits.saveRules(manager, { ...stale, sanctionSemesters: 3 }, stale), {
+    rules: { ...stale, enabled: true, sanctionSemesters: 3 },
+    before: { ...stale, enabled: true },
+    changed: true,
+  })
+  assert.deepEqual(await credits.rules(), { ...stale, enabled: true, sanctionSemesters: 3 })
   await turn(false)
   assert.equal((await credits.rules()).enabled, false)
   await turn(true)
@@ -213,10 +221,10 @@ try {
   assert.deepEqual(saved.map((s) => s.changed).toSorted(), [false, true])
   assert.deepEqual(await credits.rules(), on)
   await assert.rejects(
-    credits.saveRules(manager, { ...on, sanctionSemesters: 1 }, DEFAULT_CREDIT_RULES),
+    credits.saveRules(manager, { ...on, sanctionSemesters: 1 }, { ...DEFAULT_CREDIT_RULES, enabled: true }),
     /changed in the meantime/
   )
-  assert.equal((await sql`SELECT count(*)::int AS n FROM web_association_credit_rules`)[0].n, 3)
+  assert.equal((await sql`SELECT count(*)::int AS n FROM web_association_credit_rules`)[0].n, 4)
   checked.push("rules saved once")
 
   // A semester opened by several managers at once grants once; opening it again grants nothing.

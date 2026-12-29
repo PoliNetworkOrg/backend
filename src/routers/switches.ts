@@ -26,7 +26,7 @@ const switchSchema = z.object({
   /** What must be true before turning it on. */
   waitsFor: z.string().nullable(),
   issue: z.string(),
-  /** The last change; null while it has its default. `bySub` is null for a value copied from an environment variable. */
+  /** The last change; null while it has its default. `bySub` is null for a value set by a migration or copied from an environment variable. */
   changed: z
     .object({
       at: z.date(),
