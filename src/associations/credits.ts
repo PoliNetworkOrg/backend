@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
 import {
   type CatalogueCourse,
@@ -61,7 +62,7 @@ function fail(code: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST", mess
   throw new TRPCError({ code, message })
 }
 
-/** The rules the migration seeds: the RRI's, off until the Direttivo turns them on. */
+/** The rules the migration seeds: the RRI's. `enabled` is the switch's default. */
 export const DEFAULT_CREDIT_RULES: CreditRules = {
   enabled: false,
   semesterGrant: 300,
@@ -435,13 +436,30 @@ export function releaseEntries(book: CreditBook, promotionId: string, by: By) {
   }
 }
 
+/**
+ * The rules to save over those in force, which keep their `enabled`: only the switch changes it, so asking for another
+ * one is refused. Not when it only moved since the caller read `from`, which is no change of theirs. Refused too when
+ * the rest of those in force is no longer `from`'s, unless it is already what is asked for.
+ */
+export function rulesToSave(before: CreditRules, rules: CreditRules, from?: CreditRules): CreditRules {
+  if (rules.enabled !== (from ?? before).enabled) fail("BAD_REQUEST", "Turn credits on and off in Switches")
+  const { enabled } = before
+  const saved = { ...rules, enabled }
+  if (from && !isDeepStrictEqual(before, saved) && !isDeepStrictEqual(before, { ...from, enabled }))
+    fail("CONFLICT", "The credit rules changed in the meantime")
+  return saved
+}
+
 export type CreditStore = {
   rules(): Promise<CreditRules>
   /**
-   * Adds the rules as the latest, unless they are the same; returns those before them. Refuses when those in force are
-   * no longer `from`, the ones the change was made on.
+   * Adds what `rulesToSave` makes of the rules as the latest, unless they are the same; returns them and those before.
    */
-  saveRules(rules: CreditRules, actor: string, from?: CreditRules): Promise<{ before: CreditRules; changed: boolean }>
+  saveRules(
+    rules: CreditRules,
+    actor: string,
+    from?: CreditRules
+  ): Promise<{ rules: CreditRules; before: CreditRules; changed: boolean }>
   /** An association's credits, in one snapshot. */
   book(associationId: string): Promise<CreditBook>
   /** What each association's bonus bucket holds. */
@@ -504,7 +522,7 @@ export function createCreditService(deps: CreditDependencies) {
         const known = new Set((await deps.catalogue()).map((course) => course.code))
         for (const code of rules.bonus.courseCodes) if (!known.has(code)) fail("BAD_REQUEST", `Unknown course ${code}`)
       }
-      return { rules, ...(await store.saveRules(rules, v.sub, from)) }
+      return store.saveRules(rules, v.sub, from)
     },
     /** For the association's representatives, operators, promotion reviewers and credit managers. */
     async account(v: Viewer, associationId: string): Promise<CreditAccount> {

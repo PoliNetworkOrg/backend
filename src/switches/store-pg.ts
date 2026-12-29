@@ -2,6 +2,7 @@ import { eq, type SQL, sql } from "drizzle-orm"
 import type { DB } from "@/db"
 import { switches as SWITCHES } from "@/db/schema/common/switches"
 import { runCancellable } from "@/runtime/sql"
+import { SWITCHES as REGISTRY, type SwitchName } from "./registry"
 import type { StoredSwitch, SwitchStore } from "./service"
 
 /** How long PostgreSQL may take for one statement, the wait for a lock included. */
@@ -34,6 +35,15 @@ export function createSwitchPgStore(db: typeof DB): SwitchStore {
         return { name, ...next }
       }),
   }
+}
+
+/**
+ * The stored value, read by the caller's own transaction: for writes that must not depend on the value in memory, a few
+ * seconds old. It throws when it can't be read.
+ */
+export async function readSwitch(reader: Pick<typeof DB, "select">, name: SwitchName): Promise<boolean> {
+  const [row] = await reader.select({ on: SWITCHES.on }).from(SWITCHES).where(eq(SWITCHES.name, name))
+  return row?.on ?? REGISTRY[name].default
 }
 
 const selectWhere = (where: SQL) => sql`SELECT ${SWITCHES.name} AS "name", ${SWITCHES.on} AS "on",

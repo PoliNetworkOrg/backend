@@ -592,7 +592,7 @@ export type EventTransition = z.infer<typeof eventTransitionSchema>
 export type EventCommand = z.infer<typeof eventCommandSchema>
 
 // Promotion credits (RRI reg. 4 art. 7 c. 4–7 and 10). Every amount is an integer in hundredths of a credit
-// (0.25 = 25). Off until the Direttivo turns them on.
+// (0.25 = 25). On or off with the switch `association-credits`.
 /** The general credits, and the bonus spendable only in the small courses the rules list (c. 7). */
 export const creditBuckets = ["general", "bonus"] as const
 export const creditBucket = z.enum(creditBuckets)
@@ -615,6 +615,7 @@ export const creditCostKinds = [
   "poliassociazioni",
 ] as const
 export const creditRulesSchema = z.object({
+  /** The switch `association-credits`. Read only: saving rules that change it is refused. */
   enabled: z.boolean(),
   /** What every registered association gets each semester (c. 4): it doesn't accumulate. */
   semesterGrant: credits,
@@ -646,7 +647,7 @@ export const creditRulesSchema = z.object({
   /** The grants a sanction skips (c. 10). */
   sanctionSemesters: z.number().int().min(0).max(10),
 })
-/** `from`: the rules the change was made on, refused when they are no longer the ones in force. */
+/** `from`: the rules the change was made on, refused when they are no longer the ones in force, whatever `enabled` is. */
 export const creditSaveRulesSchema = z.object({ rules: creditRulesSchema, from: creditRulesSchema })
 /** A semester, named by its first day: `2027-02-01`. */
 export const creditPeriod = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)

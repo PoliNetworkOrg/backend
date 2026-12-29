@@ -104,6 +104,17 @@ export const SWITCHES = {
     waitsFor: "A person must have reviewed the first run's label suggestions and found the exact ones right.",
     issue: "https://github.com/PoliNetworkOrg/backend/issues/209",
   },
+  "association-credits": {
+    title: "Association credits",
+    description:
+      "Promotions asked by associations cost credits: the request shows the cost, sending it checks the balance and approving it charges it. Off, promotions are free and nothing is checked or charged. Prices, semesters and sanctions stay on the Crediti page, where each semester is still opened by hand.",
+    default: false,
+    deletes: false,
+    permanent: true,
+    reviewBy: null,
+    waitsFor: "The Direttivo must have approved the prices and the semesters on the Crediti page.",
+    issue: "https://github.com/PoliNetworkOrg/backend/issues/320",
+  },
 } as const satisfies SwitchRegistry
 
 export type SwitchName = keyof typeof SWITCHES
