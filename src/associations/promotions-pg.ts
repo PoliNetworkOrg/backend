@@ -30,7 +30,7 @@ import {
 import type { StoredCreditEntry } from "./credits"
 import { lockedBook, postEntries } from "./credits-pg"
 import { requireLiveAssociationActor } from "./live-actor"
-import { byGroup, type GroupRef, groupKey, knownGroups, uniqueGroups } from "./promotion-groups"
+import { byGroup, chosenGroups, type GroupRef, groupKey, knownGroups, uniqueGroups } from "./promotion-groups"
 import {
   BEFORE_PUBLICATION,
   confirmedGroup,
@@ -295,6 +295,7 @@ export async function movePromotionGroup(tx: Tx, from: number, to: number) {
   const moved = <T extends { telegramId: number | null }>(group: T): T =>
     group.telegramId === from ? { ...group, telegramId: to } : group
   for (const p of rows) {
+    const chose = p.content.targets.flatMap(chosenGroups).some((g) => g.platform === "tg" && g.id === from)
     // A request that chose both chats keeps the group once, in the first target that named it.
     const chosen = new Set<string>()
     const once = (g: GroupRef) => !chosen.has(groupKey(g)) && !!chosen.add(groupKey(g))
@@ -313,7 +314,13 @@ export async function movePromotionGroup(tx: Tx, from: number, to: number) {
     if (p.published) p.published = { ...p.published, links: p.published.links.map(moved) }
     await tx
       .update(associationPromotion)
-      .set({ content: p.content, resolution: p.resolution, published: p.published })
+      .set({
+        content: p.content,
+        resolution: p.resolution,
+        published: p.published,
+        // So a save that read the old chat before this is refused, instead of putting it back.
+        revision: chose ? p.revision + 1 : p.revision,
+      })
       .where(eq(associationPromotion.id, p.id))
     await saveGroups(tx, p)
   }

@@ -395,6 +395,34 @@ try {
     (await saved(choosing))?.map(({ platform, id }) => ({ platform, id })),
     [tg(-35), wa(35)]
   )
+  // A save that read the old chat before the move is refused, and doesn't put it back. A booking alone changes no
+  // content, so the page a reviewer has open still works.
+  const editing = (
+    await promotions.create(colleague, {
+      id: randomUUID(),
+      associationId: alfa,
+      content: content({ targets: examGroups(tg(38)) }),
+    })
+  ).id
+  let save: Promise<unknown> | undefined
+  await toSupergroup(38, -38, async () => {
+    save = assert.rejects(
+      command(colleague, editing, { action: "save", content: content({ targets: examGroups(tg(38)) }) }),
+      /changed, reload it/
+    )
+    await lockWaits(1)
+  })
+  await save
+  assert.deepEqual(
+    (await saved(editing))?.map(({ platform, id }) => ({ platform, id })),
+    [tg(-38)]
+  )
+  await command(colleague, editing, { action: "withdraw" })
+  const booked = await submitted(alfa)
+  await approve(booked, 39)
+  const { revision } = await promotions.get(reviewer, booked)
+  await toSupergroup(39, -39)
+  assert.deepEqual([await held(booked), (await promotions.get(reviewer, booked)).revision], [[-39], revision])
   // One that chose both the old chat and its supergroup has it once.
   const chats = await submitted(alfa, { targets: examGroups(tg(36), tg(37)) })
   await sql`DELETE FROM tg_groups WHERE telegram_id = 37`
