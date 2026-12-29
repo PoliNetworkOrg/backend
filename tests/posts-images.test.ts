@@ -1,5 +1,5 @@
 import sharp from "sharp"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { MAX_POST_IMAGE_BYTES, uploadImageSchema } from "@/posts/contract"
 import { prepareImage } from "@/posts/images"
 
@@ -18,6 +18,8 @@ const pixel = async (bytes: Buffer, left: number, top: number) => {
     .toBuffer({ resolveWithObject: true })
   return [...data]
 }
+
+vi.mock("@/logger", () => ({ logger: { warn: vi.fn() } }))
 
 describe("The copies of a blog image", () => {
   it.each([
@@ -93,6 +95,28 @@ describe("The copies of a blog image", () => {
       "image/png"
     )
     expect(await pixel(image?.linkPreview.bytes as Buffer, 600, 300)).toEqual([255, 255, 255])
+  })
+
+  it("are narrower for an image taller than a WebP can be", async () => {
+    const image = await prepareImage(await solid(1080, 17_000).png().toBuffer(), "image/png")
+    expect([image?.width, image?.height]).toEqual([1080, 17_000])
+    expect(sizes(image)).toEqual([
+      [640, 10_074],
+      [1041, 16_383],
+    ])
+  })
+
+  it("are made for one image at a time, also after one that can't be read", async () => {
+    const good = await solid(300, 300).png().toBuffer()
+    const done: string[] = []
+    const prepare = (name: string, bytes: Buffer) =>
+      prepareImage(bytes, "image/png").then((image) => done.push(`${name} ${image ? "ready" : "refused"}`))
+    await Promise.all([
+      prepare("large", await solid(3000, 3000).png().toBuffer()),
+      prepare("broken", good.subarray(0, 60)),
+      prepare("small", good),
+    ])
+    expect(done).toEqual(["large ready", "broken refused", "small ready"])
   })
 
   it("are made also of a photo with something after it", async () => {

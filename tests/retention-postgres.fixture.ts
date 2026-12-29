@@ -670,9 +670,9 @@ try {
       ["being-saved", 60],
     ] as const) {
       const [row] = (await client.unsafe(
-        `insert into web_post_images (post_id, width, height, copies, link_preview_url, uploaded_by_sub, created_at)
+        `insert into web_post_images (post_id, width, height, copies, link_preview_url, uploaded_by_sub, unused_since, created_at)
          values ($1, 700, 350, jsonb_build_array(jsonb_build_object('url', $2 || '-640'), jsonb_build_object('url', $2 || '-700')),
-           $2 || '-preview', 'usr_ada', $3) returning id`,
+           $2 || '-preview', 'usr_ada', $3, '2026-01-01') returning id`,
         [post, name, new Date(NOW.getTime() - days * DAY)]
       )) as [{ id: number }]
       ids[name] = row.id

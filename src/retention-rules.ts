@@ -50,7 +50,7 @@ export const unusedCompiles = (now: Date, keeps: SQL = sql`true`): SQL =>
 
 /** The blog's images that `cleanPostImages` deletes: neither the draft nor any version of their post shows them. */
 export const unusedPostImages = (now: Date): SQL =>
-  sql`${postImages.createdAt} < ${daysBefore(now, POST_IMAGES_RETENTION_DAYS).toISOString()}
+  sql`${postImages.unusedSince} < ${daysBefore(now, POST_IMAGES_RETENTION_DAYS).toISOString()}
     and not exists (select 1 from ${posts} where ${posts.id} = ${postImages.postId} and ${postImages.id} = any(${posts.imageIds}))
     and not exists (
       select 1 from ${postVersions} where ${postVersions.postId} = ${postImages.postId}

@@ -62,7 +62,7 @@ export const SWITCHES = {
   "post-images-cleanup": {
     title: "Delete unused blog images",
     description:
-      "Every night, deletes the images uploaded for a blog post at least 7 days ago that neither its draft nor any version ever published shows, with their files.",
+      "Every night, deletes the images uploaded for a blog post that its draft hasn't shown for 7 days and no version ever published shows, with their files.",
     default: false,
     deletes: true,
     permanent: false,

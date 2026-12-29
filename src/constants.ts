@@ -35,5 +35,5 @@ export const PROJECT_VERIFICATION_RETENTION_DAYS = 30
  */
 export const REGULATIONS_COMPILE_RETENTION_DAYS = 30
 
-/** How old an image that its blog post doesn't show gets before it is deleted; see `cleanPostImages`. */
+/** How long an image that its blog post no longer shows is kept, so that removing it can be undone; see `cleanPostImages`. */
 export const POST_IMAGES_RETENTION_DAYS = 7

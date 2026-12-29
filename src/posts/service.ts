@@ -541,6 +541,9 @@ export function createPostsService({ db, accounts, images, now: clock = () => ne
         if (sameDraft(saved, draft)) return { id, revision: row.revision }
         sameRevision(row, revision)
         const imageIds = await checkImages(tx, id, bodies, draft.cover)
+        const dropped = row.imageIds.filter((imageId) => !imageIds.includes(imageId))
+        if (dropped.length)
+          await tx.update(postImages).set({ unusedSince: clock() }).where(inArray(postImages.id, dropped))
         if (draft.tagIds.length) {
           // Shared locks: a tag deleted meanwhile would fail the insert below instead.
           const found = await tx
@@ -728,7 +731,7 @@ export function createPostsService({ db, accounts, images, now: clock = () => ne
           const { row, now } = await lock(tx, viewer, id)
           const [image] = await tx
             .insert(postImages)
-            .values({ postId: id, ...stored, uploadedBySub: viewer.sub, createdAt: now })
+            .values({ postId: id, ...stored, uploadedBySub: viewer.sub, unusedSince: now, createdAt: now })
             .returning(imageColumns)
           return { image, target: postTarget(row) }
         })

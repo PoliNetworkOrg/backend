@@ -238,8 +238,8 @@ With the [switch](#switches) `regulations-compile-cleanup` on (off by default) i
 preview compiles that nobody used for 30 days, with their PDFs, in batches of 200. A draft's current and last good
 compile stay, like any PDF that a version or a diff uses.
 
-With the switch `post-images-cleanup` on (off by default) it also deletes the images uploaded for the [blog](#blog) at least
-7 days ago that no draft and no version shows, with their files, in batches of 100.
+With the switch `post-images-cleanup` on (off by default) it also deletes the [blog](#blog)'s images that no draft has shown
+for 7 days and no version shows, with their files, in batches of 100.
 
 With the switch `tg-users-cleanup` on (off by default) it also deletes the profiles in `tg_users` (ID, name, username,
 language) of the Telegram users the bot has not seen for 365 days (`TG_USERS_RETENTION_DAYS`). The bot saves a profile
@@ -1280,11 +1280,13 @@ image belongs to one post, and is deleted with it.
 
 - **`image_ids`** has every image that a draft or a version shows, cover included, read from the bodies when the draft is
   saved. `admin.get` finds the draft's `images` by it.
-- **Unused ones** go at night, 7 days after the upload (`POST_IMAGES_RETENTION_DAYS`), with the [switch](#switches)
+- **Unused ones** go at night, 7 days after the draft stopped showing them, or after the upload if it never did
+  (`POST_IMAGES_RETENTION_DAYS`, so that removing one can be undone), with the [switch](#switches)
   `post-images-cleanup` on (off by default). One that any version ever published shows stays, even if the post is offline or
   shows it no more. Each batch holds up the blog's writes while it deletes its rows, so a draft can't start showing an
   image that is going. The files are deleted after the rows: one that can't be is logged with its address
-  (`[posts] could not delete an image's file`), and nothing shows it.
+  (`[posts] could not delete an image's file`), and nothing shows it. A process that stops in between leaves the files
+  without a log line.
 
 **Addresses.** `/blog/<slug>`, the same in both languages, by the projects' rule. A post without one gets it from its
 Italian title when it is published (`suggestedSlug` shows it before). An address that was online stays in `web_post_slugs`,

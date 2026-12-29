@@ -409,8 +409,8 @@ export async function cleanRegulationsCompiles(options: CleanOptions) {
 const POST_IMAGE_BATCH_SIZE = 100
 
 /**
- * The images uploaded for a blog post at least {@link POST_IMAGES_RETENTION_DAYS} days ago that neither its draft nor any
- * of its versions shows, older ones and those of a post that is offline included. Their files go once the rows are gone:
+ * The images of a blog post that neither its draft nor any of its versions has shown for
+ * {@link POST_IMAGES_RETENTION_DAYS} days, older versions and those of a post that is offline included. Their files go once the rows are gone:
  * a failure is logged with the addresses, and leaves only a file that nothing shows.
  *
  * Each batch locks the posts against changes, for as long as it takes to delete its rows: a draft being saved with an

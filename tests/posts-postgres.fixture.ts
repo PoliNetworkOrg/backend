@@ -653,8 +653,14 @@ await withMigrationDatabase("posts", async (db) => {
       await ada.admin.saveDraft({ id, revision: 2, draft: complete })
       await lead.admin.publish({ id, revision: 3 })
       assert.deepEqual((await published(id))?.imageIds.sort(), [image.id, cover.id].sort())
+      // Removing one starts its days, so that the cleanup leaves time to undo; the others keep theirs.
+      const unusedSince = async () =>
+        (await DB.select().from(postImages).orderBy(asc(postImages.id))).map((row) => row.unusedSince.toISOString())
+      const uploadedAt = inHours(0)
+      later(24)
       // What only an older version shows isn't in the draft any more, but it is in that version.
       await ada.admin.saveDraft({ id, revision: 3, draft: text("Senza foto") })
+      assert.deepEqual(await unusedSince(), [inHours(0), inHours(0), uploadedAt])
       assert.deepEqual((await ada.admin.get({ id })).images, [])
       assert.deepEqual((await published(id))?.imageIds.length, 2)
 

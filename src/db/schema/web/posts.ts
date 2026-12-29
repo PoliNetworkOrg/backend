@@ -121,6 +121,8 @@ export const postImages = createTable.web(
     /** A 1200×630 JPEG, for the link previews of a post that has this cover. */
     linkPreviewUrl: text("link_preview_url").notNull(),
     uploadedBySub: text("uploaded_by_sub").notNull(),
+    /** When the draft last stopped showing it, or when it was uploaded: the cleanup leaves time to undo. */
+    unusedSince: at("unused_since").notNull().defaultNow(),
     createdAt: at("created_at").notNull().defaultNow(),
   },
   (t) => [index("web_post_images_post_idx").on(t.postId)]

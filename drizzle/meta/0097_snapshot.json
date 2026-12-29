@@ -1,5 +1,5 @@
 {
-  "id": "abc351a2-e1cc-4b09-a869-feed0a7c8a66",
+  "id": "3fe286a2-5b39-48b6-a740-b9ab1a0153f0",
   "prevId": "f3dd26da-e100-42ad-9aa1-618c7a328e98",
   "version": "7",
   "dialect": "postgresql",
@@ -11213,6 +11213,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "unused_since": {
+          "name": "unused_since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         },
         "created_at": {
           "name": "created_at",

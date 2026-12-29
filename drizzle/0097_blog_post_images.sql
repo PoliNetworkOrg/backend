@@ -6,6 +6,7 @@ CREATE TABLE "web_post_images" (
 	"copies" jsonb NOT NULL,
 	"link_preview_url" text NOT NULL,
 	"uploaded_by_sub" text NOT NULL,
+	"unused_since" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
