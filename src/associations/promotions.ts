@@ -526,12 +526,13 @@ export function createPromotionService(deps: PromotionDependencies) {
       cost: costs && { ...estimateCost(p, r, costs.pricing, costs.bonus(p, r)), final: p.cost },
       unlinkedGroups: unlinked,
       delivery: p.delivery,
-      posts: deliveries.map(({ telegramId, title, state, link }) => ({
-        telegramId,
-        title,
-        posted: state === "sent",
-        link: state === "sent" ? link : null,
-      })),
+      posts: deliveries.map((d) => {
+        // Once published, also what a reviewer posted by hand where the bot could not. One in doubt is not posted yet.
+        const links = p.published?.links.filter((link) => link.telegramId === d.telegramId) ?? []
+        const posted = d.state === "sent" || (links.length > 0 && !inDoubt(d))
+        const link = links.find(({ url }) => url)?.url ?? d.link
+        return { telegramId: d.telegramId, title: d.title, posted, link: posted ? link : null }
+      }),
       deliveries: reviewer
         ? deliveries.map(({ sendId: _, askedAt: __, postAt: ___, nextAttemptAt: ____, ...d }) => d)
         : [],

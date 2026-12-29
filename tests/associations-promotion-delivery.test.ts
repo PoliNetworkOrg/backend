@@ -773,6 +773,29 @@ describe("Who sees the bot's posts", () => {
     }
   })
 
+  it("shows a group posted by hand after the bot failed there, with the link given, and not one left out", async () => {
+    const t = setup()
+    const id = await t.scheduled(await t.association(), threeGroups)
+    t.answers.set(GROUPS.info, refused("no_rights"))
+    t.answers.set(GROUPS.math, refused("not_in_group"))
+    t.answers.set(GROUPS.exam, sent(5))
+    await t.run()
+    await t.command(reviewer, id, {
+      action: "markPublished",
+      at: inDays(0),
+      links: [
+        { resolutionIndex: 0, url: "https://t.me/c/1/90" },
+        { resolutionIndex: 2, url: "https://t.me/c/1/91" },
+      ],
+      notPosted: [1],
+    })
+    expect((await t.promotions.get(owner, id)).posts).toEqual([
+      { telegramId: GROUPS.exam, title: "Fondamenti", posted: true, link: "https://t.me/c/1/91" },
+      { telegramId: GROUPS.math, title: "Matematica", posted: false, link: null },
+      { telegramId: GROUPS.info, title: "Informatica", posted: true, link: "https://t.me/c/1/90" },
+    ])
+  })
+
   it("keeps the 15-day rule from when the bot posts in each group", async () => {
     const t = setup()
     const first = await t.scheduled(await t.association(), threeGroups)
