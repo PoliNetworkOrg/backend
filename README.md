@@ -123,7 +123,8 @@ rows of `common_group_suggestions` without a `decided_by`. The same run started 
 
 The sync of the groups' short links (`src/groups/short-links.ts`, see [Short links](#short-links)) is not in the log
 either: it only passes on to polinet.cc the invite links that recorded mutations have changed, and notes in
-`common_group_join_links` what it pushed and when.
+`common_group_join_links` what it pushed and when. Nor is that of the blog's (`src/posts/short-links.ts`), which also
+gives the codes, in `web_post_short_links`.
 
 ## Dashboard counts
 
@@ -755,18 +756,24 @@ the dashboard. `groups_view` has it as `code`.
 
 `src/polinetcc` is the client of [polinet.cc](https://github.com/PoliNetworkOrg/polinet.cc), PoliNetwork's URL shortener,
 where every group with an invite link has a permanent short URL, `polinet.cc/g/<code>` (backend#145).
-`src/groups/short-links.ts` keeps those URLs pointing at the current invite links.
+`src/groups/short-links.ts` keeps those URLs pointing at the current invite links. The [blog](#blog)'s articles have theirs
+at `polinet.cc/b/<code>`, by the same engine (`src/polinetcc/sync.ts`): what is said here of failures, pending links, the
+nightly run and its limits is true of both.
 
 | Variable | Meaning |
 | --- | --- |
 | `POLINETCC_API_URL` | The shortener's API, with the `/api` path. In production the in-cluster address, `http://polinetcc-service.polinetcc.svc.cluster.local:6111/api`. |
-| `POLINETCC_API_TOKEN` | A service token (`pns_...`) of the namespace, created by an admin in the shortener's dashboard. |
+| `POLINETCC_API_TOKEN` | A service token (`pns_...`) of the groups' namespace, created by an admin in the shortener's dashboard. |
 | `POLINETCC_PUBLIC_URL` | The base of the URLs handed out, default `https://polinet.cc`. The backend never calls it. |
 | `POLINETCC_GROUPS_NAMESPACE` | The namespace of the groups' links, default `g`. |
+| `POLINETCC_BLOG_TOKEN` | A service token of the blog's namespace. Without it, the blog's short links are off. |
+| `POLINETCC_BLOG_NAMESPACE` | The namespace of the blog's links, default `b`. |
 
 - **Off by default.** `polinetcc`, from `@/polinetcc`, is `null` unless both the URL and the token are set; with only one
   it also logs a warning. In development, with neither, it is an in-memory shortener (`createMemoryPolinetcc`, also for
-  tests), empty from a restart to the next nightly run, whose URLs lead nowhere.
+  tests), empty from a restart to the next nightly run, whose URLs lead nowhere. `blogPolinetcc` is the same with the
+  blog's token, except that the URL alone is no reason for a warning. It is also `null`, with a warning, if the two
+  namespaces are the same: each nightly run would delete the other's links.
 - **Methods.** `upsert`, `remove`, `sync` and `list` work on the namespace, and `joinUrl(code)` is the only place that
   builds a public URL. `sync` with `prune` deletes every link that isn't in the list.
 - **Failures.** An attempt lasts at most 5 seconds (30 for `sync`). Network errors, timeouts and 5xx are tried three
@@ -1324,7 +1331,22 @@ account.
   `POST_NOT_FOUND`. The nightly retention job deletes the expired rows.
 - **20 for each post** can work at the same time: one more ends the oldest.
 
-`WEBSITE_URL` (default `https://polinetwork.org`) is the origin of these links and of the posts' `urlIt` and `urlEn`.
+`WEBSITE_URL` (default `https://polinetwork.org`) is the origin of these links, of the posts' `urlIt` and `urlEn`,
+and of the pages their short links lead to.
+
+**Short links.** Each published post has two, `polinet.cc/b/<code>`, one for each language, since `/blog/<slug>` is the
+Italian page and `/en/blog/<slug>` the English one. `src/posts/short-links.ts` keeps them, as
+[Short links](#short-links) says for the groups, with the job `blog-short-links` every 5 minutes and
+`blog-short-links-full` at 04:52.
+
+- **Codes** have five characters of the groups' alphabet. Each run gives them to the posts that are online without any, so
+  a scheduled post gets its links within 5 minutes of its date, and turning the shortener on covers every post. They never
+  change, and `web_post_short_links` keeps those of a deleted post (`post_id` is null) so that no other gets them.
+- **Only online posts** are sent. The links of a post taken offline stay as they were, whatever its address becomes, and
+  follow it again when it is back. A deleted post loses them, at the next run if the shortener is down.
+- **What clients get.** `shortUrlIt` and `shortUrlEn` are null until the shortener has the link, and always while it is
+  off (`shortLinksEnabled` in `admin.list` and `admin.get` says so). They stay after a change of address: until the next
+  push they lead to the old one, which redirects.
 
 **Audit log.** `saveDraft` is not recorded, since the editor saves every few seconds. Everything else is, without the
 texts or the reviewer's note. The target's label is the title.

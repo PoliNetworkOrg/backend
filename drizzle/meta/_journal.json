@@ -694,6 +694,13 @@
       "when": 1798581237328,
       "tag": "0098_blog_public_reads",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1798581238422,
+      "tag": "0099_blog_short_links",
+      "breakpoints": true
     }
   ]
 }

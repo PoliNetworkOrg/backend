@@ -162,7 +162,7 @@ export const AREAS: readonly Area[] = [
   {
     name: "short links",
     paths: ["src/polinetcc/**"],
-    tests: ["tests/polinetcc.test.ts", "tests/group-short-links*.test.ts"],
+    tests: ["tests/polinetcc.test.ts", "tests/group-short-links*.test.ts", "tests/posts-short-links*.test.ts"],
   },
   { name: "public routes", paths: ["src/public/**"], tests: ["tests/public-*.test.ts"] },
   {

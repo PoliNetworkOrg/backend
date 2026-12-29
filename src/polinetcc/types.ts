@@ -6,7 +6,7 @@ export type ShortLinkInput = { code: string; url: string; tags: string[] }
 export type ShortLink = ShortLinkInput
 
 /**
- * The groups' namespace on polinet.cc. Codes are case-insensitive, and every write can be repeated safely. Each method
+ * One namespace on polinet.cc, the groups' or the blog's. Codes are case-insensitive, and every write can be repeated safely. Each method
  * rejects with a {@link PolinetccError}, or with the reason of `signal` once that is aborted: a write may then have
  * arrived or not.
  */

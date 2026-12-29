@@ -158,7 +158,17 @@ await withMigrationDatabase("posts_public", async (db) => {
       assert.deepEqual(post.tags, [{ slug: "novita", nameIt: "Novità", nameEn: "News" }])
       assert.deepEqual(await web.index(), [{ slug: "articolo", updatedAt: at }])
       assert.deepEqual(await web.tags.published(), [{ slug: "novita", nameIt: "Novità", nameEn: "News", posts: 1 }])
-      const { id: _id, bodyIt: _it, bodyEn: _en, images: _images, ...summary } = post
+      // No shortener here, so no short links; the list never has them.
+      assert.deepEqual([post.shortUrlIt, post.shortUrlEn], [null, null])
+      const {
+        id: _id,
+        bodyIt: _it,
+        bodyEn: _en,
+        images: _images,
+        shortUrlIt: _short,
+        shortUrlEn: _shortEn,
+        ...summary
+      } = post
       assert.deepEqual(await web.list({ tag: "novita" }), { items: [summary], total: 1 })
 
       // Published again, then changed: only what was published shows, tags included.
@@ -360,6 +370,8 @@ await withMigrationDatabase("posts_public", async (db) => {
         updatedAt: updated.updatedAt,
         readingMinutesIt: 1,
         readingMinutesEn: 1,
+        shortUrlIt: null,
+        shortUrlEn: null,
         images: [preview.images[0]],
         missing: ["coverAltEn"],
         missingAlts: [{ field: "bodyIt", line: 3 }],
