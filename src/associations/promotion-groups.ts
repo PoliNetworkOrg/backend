@@ -30,7 +30,7 @@ export type DirectoryGroup = GroupRef & {
   hide: boolean
   /** The courses its labels are about. */
   courses: number[]
-  /** The levels its labels are of. */
+  /** The levels whose general groups it is one of, from its labels. */
   levels: CatalogueCourse["level"][]
   /** The exams it is linked to; with a course, that course's edition only. */
   exams: { examCode: string; courseCode: number | null }[]
@@ -52,7 +52,7 @@ export function isLinkedToTarget(
 ) {
   switch (target.kind) {
     case "levelGeneral":
-      // A course's group is of its level too, but not one of the level's general groups, which cost less.
+      // A course's group, whatever else its labels say, is not one of the level's general groups, which cost less.
       return (
         !group.courses.length &&
         group.levels.some((level) =>
@@ -155,9 +155,9 @@ export async function readDirectoryGroups(
     const own = courses.filter((row) => row.label === label)
     const about = own.length ? own : courses.filter((row) => row.label === pathOf(label))
     group.courses.push(...about.map((row) => row.courseCode))
-    // `didattica.<school>.<level>`, and everything under it.
-    const [root, , level] = label.split(".")
-    if (root === "didattica" && level && Object.hasOwn(LEVELS, level)) group.levels.push(LEVELS[level])
+    // Only `didattica.<school>.<level>`: a label under it names a course, even before it is linked to one.
+    const [root, , level, course] = label.split(".")
+    if (root === "didattica" && level && !course && Object.hasOwn(LEVELS, level)) group.levels.push(LEVELS[level])
   }
   return found
 }
