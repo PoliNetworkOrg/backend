@@ -64,7 +64,10 @@ const FAILURES: Record<
   INCOMPLETE: ["BAD_REQUEST", "Italian and English are both required to publish, with every image's alternative text"],
   INVALID_MARKDOWN: ["BAD_REQUEST", "The text contains something a post can't"],
   COVER_NOT_FOUND: ["BAD_REQUEST", "The cover is not an image uploaded for this post"],
-  INVALID_IMAGE: ["BAD_REQUEST", "Choose a valid PNG or JPEG image up to 10 MiB and 50 megapixels"],
+  INVALID_IMAGE: [
+    "BAD_REQUEST",
+    "Choose a valid PNG or JPEG image up to 10 MiB and 50 megapixels, 16 if it is progressive or interlaced",
+  ],
   TOO_MANY_UPLOADS: ["TOO_MANY_REQUESTS", "Too many images uploaded: try again later"],
   TAG_NOT_FOUND: ["NOT_FOUND", "Tag not found"],
   SLUG_TAKEN: ["CONFLICT", "Another post has, or had, this address"],
@@ -205,9 +208,14 @@ export function missingTexts(draft: PostDraft): PostField[] {
 const readBodies = (draft: Pick<PostDraft, "bodyIt" | "bodyEn">) =>
   (["bodyIt", "bodyEn"] as const).map((field) => ({ field, ...readMarkdown(draft[field]) }))
 type Bodies = ReturnType<typeof readBodies>
-/** The images without alternative text: a body in each language shows its own. */
+/** The first images of each body without alternative text: a body in each language shows its own. */
 const missingAlts = (bodies: Bodies) =>
-  bodies.flatMap(({ field, images }) => images.filter((i) => !i.hasAlt).map(({ line }) => ({ field, line })))
+  bodies.flatMap(({ field, images }) =>
+    images
+      .filter((image) => !image.hasAlt)
+      .slice(0, MAX_ISSUES)
+      .map(({ line }) => ({ field, line }))
+  )
 
 const draftOf = (row: Full, tagIds: number[]): PostDraft => ({
   titleIt: row.titleIt,

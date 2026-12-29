@@ -1,6 +1,6 @@
 import sharp from "sharp"
 import { describe, expect, it, vi } from "vitest"
-import { MAX_POST_IMAGE_BYTES, uploadImageSchema } from "@/posts/contract"
+import { MAX_POST_IMAGE_BYTES, MAX_POST_PROGRESSIVE_IMAGE_PIXELS, uploadImageSchema } from "@/posts/contract"
 import { prepareImage } from "@/posts/images"
 
 const solid = (
@@ -97,13 +97,16 @@ describe("The copies of a blog image", () => {
     expect(await pixel(image?.linkPreview.bytes as Buffer, 600, 300)).toEqual([255, 255, 255])
   })
 
-  it("are narrower for an image taller than a WebP can be", async () => {
+  it("are narrower for a very long screenshot", async () => {
     const image = await prepareImage(await solid(1080, 17_000).png().toBuffer(), "image/png")
     expect([image?.width, image?.height]).toEqual([1080, 17_000])
     expect(sizes(image)).toEqual([
       [640, 10_074],
-      [1041, 16_383],
+      [873, 13_742],
     ])
+    // Nor can a WebP be taller than this.
+    const strip = await prepareImage(await solid(500, 18_000).png().toBuffer(), "image/png")
+    expect(sizes(strip)).toEqual([[455, 16_383]])
   })
 
   it("are made for one image at a time, also after one that can't be read", async () => {
@@ -145,6 +148,26 @@ describe("A file that isn't a PNG or a JPEG", () => {
 
   it("is refused over 50 megapixels", async () => {
     expect(await prepareImage(await solid(10_000, 5_001).png().toBuffer(), "image/png")).toBeNull()
+  })
+
+  it("is refused over 20,000 pixels on a side", async () => {
+    expect(await prepareImage(await solid(20_001, 10).png().toBuffer(), "image/png")).toBeNull()
+    expect(await prepareImage(await solid(10, 20_001).png().toBuffer(), "image/png")).toBeNull()
+  })
+
+  it("is refused over 16 megapixels when it has to be decoded whole", async () => {
+    // Grey, which is quicker to write.
+    const large = sharp({
+      create: { width: 4000, height: MAX_POST_PROGRESSIVE_IMAGE_PIXELS / 4000 + 1, channels: 3, background: "#777" },
+    }).toColourspace("b-w")
+    const [progressive, interlaced, baseline] = await Promise.all([
+      large.clone().jpeg({ progressive: true }).toBuffer(),
+      large.clone().png({ progressive: true, compressionLevel: 1 }).toBuffer(),
+      large.clone().jpeg().toBuffer(),
+    ])
+    expect(await prepareImage(progressive, "image/jpeg")).toBeNull()
+    expect(await prepareImage(interlaced, "image/png")).toBeNull()
+    expect(await prepareImage(baseline, "image/jpeg")).not.toBeNull()
   })
 
   it("is refused by its type or over 10 MiB before it is read", () => {

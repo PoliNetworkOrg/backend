@@ -252,7 +252,7 @@ The published privacy policy states this period. `tg_removed_user_days` keeps th
 [new Telegram users](#dashboard-counts) whole.
 
 These three cleanups read their switch in the database before each batch: turning it off stops a run after the batch in progress,
-and neither runs while it can't be read. `src/retention-rules.ts` says what they delete, for them and for the count that
+and none runs while it can't be read. `src/retention-rules.ts` says what they delete, for them and for the count that
 Admin shows before one is turned on.
 
 ## Switches

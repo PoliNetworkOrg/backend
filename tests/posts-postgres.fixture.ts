@@ -644,14 +644,24 @@ await withMigrationDatabase("posts", async (db) => {
         { field: "bodyIt", problem: "missingAlt", line: 3 },
         { field: "bodyEn", problem: "missingAlt", line: 1 },
       ])
+      // Like the other problems, no more than 20 for each body.
+      const many = { ...draft, bodyIt: `![](image:${image.id})\n\n`.repeat(30) }
+      await ada.admin.saveDraft({ id, revision: 2, draft: many })
+      const listed = (await ada.admin.get({ id })).missingAlts
+      assert.deepEqual(
+        [listed.length, listed[19], listed[20]],
+        [21, { field: "bodyIt", line: 39 }, { field: "bodyEn", line: 1 }]
+      )
+      assert.equal((await failure(lead.admin.publish({ id, revision: 3 }))).issues?.length, 22)
+      await ada.admin.saveDraft({ id, revision: 3, draft })
       const complete = {
         ...draft,
         bodyIt: `![Il cortile](image:${image.id})`,
         bodyEn: `![The courtyard](image:${image.id})`,
         cover: { ...draft.cover, altEn: "Classroom" },
       }
-      await ada.admin.saveDraft({ id, revision: 2, draft: complete })
-      await lead.admin.publish({ id, revision: 3 })
+      await ada.admin.saveDraft({ id, revision: 4, draft: complete })
+      await lead.admin.publish({ id, revision: 5 })
       assert.deepEqual((await published(id))?.imageIds.sort(), [image.id, cover.id].sort())
       // Removing one starts its days, so that the cleanup leaves time to undo; the others keep theirs.
       const unusedSince = async () =>
@@ -659,7 +669,7 @@ await withMigrationDatabase("posts", async (db) => {
       const uploadedAt = inHours(0)
       later(24)
       // What only an older version shows isn't in the draft any more, but it is in that version.
-      await ada.admin.saveDraft({ id, revision: 3, draft: text("Senza foto") })
+      await ada.admin.saveDraft({ id, revision: 5, draft: text("Senza foto") })
       assert.deepEqual(await unusedSince(), [inHours(0), inHours(0), uploadedAt])
       assert.deepEqual((await ada.admin.get({ id })).images, [])
       assert.deepEqual((await published(id))?.imageIds.length, 2)

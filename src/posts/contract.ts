@@ -25,6 +25,9 @@ export const POST_LIMITS = {
 /** The largest image file, and how many pixels it can have: more than a 48 megapixel phone photo. */
 export const MAX_POST_IMAGE_BYTES = 10 * 1024 * 1024
 export const MAX_POST_IMAGE_PIXELS = 50_000_000
+export const MAX_POST_IMAGE_SIDE = 20_000
+/** The most pixels of a progressive JPEG or an interlaced PNG, which have to be decoded whole in memory. */
+export const MAX_POST_PROGRESSIVE_IMAGE_PIXELS = 16_000_000
 
 /** Pages of the website under `/blog`: a draft's preview is `/blog/anteprima/<token>`. */
 export const RESERVED_POST_SLUGS = ["anteprima"] as const
