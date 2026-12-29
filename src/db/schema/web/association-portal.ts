@@ -330,8 +330,10 @@ export const associationPromotionDelivery = createTable.web(
     messageId: bigint("message_id", { mode: "number" }),
     link: text(),
     reason: varchar({ length: 24 }).$type<PromotionDeliveryReason>(),
+    // The scheduled time, or when a reviewer asked to try again: the 15-day rule counts from it.
+    postAt: timestamp("post_at", { withTimezone: true }).notNull(),
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull(),
-    // An hour after the scheduled time, or after a reviewer asked to try again.
+    // An hour after `postAt`, or the promotion's deadline if it comes first.
     notAfter: timestamp("not_after", { withTimezone: true }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   },

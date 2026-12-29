@@ -1048,6 +1048,8 @@ export const promotionCommandSchema = z.discriminatedUnion("action", [
     links: z
       .array(z.object({ resolutionIndex: z.number().int().nonnegative(), url: httpUrl.nullable() }))
       .max(MAX_CONFIRMED_GROUPS),
+    /** By `resolutionIndex`: groups the bot did not post in, and nobody will. They leave the publication and are free. */
+    notPosted: z.array(z.number().int().nonnegative()).max(MAX_CONFIRMED_GROUPS).optional(),
   }),
 ])
 /** Before approving or scheduling: the conflicts the 15-day rule would refuse, changing nothing. */

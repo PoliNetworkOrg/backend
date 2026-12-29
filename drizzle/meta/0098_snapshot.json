@@ -1,5 +1,5 @@
 {
-  "id": "5ee50521-6972-450b-8f5a-04d85e6a0c55",
+  "id": "bd467700-2583-45f1-8a23-32bdbb0977c6",
   "prevId": "3fe286a2-5b39-48b6-a740-b9ab1a0153f0",
   "version": "7",
   "dialect": "postgresql",
@@ -9708,6 +9708,12 @@
           "type": "varchar(24)",
           "primaryKey": false,
           "notNull": false
+        },
+        "post_at": {
+          "name": "post_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
         },
         "next_attempt_at": {
           "name": "next_attempt_at",

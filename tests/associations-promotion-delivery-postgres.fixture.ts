@@ -106,8 +106,8 @@ try {
     noteForReviewers: "",
   }
   /** Approved for these groups. */
-  async function approved(associationId: string, groups: number[], whatsapp: number[] = []) {
-    const { id } = await promotions.create(owner, { id: randomUUID(), associationId, content })
+  async function approved(associationId: string, groups: number[], whatsapp: number[] = [], newId = randomUUID()) {
+    const { id } = await promotions.create(owner, { id: newId, associationId, content })
     await command(owner, id, { action: "submit" })
     await command(reviewer, id, {
       action: "approve",
@@ -164,6 +164,7 @@ try {
   }
   const seen = (id: string) => promotions.get(reviewer, id)
   const states = async (id: string) => (await seen(id)).deliveries.map((d) => d.reason ?? d.state)
+  /** As if `ms` had passed since it was planned and asked. */
   const age = (id: string, ms: number) =>
     sql`UPDATE web_association_promotion_delivery SET not_after = not_after - ${ms} * interval '1 millisecond',
       asked_at = asked_at - ${ms} * interval '1 millisecond' WHERE promotion_id = ${id}`
@@ -373,6 +374,57 @@ try {
   )
   assert.equal((await promotions.counts(new Date())).promotionsToCheck, 1)
   checked.push("an association deleted halfway")
+
+  // One association archived with several promotions the bot had begun, while another is approved for the same groups in
+  // the other order: they wait for each other, and never deadlock.
+  for (let round = 0; round < 12; round++) {
+    reset()
+    const [low, high] = groups(2)
+    const ending = await association(`Ending ${round}`)
+    // By ID, the order in which they are withdrawn: the higher group first.
+    const [first, second] = [randomUUID(), randomUUID()].toSorted()
+    await approved(ending, [high], [], first)
+    await approved(ending, [low], [], second)
+    for (const id of [first, second])
+      await command(reviewer, id, { action: "schedule", at: new Date().toISOString(), delivery: "bot" })
+    await run()
+    // Both are posted: as if a group more had been left.
+    await sql`UPDATE web_association_promotion SET status = 'scheduled', published = NULL WHERE id IN (${first}, ${second})`
+    const { id: rival } = await promotions.create(owner, { id: randomUUID(), associationId: beta, content })
+    await command(owner, rival, { action: "submit" })
+    const { revision } = await seen(rival)
+    const [ended, refusedApproval] = await Promise.allSettled([
+      change(ending, { action: "status", status: "archived", hide: true, reason: "Closed" }),
+      promotions.command(reviewer, {
+        action: "approve",
+        id: rival,
+        revision,
+        groups: [low, high].map((telegramId) => ({ targetIndex: 0, telegramId, title: `Group ${telegramId}` })),
+        otherPrices: [],
+      }),
+    ])
+    assert.equal(ended.status, "fulfilled", String(ended.status === "rejected" && ended.reason))
+    assert.match(String(refusedApproval.status === "rejected" && refusedApproval.reason), /within 15 days/)
+    for (const id of [first, second]) assert.equal((await seen(id)).status, "published")
+  }
+  checked.push("archiving against an approval of the same groups")
+
+  // Two chats of one promotion become the same supergroup: the bot posted in one, which is now the only destination.
+  reset()
+  const [old, merged] = groups(2)
+  const joined = await scheduled(alfa, [old, merged])
+  answers.set(old, { status: "refused", reason: "not_in_group", retryable: false })
+  await run()
+  assert.equal((await seen(joined)).status, "scheduled")
+  await db.transaction((tx) => movePromotionGroup(tx, old, merged))
+  const complete = await seen(joined)
+  assert.equal(complete.status, "published")
+  assert.deepEqual(
+    complete.deliveries.map((d) => [d.telegramId, d.state]),
+    [[merged, "sent"]]
+  )
+  assert.equal(complete.transitions.at(-1)?.to, "published")
+  checked.push("a move that completes a promotion")
 
   console.log(JSON.stringify({ checked }))
 } finally {

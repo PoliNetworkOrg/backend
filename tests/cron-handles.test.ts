@@ -260,7 +260,10 @@ describe("wiring other lanes' jobs", () => {
     const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
     await jobs[handle.jobs.indexOf("association-promotions")].run()
     expect(state.promotions).toEqual([expect.any(AbortSignal)])
+    // As shutdown begins, not once it stops waiting: the bot is not asked for another group meanwhile.
+    expect(state.promotions[0].aborted).toBe(false)
     handle.stop()
+    expect(state.promotions[0].aborted).toBe(true)
   })
 
   it("runs the group matchers each night", async () => {

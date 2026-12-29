@@ -92,22 +92,24 @@ Each group has a row in `web_association_promotion_delivery` (migration `0097_pr
 
 | State | Means | Then |
 | --- | --- | --- |
-| `pending` | waits for its time, or for another attempt: no bot was connected (`offline`), or the bot could not send right then (`rate_limited`: Telegram's limit, or its Redis or the posters' storage not answering) | tried again by itself, up to an hour after its time |
+| `pending` | waits for its time, or for another attempt: no bot was connected (`offline`), or the bot could not send right then (`rate_limited`: Telegram's limit, or its Redis or the posters' storage not answering) | tried again by itself, up to an hour after its time and never past the promotion's deadline |
 | `sending` | the bot was asked | its answer decides; without one for two minutes, as when the process died, it becomes `unknown` |
 | `sent` | posted, with the message's link | |
-| `failed` | certainly not posted: `not_in_group`, `no_rights`, `invalid`, `late` (its hour passed), `association_inactive` (suspended at that time), `not_posted` (a reviewer looked), `cancelled` | a reviewer can use `retryDelivery` |
+| `failed` | certainly not posted: `not_in_group`, `no_rights`, `invalid`, `late` (its hour, or the promotion's deadline, passed), `association_inactive` (suspended at that time), `not_posted` (a reviewer looked), `cancelled` | a reviewer can use `retryDelivery` |
 | `unknown` | no answer: it may have been posted | a reviewer looks in the group and answers with `settleDelivery` |
 
 - **Never twice:** the job (`association-promotions` in `src/cron.ts`, every minute) marks a group as `sending`, with a new `sendId`, and commits before it asks the bot. Overlapping runs skip each other's rows (`FOR UPDATE SKIP LOCKED`). Whatever goes wrong afterwards leaves the group in doubt, and one in doubt is never posted to again until a reviewer says it was not posted. If the bot's "sent" arrives after they said so, it wins, unless another attempt has begun.
-- **Retrying:** `retryDelivery` takes `failed` groups only, one or more, and leaves the others alone. They get an hour from then; the 15-day rule and the promotion's deadline are checked again.
-- **Published by itself** once every destination was posted by the bot, with an email as usual. With anything left to post by hand it stays `scheduled`: `markPublished` then takes the other links and keeps the bot's for the groups left out. It is refused while a group is `sending` or `unknown`; groups still `pending` are cancelled, and a `failed` one needs its entry, as posted by hand.
+- **Retrying:** `retryDelivery` takes `failed` groups only, one or more, and leaves the others alone. They get an hour from then, or until the promotion's deadline; the 15-day rule and the promotion's deadline are checked again.
+- **Published by itself** once every destination was posted by the bot, with an email as usual. With anything left to post by hand it stays `scheduled`: `markPublished` then takes the other links and keeps the bot's for the groups left out. It is refused while a group is `sending` or `unknown`; groups still `pending` are cancelled, and one the bot did not post in needs either its entry, as posted by hand, or its index in `notPosted`: it is then left out of the publication, which frees it for others.
 - **Changing its mind:** until the first group is asked, rejecting, withdrawing or scheduling again replaces or drops what was planned. Later (`sending`, `sent`, `unknown`) they are refused, or a group with the message would look free under the 15-day rule.
 - **Association archived or deleted halfway:** pending groups are cancelled, and the promotion is published where it was posted or may have been. A later answer corrects that list; if nothing was posted after all, it is withdrawn and its credits come back.
-- **Supergroups:** when a group becomes a supergroup its row follows it, as do its bookings.
+- **Supergroups:** when a group becomes a supergroup its row follows it, as do its bookings. If the promotion had both chats and the bot posted in one, nothing is left to post and it is published, without an email.
 - **Who sees what:** everyone who sees the promotion gets `posts`, whether each group has the message and its link. Reviewers also get `deliveries` (state, attempts, reason, link) and `deliveryIssues`, the `failed` and `unknown` groups that need them; `promotionsToCheck` in `associationPortal.home` counts the promotions with one.
 - **Records:** `schedule`, `retryDelivery` and `settleDelivery` are in the audit log. The job's own changes are not: each row keeps its state, reason, attempts and last time.
 
 **The socket.** The bot answers `postPromotion` (`src/websocket/telegram.ts`), one group at a time. The backend waits 60 seconds, then counts the attempt as in doubt; the bot answers in less than 45. `sendId` is a UUID and `notAfter` is UTC with a final `Z`. `posterUrl` is always a file of the backend's own storage, `https://<AZURE_BLOB_STORAGE_ACCOUNT>.blob.core.windows.net/<AZURE_BLOB_STORAGE_CONTAINER>/<21 letters or digits>.(png|jpg)`: the bot refuses anything else as `invalid`, so both deployments need the same account and container.
+
+**Shutdown.** The job asks for no other group once the process begins to stop. The one in progress may need longer than the 15 seconds shutdown waits for jobs: it then becomes `unknown`, for a reviewer to settle.
 
 **Turning it on.** First deploy this backend everywhere (an older instance would reschedule or reject a promotion without touching the bot's rows) and a bot that answers `postPromotion` (telegram#177), and check that they share the storage settings. Then turn the switch on, schedule one promotion in one group and look at it there. Before a rollback, turn the switch off.
 

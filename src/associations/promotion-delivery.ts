@@ -15,7 +15,7 @@ import {
 // docs/associations/README.md). A group in doubt is never posted to again until a reviewer has looked at it.
 
 const MINUTE_MS = 60_000
-/** A post that has not gone out this long after its time never does. */
+/** A post that has not gone out this long after its time never does, nor one past the promotion's deadline. */
 export const DELIVERY_WINDOW_MS = 60 * MINUTE_MS
 /** Past it, no process is still waiting for the bot's answer (60 seconds, see `src/websocket/index.ts`). */
 export const ANSWER_LOST_MS = 2 * MINUTE_MS
@@ -31,6 +31,8 @@ export type StoredDelivery = {
   messageId: number | null
   link: string | null
   reason: PromotionDeliveryReason | null
+  /** When it is planned, as the 15-day rule counts it: the scheduled time, or a reviewer's retry. */
+  postAt: string
   nextAttemptAt: string
   notAfter: string
   updatedAt: string
@@ -60,8 +62,21 @@ export const fitsTelegram = (c: Pick<PromotionContent, "text" | "link" | "poster
 
 const plus = (at: string, ms: number) => new Date(Date.parse(at) + ms).toISOString()
 
-/** A group to post to from `at`, for an hour. */
-export const pendingDelivery = (telegramId: number, at: string, now: string): StoredDelivery => ({
+/** Posted from `at`, for an hour or until the promotion's deadline, whichever comes first. */
+const window = (at: string, deadlineAt: string | null) => {
+  const end = Date.parse(at) + DELIVERY_WINDOW_MS
+  return {
+    postAt: plus(at, 0),
+    nextAttemptAt: plus(at, 0),
+    notAfter: new Date(deadlineAt ? Math.min(end, Date.parse(deadlineAt)) : end).toISOString(),
+  }
+}
+export const pendingDelivery = (
+  telegramId: number,
+  at: string,
+  deadlineAt: string | null,
+  now: string
+): StoredDelivery => ({
   telegramId,
   state: "pending",
   attempts: 0,
@@ -70,12 +85,9 @@ export const pendingDelivery = (telegramId: number, at: string, now: string): St
   messageId: null,
   link: null,
   reason: null,
-  nextAttemptAt: plus(at, 0),
-  notAfter: plus(at, DELIVERY_WINDOW_MS),
+  ...window(at, deadlineAt),
   updatedAt: now,
 })
-/** When a group is posted to, as the 15-day rule counts it. */
-export const deliveryTime = (d: Pick<StoredDelivery, "notAfter">) => plus(d.notAfter, -DELIVERY_WINDOW_MS)
 
 const HAS_OR_MAY_HAVE: PromotionDeliveryState[] = ["sending", "sent", "unknown"]
 /** Whether the message is, or may be, in the group. */
@@ -87,14 +99,9 @@ const change = (d: StoredDelivery, now: string, to: Partial<StoredDelivery>) => 
 export function cancelPending(p: { deliveries: StoredDelivery[] }, now: string) {
   for (const d of p.deliveries) if (d.state === "pending") change(d, now, { state: "failed", reason: "cancelled" })
 }
-/** Another attempt from now, for an hour. Its row keeps the last ID, so that a late answer still counts. */
-export const retryDelivery = (d: StoredDelivery, now: string) =>
-  change(d, now, {
-    state: "pending",
-    reason: null,
-    nextAttemptAt: now,
-    notAfter: plus(now, DELIVERY_WINDOW_MS),
-  })
+/** Another attempt from now. Its row keeps the last ID, so that a late answer still counts. */
+export const retryDelivery = (d: StoredDelivery, deadlineAt: string | null, now: string) =>
+  change(d, now, { state: "pending", reason: null, ...window(now, deadlineAt) })
 export const settleDelivery = (d: StoredDelivery, now: string, posted: boolean, link: string | null) =>
   change(d, now, posted ? { state: "sent", reason: null, link } : { state: "failed", reason: "not_posted" })
 export const claimDelivery = (d: StoredDelivery, now: string, sendId: string) =>

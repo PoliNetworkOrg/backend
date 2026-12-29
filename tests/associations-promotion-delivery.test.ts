@@ -343,6 +343,97 @@ describe("Posting", () => {
     )
   })
 
+  it("never posts past the promotion's deadline, on the first attempt or on a retry", async () => {
+    const t = setup()
+    const deadline = START + 10 * DAY
+    const at = (minutes: number) => new Date(deadline + minutes * MINUTE).toISOString()
+    const id = await t.approved(await t.association(), { ...threeGroups.patch, deadlineAt: at(0) }, threeGroups.choices)
+    await expect(t.command(reviewer, id, { action: "schedule", at: at(0), delivery: "bot" })).rejects.toThrow(
+      "Schedule the promotion before its deadline"
+    )
+    await t.command(reviewer, id, { action: "schedule", at: at(-20), delivery: "bot" })
+    t.answers.set(GROUPS.info, refused("no_rights"))
+    t.answers.set(GROUPS.math, refused("rate_limited", true))
+    vi.setSystemTime(deadline - 20 * MINUTE)
+    await t.run()
+    expect(new Set(t.asked.map((a) => a.notAfter))).toEqual(new Set([at(0)]))
+    later(10 * MINUTE)
+    await t.command(reviewer, id, { action: "retryDelivery", telegramIds: [GROUPS.info] })
+    expect((await t.seen(id)).deliveries.find((d) => d.telegramId === GROUPS.info)?.notAfter).toBe(at(0))
+    t.answers.clear()
+    const before = t.asked.length
+    vi.setSystemTime(deadline)
+    await t.run()
+    expect(t.asked).toHaveLength(before)
+    expect(await t.states(id)).toEqual({ [GROUPS.info]: "late", [GROUPS.math]: "late", [GROUPS.exam]: "sent" })
+    await expect(t.command(reviewer, id, { action: "retryDelivery", telegramIds: [GROUPS.info] })).rejects.toThrow(
+      "deadline has passed"
+    )
+  })
+
+  it("counts the 15 days from the scheduled time, also with a deadline within the hour", async () => {
+    const t = setup()
+    const at = new Date(START + 10 * DAY).toISOString()
+    await t.scheduled(
+      await t.association(),
+      { patch: { deadlineAt: new Date(Date.parse(at) + 5 * MINUTE).toISOString() } },
+      at
+    )
+    const other = await t.submitted(await t.association())
+    const { conflicts } = await t.promotions.checkGroups(reviewer, {
+      promotionId: other,
+      groups: infoGroup,
+      at: new Date(START + 12 * DAY).toISOString(),
+    })
+    expect(conflicts.map((c) => c.at)).toEqual([at])
+  })
+
+  it("is published without a group the bot could not post in, which is then free", async () => {
+    const t = setup()
+    const id = await t.scheduled(await t.association(), {
+      patch: { targets: [...threeGroups.patch.targets!, { kind: "courseBroadcast", courseCode: 531 }] },
+      choices: [...threeGroups.choices, { targetIndex: 3, telegramId: null, title: "Canale" }],
+    })
+    t.answers.set(GROUPS.math, refused("not_in_group"))
+    await t.run()
+    const publish = (links: number[], notPosted?: number[]) =>
+      t.command(reviewer, id, {
+        action: "markPublished",
+        at: inDays(0),
+        links: links.map((resolutionIndex) => ({ resolutionIndex, url: null })),
+        notPosted,
+      })
+    await expect(publish([3])).rejects.toThrow("Give one link for each confirmed group")
+    // Posted by the bot, posted by hand, given a link too, and not there.
+    for (const [links, notPosted] of [
+      [[3], [0, 1]],
+      [[], [1, 3]],
+      [[1, 3], [1]],
+      [[3], [1, 9]],
+    ])
+      await expect(publish(links, notPosted)).rejects.toThrow("Leave out only groups the bot did not post in")
+    await publish([3], [1])
+    const p = await t.seen(id)
+    expect(p.status).toBe("published")
+    expect(p.published?.links.map((l) => l.title)).toEqual(["Informatica", "Fondamenti", "Canale"])
+    const { conflicts } = await t.promotions.checkGroups(reviewer, {
+      promotionId: await t.submitted(await t.association(), threeGroups.patch),
+      groups: threeGroups.choices,
+      at: inDays(1),
+    })
+    expect(conflicts.map((c) => c.telegramId).toSorted()).toEqual([GROUPS.info, GROUPS.exam].toSorted())
+  })
+
+  it("is not published with every group left out", async () => {
+    const t = setup()
+    const id = await t.scheduled(await t.association())
+    t.answers.set(GROUPS.info, refused("not_in_group"))
+    await t.run()
+    await expect(
+      t.command(reviewer, id, { action: "markPublished", at: inDays(0), links: [], notPosted: [0] })
+    ).rejects.toThrow("not every destination")
+  })
+
   it.each([
     ["offline", { status: "offline" }, 0, 0],
     ["rate_limited", refused("rate_limited", true), 1, 30_000],
@@ -639,7 +730,7 @@ describe("Closing or moving a promotion the bot posts", () => {
 
   it("follows a group that became a supergroup, keeping the row that says most", () => {
     const at = new Date(START).toISOString()
-    const pending = (id: number) => pendingDelivery(id, at, at)
+    const pending = (id: number) => pendingDelivery(id, at, null, at)
     expect(moveDelivery([pending(-1), pending(-2)], -1, -3).map((d) => d.telegramId)).toEqual([-3, -2])
     const posted = { ...pending(-1), state: "sent" as const }
     expect(moveDelivery([posted, pending(-3)], -1, -3)).toEqual([{ ...posted, telegramId: -3 }])

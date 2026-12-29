@@ -32,7 +32,7 @@ import {
 import type { StoredCreditEntry } from "./credits"
 import { lockedBook, postEntries } from "./credits-pg"
 import { requireLiveAssociationActor } from "./live-actor"
-import { ANSWER_LOST_MS, claimDelivery, moveDelivery, type StoredDelivery } from "./promotion-delivery"
+import { ANSWER_LOST_MS, claimDelivery, deliveryStarted, moveDelivery, type StoredDelivery } from "./promotion-delivery"
 import { byGroup, chosenGroups, type GroupRef, groupKey, knownGroups, uniqueGroups } from "./promotion-groups"
 import {
   BEFORE_PUBLICATION,
@@ -43,6 +43,7 @@ import {
   HOLDS_GROUPS,
   heldGroups,
   type PromotionStore,
+  publishIfPosted,
   type StoredPromotion,
   sameContent,
   withdrawForAssociation,
@@ -116,12 +117,13 @@ async function deliveriesOf(reader: Reader, ids: string[]): Promise<Map<string, 
     .where(inArray(associationPromotionDelivery.promotionId, ids))
     .orderBy(asc(associationPromotionDelivery.promotionId), asc(associationPromotionDelivery.telegramId))
   const deliveries = new Map<string, StoredDelivery[]>()
-  for (const { promotionId, askedAt, nextAttemptAt, notAfter, updatedAt, ...row } of rows)
+  for (const { promotionId, askedAt, postAt, nextAttemptAt, notAfter, updatedAt, ...row } of rows)
     deliveries.set(promotionId, [
       ...(deliveries.get(promotionId) ?? []),
       {
         ...row,
         askedAt: askedAt?.toISOString() ?? null,
+        postAt: postAt.toISOString(),
         nextAttemptAt: nextAttemptAt.toISOString(),
         notAfter: notAfter.toISOString(),
         updatedAt: updatedAt.toISOString(),
@@ -134,10 +136,11 @@ async function saveDeliveries(tx: Tx, p: StoredPromotion) {
   await tx.delete(associationPromotionDelivery).where(eq(associationPromotionDelivery.promotionId, p.id))
   if (p.deliveries.length)
     await tx.insert(associationPromotionDelivery).values(
-      p.deliveries.map(({ askedAt, nextAttemptAt, notAfter, updatedAt, ...d }) => ({
+      p.deliveries.map(({ askedAt, postAt, nextAttemptAt, notAfter, updatedAt, ...d }) => ({
         ...d,
         promotionId: p.id,
         askedAt: askedAt ? new Date(askedAt) : null,
+        postAt: new Date(postAt),
         nextAttemptAt: new Date(nextAttemptAt),
         notAfter: new Date(notAfter),
         updatedAt: new Date(updatedAt),
@@ -273,9 +276,12 @@ export async function withdrawPromotions(tx: Tx, associationId: string, reason: 
     tx,
     rows.map((row) => row.id)
   )
+  const promotions = rows.map((row) => toPromotion(row, [], deliveries.get(row.id)))
+  // The ones published keep their groups: all locked at once, as one promotion at a time would not follow `byGroup`, and
+  // before the credits, which every transaction takes last.
+  await lockGroups(tx, uniqueGroups(promotions.filter(deliveryStarted).flatMap(heldGroups)))
   const at = new Date().toISOString()
-  for (const row of rows) {
-    const p = toPromotion(row, [], deliveries.get(row.id))
+  for (const p of promotions) {
     await withdrawForAssociation(p, reason, at, creditLedger(tx, associationId))
     await tx.update(associationPromotion).set(toRow(p)).where(eq(associationPromotion.id, p.id))
     await insertTransitions(tx, p, 0)
@@ -311,7 +317,8 @@ export async function movePromotions(tx: Tx, from: string, into: string) {
 /**
  * The chat of the Telegram group `from` migrated to a supergroup, whose ID is `to`: the promotions confirmed there follow
  * it, or the 15-day rule would find the new group free, and so do the bot's posts there. `tx` also removes the group
- * `from`: an approval that waited for its lock finds it gone, and is refused.
+ * `from`: an approval that waited for its lock finds it gone, and is refused. A promotion left with nothing to post is
+ * published, without an email: nothing was posted now.
  */
 export async function movePromotionGroup(tx: Tx, from: number, to: number) {
   const locked = async (where: SQL | undefined) =>
@@ -369,16 +376,20 @@ export async function movePromotionGroup(tx: Tx, from: number, to: number) {
     if (p.resolution) p.resolution = { ...p.resolution, groups: p.resolution.groups.map(moved) }
     if (p.published) p.published = { ...p.published, links: p.published.links.map(moved) }
     p.deliveries = moveDelivery(deliveries.get(p.id) ?? [], from, to)
+    publishIfPosted(p, { at: new Date().toISOString() })
     await tx
       .update(associationPromotion)
       .set({
         content: p.content,
         resolution: p.resolution,
         published: p.published,
+        status: p.status,
         // So a save that read the old chat before this is refused, instead of putting it back.
         revision: chose ? p.revision + 1 : p.revision,
+        updatedAt: new Date(p.updatedAt),
       })
       .where(eq(associationPromotion.id, p.id))
+    await insertTransitions(tx, p, 0)
     await saveDeliveries(tx, p)
     await saveGroups(tx, p)
   }

@@ -8,6 +8,7 @@ CREATE TABLE "web_association_promotion_delivery" (
 	"message_id" bigint,
 	"link" text,
 	"reason" varchar(24),
+	"post_at" timestamp with time zone NOT NULL,
 	"next_attempt_at" timestamp with time zone NOT NULL,
 	"not_after" timestamp with time zone NOT NULL,
 	"updated_at" timestamp with time zone NOT NULL,
