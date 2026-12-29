@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto"
 import { describe, expect, it } from "vitest"
-import type { PromotionCommand, PromotionContent, PromotionStatus } from "@/associations/contract"
+import {
+  type PromotionCommand,
+  type PromotionContent,
+  type PromotionStatus,
+  type PromotionTarget,
+  type PromotionTargetGroup,
+  promotionContentSchema,
+} from "@/associations/contract"
 import { groupConflicts, nextFreeAt } from "@/associations/promotions"
 import type { Viewer } from "@/associations/service"
 import { collaborator, outsider, owner, partner, staff, uploadedUrl } from "./associations-fixture"
@@ -12,6 +19,7 @@ import {
   promotion,
   promotionHarness,
   reviewer,
+  WHATSAPP,
 } from "./associations-promotions-fixture"
 
 type Harness = ReturnType<typeof promotionHarness>
@@ -324,7 +332,8 @@ describe("The 15-day rule", () => {
     expect(nextFreeAt([at, at + 20 * DAY], at)).toBe(at + 35 * DAY)
     const rows = [0, 20].map((days) => ({
       promotionId: `p${days}`,
-      telegramId: 1,
+      platform: "tg" as const,
+      id: 1,
       title: "Info",
       associationName: "A",
       at: new Date(at + days * DAY).toISOString(),
@@ -354,6 +363,7 @@ describe("The 15-day rule", () => {
           nextFreeAt: at(15),
         },
       ],
+      whatsappConflicts: [],
     })
     // Another group is free.
     await t.command(reviewer, close, {
@@ -363,6 +373,7 @@ describe("The 15-day rule", () => {
     const far = await t.submitted(second, { desiredAt: at(15) })
     expect(await t.promotions.checkGroups(reviewer, { promotionId: far, groups: infoGroup, at: at(15) })).toEqual({
       conflicts: [],
+      whatsappConflicts: [],
     })
     await t.command(reviewer, far, { action: "approve", groups: infoGroup })
     // Moving it closer is refused; its own booking never counts against it.
@@ -524,5 +535,220 @@ describe("Promotions in the home", () => {
     t.h.rows.get(associationId)!.status = "suspended"
     // Suspended: its representatives can do nothing about any of them.
     expect(await kinds(owner)).toEqual([])
+  })
+})
+
+describe("The groups a request chooses", () => {
+  const tg = (id: number, title = "Preso dal client"): PromotionTargetGroup => ({ platform: "tg", id, title })
+  const wa = (id: number, title = "Preso dal client"): PromotionTargetGroup => ({ platform: "wa", id, title })
+  const exam = (...groups: PromotionTargetGroup[]): PromotionTarget => ({
+    kind: "examGroup",
+    examCode: "088983",
+    courseCode: null,
+    groups,
+  })
+  const whatsapp = (id: number, title = "Fondamenti WA") => [
+    { targetIndex: 0, telegramId: null, whatsappId: id, title },
+  ]
+  const chosen = (t: Harness, id: string) => {
+    const [target] = t.promotionRows.get(id)!.content.targets
+    return "groups" in target ? target.groups : undefined
+  }
+
+  it("keeps the directory's titles, never the client's, on create, save and submit", async () => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    const named = [tg(GROUPS.exam, "Fondamenti"), wa(WHATSAPP.exam, "Fondamenti WA")]
+    const content = promotion({ targets: [exam(tg(GROUPS.exam), wa(WHATSAPP.exam))] })
+    const input = { id: randomUUID(), associationId, content }
+    await t.promotions.create(collaborator, input)
+    expect(chosen(t, input.id)).toEqual(named)
+    await t.command(owner, input.id, { action: "save", content })
+    expect(chosen(t, input.id)).toEqual(named)
+    // Renamed since: what is sent carries the name it has now.
+    t.promotionRows.get(input.id)!.content.targets = [exam(tg(GROUPS.exam, "Vecchio nome"))]
+    await t.command(owner, input.id, { action: "submit" })
+    expect(chosen(t, input.id)).toEqual([named[0]])
+  })
+
+  it.each<[string, PromotionTarget[], string]>([
+    ["a hidden group", [exam(wa(WHATSAPP.hidden))], "is not available"],
+    ["a group that does not exist", [exam(tg(-9999))], "is not available"],
+    // The same number on the two platforms is two groups.
+    ["a group of the other platform", [exam(tg(WHATSAPP.exam))], "is not available"],
+    ["a group twice for a target", [exam(tg(GROUPS.exam), tg(GROUPS.exam))], "each group once"],
+    [
+      "a group for two targets",
+      [exam(tg(GROUPS.info)), { kind: "courseAll", courseCode: 531, groups: [tg(GROUPS.info)] }],
+      "each group once",
+    ],
+    ["the same target with other groups", [exam(tg(GROUPS.exam)), exam(wa(WHATSAPP.exam))], "List each target"],
+    [
+      "more than 100 groups in all",
+      [
+        exam(...Array.from({ length: 60 }, (_, i) => wa(1000 + i))),
+        { kind: "courseAll", courseCode: 531, groups: Array.from({ length: 41 }, (_, i) => wa(2000 + i)) },
+      ],
+      "at most 100 groups",
+    ],
+  ])("refuses %s, on create and on save", async (_, targets, message) => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    await expect(t.draft(associationId, { targets })).rejects.toThrow(message)
+    const id = await t.draft(associationId)
+    await expect(t.command(owner, id, { action: "save", content: promotion({ targets }) })).rejects.toThrow(message)
+  })
+
+  it("refuses to send a request whose group was hidden since", async () => {
+    const t = promotionHarness()
+    const id = await t.draft(await t.association())
+    t.promotionRows.get(id)!.content.targets = [exam(wa(WHATSAPP.hidden, "Fondamenti WA"))]
+    await expect(t.command(owner, id, { action: "submit" })).rejects.toThrow('"Fondamenti WA" is not available')
+    expect(statusOf(t, id)).toBe("draft")
+  })
+
+  it("opens, saves, sends and approves a request made before groups could be chosen", async () => {
+    const t = promotionHarness()
+    const id = await t.draft(await t.association())
+    const old: PromotionTarget[] = [{ kind: "courseAll", courseCode: 531 }]
+    t.promotionRows.get(id)!.content.targets = structuredClone(old)
+    const seen = await t.promotions.get(owner, id)
+    // What the router's output adds: no groups chosen.
+    expect(promotionContentSchema.parse(seen.content).targets).toEqual([{ ...old[0], groups: [] }])
+    await t.command(owner, id, { action: "save", content: promotion({ targets: old }) })
+    t.promotionRows.get(id)!.content.targets = structuredClone(old)
+    await t.command(owner, id, { action: "submit" })
+    expect((await t.promotions.get(reviewer, id)).unlinkedGroups).toEqual([])
+    await t.command(reviewer, id, { action: "approve", groups: infoGroup })
+    expect(statusOf(t, id)).toBe("approved")
+  })
+
+  it("warns only the reviewer of the groups nothing ties to their target, and lets them through", async () => {
+    const t = promotionHarness()
+    const targets: PromotionTarget[] = [
+      // Linked to the exam; the last one is not.
+      exam(tg(GROUPS.exam), tg(GROUPS.math)),
+      // Its degree under another code.
+      { kind: "courseAll", courseCode: 531, groups: [wa(WHATSAPP.info)] },
+      { kind: "levelGeneral", level: "bachelor", groups: [tg(GROUPS.info)] },
+      { kind: "levelGeneral", level: "single-cycle", groups: [wa(WHATSAPP.exam)] },
+    ]
+    const id = await t.submitted(await t.association(), { targets })
+    expect((await t.promotions.get(reviewer, id)).unlinkedGroups).toEqual([
+      { targetIndex: 0, platform: "tg", id: GROUPS.math },
+      { targetIndex: 3, platform: "wa", id: WHATSAPP.exam },
+    ])
+    expect((await t.promotions.get(owner, id)).unlinkedGroups).toEqual([])
+    await t.command(reviewer, id, {
+      action: "approve",
+      groups: [
+        { targetIndex: 0, telegramId: GROUPS.math, title: "Matematica" },
+        { targetIndex: 1, telegramId: null, whatsappId: WHATSAPP.info, title: "Informatica WA" },
+        { targetIndex: 2, telegramId: GROUPS.info, title: "Informatica" },
+        { targetIndex: 3, telegramId: null, whatsappId: WHATSAPP.exam, title: "Fondamenti WA" },
+      ],
+    })
+  })
+
+  it("counts an exam group of the course asked for only when its link is not another course's", async () => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    const unlinked = async (courseCode: number) => {
+      const target: PromotionTarget = {
+        kind: "examGroup",
+        examCode: "088983",
+        courseCode,
+        groups: [tg(GROUPS.exam), wa(WHATSAPP.exam)],
+      }
+      const id = await t.submitted(associationId, { targets: [target] })
+      return (await t.promotions.get(reviewer, id)).unlinkedGroups.map((g) => g.id)
+    }
+    expect(await unlinked(362)).toEqual([])
+    expect(await unlinked(531)).toEqual([WHATSAPP.exam])
+  })
+
+  it("confirms a WhatsApp group, keeps the 15-day rule there and records where it went", async () => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    const other = await t.association()
+    const base = Date.now() + 5 * DAY
+    const at = (days: number) => new Date(base + days * DAY).toISOString()
+    const targets = [exam(wa(WHATSAPP.exam))]
+    const held = await t.approved(associationId, { targets, desiredAt: at(0) }, whatsapp(WHATSAPP.exam))
+    const close = await t.submitted(other, { targets, desiredAt: at(14) })
+    const approve = (id: number) => t.command(reviewer, close, { action: "approve", groups: whatsapp(id) })
+    await expect(approve(WHATSAPP.exam)).rejects.toThrow("within 15 days")
+    const input = { promotionId: close, groups: whatsapp(WHATSAPP.exam), at: at(14) }
+    expect(await t.promotions.checkGroups(reviewer, input)).toEqual({
+      conflicts: [],
+      whatsappConflicts: [
+        {
+          promotionId: held,
+          whatsappId: WHATSAPP.exam,
+          title: "Fondamenti WA",
+          associationName: t.h.rows.get(associationId)!.profile.name,
+          at: at(0),
+          nextFreeAt: at(15),
+        },
+      ],
+    })
+    await expect(approve(1234)).rejects.toThrow("Choose a WhatsApp group of the directory")
+    await expect(
+      t.command(reviewer, close, {
+        action: "approve",
+        groups: [{ targetIndex: 0, telegramId: GROUPS.exam, whatsappId: WHATSAPP.exam, title: "Fondamenti" }],
+      })
+    ).rejects.toThrow("separately")
+    const twice = [...whatsapp(WHATSAPP.info), ...whatsapp(WHATSAPP.info)]
+    await expect(t.command(reviewer, close, { action: "approve", groups: twice })).rejects.toThrow()
+    await approve(WHATSAPP.info)
+    await t.command(reviewer, held, {
+      action: "markPublished",
+      at: inDays(0),
+      links: [{ resolutionIndex: 0, url: null }],
+    })
+    expect(t.promotionRows.get(held)!.published?.links).toEqual([
+      { telegramId: null, whatsappId: WHATSAPP.exam, title: "Fondamenti WA", url: null },
+    ])
+  })
+
+  it("gives a representative the first free date of the groups, not who holds them", async () => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    const other = await t.association()
+    const base = Date.now() + 5 * DAY
+    const at = (days: number) => new Date(base + days * DAY).toISOString()
+    await t.approved(other, { targets: [exam(wa(WHATSAPP.exam))], desiredAt: at(0) }, whatsapp(WHATSAPP.exam))
+    await t.approved(other, { desiredAt: at(20) })
+    const ask = { associationId, at: at(3) }
+    const groups = [wa(WHATSAPP.exam), tg(GROUPS.info), tg(GROUPS.math)].map(({ platform, id }) => ({ platform, id }))
+    // Each alone, then all of them together: free of the first on day 15, but then too close to the second.
+    expect(await t.promotions.firstFreeDate(collaborator, { ...ask, groups })).toEqual({
+      at: at(35),
+      groups: [
+        { ...groups[0], freeAt: at(15) },
+        { ...groups[1], freeAt: at(3) },
+        { ...groups[2], freeAt: at(3) },
+      ],
+    })
+    await expect(
+      t.promotions.firstFreeDate(owner, { ...ask, groups: [{ platform: "wa", id: WHATSAPP.hidden }] })
+    ).rejects.toThrow("not available")
+    for (const v of [outsider, partner])
+      await expect(t.promotions.firstFreeDate(v, { ...ask, groups })).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
+
+  it("searches both platforms for representatives of an active association and reviewers only", async () => {
+    const t = promotionHarness()
+    const associationId = await t.association()
+    const search = (v: Viewer) => t.promotions.searchTargetGroups(v, { associationId, query: "fond" })
+    for (const v of [collaborator, owner, reviewer]) {
+      const found = await search(v)
+      expect(new Set(found.map((g) => g.platform))).toEqual(new Set(["tg", "wa"]))
+      expect(found.map((g) => g.title)).not.toContain("Nascosto")
+    }
+    for (const v of [outsider, partner]) await expect(search(v)).rejects.toMatchObject({ code: "FORBIDDEN" })
+    t.h.rows.get(associationId)!.status = "suspended"
+    await expect(search(owner)).rejects.toMatchObject({ code: "FORBIDDEN" })
   })
 })

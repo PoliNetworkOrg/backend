@@ -5,7 +5,8 @@ import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
 import type { PromotionCommand, PromotionContent } from "@/associations/contract"
 import { applyAssociationMerge } from "@/associations/merge"
-import { knownGroups, pgPromotionExams } from "@/associations/promotion-sources"
+import { knownGroups, readDirectoryGroups } from "@/associations/promotion-groups"
+import { pgPromotionExams } from "@/associations/promotion-sources"
 import { createPromotionService } from "@/associations/promotions"
 import { createPromotionStore, movePromotionGroup } from "@/associations/promotions-pg"
 import { createAssociationService, type Mail, type Viewer } from "@/associations/service"
@@ -57,7 +58,10 @@ try {
   assert.deepEqual(await pgPromotionExams(db, () => year - 1).known(["088983", "000001"]), new Set(["000001"]))
 
   await sql`INSERT INTO tg_groups (telegram_id, title) SELECT n, 'Group ' || n FROM generate_series(1, 400) n`
-  assert.deepEqual(await knownGroups(db, [1, -5]), new Set([1]))
+  const tg = (id: number) => ({ platform: "tg" as const, id })
+  const wa = (id: number) => ({ platform: "wa" as const, id })
+  await sql`INSERT INTO wa_groups (title, hide) SELECT 'WhatsApp ' || n, n = 40 FROM generate_series(1, 40) n`
+  assert.deepEqual(await knownGroups(db, [tg(1), tg(-5), wa(2), wa(100)]), new Set(["tg:1", "wa:2"]))
   checked.push("known groups")
 
   const promotions = createPromotionService({
@@ -66,7 +70,7 @@ try {
     event: async () => null,
     catalogue: async () => [],
     exams,
-    groups: { search: async () => [] },
+    groups: { search: async () => [], searchPublic: async () => [], read: (groups) => readDirectoryGroups(db, groups) },
     credits: { pricing: async () => null, bonusBalances: async () => new Map() },
     isUpload: () => false,
     dashboardUrl: "https://admin.example.org",
@@ -194,6 +198,132 @@ try {
   }
   checked.push("concurrent approvals")
 
+  // The same for a WhatsApp group, in its own table; the Telegram group with the same number stays free.
+  const waGroup = (whatsappId: number) => [
+    { targetIndex: 0, telegramId: null, whatsappId, title: `WhatsApp ${whatsappId}` },
+  ]
+  const approveWa = (id: string, whatsappId: number) =>
+    command(reviewer, id, { action: "approve", groups: waGroup(whatsappId) })
+  const heldWa = async (id: string) =>
+    (await sql`SELECT whatsapp_id FROM web_association_promotion_whatsapp_group WHERE promotion_id = ${id}`).map(
+      (row: { whatsapp_id: string }) => Number(row.whatsapp_id)
+    )
+  for (let round = 0; round < 8; round++) {
+    const whatsappId = 20 + round
+    const pair = [await submitted(alfa), await submitted(beta, { desiredAt: inDays(24) })]
+    const results = await Promise.allSettled(pair.map((candidate) => approveWa(candidate, whatsappId)))
+    assert.deepEqual(results.map((r) => r.status).toSorted(), ["fulfilled", "rejected"])
+    const refused = results.findIndex((r) => r.status === "rejected")
+    assert.match(String((results[refused] as PromiseRejectedResult).reason), /within 15 days/)
+    assert.deepEqual([await heldWa(pair[1 - refused]), await heldWa(pair[refused])], [[whatsappId], []])
+    const { conflicts, whatsappConflicts } = await promotions.checkGroups(reviewer, {
+      promotionId: pair[refused],
+      groups: waGroup(whatsappId),
+      at: inDays(refused ? 24 : 10),
+    })
+    assert.deepEqual(conflicts, [])
+    assert.deepEqual(
+      whatsappConflicts.map((c) => [c.promotionId, c.whatsappId, c.title, c.associationName]),
+      [[pair[1 - refused], whatsappId, `WhatsApp ${whatsappId}`, refused ? "Alfa" : "Beta"]]
+    )
+    await approve(pair[refused], whatsappId)
+    assert.deepEqual([await held(pair[refused]), await heldWa(pair[refused])], [[whatsappId], []])
+  }
+  const crossed = [await submitted(alfa), await submitted(beta, { desiredAt: inDays(24) })]
+  // The same groups of both platforms, named in opposite orders: one waits for the other, without a deadlock.
+  const both = [...group(50), ...waGroup(30), ...waGroup(31)]
+  const outcome = await Promise.allSettled([
+    command(reviewer, crossed[0], { action: "approve", groups: both }),
+    command(reviewer, crossed[1], { action: "approve", groups: both.toReversed() }),
+  ])
+  assert.deepEqual(outcome.map((r) => r.status).toSorted(), ["fulfilled", "rejected"])
+  assert.match(String(outcome.find((r) => r.status === "rejected")?.reason), /within 15 days/)
+  const winner = crossed[outcome.findIndex((r) => r.status === "fulfilled")]
+  assert.deepEqual([await held(winner), (await heldWa(winner)).toSorted()], [[50], [30, 31]])
+  await command(reviewer, winner, { action: "reject", reason: "No" })
+  assert.deepEqual([await held(winner), await heldWa(winner)], [[], []])
+  checked.push("WhatsApp bookings and concurrent approvals")
+
+  // Chosen groups: titles from the directory, also when a creation is retried after one was renamed.
+  const examGroups = (...groups: { platform: "tg" | "wa"; id: number }[]): PromotionContent["targets"] => [
+    { kind: "examGroup", examCode: "088983", courseCode: null, groups: groups.map((g) => ({ ...g, title: "Client" })) },
+  ]
+  const wanted = {
+    id: randomUUID(),
+    associationId: alfa,
+    content: content({ targets: examGroups(tg(60), wa(10)) }),
+  }
+  const saved = async (id: string) => {
+    const [target] = (await promotions.get(reviewer, id)).content.targets
+    return "groups" in target ? target.groups : undefined
+  }
+  await promotions.create(colleague, wanted)
+  assert.deepEqual(await saved(wanted.id), [
+    { ...tg(60), title: "Group 60" },
+    { ...wa(10), title: "WhatsApp 10" },
+  ])
+  await sql`UPDATE wa_groups SET title = 'Rinominato' WHERE group_id = 10`
+  assert.equal((await promotions.create(colleague, wanted)).replayed, true)
+  await assert.rejects(
+    promotions.create(colleague, { ...wanted, content: { ...wanted.content, targets: examGroups(tg(60)) } }),
+    /already saved/
+  )
+  for (const missing of [wa(40), wa(999), tg(-999)])
+    await assert.rejects(
+      promotions.create(colleague, {
+        ...wanted,
+        id: randomUUID(),
+        content: { ...wanted.content, targets: examGroups(missing) },
+      }),
+      /not available/
+    )
+  // What the directory says of a group, and so what the reviewer is warned about.
+  await sql`INSERT INTO wa_group_exam_links (group_id, exam_code, source) VALUES (10, '088983', 'manual')`
+  const [label] = await sql`INSERT INTO common_group_labels (label, created_by_sub)
+    VALUES ('didattica.3i.triennale.informatica', 'staff') RETURNING id`
+  await sql`INSERT INTO common_group_label_courses (label_id, course_code, source) VALUES (${label.id}, 531, 'manual')`
+  await sql`INSERT INTO tg_group_label_relations (group_id, label_id) VALUES (60, ${label.id})`
+  const directory = await readDirectoryGroups(db, [tg(60), wa(10), wa(40), wa(999)])
+  assert.deepEqual(Object.fromEntries(directory), {
+    "tg:60": { ...tg(60), title: "Group 60", hide: false, courses: [531], levels: ["bachelor"], exams: [] },
+    "wa:10": {
+      ...wa(10),
+      title: "Rinominato",
+      hide: false,
+      courses: [],
+      levels: [],
+      exams: [{ examCode: "088983", courseCode: null }],
+    },
+    "wa:40": { ...wa(40), title: "WhatsApp 40", hide: true, courses: [], levels: [], exams: [] },
+  })
+  // A cohort's label is about its course's courses, unless it has its own.
+  const cohorts = await sql`INSERT INTO common_group_labels (label, created_by_sub)
+    VALUES ('didattica.3i.triennale.informatica.25-26', 'staff'),
+      ('didattica.3i.triennale.informatica.24-25', 'staff') RETURNING id`
+  await sql`INSERT INTO common_group_label_courses (label_id, course_code, source) VALUES (${cohorts[1].id}, 358, 'manual')`
+  await sql`INSERT INTO tg_group_label_relations (group_id, label_id) VALUES (61, ${cohorts[0].id}), (62, ${cohorts[1].id})`
+  const ofCohorts = await readDirectoryGroups(db, [tg(61), tg(62)])
+  assert.deepEqual([ofCohorts.get("tg:61")?.courses, ofCohorts.get("tg:62")?.courses], [[531], [358]])
+  assert.deepEqual((await promotions.get(reviewer, wanted.id)).unlinkedGroups, [{ targetIndex: 0, ...tg(60) }])
+  // A request saved before groups could be chosen.
+  await sql`UPDATE web_association_promotion SET content = content #- '{targets,0,groups}' WHERE id = ${wanted.id}`
+  assert.equal(await saved(wanted.id), undefined)
+  await command(owner, wanted.id, { action: "submit" })
+  await approve(wanted.id, 60)
+  assert.equal((await promotions.get(reviewer, wanted.id)).status, "approved")
+  // Free 15 days after it, and after nobody else's.
+  const taken = Date.parse((await promotions.get(reviewer, wanted.id)).content.desiredAt)
+  const free = await promotions.firstFreeDate(colleague, {
+    associationId: beta,
+    groups: [tg(60), wa(10)],
+    at: inDays(1),
+  })
+  assert.deepEqual(
+    [free.at, free.groups[0].freeAt],
+    [new Date(taken + 15 * DAY).toISOString(), new Date(taken + 15 * DAY).toISOString()]
+  )
+  checked.push("chosen groups")
+
   // A group becomes a supergroup while a reviewer approves there: the booking follows it, or the approval is refused.
   const toSupergroup = (from: number, to: number, pause = async () => {}) =>
     db.transaction(async (tx) => {
@@ -240,6 +370,13 @@ try {
     assert.equal(migration.status, "fulfilled")
     assert.deepEqual(await held(candidate), approval.status === "fulfilled" ? [-150 - round] : [])
   }
+  // A request that chose it follows it too, booked or not; a WhatsApp group with that number stays as it is.
+  const choosing = await submitted(alfa, { targets: examGroups(tg(35), wa(35)) })
+  await toSupergroup(35, -35)
+  assert.deepEqual(
+    (await saved(choosing))?.map(({ platform, id }) => ({ platform, id })),
+    [tg(-35), wa(35)]
+  )
   checked.push("approvals while the group migrates")
 
   // Fifteen days later is free; scheduling moves the booking, and a rejection frees it.

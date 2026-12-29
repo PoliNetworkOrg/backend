@@ -3,13 +3,13 @@ import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
 import {
   type CatalogueCourse,
+  MAX_PROMOTION_GROUPS,
   PROMOTION_CAPTION_MAX,
   PROMOTION_GROUP_GAP_DAYS,
   PROMOTION_GROUP_KINDS,
   PROMOTION_MIN_NOTICE_DAYS,
   type Promotion,
   type PromotionCommand,
-  type PromotionConflict,
   type PromotionContent,
   type PromotionExam,
   type PromotionGroup,
@@ -18,6 +18,7 @@ import {
   type PromotionQueueFilter,
   type PromotionStatus,
   type PromotionTarget,
+  type PromotionTargetGroup,
   type PromotionTransition,
 } from "./contract"
 import {
@@ -36,6 +37,15 @@ import {
   type StoredCreditEntry,
 } from "./credits"
 import { type CalendarEvent, consents, POLINETWORK, represents } from "./events"
+import {
+  byGroup,
+  chosenGroups,
+  type DirectoryGroup,
+  type GroupRef,
+  groupKey,
+  isLinkedToTarget,
+  uniqueGroups,
+} from "./promotion-groups"
 import type { Mail, Record, Viewer } from "./service"
 
 // Promotion requests: an association asks PoliNetwork to post a message in its channels and groups (RRI reg. 4 art. 7;
@@ -80,14 +90,14 @@ export type PromotionNotice = {
   note: string
   url: string
 }
-/** Another promotion's confirmed Telegram group, as the 15-day rule reads it. */
-export type GroupRow = { promotionId: string; telegramId: number; title: string; associationName: string; at: string }
+/** Another promotion's confirmed group, as the 15-day rule reads it. */
+export type GroupRow = GroupRef & { promotionId: string; title: string; associationName: string; at: string }
 
 /**
- * The other promotions of `telegramIds` that one at `at`, or later, may clash with, and which of `telegramIds` are
- * Telegram groups the bot knows.
+ * The other promotions of `groups` that one at `at`, or later, may clash with, and which of `groups` (by `groupKey`)
+ * are Telegram groups the bot knows or WhatsApp groups of the directory.
  */
-export type ReadGroups = (telegramIds: number[], at: string) => Promise<{ rows: GroupRow[]; known: Set<number> }>
+export type ReadGroups = (groups: GroupRef[], at: string) => Promise<{ rows: GroupRow[]; known: Set<string> }>
 /** The credits of the promotion's association, in the transaction that changes it. */
 export type Ledger = {
   /** Locks them until the transaction ends, then reads them. */
@@ -100,8 +110,8 @@ export type PromotionStore = {
   /** Without their history. */
   list(filter: PromotionQueueFilter & { associationId?: string }): Promise<StoredPromotion[]>
   get(id: string): Promise<StoredPromotion | null>
-  /** The groups held by every promotion but `except`. */
-  groups(telegramIds: number[], at: string, except: string): Promise<GroupRow[]>
+  /** The bookings of these groups by every promotion, but for `except`. */
+  groups(groups: GroupRef[], at: string, except: string | null): Promise<GroupRow[]>
   /**
    * Saves a new promotion under a shared lock on its event, if any, and on its association, given to `operation`; with `replay`, the ID is already
    * taken, and the promotion returned is only compared with the saved one.
@@ -145,7 +155,14 @@ export type PromotionDependencies = {
     /** The courses whose tracks list each of these exams in the current academic year. */
     courses(codes: string[]): Promise<Map<string, number[]>>
   }
-  groups: { search(query: string): Promise<PromotionGroup[]> }
+  groups: {
+    /** The Telegram groups, hidden ones too. */
+    search(query: string): Promise<PromotionGroup[]>
+    /** The Telegram and WhatsApp groups anyone may see. */
+    searchPublic(query: string): Promise<(PromotionTargetGroup & { labels: string[] })[]>
+    /** By `groupKey`, hidden ones too; one that does not exist is missing. */
+    read(groups: GroupRef[]): Promise<Map<string, DirectoryGroup>>
+  }
   credits: {
     /** Null with credits off: nothing is priced, checked or charged. */
     pricing: LoadPricing
@@ -160,8 +177,11 @@ function fail(code: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST", mess
 }
 
 const UNKNOWN_GROUP = "Choose a Telegram group the bot knows for each group target"
+const UNKNOWN_WHATSAPP_GROUP = "Choose a WhatsApp group of the directory"
 const groupKinds = new Set<string>(PROMOTION_GROUP_KINDS)
-const isGroupTarget = (target: PromotionTarget | undefined) => !!target && groupKinds.has(target.kind)
+type GroupTarget = Extract<PromotionTarget, { kind: (typeof PROMOTION_GROUP_KINDS)[number] }>
+const isGroupTarget = (target: PromotionTarget | undefined): target is GroupTarget =>
+  !!target && groupKinds.has(target.kind)
 /** Still open: what a representative can withdraw, and the system when the association ends. */
 export const BEFORE_PUBLICATION: PromotionStatus[] = [
   "draft",
@@ -177,21 +197,43 @@ const HOLDS_GROUPS: PromotionStatus[] = ["approved", "scheduled", "published"]
 export const effectiveAt = (p: Pick<StoredPromotion, "published" | "scheduledAt" | "content">) =>
   p.published?.at ?? p.scheduledAt ?? p.content.desiredAt
 
-/** Whether the 15-day rule covers a target once a Telegram group is confirmed for it: any but channels. */
+/** Whether the 15-day rule covers a target once a group is confirmed for it: any but channels. */
 const mayHoldGroup = (target: PromotionTarget | undefined) => isGroupTarget(target) || target?.kind === "other"
-/** The Telegram groups among the confirmed destinations: never channels, nor an "other" confirmed by name alone. */
-const telegramGroups = (targets: readonly PromotionTarget[], choices: readonly PromotionGroupChoice[]) =>
-  [
-    ...new Set(
-      choices.flatMap(({ targetIndex, telegramId }) =>
-        telegramId !== null && mayHoldGroup(targets[targetIndex]) ? [telegramId] : []
-      )
-    ),
-  ].sort((a, b) => a - b)
+/** The group a confirmed destination, or a published link, is in; null for one confirmed by name alone. */
+export const confirmedGroup = ({
+  telegramId,
+  whatsappId,
+}: Pick<PromotionGroupChoice, "telegramId" | "whatsappId">): GroupRef | null =>
+  telegramId !== null
+    ? { platform: "tg", id: telegramId }
+    : whatsappId !== undefined
+      ? { platform: "wa", id: whatsappId }
+      : null
+/** The groups among the confirmed destinations: never channels, nor an "other" confirmed by name alone. */
+const confirmedGroups = (targets: readonly PromotionTarget[], choices: readonly PromotionGroupChoice[]) =>
+  uniqueGroups(
+    choices.flatMap((choice) => (mayHoldGroup(targets[choice.targetIndex]) ? (confirmedGroup(choice) ?? []) : []))
+  ).sort(byGroup)
 
-/** The groups a promotion keeps from the others, ascending: confirmed ones, once approved and until it is withdrawn. */
+/** The groups a promotion keeps from the others, in `byGroup` order: confirmed ones, from approval until it is withdrawn. */
 export const heldGroups = (p: StoredPromotion) =>
-  HOLDS_GROUPS.includes(p.status) ? telegramGroups(p.content.targets, p.resolution?.groups ?? []) : []
+  HOLDS_GROUPS.includes(p.status) ? confirmedGroups(p.content.targets, p.resolution?.groups ?? []) : []
+
+const idsOn = (platform: GroupRef["platform"], groups: readonly GroupRef[]) =>
+  groups.filter((group) => group.platform === platform).map(({ id }) => id)
+
+const withGroups = (c: PromotionContent, groups: (target: PromotionTarget) => PromotionTargetGroup[]) => ({
+  ...c,
+  targets: c.targets.map(
+    (target): PromotionTarget => (isGroupTarget(target) ? { ...target, groups: groups(target) } : target)
+  ),
+})
+/** Whether a retried creation carries what was saved. Not the groups' titles, which the backend writes. */
+export const sameContent = (a: PromotionContent, b: PromotionContent) => {
+  const untitled = (c: PromotionContent) =>
+    withGroups(c, (target) => chosenGroups(target).map((group) => ({ ...group, title: "" })))
+  return isDeepStrictEqual(untitled(a), untitled(b))
+}
 
 /** The first time at or after `at` that is at least 15 days from every one of `others`. */
 export function nextFreeAt(others: readonly number[], at: number) {
@@ -207,7 +249,7 @@ export function nextFreeAt(others: readonly number[], at: number) {
  * The 15-day rule (RRI c. 8): the promotions of `rows` less than 15 days from `at`, whichever association sent them,
  * each with the first time its group is free. `rows` never holds the promotion's own.
  */
-export function groupConflicts(rows: readonly GroupRow[], at: string): PromotionConflict[] {
+export function groupConflicts(rows: readonly GroupRow[], at: string): (GroupRow & { nextFreeAt: string })[] {
   const time = Date.parse(at)
   return rows
     .filter((row) => Math.abs(Date.parse(row.at) - time) < GROUP_GAP_MS)
@@ -215,12 +257,12 @@ export function groupConflicts(rows: readonly GroupRow[], at: string): Promotion
       ...row,
       nextFreeAt: new Date(
         nextFreeAt(
-          rows.filter((other) => other.telegramId === row.telegramId).map((other) => Date.parse(other.at)),
+          rows.filter((other) => groupKey(other) === groupKey(row)).map((other) => Date.parse(other.at)),
           time
         )
       ).toISOString(),
     }))
-    .sort((a, b) => a.telegramId - b.telegramId || Date.parse(a.at) - Date.parse(b.at))
+    .sort((a, b) => byGroup(a, b) || Date.parse(a.at) - Date.parse(b.at))
 }
 
 type StoredTransition = StoredPromotion["transitions"][number]
@@ -270,12 +312,18 @@ export async function withdrawForAssociation(
 }
 
 /** What a content is checked against, read before the locks: whether it may be saved is decided under them. */
-type References = { catalogue: CatalogueCourse[]; exams: Set<string>; eventPoster: string | null }
+type References = {
+  catalogue: CatalogueCourse[]
+  exams: Set<string>
+  groups: Map<string, DirectoryGroup>
+  eventPoster: string | null
+}
 
 const courseCodes = (c: PromotionContent) =>
   c.targets.flatMap((target) => ("courseCode" in target && target.courseCode !== null ? [target.courseCode] : []))
 const examCodes = (c: PromotionContent) =>
   c.targets.flatMap((target) => (target.kind === "examGroup" ? [target.examCode] : []))
+const chosenIn = (c: PromotionContent) => c.targets.flatMap(chosenGroups)
 const posterOf = (e: Pick<CalendarEvent, "content" | "published"> | null) =>
   e ? (e.published?.content ?? e.content).poster : null
 
@@ -312,7 +360,31 @@ export function createPromotionService(deps: PromotionDependencies) {
     return { pricing, bonus }
   }
 
-  function present(p: StoredPromotion, r: Record, v: Viewer, costs: Awaited<ReturnType<typeof loadCosts>>): Promotion {
+  /** The chosen groups that nothing ties to their target, or that no longer exist: for the reviewer to look at. */
+  async function unlinkedGroups(c: PromotionContent): Promise<Promotion["unlinkedGroups"]> {
+    const chosen = chosenIn(c)
+    if (!chosen.length) return []
+    const directory = await deps.groups.read(chosen)
+    const exams = [...new Set([...directory.values()].flatMap((group) => group.exams.map((link) => link.examCode)))]
+    const [catalogue, examCourses] = await Promise.all([
+      deps.catalogue(),
+      exams.length ? deps.exams.courses(exams) : new Map<string, number[]>(),
+    ])
+    return c.targets.flatMap((target, targetIndex) =>
+      chosenGroups(target).flatMap(({ platform, id }) => {
+        const group = directory.get(groupKey({ platform, id }))
+        return group && isLinkedToTarget(group, target, catalogue, examCourses) ? [] : [{ targetIndex, platform, id }]
+      })
+    )
+  }
+
+  function present(
+    p: StoredPromotion,
+    r: Record,
+    v: Viewer,
+    costs: Awaited<ReturnType<typeof loadCosts>>,
+    unlinked: Promotion["unlinkedGroups"] = []
+  ): Promotion {
     const member = represents(r, v.sub)
     const responsible = member?.role === "responsible"
     const reviewer = !!v.promotionReviewer
@@ -335,6 +407,7 @@ export function createPromotionService(deps: PromotionDependencies) {
       transitions: p.transitions.filter((t) => reviewer || !t.internal).map(({ actorSub: _, ...t }) => t),
       associationCourses: r.published?.courses ?? [],
       cost: costs && { ...estimateCost(p, r, costs.pricing, costs.bonus(p, r)), final: p.cost },
+      unlinkedGroups: unlinked,
       reviewer,
       canEdit,
       canSubmit: canEdit && responsible,
@@ -348,19 +421,30 @@ export function createPromotionService(deps: PromotionDependencies) {
 
   async function references(c: PromotionContent, eventId: string | null): Promise<References> {
     const exams = examCodes(c)
-    const [catalogue, known, event] = await Promise.all([
+    const chosen = uniqueGroups(chosenIn(c))
+    if (chosen.length > MAX_PROMOTION_GROUPS)
+      fail("BAD_REQUEST", `Choose at most ${MAX_PROMOTION_GROUPS} groups in one request`)
+    const [catalogue, known, groups, event] = await Promise.all([
       courseCodes(c).length ? deps.catalogue() : [],
       exams.length ? deps.exams.known(exams) : new Set<string>(),
+      chosen.length ? deps.groups.read(chosen) : new Map<string, DirectoryGroup>(),
       eventId ? deps.event(eventId) : null,
     ])
-    return { catalogue, exams: known, eventPoster: posterOf(event) }
+    return { catalogue, exams: known, groups, eventPoster: posterOf(event) }
   }
-  function check(c: PromotionContent, storedPoster: string | null, { catalogue, exams, eventPoster }: References) {
+  /** Refuses a content that may not be saved; returns it as saved, with the groups' titles from the directory. */
+  function check(
+    c: PromotionContent,
+    storedPoster: string | null,
+    { catalogue, exams, groups, eventPoster }: References
+  ): PromotionContent {
     if (c.poster && c.poster !== storedPoster && c.poster !== eventPoster && !deps.isUpload(c.poster))
       fail("BAD_REQUEST", "Upload the poster through the portal")
     if (c.poster && c.text.length > PROMOTION_CAPTION_MAX)
       fail("BAD_REQUEST", "A message with a poster is at most 1024 characters")
-    if (c.targets.some((target, index) => c.targets.slice(0, index).some((other) => isDeepStrictEqual(target, other))))
+    // Two of the same target are one, whichever groups each names.
+    const { targets } = withGroups(c, () => [])
+    if (targets.some((target, index) => targets.slice(0, index).some((other) => isDeepStrictEqual(target, other))))
       fail("BAD_REQUEST", "List each target once")
     for (const code of courseCodes(c)) {
       const course = catalogue.find((candidate) => candidate.code === code)
@@ -370,6 +454,16 @@ export function createPromotionService(deps: PromotionDependencies) {
     for (const code of examCodes(c)) if (!exams.has(code)) fail("BAD_REQUEST", `Unknown exam ${code}`)
     if (c.deadlineAt && Date.parse(c.deadlineAt) < Date.parse(c.desiredAt))
       fail("BAD_REQUEST", "The deadline cannot be before the desired date")
+    const chosen = chosenIn(c)
+    if (uniqueGroups(chosen).length !== chosen.length) fail("BAD_REQUEST", "Choose each group once in a request")
+    return withGroups(c, (target) =>
+      chosenGroups(target).map(({ platform, id, title }) => {
+        const group = groups.get(groupKey({ platform, id }))
+        // One answer for both: whether a hidden group exists is not theirs to know.
+        if (!group || group.hide) fail("BAD_REQUEST", `The group "${title}" is not available: choose another one`)
+        return { platform, id, title: group.title }
+      })
+    )
   }
 
   /**
@@ -394,6 +488,11 @@ export function createPromotionService(deps: PromotionDependencies) {
   /** The representatives of an active association ask for promotions, and so upload posters for them. */
   const canRequest = (r: Record | null, v: Viewer) =>
     !!r && !r.deletedAt && r.registered && r.status === "active" && !!represents(r, v.sub)
+
+  const requireRequester = async (v: Viewer, associationId: string) => {
+    if (!v.promotionReviewer && !canRequest(await registry.get(associationId), v))
+      fail("FORBIDDEN", "Only the representatives of an active association can request a promotion")
+  }
 
   /**
    * To the author and the submitter, except whoever did it, while they represent the association. The outbox checks that
@@ -439,7 +538,11 @@ export function createPromotionService(deps: PromotionDependencies) {
       const p = await store.get(id)
       const r = p && (await registry.get(p.associationId))
       if (!p || !r || r.deletedAt || !sees(r, v)) fail("NOT_FOUND", "Promotion not found")
-      return present(p, r, v, await loadCosts([p]))
+      const [costs, unlinked] = await Promise.all([
+        loadCosts([p]),
+        v.promotionReviewer ? unlinkedGroups(p.content) : undefined,
+      ])
+      return present(p, r, v, costs, unlinked)
     },
     /** Every association's promotions, for reviewers: submitted first, then by desired date. */
     async queue(v: Viewer, filter: PromotionQueueFilter) {
@@ -478,10 +581,11 @@ export function createPromotionService(deps: PromotionDependencies) {
         if (!canRequest(owner, v))
           fail("FORBIDDEN", "Only the representatives of an active association can request a promotion")
         // A retry confirms the save even after, say, its event was cancelled.
+        let content = input.content
         if (!replay) {
           if (eventRefusal) throw eventRefusal.error
           if ("error" in refs) throw refs.error
-          check(input.content, null, refs)
+          content = check(content, null, refs)
         }
         const now = new Date().toISOString()
         const p: StoredPromotion = {
@@ -494,7 +598,7 @@ export function createPromotionService(deps: PromotionDependencies) {
           submittedByName: null,
           status: "draft",
           revision: 0,
-          content: input.content,
+          content,
           resolution: null,
           scheduledAt: null,
           published: null,
@@ -528,6 +632,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         const from = p.status
         const mail = await apply(v, c, p, r, { refs, readGroups, pricing, ledger })
         const credits = p.transitions.at(-1)?.data?.credits
+        const held = heldGroups(p)
         return {
           mail,
           result: {
@@ -536,7 +641,8 @@ export function createPromotionService(deps: PromotionDependencies) {
             from,
             to: p.status,
             targets: p.content.targets.map((target) => target.kind),
-            groups: heldGroups(p),
+            groups: idsOn("tg", held),
+            whatsappGroups: idsOn("wa", held),
             // Charged by an approval, or what became of it on a rejection or withdrawal.
             credits:
               p.cost?.amount && p.status !== from && (p.status === "approved" || credits)
@@ -551,8 +657,43 @@ export function createPromotionService(deps: PromotionDependencies) {
       requireReviewer(v)
       const p = await store.get(input.promotionId)
       if (!p) fail("NOT_FOUND", "Promotion not found")
-      const ids = telegramGroups(p.content.targets, input.groups)
-      return { conflicts: groupConflicts(await store.groups(ids, input.at, p.id), input.at) }
+      const groups = confirmedGroups(p.content.targets, input.groups)
+      const conflicts = groupConflicts(await store.groups(groups, input.at, p.id), input.at)
+      const on = (platform: GroupRef["platform"]) =>
+        conflicts.flatMap(({ platform: where, id, ...conflict }) => (where === platform ? [{ id, conflict }] : []))
+      return {
+        conflicts: on("tg").map(({ id, conflict }) => ({ ...conflict, telegramId: id })),
+        whatsappConflicts: on("wa").map(({ id, conflict }) => ({ ...conflict, whatsappId: id })),
+      }
+    },
+    /** The groups a representative chooses among, or a reviewer correcting the choice: never a hidden one. */
+    async searchTargetGroups(v: Viewer, { associationId, query }: { associationId: string; query: string }) {
+      await requireRequester(v, associationId)
+      return deps.groups.searchPublic(query)
+    },
+    /** When the 15-day rule leaves these groups free, at or after `at`; never which association holds them. */
+    async firstFreeDate(v: Viewer, input: { associationId: string; groups: GroupRef[]; at: string }) {
+      await requireRequester(v, input.associationId)
+      const groups = uniqueGroups(input.groups)
+      const directory = await deps.groups.read(groups)
+      if (groups.some((group) => directory.get(groupKey(group))?.hide !== false))
+        fail("BAD_REQUEST", "One of the groups is not available: choose another one")
+      const rows = await store.groups(groups, input.at, null)
+      const freeAt = (held: readonly GroupRow[]) =>
+        new Date(
+          nextFreeAt(
+            held.map((row) => Date.parse(row.at)),
+            Date.parse(input.at)
+          )
+        ).toISOString()
+      return {
+        at: freeAt(rows),
+        groups: groups.map(({ platform, id }) => ({
+          platform,
+          id,
+          freeAt: freeAt(rows.filter((row) => row.platform === platform && row.id === id)),
+        })),
+      }
     },
     async searchGroups(v: Viewer, query: string) {
       requireReviewer(v)
@@ -604,12 +745,13 @@ export function createPromotionService(deps: PromotionDependencies) {
     const requireStatus = (statuses: PromotionStatus[], message: string) => {
       if (!statuses.includes(p.status)) fail("CONFLICT", message)
     }
-    const requireFree = async (groups: PromotionGroupChoice[], when: string) => {
-      const ids = telegramGroups(p.content.targets, groups)
-      if (!ids.length) return
-      const { rows, known } = await readGroups(ids, when)
+    const requireFree = async (choices: PromotionGroupChoice[], when: string) => {
+      const groups = confirmedGroups(p.content.targets, choices)
+      if (!groups.length) return
+      const { rows, known } = await readGroups(groups, when)
       // Only an approval chooses the groups: one the bot has left since does not stop a new date.
-      if (c.action === "approve" && !ids.every((id) => known.has(id))) fail("BAD_REQUEST", UNKNOWN_GROUP)
+      const unknown = c.action === "approve" && groups.find((group) => !known.has(groupKey(group)))
+      if (unknown) fail("BAD_REQUEST", unknown.platform === "tg" ? UNKNOWN_GROUP : UNKNOWN_WHATSAPP_GROUP)
       if (groupConflicts(rows, when).length) fail("CONFLICT", "A group already has a promotion within 15 days")
     }
     /** The association's credits, with the rules as they are under the lock; null with credits off. */
@@ -661,8 +803,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         requireMember()
         requireActive()
         requireStatus(EDITABLE, "This promotion can no longer be changed")
-        if (refs) check(c.content, p.content.poster, refs)
-        p.content = c.content
+        p.content = refs ? check(c.content, p.content.poster, refs) : c.content
         p.revision++
         p.updatedAt = at
         return []
@@ -671,7 +812,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         requireActive()
         if (!responsible) fail("FORBIDDEN", "Only a responsible can send a promotion to PoliNetwork")
         requireStatus(EDITABLE, "This promotion can no longer be sent")
-        if (refs) check(p.content, p.content.poster, refs)
+        if (refs) p.content = check(p.content, p.content.poster, refs)
         if (Date.parse(p.content.desiredAt) < Date.now() + PROMOTION_MIN_NOTICE_DAYS * DAY_MS)
           fail("BAD_REQUEST", "Choose a desired date at least 3 days ahead")
         await requireCredits()
@@ -701,10 +842,15 @@ export function createPromotionService(deps: PromotionDependencies) {
         for (const choice of c.groups) {
           const target = p.content.targets[choice.targetIndex]
           if (!target) fail("BAD_REQUEST", "Confirm the groups of the promotion's own targets")
-          if (isGroupTarget(target) && choice.telegramId === null) fail("BAD_REQUEST", UNKNOWN_GROUP)
+          if (isGroupTarget(target) && !confirmedGroup(choice)) fail("BAD_REQUEST", UNKNOWN_GROUP)
+          if (choice.telegramId !== null && choice.whatsappId !== undefined)
+            fail("BAD_REQUEST", "Confirm a Telegram group and a WhatsApp one separately")
         }
         // Each confirmed group is published to, and charged, once.
-        const chosen = c.groups.filter((g) => g.telegramId !== null).map((g) => `${g.targetIndex}:${g.telegramId}`)
+        const chosen = c.groups.flatMap((choice) => {
+          const group = confirmedGroup(choice)
+          return group ? [`${choice.targetIndex}:${groupKey(group)}`] : []
+        })
         if (new Set(chosen).size !== chosen.length) fail("BAD_REQUEST", "Choose each group once for a target")
         if (p.content.targets.some((_, index) => !c.groups.some((choice) => choice.targetIndex === index)))
           fail("BAD_REQUEST", "Confirm at least one group or channel for each target")
@@ -743,7 +889,7 @@ export function createPromotionService(deps: PromotionDependencies) {
           fail("BAD_REQUEST", "Give one link for each confirmed group")
         p.published = {
           at: c.at,
-          links: groups.map(({ telegramId, title }, index) => ({ telegramId, title, url: urls.get(index) ?? null })),
+          links: groups.map(({ targetIndex: _, ...group }, index) => ({ ...group, url: urls.get(index) ?? null })),
         }
         return move("published", "", { at: c.at })
       }

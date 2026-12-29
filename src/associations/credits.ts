@@ -153,7 +153,7 @@ export type CostInput = {
   examCourses: ReadonlyMap<string, readonly number[]>
   /** What the bonus bucket holds: targets use it in order, each whole or not at all. */
   bonusBalance: number
-  /** At approval, the confirmed groups of each target; the estimate counts one. */
+  /** At approval, the confirmed groups of each target; the estimate counts the chosen ones, or one when there are none. */
   groupCount?: (targetIndex: number) => number
   /** At approval, the reviewer's price of each "other" target; unpriced in the estimate. */
   otherPrices?: ReadonlyMap<number, number>
@@ -174,7 +174,7 @@ function targetCourses(target: PromotionTarget, examCourses: CostInput["examCour
 
 /**
  * Each target's cost (c. 5): PoliAssociazioni, a course's broadcast channel and all of a course's groups are flat; a
- * level's general groups and exam groups are per group; "other" is the reviewer's price. In a course the association
+ * level's general groups and exam groups are per group, Telegram and WhatsApp alike; "other" is the reviewer's price. In a course the association
  * publishes, by either of its degree's codes, it's multiplied by `ownCourseMultiplierPercent` (c. 6). A target is paid
  * from the bonus when its course is also one of the bonus's (c. 7) and the bonus left covers it whole; otherwise from
  * the general credits.
@@ -192,7 +192,7 @@ export function promotionCost(
       target.kind === "other"
         ? (input.otherPrices?.get(targetIndex) ?? null)
         : target.kind === "levelGeneral" || target.kind === "examGroup"
-          ? costs[target.kind] * (input.groupCount?.(targetIndex) ?? 1)
+          ? costs[target.kind] * (input.groupCount?.(targetIndex) ?? (target.groups?.length || 1))
           : costs[target.kind]
     if (base === null) return { targetIndex, amount: null, multiplied: false, bucket: "general" }
     const own = targetCourses(target, input.examCourses).filter((code) => published.has(code))

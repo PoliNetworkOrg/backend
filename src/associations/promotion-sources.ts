@@ -1,7 +1,6 @@
 import { and, asc, eq, exists, ilike, inArray, lte, max, or } from "drizzle-orm"
 import type { DB } from "@/db"
 import { exams, trackExams } from "@/db/schema/polimi"
-import { groups } from "@/db/schema/tg/groups"
 import type { PromotionDependencies } from "./promotions"
 
 const LIMIT = 20
@@ -68,13 +67,4 @@ export function pgPromotionExams(db: typeof DB, year: () => number): PromotionDe
       return found.map((exam) => ({ ...exam, courses: courses.get(exam.examCode) ?? [] }))
     },
   }
-}
-
-/** Which of these are Telegram groups the bot is in. */
-export async function knownGroups(reader: Pick<typeof DB, "select">, telegramIds: number[]): Promise<Set<number>> {
-  const rows = await reader
-    .select({ telegramId: groups.telegramId })
-    .from(groups)
-    .where(inArray(groups.telegramId, telegramIds))
-  return new Set(rows.map(({ telegramId }) => telegramId))
 }
