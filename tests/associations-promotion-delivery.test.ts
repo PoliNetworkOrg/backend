@@ -546,6 +546,33 @@ describe("Posting", () => {
     await t.run({}, stop.signal)
     expect(t.asked).toHaveLength(1)
   })
+
+  it.each([
+    "switch",
+    "claim",
+  ])("asks nobody when shutdown begins during the %s, and leaves the group free", async (step) => {
+    const t = setup()
+    const id = await t.scheduled(await t.association())
+    const stop = new AbortController()
+    await t.run(
+      {
+        isOnNow: async () => {
+          if (step === "switch") stop.abort()
+          return true
+        },
+        claim: async (...args) => {
+          const claim = await t.deps.claim(...args)
+          stop.abort()
+          return claim
+        },
+      },
+      stop.signal
+    )
+    expect(t.asked).toEqual([])
+    expect((await t.seen(id)).deliveries).toMatchObject([{ state: "pending", attempts: 0 }])
+    await t.run()
+    expect((await t.seen(id)).status).toBe("published")
+  })
 })
 
 describe("A group in doubt", () => {
@@ -604,6 +631,32 @@ describe("A group in doubt", () => {
     expect((await t.seen(id)).status).toBe("published")
     expect(await late(sent(8))).toBe(false)
     expect(await t.promotions.recordDelivery({ ...claim, sendId: randomUUID() }, sent())).toBe(false)
+  })
+
+  it("counts it after a reviewer published the promotion too, keeping what they entered", async () => {
+    for (const byHand of [true, false]) {
+      const { t, id } = await doubtful([...infoGroup, { targetIndex: 0, telegramId: GROUPS.math, title: "Matematica" }])
+      const { sendId } = t.asked.find((a) => a.chatId === GROUPS.info)!
+      await t.command(reviewer, id, { action: "settleDelivery", telegramId: GROUPS.info, posted: false })
+      const url = "https://t.me/c/1/90"
+      await t.command(reviewer, id, {
+        action: "markPublished",
+        at: inDays(0),
+        links: [{ resolutionIndex: 1, url }, ...(byHand ? [{ resolutionIndex: 0, url }] : [])],
+        notPosted: byHand ? undefined : [0],
+      })
+      const claim = { promotionId: id, sendId } as Parameters<typeof t.promotions.recordDelivery>[0]
+      expect(await t.promotions.recordDelivery(claim, sent(8))).toBe(true)
+      const p = await t.seen(id)
+      expect(p.status).toBe("published")
+      expect(new Map(p.published?.links.map((l) => [l.telegramId, l.url]))).toEqual(
+        new Map([
+          [GROUPS.math, url],
+          [GROUPS.info, byHand ? url : "https://t.me/c/1/8"],
+        ])
+      )
+      expect(p.published?.links).toHaveLength(2)
+    }
   })
 
   it("keeps the promotion from being marked published until it is settled", async () => {
@@ -736,6 +789,25 @@ describe("Closing or moving a promotion the bot posts", () => {
     expect(moveDelivery([posted, pending(-3)], -1, -3)).toEqual([{ ...posted, telegramId: -3 }])
     expect(moveDelivery([pending(-3), posted], -1, -3)).toEqual([{ ...posted, telegramId: -3 }])
   })
+
+  it("keeps in doubt a group that was two, both in doubt, whatever one attempt answers", () => {
+    const at = new Date(START).toISOString()
+    const asked = new Date(START + MINUTE).toISOString()
+    const doubt = (id: number, state: "sending" | "unknown", askedAt: string) => ({
+      ...pendingDelivery(id, at, null, at),
+      state,
+      askedAt,
+      sendId: randomUUID(),
+    })
+    for (const states of [
+      ["sending", "sending"],
+      ["unknown", "sending"],
+      ["sending", "unknown"],
+    ] as const)
+      expect(moveDelivery([doubt(-1, states[0], asked), doubt(-3, states[1], at)], -1, -3)).toMatchObject([
+        { telegramId: -3, state: "unknown", reason: "no_answer", sendId: null, askedAt: asked, postAt: asked },
+      ])
+  })
 })
 
 describe("Who sees the bot's posts", () => {
@@ -812,5 +884,22 @@ describe("Who sees the bot's posts", () => {
     })
     // The others were posted sixteen days before; the retried one ten.
     expect(conflicts.map((c) => c.telegramId)).toEqual([GROUPS.info])
+  })
+
+  it.each([
+    ["sent", sent()],
+    ["in doubt", { status: "unknown" }],
+  ])("counts a late post, %s, from when the bot was asked", async (_, answer) => {
+    const t = setup()
+    await t.scheduled(await t.association())
+    t.answers.set(GROUPS.info, answer)
+    later(50 * MINUTE)
+    await t.run()
+    const { conflicts } = await t.promotions.checkGroups(reviewer, {
+      promotionId: await t.submitted(await t.association()),
+      groups: infoGroup,
+      at: new Date(START + 15 * DAY).toISOString(),
+    })
+    expect(conflicts.map((c) => c.nextFreeAt)).toEqual([new Date(START + 15 * DAY + 50 * MINUTE).toISOString()])
   })
 })

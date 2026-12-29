@@ -340,9 +340,21 @@ export async function movePromotionGroup(tx: Tx, from: number, to: number) {
   const choosing = sql`${associationPromotion.content} @> ${JSON.stringify({
     targets: [{ groups: [{ platform: "tg", id: from }] }],
   })}::text::jsonb`
+  // Also the ones the bot was to post in, without a booking since they were published without that group.
+  const delivering = exists(
+    tx
+      .select({ id: associationPromotionDelivery.promotionId })
+      .from(associationPromotionDelivery)
+      .where(
+        and(
+          eq(associationPromotionDelivery.promotionId, associationPromotion.id),
+          eq(associationPromotionDelivery.telegramId, from)
+        )
+      )
+  )
   // The promotions first, then the groups, as when a promotion changes. Always `from`, even with no promotion there: an
   // approval may be booking it now.
-  const before = await locked(or(booking, choosing))
+  const before = await locked(or(booking, choosing, delivering))
   const ends: GroupRef[] = [
     { platform: "tg", id: from },
     { platform: "tg", id: to },
@@ -396,28 +408,34 @@ export async function movePromotionGroup(tx: Tx, from: number, to: number) {
 }
 
 export function createPromotionStore(db: typeof DB): PromotionStore {
-  const select = async (...where: (SQL | undefined)[]) =>
+  const select = async (reader: Reader, ...where: (SQL | undefined)[]) =>
     (
-      await db
+      await reader
         .select()
         .from(associationPromotion)
         .where(and(...where))
         .orderBy(desc(associationPromotion.updatedAt), asc(associationPromotion.id))
     ).map((row) => toPromotion(row))
   return {
-    async list({ associationId, status, from, to }) {
-      const promotions = await select(
-        associationId ? eq(associationPromotion.associationId, associationId) : undefined,
-        status ? eq(associationPromotion.status, status) : undefined,
-        from ? gte(associationPromotion.desiredAt, new Date(from)) : undefined,
-        to ? lte(associationPromotion.desiredAt, new Date(to)) : undefined
-      )
-      const deliveries = await deliveriesOf(
-        db,
-        promotions.flatMap((p) => (p.delivery === "bot" ? [p.id] : []))
-      )
-      return promotions.map((p) => ({ ...p, deliveries: deliveries.get(p.id) ?? [] }))
-    },
+    list: ({ associationId, status, from, to }) =>
+      // One snapshot, or an answer saved in between would show a promotion still scheduled with every group posted.
+      db.transaction(
+        async (tx) => {
+          const promotions = await select(
+            tx,
+            associationId ? eq(associationPromotion.associationId, associationId) : undefined,
+            status ? eq(associationPromotion.status, status) : undefined,
+            from ? gte(associationPromotion.desiredAt, new Date(from)) : undefined,
+            to ? lte(associationPromotion.desiredAt, new Date(to)) : undefined
+          )
+          const deliveries = await deliveriesOf(
+            tx,
+            promotions.flatMap((p) => (p.delivery === "bot" ? [p.id] : []))
+          )
+          return promotions.map((p) => ({ ...p, deliveries: deliveries.get(p.id) ?? [] }))
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" }
+      ),
     get: (id) =>
       // One snapshot, so that the promotion's status and revision match the history returned with it.
       db.transaction(
@@ -545,6 +563,7 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
       if (!associationIds.length) return []
       const week = 7 * DAY_MS
       return select(
+        db,
         inArray(associationPromotion.associationId, associationIds),
         or(
           inArray(associationPromotion.status, ["changes_requested", "draft"]),

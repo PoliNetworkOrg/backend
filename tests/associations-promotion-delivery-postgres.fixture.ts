@@ -426,6 +426,55 @@ try {
   assert.equal(complete.transitions.at(-1)?.to, "published")
   checked.push("a move that completes a promotion")
 
+  // A late post moves its booking too, while the promotion waits for its other destination.
+  reset()
+  const [delayed] = groups(1)
+  const waitingByHand = await scheduled(alfa, [delayed], [2])
+  await sql`UPDATE web_association_promotion_delivery SET post_at = post_at - interval '50 minutes' WHERE promotion_id = ${waitingByHand}`
+  await sql`UPDATE web_association_promotion_group SET at = at - interval '50 minutes' WHERE promotion_id = ${waitingByHand}`
+  await run()
+  const [late] = await sql`SELECT g.at = d.asked_at AS moved FROM web_association_promotion_group g
+    JOIN web_association_promotion_delivery d USING (promotion_id, telegram_id) WHERE g.promotion_id = ${waitingByHand}`
+  assert.equal((await seen(waitingByHand)).status, "scheduled")
+  assert.equal(late.moved, true)
+  checked.push("the booking of a late post")
+
+  // Published without a group, which later becomes a supergroup: its row follows although it has no booking.
+  reset()
+  const [there, leftOut] = groups(2)
+  const partial = await scheduled(alfa, [there, leftOut])
+  answers.set(leftOut, { status: "refused", reason: "not_in_group", retryable: false })
+  await run()
+  await command(reviewer, partial, {
+    action: "markPublished",
+    at: new Date().toISOString(),
+    links: [],
+    notPosted: [1],
+  })
+  await toSupergroup(leftOut)
+  assert.deepEqual((await seen(partial)).posts.map((d) => [d.telegramId, d.posted]).toSorted(), [
+    [-leftOut, false],
+    [there, true],
+  ])
+  checked.push("a supergroup move of a group left out")
+
+  // The lists read while the job publishes: never still scheduled with its only group posted.
+  reset()
+  const listed: string[] = []
+  for (let i = 0; i < 20; i++) listed.push(await scheduled(alfa, groups(1)))
+  let running = true
+  const reading = async () => {
+    while (running)
+      for (const p of await promotions.list(reviewer, alfa))
+        if (listed.includes(p.id)) assert.equal(p.status === "published", p.deliveries[0].state === "sent")
+  }
+  const readers = Promise.all(Array.from({ length: 4 }, reading))
+  await run().finally(() => {
+    running = false
+  })
+  await readers
+  checked.push("lists read while the job publishes")
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await client?.close()

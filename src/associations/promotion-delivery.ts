@@ -9,6 +9,7 @@ import {
   type PromotionContent,
   type PromotionDeliveryReason,
   type PromotionDeliveryState,
+  type PromotionStatus,
 } from "./contract"
 
 // What the bot posts of a scheduled promotion: one row per Telegram group (see "Posts by the bot" in
@@ -31,7 +32,7 @@ export type StoredDelivery = {
   messageId: number | null
   link: string | null
   reason: PromotionDeliveryReason | null
-  /** When it is planned, as the 15-day rule counts it: the scheduled time, or a reviewer's retry. */
+  /** What the 15-day rule counts: the scheduled time or a reviewer's retry, then when the bot was asked, once posted. */
   postAt: string
   nextAttemptAt: string
   notAfter: string
@@ -107,19 +108,29 @@ export const settleDelivery = (d: StoredDelivery, now: string, posted: boolean, 
 export const claimDelivery = (d: StoredDelivery, now: string, sendId: string) =>
   change(d, now, { state: "sending", reason: null, sendId, askedAt: now, attempts: d.attempts + 1 })
 
+/** The message is, or may be, there since the bot was asked: up to an hour after the time planned. */
+const askedTime = (d: StoredDelivery) => ({ postAt: d.askedAt ?? d.postAt })
+
 /**
  * Applies the answer to the attempt `sendId`; false when it no longer counts. A message that is in the group counts even
- * after a reviewer said it was not, or asked for another attempt that has not started. `open`: the promotion can still
- * be posted.
+ * after a reviewer said it was not, asked for another attempt that has not started, or published the promotion.
  */
-export function applyOutcome(d: StoredDelivery, outcome: DeliveryOutcome, now: string, open: boolean): boolean {
-  if (!inDoubt(d) && !(open && outcome.status === "sent" && d.state !== "sent")) return false
+export function applyOutcome(
+  d: StoredDelivery,
+  outcome: DeliveryOutcome,
+  now: string,
+  promotion: PromotionStatus
+): boolean {
+  const open = promotion === "scheduled"
+  const late = (open || promotion === "published") && outcome.status === "sent" && d.state !== "sent"
+  if (!inDoubt(d) && !late) return false
   if (outcome.status === "sent") {
-    change(d, now, { state: "sent", reason: null, messageId: outcome.messageId, link: outcome.link })
+    const { messageId, link } = outcome
+    change(d, now, { state: "sent", reason: null, messageId, link, ...askedTime(d) })
     return true
   }
   if (outcome.status === "unknown") {
-    change(d, now, { state: "unknown", reason: "no_answer" })
+    change(d, now, { state: "unknown", reason: "no_answer", ...askedTime(d) })
     return true
   }
   // Nothing was posted: only these two are tried again without anyone asking.
@@ -138,7 +149,7 @@ export function expireDeliveries(p: { deliveries: StoredDelivery[] }, now: strin
   for (const d of p.deliveries) {
     if (d.state === "pending" && d.notAfter <= now) change(d, now, { state: "failed", reason: "late" })
     else if (d.state === "sending" && d.askedAt && plus(d.askedAt, ANSWER_LOST_MS) <= now)
-      change(d, now, { state: "unknown", reason: "no_answer" })
+      change(d, now, { state: "unknown", reason: "no_answer", ...askedTime(d) })
     else continue
     changed = true
   }
@@ -146,13 +157,19 @@ export function expireDeliveries(p: { deliveries: StoredDelivery[] }, now: strin
 }
 
 const STRENGTH: PromotionDeliveryState[] = ["failed", "pending", "unknown", "sending", "sent"]
-/** The group `from` is now `to`. Of two rows for one group, the one that says most about a message there stays. */
+/**
+ * The group `from` is now `to`. Of two rows for one group, the one that says most about a message there stays. Two in
+ * doubt stay so whatever either attempt answers, as the other may still have posted: a reviewer looks in the group.
+ */
 export function moveDelivery(deliveries: readonly StoredDelivery[], from: number, to: number): StoredDelivery[] {
   const moved = new Map<number, StoredDelivery>()
   for (const d of deliveries) {
     const row = d.telegramId === from ? { ...d, telegramId: to } : d
     const other = moved.get(row.telegramId)
-    if (!other || STRENGTH.indexOf(row.state) > STRENGTH.indexOf(other.state)) moved.set(row.telegramId, row)
+    if (other && inDoubt(other) && inDoubt(row)) {
+      const last = (other.askedAt ?? "") > (row.askedAt ?? "") ? other : row
+      moved.set(row.telegramId, { ...last, ...askedTime(last), state: "unknown", reason: "no_answer", sendId: null })
+    } else if (!other || STRENGTH.indexOf(row.state) > STRENGTH.indexOf(other.state)) moved.set(row.telegramId, row)
   }
   return [...moved.values()]
 }
@@ -204,9 +221,11 @@ export async function deliverPromotions(deps: PromotionDeliveryDependencies, sig
       .catch((err: unknown) => deps.log.error({ err, promotionId: id }, "[PROMOTIONS] expiry failed"))
 
   while (!signal?.aborted && (await deps.isOnNow())) {
+    if (signal?.aborted) return
     const claim = await deps.claim(new Date(), randomUUID())
     if (!claim) return
-    const outcome = await ask(deps, claim)
+    // Stopping since the claim: nobody was asked, so the group is free for the next process.
+    const outcome: DeliveryOutcome = signal?.aborted ? { status: "offline" } : await ask(deps, claim)
     await save(deps, claim, outcome)
     // Every other group would find the same: they wait for the next run.
     if (outcome.status === "offline") return

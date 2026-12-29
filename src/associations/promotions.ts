@@ -416,7 +416,27 @@ export async function withdrawForAssociation(
  * The bot's answer, or a reviewer's, on a group in doubt of a promotion published so: its link, or one group less. With
  * none left it was never published, and is withdrawn as if the bot had not begun.
  */
-async function correctPublication(p: StoredPromotion, at: string, ledger: Pick<Ledger, "book" | "post">) {
+async function correctPublication(
+  p: StoredPromotion,
+  d: StoredDelivery,
+  at: string,
+  ledger: Pick<Ledger, "book" | "post">
+) {
+  if (p.published && mayBePosted(d)) {
+    // Also one a reviewer published by hand: the rest of the list, and a link they gave, stay.
+    const here = (group: { telegramId: number | null }) => group.telegramId === d.telegramId
+    const links = p.published.links.some(here)
+      ? p.published.links.map((link) => (here(link) ? { ...link, url: link.url ?? d.link } : link))
+      : [
+          ...p.published.links,
+          ...destinations(p).flatMap(({ delivery, targetIndex: _, ...group }) =>
+            delivery === d ? [{ ...group, url: d.link }] : []
+          ),
+        ]
+    p.published = { ...p.published, links }
+    return
+  }
+  // Only an association that ended leaves a published promotion in doubt, so the list holds the bot's groups alone.
   p.published = publishedByBot(p)
   if (p.published) return
   const reason = p.transitions.findLast((t) => t.to === "published")?.body ?? ""
@@ -871,8 +891,8 @@ export function createPromotionService(deps: PromotionDependencies) {
       return store.change(promotionId, SYSTEM, async (p, r, _, ledger) => {
         const now = new Date().toISOString()
         const d = p.deliveries.find((row) => row.sendId === sendId)
-        if (!d || !applyOutcome(d, outcome, now, p.status === "scheduled")) return { mail: [], result: false }
-        return { mail: await afterDelivery(p, r, ledger, { actorSub: SYSTEM, at: now }), result: true }
+        if (!d || !applyOutcome(d, outcome, now, p.status)) return { mail: [], result: false }
+        return { mail: await afterDelivery(p, d, r, ledger, { actorSub: SYSTEM, at: now }), result: true }
       })
     },
     /** Closes the groups past their hour, and the attempts nobody waits for any more. */
@@ -892,12 +912,13 @@ export function createPromotionService(deps: PromotionDependencies) {
   /** A group was settled: that may complete the promotion, or correct one already published. */
   async function afterDelivery(
     p: StoredPromotion,
+    d: StoredDelivery,
     r: Record,
     ledger: Ledger,
     by: { actorSub: string; actorName?: string; at: string }
   ): Promise<Mail[]> {
     if (p.status === "published") {
-      await correctPublication(p, by.at, ledger)
+      await correctPublication(p, d, by.at, ledger)
       return []
     }
     return publishIfPosted(p, by) ? notify(p, r, { sub: by.actorSub }, "published", "") : []
@@ -1124,7 +1145,7 @@ export function createPromotionService(deps: PromotionDependencies) {
         settleDelivery(d, at, c.posted, c.url ?? null)
         p.revision++
         p.updatedAt = at
-        return afterDelivery(p, r, ledger, by)
+        return afterDelivery(p, d, r, ledger, by)
       }
       case "markPublished": {
         requireReviewer(v)
