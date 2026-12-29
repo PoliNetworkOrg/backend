@@ -36,6 +36,17 @@ export const SWITCHES = {
     waitsFor: null,
     issue: "https://github.com/PoliNetworkOrg/backend/pull/282",
   },
+  "tg-moderation-translation": {
+    title: "Translate reported and suspicious Telegram messages",
+    description:
+      "When someone reports a message, or the spam filter holds one for review, and it is in neither Italian nor English, sends its text to Azure Translator (Microsoft, in Europe) and shows the English translation on the card, in Telegram and in Admin. Off, no text is sent, and the cards show only the original.",
+    default: false,
+    deletes: false,
+    permanent: true,
+    reviewBy: null,
+    waitsFor: "The backend must have the key and region of an Azure Translator resource.",
+    issue: "https://github.com/PoliNetworkOrg/backend/pull/282",
+  },
   "tg-users-cleanup": {
     title: "Delete old Telegram profiles",
     description:

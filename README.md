@@ -299,6 +299,12 @@ grant) are also in `tg_moderation_items`, so that the dashboard can list the ope
   `error` tells a refusal from a bot that is offline or did not answer in 30 s, in which case the action may still have
   run. A card that already ended is not sent to the bot. The switch `tg-dashboard-actions` (see
   [Switches](#switches)), when off, refuses every press and leaves the cards visible.
+- **`tg.moderation.translate`** gives the bot a reported message, or one under spam review, in English before it posts
+  the card. The language is recognized here (`src/moderation/language.ts`); only a message in neither Italian nor
+  English is sent to Azure Translator, at its Europe endpoint, and only with `AZURE_TRANSLATOR_KEY`,
+  `AZURE_TRANSLATOR_REGION` and the switch `tg-moderation-translation`. The bot shows it on the card and sends it back
+  with the state, as `message.translation`, so it is encrypted and cleared with the message. Any failure answers null: a
+  card never waits more than 4 s for it.
 - **Who sees the cards:** `admin:access` with `tg:moderate`, `tg:moderate:global`, `tg:messages:delete` or
   `tg:grants:manage`. Each item lists the `actions` its viewer may take.
 - **A card ends** when it is decided, when a newer review of the same person in the same group supersedes it, when a ban

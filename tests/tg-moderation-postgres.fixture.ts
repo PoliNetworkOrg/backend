@@ -32,7 +32,13 @@ function report(id: string, over: Partial<ItemSnapshot> = {}): ItemSnapshot {
     chat: GROUP,
     reporter: { id: 502, name: "Ada Lovelace", username: null },
     cardUrl: "https://t.me/c/2685849173/10/77",
-    message: { text: "Guadagna 500€ al giorno", media: null, sentAt: ago(11 * MINUTE), url: "https://t.me/c/1001/5" },
+    message: {
+      text: "Guadagna 500€ al giorno",
+      translation: null,
+      media: null,
+      sentAt: ago(11 * MINUTE),
+      url: "https://t.me/c/1001/5",
+    },
     review: null,
     done: [],
     resolution: null,
@@ -136,6 +142,23 @@ try {
     "ban_all",
   ])
   checked.push("an item is encrypted at rest and lists the actions its viewer's permissions allow")
+
+  // The translation is part of the message: encrypted with it, and missing from the bots and rows that never had one.
+  const translation = { text: "Earn 500 euros a day", from: "es" }
+  const spanish = report("report-es", { target: { id: 604, name: "Lucía", username: null } })
+  const message = { text: "Gana 500€ al día", media: null, sentAt: ago(11 * MINUTE), url: null }
+  await bot.moderation.sync({ ...spanish, message: { ...message, translation } })
+  const stored = () => DB.select().from(ITEMS).where(eq(ITEMS.id, spanish.id))
+  assert.ok(!JSON.stringify(await stored()).includes("Earn"))
+  const shown = async () =>
+    (await moderator.moderation.list({ state: "open" })).items.find((item) => item.id === spanish.id)?.message
+  assert.deepEqual(await shown(), { ...message, translation })
+  await bot.moderation.sync({ ...spanish, version: 2, message })
+  assert.deepEqual(await shown(), { ...message, translation: null })
+  await DB.delete(ITEMS).where(eq(ITEMS.id, spanish.id))
+  assert.deepEqual(await bot.moderation.translate({ text: message.text }), { translation: null })
+  await assert.rejects(owner.moderation.translate({ text: message.text }), { code: "FORBIDDEN" })
+  checked.push("a translation is stored encrypted with its message, and only the bot asks for one")
 
   const outsider = caller(["tg:users:read"])
   await assert.rejects(outsider.moderation.list({ state: "open" }), { code: "FORBIDDEN" })

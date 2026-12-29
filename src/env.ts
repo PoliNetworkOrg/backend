@@ -36,6 +36,9 @@ export const env = createEnv({
     AZURE_CLIENT_ID: z.string().min(1).optional(),
     AZURE_CLIENT_SECRET: z.string().min(1).optional(),
     AZURE_EMAIL_SENDER: z.email().default("noreply@polinetwork.org"),
+    /** Azure Translator, for the messages on Telegram moderation cards. Without both, none is translated. */
+    AZURE_TRANSLATOR_KEY: z.string().min(1).optional(),
+    AZURE_TRANSLATOR_REGION: z.string().min(1).optional(),
     LIVE_MAILER_TOKEN: z.string().min(32).optional(),
     LIVE_PUBLIC_URL: z.url().default("https://live.polinetwork.org"),
     AZURE_BLOB_STORAGE_ACCOUNT: z.string().default("polinetworksa"),
