@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   },
   ticks: 0,
   matcherRuns: 0,
+  promotions: [] as AbortSignal[],
   shortLinks: [] as { name: string; signal: AbortSignal }[],
 }))
 
@@ -23,6 +24,9 @@ vi.mock("@/db", () => ({ DB: { $client: state.client } }))
 vi.mock("@/logger", () => ({ logger: state.logger }))
 vi.mock("@/regulations/config", () => ({ regulationsConfig: { REGULATIONS_RECONCILE_SECONDS: 60 } }))
 vi.mock("@/people", () => ({ people: { deliverPending: async () => state.outbox } }))
+vi.mock("@/associations", () => ({
+  deliverAssociationPromotions: async (signal: AbortSignal) => void state.promotions.push(signal),
+}))
 vi.mock("@/groups/search-refresh", () => ({
   groupSearchRefresher: {
     tick: async () => {
@@ -186,6 +190,7 @@ describe("cron", () => {
       "webhook-deliveries",
       "association-mail",
       "project-mail",
+      "association-promotions",
       "people-mail",
       "soci-mail",
       "soci-daily",
@@ -199,6 +204,7 @@ describe("cron", () => {
       ["0 */10 * * * *", {}],
       ["* * * * * *", { protect: true, interval: 60 }],
       ["0 41 4 * * *", {}],
+      ["0 * * * * *", { protect: true }],
       ["0 * * * * *", { protect: true }],
       ["0 * * * * *", { protect: true }],
       ["0 * * * * *", { protect: true }],
@@ -240,13 +246,24 @@ describe("wiring other lanes' jobs", () => {
   it("ticks the group search refresher every 2 s without overlap, in every server process", async () => {
     const { jobs, scheduler } = fakeScheduler()
     const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
-    expect(handle.jobs).toHaveLength(13)
+    expect(handle.jobs).toHaveLength(14)
     expect(handle.jobs.at(-1)).toBe("group-search-refresh")
     const refresh = jobs.at(-1)
     expect([refresh?.pattern, refresh?.options]).toEqual(["*/2 * * * * *", { protect: true }])
     await refresh?.run()
     expect(state.ticks).toBe(1)
     handle.stop()
+  })
+
+  it("has the bot post the scheduled promotions every minute, with the signal of shutdown", async () => {
+    const { jobs, scheduler } = fakeScheduler()
+    const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
+    await jobs[handle.jobs.indexOf("association-promotions")].run()
+    expect(state.promotions).toEqual([expect.any(AbortSignal)])
+    // As shutdown begins, not once it stops waiting: the bot is not asked for another group meanwhile.
+    expect(state.promotions[0].aborted).toBe(false)
+    handle.stop()
+    expect(state.promotions[0].aborted).toBe(true)
   })
 
   it("runs the group matchers each night", async () => {

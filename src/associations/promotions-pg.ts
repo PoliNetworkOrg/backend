@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { TRPCError } from "@trpc/server"
 import {
   and,
@@ -22,6 +23,7 @@ import {
   associationEvent,
   associationMail,
   associationPromotion,
+  associationPromotionDelivery,
   associationPromotionGroup,
   associationPromotionTransition,
   associationPromotionWhatsappGroup,
@@ -30,16 +32,18 @@ import {
 import type { StoredCreditEntry } from "./credits"
 import { lockedBook, postEntries } from "./credits-pg"
 import { requireLiveAssociationActor } from "./live-actor"
+import { ANSWER_LOST_MS, claimDelivery, deliveryStarted, moveDelivery, type StoredDelivery } from "./promotion-delivery"
 import { byGroup, chosenGroups, type GroupRef, groupKey, knownGroups, uniqueGroups } from "./promotion-groups"
 import {
   BEFORE_PUBLICATION,
+  bookings,
   confirmedGroup,
-  effectiveAt,
   GROUP_GAP_MS,
   type GroupRow,
   HOLDS_GROUPS,
   heldGroups,
   type PromotionStore,
+  publishIfPosted,
   type StoredPromotion,
   sameContent,
   withdrawForAssociation,
@@ -52,7 +56,11 @@ type TransitionRow = typeof associationPromotionTransition.$inferSelect
 
 const DAY_MS = 86_400_000
 
-const toPromotion = (row: Row, transitions: TransitionRow[] = []): StoredPromotion => ({
+const toPromotion = (
+  row: Row,
+  transitions: TransitionRow[] = [],
+  deliveries: StoredDelivery[] = []
+): StoredPromotion => ({
   id: row.id,
   associationId: row.associationId,
   eventId: row.eventId,
@@ -65,6 +73,8 @@ const toPromotion = (row: Row, transitions: TransitionRow[] = []): StoredPromoti
   content: row.content,
   resolution: row.resolution,
   scheduledAt: row.scheduledAt?.toISOString() ?? null,
+  delivery: row.delivery,
+  deliveries,
   published: row.published,
   cost: row.cost,
   createdAt: row.createdAt.toISOString(),
@@ -82,7 +92,7 @@ const toPromotion = (row: Row, transitions: TransitionRow[] = []): StoredPromoti
     data: t.data,
   })),
 })
-const toRow = ({ transitions: _, ...p }: StoredPromotion) => ({
+const toRow = ({ transitions: _, deliveries: __, ...p }: StoredPromotion) => ({
   ...p,
   desiredAt: new Date(p.content.desiredAt),
   deadlineAt: p.content.deadlineAt ? new Date(p.content.deadlineAt) : null,
@@ -97,6 +107,45 @@ async function history(reader: Reader, id: string) {
     .from(associationPromotionTransition)
     .where(eq(associationPromotionTransition.promotionId, id))
     .orderBy(asc(associationPromotionTransition.at))
+}
+/** The bot's groups of these promotions, by promotion. */
+async function deliveriesOf(reader: Reader, ids: string[]): Promise<Map<string, StoredDelivery[]>> {
+  if (!ids.length) return new Map()
+  const rows = await reader
+    .select()
+    .from(associationPromotionDelivery)
+    .where(inArray(associationPromotionDelivery.promotionId, ids))
+    .orderBy(asc(associationPromotionDelivery.promotionId), asc(associationPromotionDelivery.telegramId))
+  const deliveries = new Map<string, StoredDelivery[]>()
+  for (const { promotionId, askedAt, postAt, nextAttemptAt, notAfter, updatedAt, ...row } of rows)
+    deliveries.set(promotionId, [
+      ...(deliveries.get(promotionId) ?? []),
+      {
+        ...row,
+        askedAt: askedAt?.toISOString() ?? null,
+        postAt: postAt.toISOString(),
+        nextAttemptAt: nextAttemptAt.toISOString(),
+        notAfter: notAfter.toISOString(),
+        updatedAt: updatedAt.toISOString(),
+      },
+    ])
+  return deliveries
+}
+/** Under the promotion's lock, which every writer of its groups takes. */
+async function saveDeliveries(tx: Tx, p: StoredPromotion) {
+  await tx.delete(associationPromotionDelivery).where(eq(associationPromotionDelivery.promotionId, p.id))
+  if (p.deliveries.length)
+    await tx.insert(associationPromotionDelivery).values(
+      p.deliveries.map(({ askedAt, postAt, nextAttemptAt, notAfter, updatedAt, ...d }) => ({
+        ...d,
+        promotionId: p.id,
+        askedAt: askedAt ? new Date(askedAt) : null,
+        postAt: new Date(postAt),
+        nextAttemptAt: new Date(nextAttemptAt),
+        notAfter: new Date(notAfter),
+        updatedAt: new Date(updatedAt),
+      }))
+    )
 }
 /** Only the transitions the operation added: the stored ones never change. */
 async function insertTransitions(tx: Tx, p: StoredPromotion, stored: number) {
@@ -186,20 +235,19 @@ async function saveGroups(tx: Tx, p: StoredPromotion) {
     const { table } = BOOKINGS[platform]
     await tx.delete(table).where(eq(table.promotionId, p.id))
   }
-  const held = heldGroups(p)
+  const held = bookings(p)
   if (!held.length) return
   await lockGroups(tx, held)
-  const at = new Date(effectiveAt(p))
   const telegram = held.filter((group) => group.platform === "tg")
   const whatsapp = held.filter((group) => group.platform === "wa")
   if (telegram.length)
     await tx
       .insert(associationPromotionGroup)
-      .values(telegram.map(({ id }) => ({ promotionId: p.id, telegramId: id, at })))
+      .values(telegram.map(({ id, at }) => ({ promotionId: p.id, telegramId: id, at: new Date(at) })))
   if (whatsapp.length)
     await tx
       .insert(associationPromotionWhatsappGroup)
-      .values(whatsapp.map(({ id }) => ({ promotionId: p.id, whatsappId: id, at })))
+      .values(whatsapp.map(({ id, at }) => ({ promotionId: p.id, whatsappId: id, at: new Date(at) })))
 }
 
 const creditLedger = (tx: Tx, associationId: string) => ({
@@ -209,7 +257,8 @@ const creditLedger = (tx: Tx, associationId: string) => ({
 
 /**
  * The association was archived or deleted, in the same transaction and under its row lock: every promotion still open is
- * withdrawn (see `withdrawForAssociation`). No email: no one represents the association any more.
+ * withdrawn, or published where the bot has already posted (see `withdrawForAssociation`). No email: no one represents
+ * the association any more.
  */
 export async function withdrawPromotions(tx: Tx, associationId: string, reason: string) {
   const rows = await tx
@@ -223,12 +272,20 @@ export async function withdrawPromotions(tx: Tx, associationId: string, reason: 
     )
     .orderBy(associationPromotion.id)
     .for("update")
+  const deliveries = await deliveriesOf(
+    tx,
+    rows.map((row) => row.id)
+  )
+  const promotions = rows.map((row) => toPromotion(row, [], deliveries.get(row.id)))
+  // The ones published keep their groups: all locked at once, as one promotion at a time would not follow `byGroup`, and
+  // before the credits, which every transaction takes last.
+  await lockGroups(tx, uniqueGroups(promotions.filter(deliveryStarted).flatMap(heldGroups)))
   const at = new Date().toISOString()
-  for (const row of rows) {
-    const p = toPromotion(row)
+  for (const p of promotions) {
     await withdrawForAssociation(p, reason, at, creditLedger(tx, associationId))
     await tx.update(associationPromotion).set(toRow(p)).where(eq(associationPromotion.id, p.id))
     await insertTransitions(tx, p, 0)
+    await saveDeliveries(tx, p)
     await saveGroups(tx, p)
   }
 }
@@ -259,8 +316,9 @@ export async function movePromotions(tx: Tx, from: string, into: string) {
 
 /**
  * The chat of the Telegram group `from` migrated to a supergroup, whose ID is `to`: the promotions confirmed there follow
- * it, or the 15-day rule would find the new group free. `tx` also removes the group `from`: an approval that waited for
- * its lock finds it gone, and is refused.
+ * it, or the 15-day rule would find the new group free, and so do the bot's posts there. `tx` also removes the group
+ * `from`: an approval that waited for its lock finds it gone, and is refused. A promotion left with nothing to post is
+ * published, without an email: nothing was posted now.
  */
 export async function movePromotionGroup(tx: Tx, from: number, to: number) {
   const locked = async (where: SQL | undefined) =>
@@ -282,9 +340,21 @@ export async function movePromotionGroup(tx: Tx, from: number, to: number) {
   const choosing = sql`${associationPromotion.content} @> ${JSON.stringify({
     targets: [{ groups: [{ platform: "tg", id: from }] }],
   })}::text::jsonb`
+  // Also the ones the bot was to post in, without a booking since they were published without that group.
+  const delivering = exists(
+    tx
+      .select({ id: associationPromotionDelivery.promotionId })
+      .from(associationPromotionDelivery)
+      .where(
+        and(
+          eq(associationPromotionDelivery.promotionId, associationPromotion.id),
+          eq(associationPromotionDelivery.telegramId, from)
+        )
+      )
+  )
   // The promotions first, then the groups, as when a promotion changes. Always `from`, even with no promotion there: an
   // approval may be booking it now.
-  const before = await locked(or(booking, choosing))
+  const before = await locked(or(booking, choosing, delivering))
   const ends: GroupRef[] = [
     { platform: "tg", id: from },
     { platform: "tg", id: to },
@@ -292,6 +362,11 @@ export async function movePromotionGroup(tx: Tx, from: number, to: number) {
   await lockGroups(tx, uniqueGroups([...ends, ...before.flatMap(heldGroups)]))
   // Read again: the approvals that held the lock before have committed, and no other can book `from` any more.
   const rows = [...new Map([...before, ...(await locked(booking))].map((p) => [p.id, p])).values()]
+  // Under the promotions' locks, so that the bot's job neither claims nor answers in between.
+  const deliveries = await deliveriesOf(
+    tx,
+    rows.map((p) => p.id)
+  )
   const moved = <T extends { telegramId: number | null }>(group: T): T =>
     group.telegramId === from ? { ...group, telegramId: to } : group
   for (const p of rows) {
@@ -312,24 +387,30 @@ export async function movePromotionGroup(tx: Tx, from: number, to: number) {
     p.content = { ...p.content, targets }
     if (p.resolution) p.resolution = { ...p.resolution, groups: p.resolution.groups.map(moved) }
     if (p.published) p.published = { ...p.published, links: p.published.links.map(moved) }
+    p.deliveries = moveDelivery(deliveries.get(p.id) ?? [], from, to)
+    publishIfPosted(p, { at: new Date().toISOString() })
     await tx
       .update(associationPromotion)
       .set({
         content: p.content,
         resolution: p.resolution,
         published: p.published,
+        status: p.status,
         // So a save that read the old chat before this is refused, instead of putting it back.
         revision: chose ? p.revision + 1 : p.revision,
+        updatedAt: new Date(p.updatedAt),
       })
       .where(eq(associationPromotion.id, p.id))
+    await insertTransitions(tx, p, 0)
+    await saveDeliveries(tx, p)
     await saveGroups(tx, p)
   }
 }
 
 export function createPromotionStore(db: typeof DB): PromotionStore {
-  const select = async (...where: (SQL | undefined)[]) =>
+  const select = async (reader: Reader, ...where: (SQL | undefined)[]) =>
     (
-      await db
+      await reader
         .select()
         .from(associationPromotion)
         .where(and(...where))
@@ -337,18 +418,30 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
     ).map((row) => toPromotion(row))
   return {
     list: ({ associationId, status, from, to }) =>
-      select(
-        associationId ? eq(associationPromotion.associationId, associationId) : undefined,
-        status ? eq(associationPromotion.status, status) : undefined,
-        from ? gte(associationPromotion.desiredAt, new Date(from)) : undefined,
-        to ? lte(associationPromotion.desiredAt, new Date(to)) : undefined
+      // One snapshot, or an answer saved in between would show a promotion still scheduled with every group posted.
+      db.transaction(
+        async (tx) => {
+          const promotions = await select(
+            tx,
+            associationId ? eq(associationPromotion.associationId, associationId) : undefined,
+            status ? eq(associationPromotion.status, status) : undefined,
+            from ? gte(associationPromotion.desiredAt, new Date(from)) : undefined,
+            to ? lte(associationPromotion.desiredAt, new Date(to)) : undefined
+          )
+          const deliveries = await deliveriesOf(
+            tx,
+            promotions.flatMap((p) => (p.delivery === "bot" ? [p.id] : []))
+          )
+          return promotions.map((p) => ({ ...p, deliveries: deliveries.get(p.id) ?? [] }))
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" }
       ),
     get: (id) =>
       // One snapshot, so that the promotion's status and revision match the history returned with it.
       db.transaction(
         async (tx) => {
           const [row] = await tx.select().from(associationPromotion).where(eq(associationPromotion.id, id))
-          return row ? toPromotion(row, await history(tx, id)) : null
+          return row ? toPromotion(row, await history(tx, id), (await deliveriesOf(tx, [id])).get(id)) : null
         },
         { isolationLevel: "repeatable read", accessMode: "read only" }
       ),
@@ -424,7 +517,9 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
         if (row.associationId !== owner.id)
           throw new TRPCError({ code: "CONFLICT", message: "The promotion changed, reload it" })
         const stored = await history(tx, id)
-        const p = toPromotion(row, stored)
+        const deliveries = (await deliveriesOf(tx, [id])).get(id) ?? []
+        const p = toPromotion(row, stored, structuredClone(deliveries))
+        const booked = bookings(p)
         const { mail, result } = await operation(
           p,
           owner,
@@ -453,7 +548,12 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
         )
         await tx.update(associationPromotion).set(toRow(p)).where(eq(associationPromotion.id, id))
         await insertTransitions(tx, p, stored.length)
-        if (p.status !== row.status || p.scheduledAt !== (row.scheduledAt?.toISOString() ?? null))
+        if (!isDeepStrictEqual(p.deliveries, deliveries)) await saveDeliveries(tx, p)
+        if (
+          p.status !== row.status ||
+          p.scheduledAt !== (row.scheduledAt?.toISOString() ?? null) ||
+          !isDeepStrictEqual(bookings(p), booked)
+        )
           await saveGroups(tx, p)
         if (mail.length) await tx.insert(associationMail).values(mail.map((m) => ({ id: m.id, mail: m })))
         return result
@@ -463,6 +563,7 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
       if (!associationIds.length) return []
       const week = 7 * DAY_MS
       return select(
+        db,
         inArray(associationPromotion.associationId, associationIds),
         or(
           inArray(associationPromotion.status, ["changes_requested", "draft"]),
@@ -489,7 +590,98 @@ export function createPromotionStore(db: typeof DB): PromotionStore {
         })
         .from(associationPromotion)
         .where(inArray(associationPromotion.status, ["submitted", "approved", "scheduled"]))
-      return counts
+      const [toCheck] = await db
+        .select({
+          promotionsToCheck: sql<number>`count(DISTINCT ${associationPromotionDelivery.promotionId})::int`,
+        })
+        .from(associationPromotionDelivery)
+        .innerJoin(associationPromotion, eq(associationPromotion.id, associationPromotionDelivery.promotionId))
+        .innerJoin(associationRegistry, eq(associationRegistry.id, associationPromotion.associationId))
+        .where(
+          and(
+            // The queue does not show a deleted association's.
+            sql`${associationRegistry.state}->>'deletedAt' IS NULL`,
+            or(
+              and(
+                eq(associationPromotion.status, "scheduled"),
+                inArray(associationPromotionDelivery.state, ["failed", "unknown"])
+              ),
+              // The association ended halfway: only a group in doubt still matters.
+              and(eq(associationPromotion.status, "published"), eq(associationPromotionDelivery.state, "unknown"))
+            )
+          )
+        )
+      return { ...counts, promotionsToCheck: toCheck?.promotionsToCheck ?? 0 }
+    },
+    async expiredDeliveries(now) {
+      const rows = await db
+        .selectDistinct({ id: associationPromotionDelivery.promotionId })
+        .from(associationPromotionDelivery)
+        .where(
+          or(
+            and(eq(associationPromotionDelivery.state, "pending"), lte(associationPromotionDelivery.notAfter, now)),
+            and(
+              eq(associationPromotionDelivery.state, "sending"),
+              lte(associationPromotionDelivery.askedAt, new Date(now.getTime() - ANSWER_LOST_MS))
+            )
+          )
+        )
+      return rows.map((row) => row.id)
+    },
+    claimDelivery(now, sendId) {
+      return db.transaction(async (tx) => {
+        const [due] = await tx
+          .select({
+            promotionId: associationPromotion.id,
+            telegramId: associationPromotionDelivery.telegramId,
+            content: associationPromotion.content,
+            notAfter: associationPromotionDelivery.notAfter,
+            associationStatus: sql<string>`${associationRegistry.state}->>'status'`,
+          })
+          .from(associationPromotionDelivery)
+          .innerJoin(associationPromotion, eq(associationPromotion.id, associationPromotionDelivery.promotionId))
+          .innerJoin(associationRegistry, eq(associationRegistry.id, associationPromotion.associationId))
+          .where(
+            and(
+              eq(associationPromotionDelivery.state, "pending"),
+              lte(associationPromotionDelivery.nextAttemptAt, now),
+              gt(associationPromotionDelivery.notAfter, now),
+              eq(associationPromotion.status, "scheduled"),
+              eq(associationPromotion.delivery, "bot")
+            )
+          )
+          .orderBy(
+            asc(associationPromotionDelivery.nextAttemptAt),
+            asc(associationPromotionDelivery.promotionId),
+            asc(associationPromotionDelivery.telegramId)
+          )
+          .limit(1)
+          // Both rows: the promotion, against a command on it; the group, or one claimed since this read would be
+          // claimed again, as nothing changes on its promotion.
+          .for("update", { of: [associationPromotion, associationPromotionDelivery], skipLocked: true })
+        if (!due) return null
+        const { promotionId, telegramId, content, notAfter } = due
+        const d = (await deliveriesOf(tx, [promotionId])).get(promotionId)?.find((row) => row.telegramId === telegramId)
+        if (d?.state !== "pending") return null
+        claimDelivery(d, now.toISOString(), sendId)
+        await tx
+          .update(associationPromotionDelivery)
+          .set({ state: d.state, reason: d.reason, sendId, askedAt: now, attempts: d.attempts, updatedAt: now })
+          .where(
+            and(
+              eq(associationPromotionDelivery.promotionId, promotionId),
+              eq(associationPromotionDelivery.telegramId, telegramId)
+            )
+          )
+        return {
+          promotionId,
+          telegramId,
+          sendId,
+          content,
+          notAfter: notAfter.toISOString(),
+          associationActive: due.associationStatus === "active",
+        }
+      })
     },
   }
 }

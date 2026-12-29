@@ -760,8 +760,8 @@ export const creditAdjustSchema = z.object({
 export const creditSanctionInputSchema = z.object({ id: commandUuid, associationId: commandUuid, reason: creditReason })
 
 // Promotion requests (RRI reg. 4 art. 7): an association asks PoliNetwork to post a message in its channels and groups; a
-// reviewer (`associations:promotions:review`) confirms the Telegram groups, schedules it and marks it published once
-// posted by hand.
+// reviewer (`associations:promotions:review`) confirms the groups, schedules it and marks it published once posted by
+// hand; the bot can post in the Telegram ones.
 export const promotionStatuses = [
   "draft",
   "submitted",
@@ -893,6 +893,46 @@ export const promotionPublishedSchema = z.object({
     })
   ),
 })
+/** Who posts in the promotion's Telegram groups at the scheduled time. WhatsApp groups and channels are always by hand. */
+export const promotionDeliveryMode = z.enum(["manual", "bot"])
+/**
+ * `pending`: waits for its time, or for another attempt. `sending`: the bot was asked. `sent`: posted. `failed`: certainly
+ * not posted, and a reviewer can try again. `unknown`: it may have been posted, and a reviewer has to look.
+ */
+export const promotionDeliveryState = z.enum(["pending", "sending", "sent", "failed", "unknown"])
+/** Why a group is where it is. A client shows one it does not know generically, so reasons can be added here first. */
+export const promotionDeliveryReason = z.enum([
+  // From the bot. `rate_limited`: it cannot send right now, for Telegram's limit or a passing problem of its own (its
+  // Redis, the posters' storage).
+  "not_in_group",
+  "no_rights",
+  "rate_limited",
+  "invalid",
+  /** Not posted within an hour of its time. */
+  "late",
+  /** No bot was connected: still pending. */
+  "offline",
+  /** The bot did not answer, or the backend stopped while it was asking. */
+  "no_answer",
+  /** A reviewer looked, and it was not posted. */
+  "not_posted",
+  "association_inactive",
+  /** The promotion was closed before its turn. */
+  "cancelled",
+])
+export const promotionDeliverySchema = z.object({
+  telegramId: z.number().int(),
+  title: z.string(),
+  state: promotionDeliveryState,
+  /** How many times the bot was asked. */
+  attempts: z.number().int(),
+  messageId: z.number().int().nullable(),
+  link: httpUrl.nullable(),
+  reason: promotionDeliveryReason.nullable(),
+  /** The bot posts there only before this time. */
+  notAfter: z.string(),
+  updatedAt: z.string(),
+})
 export const promotionSchema = z.object({
   id: z.uuid(),
   associationId: z.uuid(),
@@ -923,6 +963,20 @@ export const promotionSchema = z.object({
    * course or level. A warning to look at them, as links and labels are incomplete. Empty in the lists.
    */
   unlinkedGroups: z.array(z.object({ targetIndex: z.number().int(), ...promotionGroupRef })).default([]),
+  /** Who posts it, as scheduled: `manual` before. */
+  delivery: promotionDeliveryMode.default("manual"),
+  /** With `delivery: "bot"`, what everyone may see of each Telegram group: whether it was posted, and the message's link. */
+  posts: z
+    .array(z.object({ telegramId: z.number().int(), title: z.string(), posted: z.boolean(), link: httpUrl.nullable() }))
+    .default([]),
+  /** The same groups for a reviewer; empty for anyone else. */
+  deliveries: z.array(promotionDeliverySchema).default([]),
+  /** For a reviewer: how many groups wait for them, to try again (`failed`) or to look (`unknown`). */
+  deliveryIssues: z
+    .object({ failed: z.number().int().nonnegative(), unknown: z.number().int().nonnegative() })
+    .default({ failed: 0, unknown: 0 }),
+  /** The viewer can schedule it with `delivery: "bot"` now. */
+  canUseBot: z.boolean().default(false),
   /** The viewer reviews promotions (`admin:access` and `associations:promotions:review`). */
   reviewer: z.boolean().default(false),
   /** The viewer's own commands as a representative, as the backend allows them now. */
@@ -964,14 +1018,38 @@ export const promotionCommandSchema = z.discriminatedUnion("action", [
       .default([]),
   }),
   z.object({ ...promotionBase, action: z.literal("reject"), reason }),
-  z.object({ ...promotionBase, action: z.literal("schedule"), at: promotionInstant }),
+  z.object({
+    ...promotionBase,
+    action: z.literal("schedule"),
+    at: promotionInstant,
+    /** `bot`: the bot posts in the confirmed Telegram groups at `at` (`association-promotions-bot`). Otherwise `manual`. */
+    delivery: promotionDeliveryMode.optional(),
+  }),
+  /** The bot tries these `failed` groups again, now. */
+  z.object({
+    ...promotionBase,
+    action: z.literal("retryDelivery"),
+    telegramIds: z.array(z.number().int()).min(1).max(MAX_CONFIRMED_GROUPS),
+  }),
+  /** What a reviewer found in an `unknown` group. */
+  z.object({
+    ...promotionBase,
+    action: z.literal("settleDelivery"),
+    telegramId: z.number().int(),
+    posted: z.boolean(),
+    /** The message's link, when it was posted and has one. */
+    url: httpUrl.nullable().optional(),
+  }),
   z.object({
     ...promotionBase,
     action: z.literal("markPublished"),
     at: promotionInstant,
+    /** One per confirmed group; the ones the bot posted in can be left out, and keep the bot's link. */
     links: z
       .array(z.object({ resolutionIndex: z.number().int().nonnegative(), url: httpUrl.nullable() }))
       .max(MAX_CONFIRMED_GROUPS),
+    /** By `resolutionIndex`: groups the bot did not post in, and nobody will. They leave the publication and are free. */
+    notPosted: z.array(z.number().int().nonnegative()).max(MAX_CONFIRMED_GROUPS).optional(),
   }),
 ])
 /** Before approving or scheduling: the conflicts the 15-day rule would refuse, changing nothing. */
@@ -1046,6 +1124,9 @@ export type PromotionTarget = z.input<typeof promotionTargetSchema>
 export type PromotionContent = Omit<z.infer<typeof promotionContentSchema>, "targets"> & { targets: PromotionTarget[] }
 export type PromotionGroupChoice = z.infer<typeof promotionGroupChoiceSchema>
 export type PromotionTransition = z.infer<typeof promotionTransitionSchema>
+export type PromotionDeliveryMode = z.infer<typeof promotionDeliveryMode>
+export type PromotionDeliveryState = z.infer<typeof promotionDeliveryState>
+export type PromotionDeliveryReason = z.infer<typeof promotionDeliveryReason>
 export type PromotionPublished = z.infer<typeof promotionPublishedSchema>
 export type Promotion = Omit<z.infer<typeof promotionSchema>, "content"> & { content: PromotionContent }
 export type PromotionQueueFilter = z.infer<typeof promotionQueueSchema>
@@ -1121,6 +1202,8 @@ export const homeSchema = z.object({
       promotionsToSchedule: homeCount.optional(),
       /** Scheduled, and past their time without being marked published. */
       promotionsOverdue: homeCount.optional(),
+      /** With a group the bot did not post in, or may have: to try again or to look at. */
+      promotionsToCheck: homeCount.optional(),
     })
     .nullable(),
 })

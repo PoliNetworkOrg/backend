@@ -126,6 +126,18 @@ export const SWITCHES = {
     waitsFor: "The Direttivo must have approved the prices and the semesters on the Crediti page.",
     issue: "https://github.com/PoliNetworkOrg/backend/issues/320",
   },
+  "association-promotions-bot": {
+    title: "Association promotions posted by the bot",
+    description:
+      "A reviewer who schedules a promotion can let the bot post it in its Telegram groups at the scheduled time, and sees what happened in each. Off, no one can choose the bot and nothing is posted, not even the promotions already scheduled: turning it off stops one between a group and the next.",
+    default: false,
+    deletes: false,
+    permanent: true,
+    reviewBy: null,
+    waitsFor:
+      "The bot in use must answer postPromotion (telegram#177): an older one never does, and every group would need a check. Start with one promotion in one group, checked by hand.",
+    issue: "https://github.com/PoliNetworkOrg/backend/issues/322",
+  },
 } as const satisfies SwitchRegistry
 
 export type SwitchName = keyof typeof SWITCHES

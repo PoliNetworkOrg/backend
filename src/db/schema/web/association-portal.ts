@@ -23,6 +23,9 @@ import type {
   EventStatus,
   EventTransition,
   PromotionContent,
+  PromotionDeliveryMode,
+  PromotionDeliveryReason,
+  PromotionDeliveryState,
   PromotionGroupChoice,
   PromotionPublished,
   PromotionStatus,
@@ -224,6 +227,8 @@ export const associationPromotion = createTable.web(
     // The groups and channels the reviewer confirmed at approval.
     resolution: jsonObject<{ groups: PromotionGroupChoice[] }>("resolution"),
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
+    // Who posts it in its Telegram groups: a reviewer by hand, or the bot (`association_promotion_delivery`).
+    delivery: varchar({ length: 8 }).$type<PromotionDeliveryMode>().notNull().default("manual"),
     published: jsonObject<PromotionPublished>("published"),
     // What approval charged in credits; null when credits were off, and before the approval.
     cost: jsonObject<FinalCost>("cost"),
@@ -235,6 +240,7 @@ export const associationPromotion = createTable.web(
       "web_association_promotion_status",
       sql`${t.status} IN ('draft', 'submitted', 'changes_requested', 'approved', 'scheduled', 'published', 'rejected', 'withdrawn')`
     ),
+    check("web_association_promotion_delivery_mode", sql`${t.delivery} IN ('manual', 'bot')`),
     index("web_association_promotion_association_idx").on(t.associationId, t.updatedAt.desc()),
     index("web_association_promotion_queue_idx").on(t.status, t.desiredAt),
   ]
@@ -305,6 +311,42 @@ export const associationPromotionWhatsappGroup = createTable.web(
       columns: [t.promotionId, t.whatsappId],
     }),
     index("web_association_promotion_whatsapp_group_idx").on(t.whatsappId, t.at),
+  ]
+)
+// What the bot posts: one row per Telegram group of a promotion scheduled with it, written only under the promotion's
+// lock (see "Posts by the bot" in docs/associations/README.md).
+export const associationPromotionDelivery = createTable.web(
+  "association_promotion_delivery",
+  {
+    promotionId: uuid("promotion_id")
+      .notNull()
+      .references(() => associationPromotion.id),
+    telegramId: bigint("telegram_id", { mode: "number" }).notNull(),
+    state: varchar({ length: 8 }).$type<PromotionDeliveryState>().notNull(),
+    // The times the bot was asked, its last ID and when: never the same ID twice.
+    attempts: integer().notNull().default(0),
+    sendId: uuid("send_id"),
+    askedAt: timestamp("asked_at", { withTimezone: true }),
+    messageId: bigint("message_id", { mode: "number" }),
+    link: text(),
+    reason: varchar({ length: 24 }).$type<PromotionDeliveryReason>(),
+    // The scheduled time, or when a reviewer asked to try again: the 15-day rule counts from it.
+    postAt: timestamp("post_at", { withTimezone: true }).notNull(),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull(),
+    // An hour after `postAt`, or the promotion's deadline if it comes first.
+    notAfter: timestamp("not_after", { withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({
+      name: "web_association_promotion_delivery_pk",
+      columns: [t.promotionId, t.telegramId],
+    }),
+    check(
+      "web_association_promotion_delivery_state",
+      sql`${t.state} IN ('pending', 'sending', 'sent', 'failed', 'unknown')`
+    ),
+    index("web_association_promotion_delivery_state_idx").on(t.state, t.nextAttemptAt),
   ]
 )
 // Portal-wide settings the Direttivo writes, one row per key (`supportContacts`).

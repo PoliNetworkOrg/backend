@@ -16,12 +16,15 @@ import {
 import type { OpenWork, WorkTracker } from "./runtime/work"
 import { recordJobAge } from "./telemetry"
 
-/** A recurring job. `run` handles its own errors; its signal aborts when shutdown stops waiting for it. */
+/**
+ * A recurring job. `run` handles its own errors; its signal aborts when shutdown stops waiting for it. `stopping` aborts
+ * earlier, as shutdown begins: a job that works through a queue starts nothing more.
+ */
 export type ScheduledJob = {
   readonly name: string
   readonly pattern: string
   readonly options?: CronOptions
-  readonly run: (signal: AbortSignal) => Promise<void>
+  readonly run: (signal: AbortSignal, stopping: AbortSignal) => Promise<void>
 }
 
 /** Starts calling `run` on `pattern`: croner in production, a fake in tests. */
@@ -46,13 +49,13 @@ export function schedule(
   deps: { readonly work: WorkTracker; readonly scheduler?: Scheduler }
 ): CronHandle {
   const scheduler = deps.scheduler ?? croner
-  let stopped = false
+  const stopping = new AbortController()
   const kinds = new Set(jobs.map((job) => `cron:${job.name}`))
   const handles = jobs.map((job) =>
     scheduler(job.pattern, job.options ?? {}, async () => {
-      if (stopped) return
+      if (stopping.signal.aborted) return
       try {
-        await deps.work.run(`cron:${job.name}`, job.run)
+        await deps.work.run(`cron:${job.name}`, (signal) => job.run(signal, stopping.signal))
       } catch (err) {
         logger.error(err, `[CRON] ${job.name}`)
       }
@@ -61,8 +64,8 @@ export function schedule(
   return {
     jobs: jobs.map((job) => job.name),
     stop() {
-      if (stopped) return
-      stopped = true
+      if (stopping.signal.aborted) return
+      stopping.abort()
       for (const handle of handles) handle.stop()
       logger.info("[CRON] stopped scheduling")
     },
@@ -137,7 +140,12 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
       },
     },
     // The delivery-state worker on the process runtime (src/runtime/association-delivery.ts).
-    { name: "association-mail", pattern: "0 * * * * *", options: { protect: true }, run: deps.associationDelivery },
+    {
+      name: "association-mail",
+      pattern: "0 * * * * *",
+      options: { protect: true },
+      run: (signal) => deps.associationDelivery(signal),
+    },
     {
       // The Progetti portal's outcome emails (src/projects/mail-outbox.ts), queued with each decision.
       name: "project-mail",
@@ -149,6 +157,21 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
           await deliverProjectMail()
         } catch (err) {
           logger.error(err, "[CRON] Project mail outbox")
+        }
+      },
+    },
+    {
+      // The promotions scheduled with the bot. A run lasts as long as its groups take: one at a time, up to a minute each.
+      name: "association-promotions",
+      pattern: "0 * * * * *",
+      options: { protect: true },
+      // One group may take longer than shutdown waits: none is asked for once it begins.
+      run: async (_signal, stopping) => {
+        try {
+          const { deliverAssociationPromotions } = await import("./associations")
+          await deliverAssociationPromotions(stopping)
+        } catch (err) {
+          logger.error(err, "[CRON] Association promotions")
         }
       },
     },

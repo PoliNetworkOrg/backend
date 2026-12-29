@@ -35,7 +35,7 @@ export const profile: Profile = {
 /** For the parts of the home that are not about promotions. */
 export const noPromotions = {
   forHome: async () => [],
-  counts: async () => ({ promotions: 0, promotionsToSchedule: 0, promotionsOverdue: 0 }),
+  counts: async () => ({ promotions: 0, promotionsToSchedule: 0, promotionsOverdue: 0, promotionsToCheck: 0 }),
 }
 export function harness(
   options: {

@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest"
 import { DEFAULT_CREDIT_RULES } from "@/associations/credits"
 import type { Context } from "@/trpc"
 import { content, eventHarness, harness, owner, partner, profile, staff } from "./associations-fixture"
-import { infoGroup, manager, promotion, promotionHarness, WHATSAPP } from "./associations-promotions-fixture"
+import { inDays, infoGroup, manager, promotion, promotionHarness, WHATSAPP } from "./associations-promotions-fixture"
 
 const audited: Record<string, unknown>[] = []
 vi.mock("@/audit/store", () => ({
@@ -485,6 +485,33 @@ describe("Promotion API", () => {
       code: "FORBIDDEN",
     })
     await expect(someone.firstFreeDate({ associationId, groups, at })).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
+
+  it("records whom the bot was told to post for, and what a reviewer said of a group", async () => {
+    const { t, router, associationId } = await setup()
+    t.botSwitch.on = true
+    const id = await t.approved(associationId)
+    const reviewer = router.createCaller(as("reviewer", ["admin:access", "associations:promotions:review"]))
+    audited.length = 0
+    const revision = () => t.promotionRows.get(id)!.revision
+    const { telegramId } = infoGroup[0]
+    await reviewer.command({ id, revision: revision(), action: "schedule", at: inDays(0), delivery: "bot" })
+    const claim = async () => (await t.promotions.claimDelivery(new Date(), randomUUID()))!
+    await t.promotions.recordDelivery(await claim(), { status: "unknown" })
+    await reviewer.command({ id, revision: revision(), action: "settleDelivery", telegramId, posted: false })
+    await reviewer.command({ id, revision: revision(), action: "retryDelivery", telegramIds: [telegramId] })
+    await t.promotions.recordDelivery(await claim(), { status: "unknown" })
+    const url = "https://t.me/c/1/2"
+    await reviewer.command({ id, revision: revision(), action: "settleDelivery", telegramId, posted: true, url })
+    await vi.waitFor(() => expect(audited).toHaveLength(4))
+    expect(audited.map((e) => [e.input, (e.after as { deliveries: unknown }).deliveries])).toEqual([
+      [{ id, action: "schedule", delivery: "bot" }, [{ telegramId, state: "pending" }]],
+      [{ id, action: "settleDelivery", telegramId, posted: false }, [{ telegramId, state: "failed" }]],
+      [{ id, action: "retryDelivery" }, [{ telegramId, state: "pending" }]],
+      [{ id, action: "settleDelivery", telegramId, posted: true }, [{ telegramId, state: "sent" }]],
+    ])
+    expect(audited.at(-1)?.after).toMatchObject({ status: "published" })
+    expect(await reviewer.get({ id })).toMatchObject({ posts: [{ telegramId, posted: true, link: url }] })
   })
 
   it("records the confirmed WhatsApp groups apart from Telegram's", async () => {

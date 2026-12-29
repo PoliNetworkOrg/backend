@@ -687,6 +687,13 @@
       "when": 1798581236286,
       "tag": "0097_blog_post_images",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798583426141,
+      "tag": "0098_promotion_bot_delivery",
+      "breakpoints": true
     }
   ]
 }

@@ -47,14 +47,12 @@ export function createAssociationPromotionRouter(
         return { id }
       }),
     command: user
-      .meta(audit.full({ fields: ["action", "id", "internal"], target }))
+      .meta(audit.full({ fields: ["action", "id", "internal", "delivery", "telegramId", "posted"], target }))
       .input(C.promotionCommandSchema)
       .output(C.refSchema)
       .mutation(async ({ ctx, input }) => {
-        const { id, associationId, from, to, targets, groups, whatsappGroups, credits } = await promotions.command(
-          ctx.viewer,
-          input
-        )
+        const { id, associationId, from, to, targets, groups, whatsappGroups, credits, deliveries } =
+          await promotions.command(ctx.viewer, input)
         ctx.audit.set({
           target: { type: "web.association.promotion", id },
           before: { associationId, status: from },
@@ -65,6 +63,8 @@ export function createAssociationPromotionRouter(
             groups,
             ...(whatsappGroups.length > 0 && { whatsappGroups }),
             ...(credits && { credits }),
+            // What the command left in each of the bot's groups. The job's own changes are not in the audit log.
+            ...(deliveries && { deliveries }),
           },
         })
         return { id }

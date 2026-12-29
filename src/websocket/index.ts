@@ -30,12 +30,16 @@ export type WebSocketServerOptions = {
     /** Whether the user holds the permission now: it can change while they are connected. */
     can: (user: DashboardUser, permission: string) => boolean
   }
+  /** How long to wait for the bot to post a promotion. Tests shorten it. */
+  postPromotionTimeoutMs?: number
 }
 
 /** A missing acknowledgement must not hang the request that triggered the emit. */
 const ACK_TIMEOUT_MS = 10_000
 /** A press waits for the other actions on the same person, and a network ban for its queue. */
 const PRESS_TIMEOUT_MS = 30_000
+/** The bot keeps its wait under 45 seconds: past this it is gone, and may have posted. */
+const POST_PROMOTION_TIMEOUT_MS = 60_000
 
 export const engine = new Engine()
 
@@ -218,6 +222,24 @@ export class WebSocketServer {
           res(answer)
         }
       })
+    })
+  }
+
+  async postPromotion(data: Telegram.PostPromotion): Promise<Telegram.PostPromotionAnswer | { status: "offline" }> {
+    const tgSocket = this.telegramSocket("postPromotion")
+    if (!tgSocket) return { status: "offline" }
+
+    return new Promise((res) => {
+      tgSocket
+        .timeout(this.options.postPromotionTimeoutMs ?? POST_PROMOTION_TIMEOUT_MS)
+        .emit("postPromotion", data, (timeout, answer) => {
+          if (timeout) {
+            logger.error({ err: timeout, sendId: data.sendId, chatId: data.chatId }, "[WS] No answer to a promotion")
+            res({ status: "unknown" })
+          } else {
+            res(answer)
+          }
+        })
     })
   }
 }
