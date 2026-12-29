@@ -469,7 +469,7 @@ describe("Promotion API", () => {
 
   it("records the credits an approval charged and a rejection gave back", async () => {
     const { t, router, associationId } = await setup()
-    await t.credits.saveRules(manager, { ...DEFAULT_CREDIT_RULES, enabled: true })
+    t.credit.rules = { ...DEFAULT_CREDIT_RULES, enabled: true }
     const { current } = await t.credits.overview(manager)
     await t.credits.openPeriod(manager, { period: current, dryRun: false })
     const id = await t.submitted(associationId, { targets: [{ kind: "levelGeneral", level: "bachelor" }] })
@@ -540,12 +540,14 @@ describe("Credit API", () => {
   }
 
   it("records what changed in which account, never the reasons, and not what changed nothing", async () => {
-    const { router, associationId } = await setup()
+    const { t, router, associationId } = await setup()
+    t.credit.rules = ON
+    const dearer = { ...ON, costs: { ...ON.costs, examGroup: 100 } }
     const direttivo = router.createCaller(as("manager", MANAGE))
     const { current } = await direttivo.overview()
     audited.length = 0
-    expect(await direttivo.saveRules({ rules: ON, from: DEFAULT_CREDIT_RULES })).toEqual(ON)
-    await direttivo.saveRules({ rules: ON, from: ON })
+    expect(await direttivo.saveRules({ rules: dearer, from: ON })).toEqual(dearer)
+    await direttivo.saveRules({ rules: dearer, from: dearer })
     await direttivo.openPeriod({ period: current, dryRun: true })
     // Opened again it gives nothing, and records nothing.
     for (const alreadyOpen of [false, true])
@@ -565,7 +567,7 @@ describe("Credit API", () => {
     for (let i = 0; i < 2; i++) expect(await direttivo.sanction(sanction)).toEqual({ associationId })
     await vi.waitFor(() => expect(audited).toHaveLength(5))
     expect(audited.map((e) => [e.action, e.targetType, e.targetId, e.input, e.before, e.after])).toEqual([
-      ["saveRules", "web.association.creditRules", null, {}, DEFAULT_CREDIT_RULES, ON],
+      ["saveRules", "web.association.creditRules", null, {}, ON, dearer],
       [
         "openPeriod",
         "web.association.creditPeriod",
