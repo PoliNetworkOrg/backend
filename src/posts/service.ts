@@ -978,7 +978,7 @@ export function createPostsService({
             .select({ bodyIt: postVersions.bodyIt, bodyEn: postVersions.bodyEn, imageIds: postVersions.imageIds })
             .from(postVersions)
             .where(eq(postVersions.id, row.versionId))
-          return { ...summary, ...bodies, images: await imagesOf(tx, row.id, imageIds) }
+          return { id: row.id, ...summary, ...bodies, images: await imagesOf(tx, row.id, imageIds) }
         }, SNAPSHOT)
       },
 

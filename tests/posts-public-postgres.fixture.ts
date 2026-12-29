@@ -158,7 +158,7 @@ await withMigrationDatabase("posts_public", async (db) => {
       assert.deepEqual(post.tags, [{ slug: "novita", nameIt: "Novità", nameEn: "News" }])
       assert.deepEqual(await web.index(), [{ slug: "articolo", updatedAt: at }])
       assert.deepEqual(await web.tags.published(), [{ slug: "novita", nameIt: "Novità", nameEn: "News", posts: 1 }])
-      const { bodyIt: _it, bodyEn: _en, images: _images, ...summary } = post
+      const { id: _id, bodyIt: _it, bodyEn: _en, images: _images, ...summary } = post
       assert.deepEqual(await web.list({ tag: "novita" }), { items: [summary], total: 1 })
 
       // Published again, then changed: only what was published shows, tags included.
@@ -257,7 +257,10 @@ await withMigrationDatabase("posts_public", async (db) => {
       const [id] = ids
       await admin.setSlug({ id, revision: 2, slug: "secondo" })
       await admin.setSlug({ id, revision: 2, slug: "terzo" })
-      for (const slug of ["uno-it", "secondo", "terzo"]) assert.equal((await web.get({ slug })).slug, "terzo", slug)
+      for (const slug of ["uno-it", "secondo", "terzo"]) {
+        const post = await web.get({ slug })
+        assert.deepEqual([post.id, post.slug], [id, "terzo"], slug)
+      }
       const { urlIt, urlEn } = await admin.get({ id })
       assert.deepEqual(
         [urlIt, urlEn],

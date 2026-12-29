@@ -1301,7 +1301,7 @@ subject, an email address or a reviewer's note.
 | Procedure | What it gives |
 | --- | --- |
 | `web.posts.list` | A page of posts without their bodies, by first publication, the newest first. An unknown `tag` gives none |
-| `web.posts.get` | One post, by its address or by one it had |
+| `web.posts.get` | One post, by its address or by one it had, with the `id` that never changes |
 | `web.posts.index` | Every address with its last change, for the sitemap |
 | `web.posts.tags.published` | The tags of the published posts, and how many each has |
 | `web.posts.preview` | The draft that a preview link shows |

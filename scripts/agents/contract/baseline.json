@@ -6567,6 +6567,7 @@
             "width": "number"
           }
         },
+        "id": "string",
         "images": {
           "[]": {
             "copies": {

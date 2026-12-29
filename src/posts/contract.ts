@@ -298,6 +298,8 @@ export const publicPostSummarySchema = z.object({
 })
 export type PublicPostSummary = z.infer<typeof publicPostSummarySchema>
 export const publicPostSchema = publicPostSummarySchema.extend({
+  /** Never changes, unlike the address: a feed tells the posts apart by it. */
+  id: z.uuid(),
   bodyIt: z.string(),
   bodyEn: z.string(),
   /** The images of both bodies, by the id in their `image:<id>` addresses. The cover may be among them. */
@@ -305,7 +307,7 @@ export const publicPostSchema = publicPostSummarySchema.extend({
 })
 export type PublicPost = z.infer<typeof publicPostSchema>
 /** A draft in the shape of a published post, with what it still lacks: any text can be empty. */
-export const postPreviewSchema = publicPostSchema.extend({
+export const postPreviewSchema = publicPostSchema.omit({ id: true }).extend({
   slug: z.string().nullable(),
   authorName: z.string().nullable(),
   /** Null until the post has been online: a date that is only scheduled isn't told. */
