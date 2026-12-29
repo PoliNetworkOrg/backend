@@ -30,7 +30,7 @@ export type DirectoryGroup = GroupRef & {
   hide: boolean
   /** The courses its labels are about. */
   courses: number[]
-  /** The levels whose general groups it is one of, from its labels. */
+  /** The levels whose general groups it is one of, from its labels: none when one of them names a course. */
   levels: CatalogueCourse["level"][]
   /** The exams it is linked to; with a course, that course's edition only. */
   exams: { examCode: string; courseCode: number | null }[]
@@ -149,6 +149,7 @@ export async function readDirectoryGroups(
         .innerJoin(groupLabels, eq(groupLabels.id, groupLabelCourses.labelId))
         .where(inArray(groupLabels.label, paths))
     : []
+  const ofCourse = new Set<string>()
   for (const { key, label } of labelled) {
     const group = found.get(key)
     if (!group) continue
@@ -157,7 +158,10 @@ export async function readDirectoryGroups(
     group.courses.push(...about.map((row) => row.courseCode))
     // Only `didattica.<school>.<level>`: a label under it names a course, even before it is linked to one.
     const [root, , level, course] = label.split(".")
-    if (root === "didattica" && level && !course && Object.hasOwn(LEVELS, level)) group.levels.push(LEVELS[level])
+    if (root !== "didattica" || !level) continue
+    if (course) ofCourse.add(key)
+    else if (Object.hasOwn(LEVELS, level)) group.levels.push(LEVELS[level])
   }
+  for (const [key, group] of found) if (ofCourse.has(key)) group.levels = []
   return found
 }

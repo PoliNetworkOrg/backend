@@ -308,19 +308,21 @@ try {
   await sql`INSERT INTO tg_group_label_relations (group_id, label_id) VALUES (61, ${cohorts[0].id}), (62, ${cohorts[1].id})`
   const ofCohorts = await readDirectoryGroups(db, [tg(61), tg(62)])
   assert.deepEqual([ofCohorts.get("tg:61")?.courses, ofCohorts.get("tg:62")?.courses], [[531], [358]])
-  // Only a level's own label makes a general group: one under it names a course, also before it is linked to any.
+  // Only a level's own label makes a general group: one under it names a course, also before it is linked to any, and
+  // also on a group that has the level's label too (66).
   const ofLevel = await sql`INSERT INTO common_group_labels (label, created_by_sub)
     VALUES ('didattica.3i.triennale', 'staff'), ('didattica.3i.triennale.nuovo', 'staff'),
       ('didattica.3i.triennale.altro.26-27', 'staff') RETURNING id`
   await sql`INSERT INTO tg_group_label_relations (group_id, label_id)
-    VALUES (63, ${ofLevel[0].id}), (64, ${ofLevel[1].id}), (65, ${ofLevel[2].id})`
-  const general = await readDirectoryGroups(db, [tg(60), tg(63), tg(64), tg(65)])
+    VALUES (63, ${ofLevel[0].id}), (64, ${ofLevel[1].id}), (65, ${ofLevel[2].id}),
+      (66, ${ofLevel[0].id}), (66, ${ofLevel[1].id})`
+  const general = await readDirectoryGroups(db, [tg(60), tg(63), tg(64), tg(65), tg(66)])
   assert.deepEqual(
-    [60, 63, 64, 65].map((id) => {
+    [60, 63, 64, 65, 66].map((id) => {
       const group = general.get(`tg:${id}`)
       return group && isLinkedToTarget(group, { kind: "levelGeneral", level: "bachelor" }, [], new Map())
     }),
-    [false, true, false, false]
+    [false, true, false, false, false]
   )
   assert.deepEqual((await promotions.get(reviewer, wanted.id)).unlinkedGroups, [{ targetIndex: 0, ...tg(60) }])
   // A request saved before groups could be chosen.
