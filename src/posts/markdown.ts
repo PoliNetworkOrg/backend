@@ -7,7 +7,7 @@ import type { MarkdownProblem } from "./contract"
 /** Something in a body that a post can't contain, and the line it is on. */
 export type MarkdownIssue = { problem: MarkdownProblem; line: number }
 /** An uploaded image a body shows: `![alternative text](image:123)`. */
-export type MarkdownImage = { id: number; line: number }
+export type MarkdownImage = { id: number; line: number; hasAlt: boolean }
 
 /** Enough to correct a body by, whatever was pasted into it. */
 export const MAX_ISSUES = 20
@@ -77,7 +77,7 @@ export function readMarkdown(source: string): { issues: MarkdownIssue[]; images:
     if (node.type === "image") {
       const id = imageId(node.url)
       if (id === null) issues.push({ problem: "IMAGE_ADDRESS", line })
-      else images.push({ id, line })
+      else images.push({ id, line, hasAlt: Boolean(node.alt?.trim()) })
     }
     // Reversed, so that they are read in the order of the text.
     if ("children" in node) nodes.push(...node.children.toReversed())

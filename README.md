@@ -238,6 +238,9 @@ With the [switch](#switches) `regulations-compile-cleanup` on (off by default) i
 preview compiles that nobody used for 30 days, with their PDFs, in batches of 200. A draft's current and last good
 compile stay, like any PDF that a version or a diff uses.
 
+With the switch `post-images-cleanup` on (off by default) it also deletes the [blog](#blog)'s images that no draft has shown
+for 7 days and no version shows, with their files, in batches of 100.
+
 With the switch `tg-users-cleanup` on (off by default) it also deletes the profiles in `tg_users` (ID, name, username,
 language) of the Telegram users the bot has not seen for 365 days (`TG_USERS_RETENTION_DAYS`). The bot saves a profile
 again when its owner writes a message with text or a caption in a group, and that starts the 365 days over; joining,
@@ -248,8 +251,8 @@ that the dashboard and the bot show the ID, until the person writes again.
 The published privacy policy states this period. `tg_removed_user_days` keeps the past days of
 [new Telegram users](#dashboard-counts) whole.
 
-Both cleanups read their switch in the database before each batch: turning it off stops a run after the batch in progress,
-and neither runs while it can't be read. `src/retention-rules.ts` says what they delete, for them and for the count that
+These three cleanups read their switch in the database before each batch: turning it off stops a run after the batch in progress,
+and none runs while it can't be read. `src/retention-rules.ts` says what they delete, for them and for the count that
 Admin shows before one is turned on.
 
 ## Switches
@@ -1263,12 +1266,27 @@ never changed afterwards. Saving changes only the draft, so the website keeps th
   again always succeeds, so a lost answer can be retried.
 - **`publish`** refuses a draft with something missing (`INCOMPLETE`), and names every missing text in `error.data.issues`:
   title, summary and body in both languages, and the cover's alternative text if there is a cover. An English text that is
-  the same as the Italian one counts as missing.
+  the same as the Italian one counts as missing. It names the images without alternative text too, by their line.
 - **Dates.** `at` schedules a post that isn't online. No job is needed: a version is online once `published_at` has passed,
   so **every public read must check it**. `first_published_at` never changes once it has passed. A post that is online
   changes at once and keeps both dates.
 - **Author's name.** `publish` reads it from Auth's directory and saves it in the version, so a public read never waits for
   Auth. An account without a name can't have a post published (`AUTHOR_WITHOUT_NAME`).
+
+**Images.** `images.upload` takes a PNG or JPEG up to 10 MiB for a post the caller can edit, 20 an hour for each account.
+Its content decides what it is, not its name. The file itself is never stored: only WebP copies up to 1920 pixels wide and
+a JPEG for link previews, in the public Blob container, without the metadata (a photo says where it was taken). An
+image belongs to one post, and is deleted with it.
+
+- **`image_ids`** has every image that a draft or a version shows, cover included, read from the bodies when the draft is
+  saved. `admin.get` finds the draft's `images` by it.
+- **Unused ones** go at night, 7 days after the draft stopped showing them, or after the upload if it never did
+  (`POST_IMAGES_RETENTION_DAYS`, so that removing one can be undone), with the [switch](#switches)
+  `post-images-cleanup` on (off by default). One that any version ever published shows stays, even if the post is offline or
+  shows it no more. Each batch holds up the blog's writes while it deletes its rows, so a draft can't start showing an
+  image that is going. The files are deleted after the rows: one that can't be is logged with its address
+  (`[posts] could not delete an image's file`), and nothing shows it. A process that stops in between leaves the files
+  without a log line.
 
 **Addresses.** `/blog/<slug>`, the same in both languages, by the projects' rule. A post without one gets it from its
 Italian title when it is published (`suggestedSlug` shows it before). An address that was online stays in `web_post_slugs`,

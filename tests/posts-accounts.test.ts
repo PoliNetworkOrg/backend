@@ -15,7 +15,9 @@ vi.mock("@/idp/merged-subjects", () => ({
 }))
 vi.mock("@/db", () => ({ DB: {} }))
 vi.mock("@/logger", () => ({ logger: { warn: vi.fn() } }))
+vi.mock("@/posts/image-files", () => ({ storeImageFile: vi.fn(), removeImageFiles: vi.fn() }))
 vi.mock("@/associations", () => ({
+  reserveImageUpload: vi.fn(),
   associationContact: async (sub: string) => ({ name: sub === "ada" ? "Ada" : undefined }),
 }))
 vi.mock("@/posts/router", () => ({ createPostsRouter: vi.fn() }))

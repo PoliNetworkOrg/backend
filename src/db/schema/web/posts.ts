@@ -12,7 +12,9 @@ import {
   uuid,
 } from "drizzle-orm/pg-core"
 import { authorSubColumns, timeColumns } from "@/db/columns"
+import type { PostImageCopy } from "@/posts/contract"
 import { createTable } from "../create-table"
+import { jsonObject } from "./association-portal"
 
 const at = (name: string) => timestamp(name, { withTimezone: true, mode: "date" })
 
@@ -32,10 +34,12 @@ const contentColumns = () => ({
   /** Markdown, checked when it is saved (`src/posts/markdown.ts`). */
   bodyIt: text("body_it").notNull().default(""),
   bodyEn: text("body_en").notNull().default(""),
-  /** An uploaded image, null for none. PoliNetworkOrg/backend#324 adds the images' table. */
+  /** One of the post's images (`web_post_images`), null for none. */
   coverImageId: integer("cover_image_id"),
   coverAltIt: text("cover_alt_it").notNull().default(""),
   coverAltEn: text("cover_alt_en").notNull().default(""),
+  /** Every image it shows, the cover too, read from the bodies when they are saved: the cleanup keeps these. */
+  imageIds: ids("image_ids").notNull().default(sql`'{}'`),
 })
 
 /**
@@ -99,6 +103,29 @@ export const postVersions = createTable.web(
     createdAt: at("created_at").notNull(),
   },
   (t) => [index("web_post_versions_post_idx").on(t.postId)]
+)
+
+/** The images uploaded for each post. The file someone chose is never stored, only smaller copies of it. */
+export const postImages = createTable.web(
+  "post_images",
+  {
+    id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    postId: uuid("post_id")
+      .notNull()
+      .references(() => posts.id, { onDelete: "cascade" }),
+    /** Of the uploaded image, the way up it is shown. */
+    width: integer().notNull(),
+    height: integer().notNull(),
+    /** WebP, the narrowest first. */
+    copies: jsonObject<PostImageCopy[]>("copies").notNull(),
+    /** A 1200×630 JPEG, for the link previews of a post that has this cover. */
+    linkPreviewUrl: text("link_preview_url").notNull(),
+    uploadedBySub: text("uploaded_by_sub").notNull(),
+    /** When the draft last stopped showing it, or when it was uploaded: the cleanup leaves time to undo. */
+    unusedSince: at("unused_since").notNull().defaultNow(),
+    createdAt: at("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("web_post_images_post_idx").on(t.postId)]
 )
 
 export const postTags = createTable.web("post_tags", {

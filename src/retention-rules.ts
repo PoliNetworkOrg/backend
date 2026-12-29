@@ -1,10 +1,11 @@
 import { and, lt, type SQL, sql } from "drizzle-orm"
 import type { AnyPgColumn } from "drizzle-orm/pg-core"
-import { REGULATIONS_COMPILE_RETENTION_DAYS, TG_USERS_RETENTION_DAYS } from "./constants"
+import { POST_IMAGES_RETENTION_DAYS, REGULATIONS_COMPILE_RETENTION_DAYS, TG_USERS_RETENTION_DAYS } from "./constants"
 import { compileRefs, compiles, draftCompiles } from "./db/schema/regulations"
 import { auditLog } from "./db/schema/tg/audit-log"
 import { grants } from "./db/schema/tg/grants"
 import { users } from "./db/schema/tg/users"
+import { postImages, posts, postVersions } from "./db/schema/web/posts"
 
 /**
  * What the cleanups behind a switch delete, shared by the cleanups (`./retention.ts`) and by the counts shown before one
@@ -46,3 +47,12 @@ export const unusedCompiles = (now: Date, keeps: SQL = sql`true`): SQL =>
   sql`${compiles.createdAt} < ${compilesCutoff(now)}
     and not exists (select 1 from ${compileRefs} where ${compileRefs.hash} = ${compiles.hash} and ${keeps})
     and ${noDraftShows(compiles.hash)}`
+
+/** The blog's images that `cleanPostImages` deletes: neither the draft nor any version of their post shows them. */
+export const unusedPostImages = (now: Date): SQL =>
+  sql`${postImages.unusedSince} < ${daysBefore(now, POST_IMAGES_RETENTION_DAYS).toISOString()}
+    and not exists (select 1 from ${posts} where ${posts.id} = ${postImages.postId} and ${postImages.id} = any(${posts.imageIds}))
+    and not exists (
+      select 1 from ${postVersions} where ${postVersions.postId} = ${postImages.postId}
+        and ${postImages.id} = any(${postVersions.imageIds})
+    )`

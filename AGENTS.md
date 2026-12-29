@@ -45,7 +45,7 @@ architecture checks and those suites. Add `--explain` to see the plan and why, `
 | Regulations | [regulations-dev](docs/regulations-dev.md), [documents](docs/regulations-documents.md) | `bun run check:changed` |
 | Associations | [associations](docs/associations/README.md) | `bun run check:changed` |
 | Progetti portal (owners, claims, new projects, proposals, invitations) | [projects](docs/projects/README.md) | `bun run test tests/project-portal-router.test.ts` |
-| Blog posts and tags, and the Markdown they allow | [README: Blog](README.md#blog), [blog](docs/blog.md) | `bun run test tests/posts-markdown.test.ts tests/posts-accounts.test.ts tests/posts-postgres.test.ts` |
+| Blog posts and tags, and the Markdown they allow | [README: Blog](README.md#blog), [blog](docs/blog.md) | `bun run test tests/posts-markdown.test.ts tests/posts-images.test.ts tests/posts-accounts.test.ts tests/posts-postgres.test.ts` |
 
 ## Rules for every change
 

@@ -7,6 +7,7 @@ import {
   cleanAuditLog,
   cleanMessages,
   cleanModerationItems,
+  cleanPostImages,
   cleanProjectVerifications,
   cleanRegulationsCompiles,
   cleanTelegramUsers,
@@ -92,6 +93,7 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
         await cleanAuditEvents(options)
         await cleanProjectVerifications(options)
         await cleanRegulationsCompiles(options)
+        await cleanPostImages(options)
         logger.info("[CRON] end")
       },
     },

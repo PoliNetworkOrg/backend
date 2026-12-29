@@ -1,8 +1,9 @@
-import { associationContact } from "@/associations"
+import { associationContact, reserveImageUpload } from "@/associations"
 import { DB } from "@/db"
 import { idp } from "@/idp"
 import { formerSubjects, resolveSubject } from "@/idp/merged-subjects"
 import { logger } from "@/logger"
+import { removeImageFiles, storeImageFile } from "./image-files"
 import { createPostsRouter } from "./router"
 import { createPostsService, fail } from "./service"
 
@@ -23,7 +24,10 @@ export const postsService = createPostsService({
       return accounts.find((account) => account.sub === current)?.name.trim() || null
     },
   },
-  // Until PoliNetworkOrg/backend#324 there is nowhere to upload an image, so a post can't show any.
-  uploadedImages: async () => new Set(),
+  images: {
+    reserve: reserveImageUpload("web:post-image-upload", "Image upload is temporarily unavailable"),
+    store: storeImageFile,
+    remove: removeImageFiles,
+  },
 })
 export const postsRouter = createPostsRouter(postsService)

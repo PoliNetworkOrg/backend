@@ -22,6 +22,13 @@ export const POST_LIMITS = {
   tags: 10,
 } as const
 
+/** The largest image file, and how many pixels it can have: more than a 48 megapixel phone photo. */
+export const MAX_POST_IMAGE_BYTES = 10 * 1024 * 1024
+export const MAX_POST_IMAGE_PIXELS = 50_000_000
+export const MAX_POST_IMAGE_SIDE = 20_000
+/** The most pixels of a progressive JPEG or an interlaced PNG, which have to be decoded whole in memory. */
+export const MAX_POST_PROGRESSIVE_IMAGE_PIXELS = 16_000_000
+
 /** Pages of the website under `/blog`: a draft's preview is `/blog/anteprima/<token>`. */
 export const RESERVED_POST_SLUGS = ["anteprima"] as const
 
@@ -38,12 +45,16 @@ export const POST_REASONS = [
   "POST_ID_TAKEN",
   /** The draft changed since it was read: reload it. */
   "STALE_REVISION",
-  /** Texts missing to publish, all of them in `error.data.issues`. */
+  /** Texts, or images' alternative texts, missing to publish: all of them in `error.data.issues`. */
   "INCOMPLETE",
   /** A body contains what a post can't, each with its line in `error.data.issues`. */
   "INVALID_MARKDOWN",
   /** The cover is not an image uploaded for this post. */
   "COVER_NOT_FOUND",
+  /** The file isn't a readable PNG or JPEG, or has too many pixels. */
+  "INVALID_IMAGE",
+  /** The account uploaded too many images in the last hour. A tRPC `TOO_MANY_REQUESTS`. */
+  "TOO_MANY_UPLOADS",
   "TAG_NOT_FOUND",
   /** Another post has, or had, this address, or the website uses it for something else. */
   "SLUG_TAKEN",
@@ -80,10 +91,13 @@ export const MARKDOWN_PROBLEMS = [
   "TOO_COMPLEX",
 ] as const
 export type MarkdownProblem = (typeof MARKDOWN_PROBLEMS)[number]
-/** One of `error.data.issues`: `missing` is empty, or an English text identical to the Italian one. */
+/**
+ * One of `error.data.issues`: `missing` is empty, or an English text identical to the Italian one; `missingAlt` is an
+ * image without alternative text on that line of a body, which can be saved but not published.
+ */
 export type PostIssue =
   | { field: PostField; problem: "missing" }
-  | { field: PostField; problem: MarkdownProblem; line: number }
+  | { field: PostField; problem: MarkdownProblem | "missingAlt"; line: number }
 
 const storedText = <T extends z.ZodType<string>>(schema: T) =>
   schema
@@ -160,6 +174,10 @@ export const publishSchema = postRevisionSchema.extend({
   at: z.iso.datetime({ offset: true }).optional(),
 })
 export const setSlugSchema = postRevisionSchema.extend({ slug: postSlugSchema })
+/** Sent as a form (`FormData`): the post's `id` and the `file`. */
+export const uploadImageSchema = postRefSchema.extend({
+  file: z.file().min(1).max(MAX_POST_IMAGE_BYTES).mime(["image/png", "image/jpeg"]),
+})
 export const listPostsSchema = z.object({
   state: postStateSchema.optional(),
   author: z.string().min(1).max(200).optional(),
@@ -174,6 +192,21 @@ export const listPostsSchema = z.object({
 const personSchema = z.object({ sub: z.string(), name: z.string().nullable() })
 export const tagSchema = z.object({ id: idSchema, slug: z.string(), nameIt: z.string(), nameEn: z.string() })
 export type PostTag = z.infer<typeof tagSchema>
+
+const imageCopySchema = z.object({ url: z.url(), width: z.int().positive(), height: z.int().positive() })
+export type PostImageCopy = z.infer<typeof imageCopySchema>
+/** An uploaded image: a body shows it as `![alternative text](image:<id>)`. */
+export const postImageSchema = z.object({
+  id: idSchema,
+  /** Of the uploaded image, for its proportions: no copy is larger. */
+  width: z.int().positive(),
+  height: z.int().positive(),
+  /** WebP, the narrowest first: at least one. */
+  copies: z.array(imageCopySchema),
+  /** A 1200×630 JPEG cropped around the centre, for the link previews when it is the cover. */
+  linkPreviewUrl: z.url(),
+})
+export type PostImage = z.infer<typeof postImageSchema>
 
 /** A post without its texts, as the list shows it and every change returns it. */
 export const postSummarySchema = z.object({
@@ -216,6 +249,10 @@ export const postDetailSchema = postSummarySchema.extend({
   reviewNote: z.object({ text: z.string(), by: personSchema, at }).nullable(),
   /** Texts still missing to publish. */
   missing: z.array(z.enum(POST_FIELDS)),
+  /** The bodies' images without alternative text, also needed to publish, by their line. */
+  missingAlts: z.array(z.object({ field: z.enum(["bodyIt", "bodyEn"]), line: z.int().positive() })),
+  /** The images the draft shows, its cover too. */
+  images: z.array(postImageSchema),
   /** What the caller can do to it. */
   can: z.object({ edit: z.boolean(), publish: z.boolean(), setSlug: z.boolean(), delete: z.boolean() }),
 })

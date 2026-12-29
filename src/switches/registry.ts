@@ -59,6 +59,17 @@ export const SWITCHES = {
       "The dates of use must be complete, 30 days after they started being saved in production: not before 23 January 2027.",
     issue: "https://github.com/PoliNetworkOrg/backend/pull/290",
   },
+  "post-images-cleanup": {
+    title: "Delete unused blog images",
+    description:
+      "Every night, deletes the images uploaded for a blog post that its draft hasn't shown for 7 days and no version ever published shows, with their files.",
+    default: false,
+    deletes: true,
+    permanent: false,
+    reviewBy: "2027-06-30",
+    waitsFor: null,
+    issue: "https://github.com/PoliNetworkOrg/backend/issues/324",
+  },
   "groups-click-signals": {
     title: "Rank groups by clicks",
     description:

@@ -6499,6 +6499,21 @@
       },
       "type": "mutation"
     },
+    "web.posts.images.upload": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "web.posts.tags.create": {
       "audit": {
         "capture": "full"

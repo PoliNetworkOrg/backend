@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import type { Actor } from "@polinetwork/auth-kit"
-import type { PostDraft } from "@/posts/contract"
+import type { PostDraft, PostImage } from "@/posts/contract"
+import type { ImageFile } from "@/posts/images"
 import type { PostsDependencies } from "@/posts/service"
 import type { ReasonIssue } from "@/utils/reason"
 import { withMigrationDatabase } from "./fixtures/migration-postgres"
@@ -23,10 +24,11 @@ await withMigrationDatabase("posts", async (db) => {
   const { DB, SCHEMA } = await import("@/db")
   try {
     const { and, asc, eq, sql } = await import("drizzle-orm")
+    const { default: sharp } = await import("sharp")
     const { createPostsService, fail } = await import("@/posts/service")
     const { createPostsRouter } = await import("@/posts/router")
     const { formerSubjects, invalidateMergedSubjects, resolveSubject } = await import("@/idp/merged-subjects")
-    const { posts, postSlugs, postVersions } = await import("@/db/schema/web/posts")
+    const { postImages, posts, postSlugs, postVersions } = await import("@/db/schema/web/posts")
 
     const names = new Map(["ada", "bruno", "carla", "lead", "it"].map((sub) => [sub, `Nome ${sub}`]))
     const directory = { up: true }
@@ -42,10 +44,21 @@ await withMigrationDatabase("posts", async (db) => {
       currentName: async (sub) =>
         directory.up ? (names.get(await resolveSubject(sub)) ?? null) : fail("DIRECTORY_UNAVAILABLE"),
     }
-    // Image 7 belongs to whichever post asks, and no other exists.
-    const uploadedImages: PostsDependencies["uploadedImages"] = async (_tx, _post, ids) =>
-      new Set(ids.filter((id) => id === 7))
-    const router = createPostsRouter(createPostsService({ db: DB, accounts, uploadedImages, now: () => now }))
+    /** The stored files, by address. `room` is how many more it takes, `uploads` how many more an account can send. */
+    const storage = { files: new Map<string, ImageFile>(), room: Infinity, uploads: Infinity }
+    const images: PostsDependencies["images"] = {
+      reserve: async () => storage.uploads-- > 0,
+      store: async (file) => {
+        if (storage.room-- <= 0) throw new Error("storage is down")
+        const url = `https://files.example.org/${randomUUID()}.${file.extension}`
+        storage.files.set(url, file)
+        return url
+      },
+      remove: async (urls) => {
+        for (const url of urls) assert.ok(storage.files.delete(url), `${url} is deleted once`)
+      },
+    }
+    const router = createPostsRouter(createPostsService({ db: DB, accounts, images, now: () => now }))
     const as = (sub: string, ...permissions: string[]) =>
       router.createCaller({
         auth: {
@@ -100,6 +113,16 @@ await withMigrationDatabase("posts", async (db) => {
       assert.deepEqual(await caller.admin.saveDraft({ id, revision: 0, draft }), { id, revision: 1 })
       return id
     }
+    const png = await sharp({ create: { width: 700, height: 350, channels: 3, background: "#1156ae" } })
+      .png()
+      .toBuffer()
+    const upload = (caller: Caller, id: string, file = new File([png], "a.png", { type: "image/png" })) => {
+      const form = new FormData()
+      form.set("id", id)
+      form.set("file", file)
+      return caller.images.upload(form)
+    }
+    const filesOf = (image: PostImage) => [...image.copies.map((copy) => copy.url), image.linkPreviewUrl]
     const published = async (id: string) => {
       const [row] = await DB.select({ version: postVersions })
         .from(posts)
@@ -141,6 +164,7 @@ await withMigrationDatabase("posts", async (db) => {
       const attempts: Record<string, (caller: Caller, id: string) => Promise<unknown>> = {
         get: (c, id) => c.admin.get({ id }),
         saveDraft: (c, id) => c.admin.saveDraft({ id, revision: 1, draft: text("Nuovo") }),
+        uploadImage: (c, id) => upload(c, id),
         requestReview: (c, id) => c.admin.requestReview({ id, revision: 1 }),
         withdrawReview: (c, id) => c.admin.withdrawReview({ id }),
         sendBack: (c, id) => c.admin.sendBack({ id, note: "Da rivedere" }),
@@ -176,7 +200,7 @@ await withMigrationDatabase("posts", async (db) => {
       const anywhere = ["list", "tags.list"]
       const writerOwn = only(
         ...anywhere,
-        ...["get", "create", "saveDraft", "requestReview", "withdrawReview", "setSlug", "delete"]
+        ...["get", "create", "saveDraft", "uploadImage", "requestReview", "withdrawReview", "setSlug", "delete"]
       )
       const publisher = [...anywhere, "get", "pendingCount", "sendBack", "publish", "unpublish", "setSlugOnline"]
       const callers: [string, string[], { own: Record<string, string>; other: Record<string, string> }][] = [
@@ -191,7 +215,7 @@ await withMigrationDatabase("posts", async (db) => {
               ...only(...anywhere, "create"),
               // Somebody else's post might as well not exist.
               ...Object.fromEntries(
-                ["get", "saveDraft", "requestReview", "withdrawReview", "setSlug", "setSlugOnline"]
+                ["get", "saveDraft", "uploadImage", "requestReview", "withdrawReview", "setSlug", "setSlugOnline"]
                   .concat("delete", "deleteOnline")
                   .map((name) => [name, "POST_NOT_FOUND"])
               ),
@@ -267,7 +291,7 @@ await withMigrationDatabase("posts", async (db) => {
         await missing({ ...full, titleEn: full.titleIt, summaryEn: "Un  riassunto", bodyEn: `${full.bodyIt}\n` }),
         ["titleEn", "summaryEn", "bodyEn"]
       )
-      const cover = { imageId: 7, altIt: "Il cortile", altEn: "" }
+      const cover = { imageId: (await upload(ada, id)).id, altIt: "Il cortile", altEn: "" }
       assert.deepEqual(await missing({ ...full, cover }), ["coverAltEn"])
       assert.deepEqual(await missing({ ...full, cover: { ...cover, altIt: "" } }), ["coverAltIt", "coverAltEn"])
       assert.equal(await published(id), undefined)
@@ -277,9 +301,10 @@ await withMigrationDatabase("posts", async (db) => {
       await ada.admin.saveDraft({ id, revision, draft })
       assert.equal((await lead.admin.publish({ id, revision: revision + 1 })).state, "published")
       assert.equal((await published(id))?.coverAltEn, "The courtyard")
+      const { id: imageId } = await upload(ada, await write(ada, text("Altro")))
       assert.equal(
         await reason(
-          ada.admin.saveDraft({ id, revision: revision + 1, draft: { ...draft, cover: { ...cover, imageId: 8 } } })
+          ada.admin.saveDraft({ id, revision: revision + 1, draft: { ...draft, cover: { ...cover, imageId } } })
         ),
         "COVER_NOT_FOUND"
       )
@@ -512,12 +537,14 @@ await withMigrationDatabase("posts", async (db) => {
     // Bodies.
     {
       const id = await write(ada, text("Markdown"))
+      const own = await upload(ada, id)
+      const other = await upload(ada, await write(ada, text("Un altro")))
       const save = (body: Partial<PostDraft>) =>
         ada.admin.saveDraft({ id, revision: 1, draft: { ...text("Markdown"), ...body } })
       const refused = await failure(
         save({
           bodyIt: "Testo\n\n<script>alert(1)</script>\n\n[qui](javascript:alert(1))",
-          bodyEn: "# Title\n\n![x](https://example.org/x.png) ![y](image:8) ![z](image:7)",
+          bodyEn: `# Title\n\n![x](https://example.org/x.png) ![y](image:${other.id}) ![z](image:${own.id})`,
         })
       )
       assert.deepEqual([refused.code, refused.reason], ["BAD_REQUEST", "INVALID_MARKDOWN"])
@@ -530,14 +557,14 @@ await withMigrationDatabase("posts", async (db) => {
       ])
       assert.equal((await ada.admin.get({ id })).revision, 1)
       // Twenty for each body, whatever they are.
-      const many = "![x](image:1)\n\n".repeat(21)
+      const many = `![x](image:${other.id})\n\n`.repeat(21)
       const capped = await failure(save({ bodyIt: `# Uno\n\n${many}`, bodyEn: many }))
       const fields = capped.issues?.map((issue) => `${issue.field} ${issue.problem}`) ?? []
       assert.equal(fields[0], "bodyIt HEADING_LEVEL")
       assert.equal(fields.filter((field) => field === "bodyIt IMAGE_NOT_FOUND").length, 19)
       assert.equal(fields.filter((field) => field === "bodyEn IMAGE_NOT_FOUND").length, 20)
       assert.equal(fields.length, 40)
-      await save({ bodyIt: "![Il cortile](image:7)" })
+      await save({ bodyIt: `![Il cortile](image:${own.id})` })
       for (const draft of [
         { titleIt: "x".repeat(151) },
         { summaryEn: "x".repeat(401) },
@@ -548,6 +575,112 @@ await withMigrationDatabase("posts", async (db) => {
         assert.equal(await reason(save(draft)), "BAD_REQUEST")
     }
     checked.push("raw HTML, other sites' images and unsafe links are refused, with their line")
+
+    // Images.
+    {
+      await DB.delete(posts)
+      storage.files.clear()
+      const id = await write(ada, text("Foto"))
+      const image = await upload(ada, id)
+      assert.deepEqual(
+        [image.width, image.height, image.copies.map((copy) => [copy.width, copy.height])],
+        [
+          700,
+          350,
+          [
+            [640, 320],
+            [700, 350],
+          ],
+        ]
+      )
+      assert.deepEqual([...storage.files.keys()].sort(), filesOf(image).sort())
+      const [stored] = await DB.select().from(postImages)
+      assert.deepEqual([stored.postId, stored.uploadedBySub, stored.createdAt], [id, "ada", now])
+
+      // Refused without a file or a row left behind.
+      const svg = new File(["<svg/>"], "a.svg", { type: "image/svg+xml" })
+      assert.equal(await reason(upload(ada, id, svg)), "BAD_REQUEST")
+      assert.equal(await reason(upload(ada, id, new File(["<svg/>"], "a.png", { type: "image/png" }))), "INVALID_IMAGE")
+      storage.uploads = 0
+      const limited = await failure(upload(ada, id))
+      assert.deepEqual([limited.code, limited.reason], ["TOO_MANY_REQUESTS", "TOO_MANY_UPLOADS"])
+      storage.uploads = Infinity
+      storage.room = 2
+      await assert.rejects(upload(ada, id), /storage is down/)
+      storage.room = Infinity
+      // The post is deleted while its image is being stored.
+      const gone = await write(ada, text("Eliminato"))
+      const store = images.store
+      images.store = async (file) => {
+        await DB.delete(posts).where(eq(posts.id, gone))
+        return store(file)
+      }
+      assert.equal(await reason(upload(ada, gone)), "POST_NOT_FOUND")
+      images.store = store
+      assert.deepEqual([...storage.files.keys()].sort(), filesOf(image).sort())
+      assert.equal(await DB.$count(postImages), 1)
+
+      // A draft can be saved without alternative text, not published. Two images: a body in each language, one the cover.
+      const cover = await upload(ada, id)
+      const unused = await upload(ada, id)
+      const draft = {
+        ...text("Foto"),
+        bodyIt: `Testo\n\n![](image:${image.id})\n\n![Il cortile](image&colon;${image.id} "Ieri")`,
+        bodyEn: `![ ](image:${image.id})`,
+        cover: { imageId: cover.id, altIt: "Aula", altEn: "" },
+      }
+      await ada.admin.saveDraft({ id, revision: 1, draft })
+      const detail = await ada.admin.get({ id })
+      assert.deepEqual(detail.images, [image, cover])
+      assert.deepEqual(detail.missing, ["coverAltEn"])
+      assert.deepEqual(detail.missingAlts, [
+        { field: "bodyIt", line: 3 },
+        { field: "bodyEn", line: 1 },
+      ])
+      const refused = await failure(lead.admin.publish({ id, revision: 2 }))
+      assert.equal(refused.reason, "INCOMPLETE")
+      assert.deepEqual(refused.issues, [
+        { field: "coverAltEn", problem: "missing" },
+        { field: "bodyIt", problem: "missingAlt", line: 3 },
+        { field: "bodyEn", problem: "missingAlt", line: 1 },
+      ])
+      // Like the other problems, no more than 20 for each body.
+      const many = { ...draft, bodyIt: `![](image:${image.id})\n\n`.repeat(30) }
+      await ada.admin.saveDraft({ id, revision: 2, draft: many })
+      const listed = (await ada.admin.get({ id })).missingAlts
+      assert.deepEqual(
+        [listed.length, listed[19], listed[20]],
+        [21, { field: "bodyIt", line: 39 }, { field: "bodyEn", line: 1 }]
+      )
+      assert.equal((await failure(lead.admin.publish({ id, revision: 3 }))).issues?.length, 22)
+      await ada.admin.saveDraft({ id, revision: 3, draft })
+      const complete = {
+        ...draft,
+        bodyIt: `![Il cortile](image:${image.id})`,
+        bodyEn: `![The courtyard](image:${image.id})`,
+        cover: { ...draft.cover, altEn: "Classroom" },
+      }
+      await ada.admin.saveDraft({ id, revision: 4, draft: complete })
+      await lead.admin.publish({ id, revision: 5 })
+      assert.deepEqual((await published(id))?.imageIds.sort(), [image.id, cover.id].sort())
+      // Removing one starts its days, so that the cleanup leaves time to undo; the others keep theirs.
+      const unusedSince = async () =>
+        (await DB.select().from(postImages).orderBy(asc(postImages.id))).map((row) => row.unusedSince.toISOString())
+      const uploadedAt = inHours(0)
+      later(24)
+      // What only an older version shows isn't in the draft any more, but it is in that version.
+      await ada.admin.saveDraft({ id, revision: 5, draft: text("Senza foto") })
+      assert.deepEqual(await unusedSince(), [inHours(0), inHours(0), uploadedAt])
+      assert.deepEqual((await ada.admin.get({ id })).images, [])
+      assert.deepEqual((await published(id))?.imageIds.length, 2)
+
+      // Deleting the post deletes every file, also of an image it never showed.
+      assert.equal(storage.files.size, [image, cover, unused].flatMap(filesOf).length)
+      await it.admin.delete({ id })
+      assert.equal(storage.files.size, 0)
+      assert.equal(await DB.$count(postImages), 0)
+    }
+    checked.push("images are stored in smaller copies, need alternative text to be published, and go with their post")
 
     // Tags.
     {
@@ -618,6 +751,7 @@ await withMigrationDatabase("posts", async (db) => {
       await ada.admin.create({ id })
       await ada.admin.create({ id })
       await ada.admin.saveDraft({ id, revision: 0, draft })
+      const image = await upload(ada, id)
       await ada.admin.requestReview({ id, revision: 1 })
       await ada.admin.requestReview({ id, revision: 1 })
       await lead.admin.sendBack({ id, note: "SEGRETO" })
@@ -630,6 +764,7 @@ await withMigrationDatabase("posts", async (db) => {
         rows.map((row) => [row.action, row.outcome]),
         [
           ["admin.create", "success"],
+          ["images.upload", "success"],
           ["admin.requestReview", "success"],
           ["admin.sendBack", "success"],
           ["admin.publish", "success"],
@@ -637,6 +772,9 @@ await withMigrationDatabase("posts", async (db) => {
           ["admin.delete", "success"],
         ]
       )
+      const [uploaded] = rows.filter((row) => row.action === "images.upload")
+      assert.deepEqual([uploaded.targetType, uploaded.targetId, uploaded.input], ["web.post", id, { id }])
+      assert.deepEqual(uploaded.after, { imageId: image.id, width: 700, height: 350 })
       const [published] = rows.filter((row) => row.action === "admin.publish")
       assert.deepEqual([published.targetType, published.targetId], ["web.post", id])
       assert.equal(published.targetLabel, draft.titleIt)
