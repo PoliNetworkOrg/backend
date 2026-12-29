@@ -11,6 +11,7 @@ import {
   associationPromotion,
   associationRegistry,
 } from "@/db/schema/web/association-portal"
+import { readSwitch } from "@/switches/store-pg"
 import type { CreditRules } from "./contract"
 import { pgCourseCatalogue } from "./courses"
 import {
@@ -29,13 +30,18 @@ import type { Record } from "./service"
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 type Reader = Pick<Tx, "select">
 
+/**
+ * The rules in force. `enabled` is the switch `association-credits`, read here from its row: a charge must not depend on
+ * the value in memory, a few seconds old. The one stored with the rules only says what it was when they were saved.
+ */
 async function readRules(reader: Reader): Promise<CreditRules> {
+  const enabled = await readSwitch(reader, "association-credits")
   const [row] = await reader
     .select({ rules: associationCreditRules.rules })
     .from(associationCreditRules)
     .orderBy(desc(associationCreditRules.id))
     .limit(1)
-  return row?.rules ?? DEFAULT_CREDIT_RULES
+  return { ...(row?.rules ?? DEFAULT_CREDIT_RULES), enabled }
 }
 const readOpened = async (reader: Reader) =>
   (
@@ -139,8 +145,11 @@ export function createCreditStore(db: typeof DB): CreditStore {
         // One save at a time, so that each records the rules it replaced; never halfway through an opening.
         await lockPeriods(tx, "exclusive")
         const before = await readRules(tx)
+        if (rules.enabled !== before.enabled)
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Turn credits on and off in Switches" })
         if (isDeepStrictEqual(before, rules)) return { before, changed: false }
-        if (from && !isDeepStrictEqual(before, from))
+        // Not a change of the rules: the switch may have moved since they were read.
+        if (from && !isDeepStrictEqual(before, { ...from, enabled: before.enabled }))
           throw new TRPCError({ code: "CONFLICT", message: "The credit rules changed in the meantime" })
         await tx.insert(associationCreditRules).values({ rules, actorSub: actor })
         return { before, changed: true }

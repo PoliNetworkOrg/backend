@@ -738,12 +738,34 @@ describe("Managing credits", () => {
     await expect(t.credits.saveRules(manager, { ...ON, bonus: { amount: 100, courseCodes: [999] } })).rejects.toThrow(
       "Unknown course 999"
     )
-    expect(await t.credits.saveRules(manager, ON)).toEqual({ rules: ON, before: DEFAULT_CREDIT_RULES, changed: true })
-    expect(await t.credits.saveRules(manager, ON)).toMatchObject({ changed: false })
+    const longer = { ...DEFAULT_CREDIT_RULES, sanctionSemesters: 3 }
+    expect(await t.credits.saveRules(manager, longer)).toEqual({
+      rules: longer,
+      before: DEFAULT_CREDIT_RULES,
+      changed: true,
+    })
+    expect(await t.credits.saveRules(manager, longer)).toMatchObject({ changed: false })
     // Made on rules someone else has changed since.
-    const off = { ...ON, enabled: false }
-    await expect(t.credits.saveRules(manager, off, DEFAULT_CREDIT_RULES)).rejects.toMatchObject({ code: "CONFLICT" })
-    expect(await t.credits.rules()).toEqual(ON)
-    expect(await t.credits.saveRules(manager, off, ON)).toMatchObject({ changed: true })
+    const shorter = { ...longer, sanctionSemesters: 1 }
+    await expect(t.credits.saveRules(manager, shorter, DEFAULT_CREDIT_RULES)).rejects.toMatchObject({
+      code: "CONFLICT",
+    })
+    expect(await t.credits.rules()).toEqual(longer)
+    expect(await t.credits.saveRules(manager, shorter, longer)).toMatchObject({ changed: true })
+  })
+
+  it.each([true, false])("changes the prices, not whether credits are on (now %s)", async (enabled) => {
+    const t = promotionHarness()
+    const now = { ...DEFAULT_CREDIT_RULES, enabled }
+    t.credit.rules = now
+    await expect(t.credits.saveRules(manager, { ...now, enabled: !enabled }, now)).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Turn credits on and off in Switches",
+    })
+    expect(await t.credits.rules()).toEqual(now)
+    // The switch may have been flipped since the page was loaded: that is no conflict.
+    const dearer = { ...now, costs: { ...now.costs, examGroup: 100 } }
+    expect(await t.credits.saveRules(manager, dearer, { ...now, enabled: !enabled })).toMatchObject({ changed: true })
+    expect(await t.credits.rules()).toEqual(dearer)
   })
 })

@@ -7,7 +7,10 @@ import type { SwitchDefinition, SwitchRegistry } from "./registry"
 
 /* The switches' values: README.md, "Switches". */
 
-/** A value and who decided it. A null `changedBy` is a value copied from an environment variable by an earlier release. */
+/**
+ * A value and who decided it. A null `changedBy` is a value an earlier release copied from an environment variable, or a
+ * migration from another setting.
+ */
 export type SwitchValue = { on: boolean; reason: string | null; changedBy: string | null; changedAt: Date }
 export type StoredSwitch = SwitchValue & { name: string }
 

@@ -61,7 +61,7 @@ function fail(code: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST", mess
   throw new TRPCError({ code, message })
 }
 
-/** The rules the migration seeds: the RRI's, off until the Direttivo turns them on. */
+/** The rules the migration seeds: the RRI's. `enabled` is the switch's default. */
 export const DEFAULT_CREDIT_RULES: CreditRules = {
   enabled: false,
   semesterGrant: 300,
@@ -438,8 +438,8 @@ export function releaseEntries(book: CreditBook, promotionId: string, by: By) {
 export type CreditStore = {
   rules(): Promise<CreditRules>
   /**
-   * Adds the rules as the latest, unless they are the same; returns those before them. Refuses when those in force are
-   * no longer `from`, the ones the change was made on.
+   * Adds the rules as the latest, unless they are the same; returns those before them. Refuses another `enabled`, which
+   * only the switch changes, and when those in force are no longer `from`, the ones the change was made on.
    */
   saveRules(rules: CreditRules, actor: string, from?: CreditRules): Promise<{ before: CreditRules; changed: boolean }>
   /** An association's credits, in one snapshot. */

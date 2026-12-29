@@ -262,6 +262,8 @@ exist. They are on or off for everyone. Settings that differ per deployment (URL
 - **`switches.isOn(name)`** answers from memory, for work on a request. While the database is unreachable the last values
   stay. **`await switches.isOnNow(name)`** asks the database, for jobs that delete data: if it can't answer, the switch
   counts as off.
+- **`readSwitch(tx, name)`** (`src/switches/store-pg.ts`) reads the row in the caller's own transaction, for a check that
+  must agree with what the transaction writes, such as [association credits](docs/associations/README.md#credits).
 - **`switches.list`** (`audit:read`) shows every switch with its last change. **`switches.set`** (`switches:manage`) changes
   one: it needs a reason and the state the caller saw, on or off, and answers `CONFLICT` if it is in the other one by then
   (not if it was changed and changed back). Turning on a

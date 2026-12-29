@@ -111,7 +111,9 @@ export function promotionHarness() {
     rules: async () => structuredClone(credit.rules),
     async saveRules(rules, _actor, from) {
       const before = credit.rules
-      if (from && !isDeepStrictEqual(before, rules) && !isDeepStrictEqual(before, from))
+      if (rules.enabled !== before.enabled)
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Turn credits on and off in Switches" })
+      if (from && !isDeepStrictEqual(before, rules) && !isDeepStrictEqual(before, { ...from, enabled: before.enabled }))
         throw new TRPCError({ code: "CONFLICT", message: "The credit rules changed in the meantime" })
       credit.rules = structuredClone(rules)
       return { before, changed: JSON.stringify(before) !== JSON.stringify(rules) }
