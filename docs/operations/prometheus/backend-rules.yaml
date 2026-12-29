@@ -202,18 +202,18 @@ groups:
           owner: "backend on-call; fallback contacts in the runbook"
           mitigation: "Look for a synchronous hot path in the slow-call log and traces."
       - alert: BackendMemoryNearLimit
-        expr: process_resident_memory_bytes{job="polinetwork-backend"} > 0.85 * 512 * 1024 * 1024
+        expr: process_resident_memory_bytes{job="polinetwork-backend"} > 0.85 * 1024 * 1024 * 1024
         for: 10m
         labels:
           severity: "warning"
           service: "polinetwork-backend"
           team: "backend"
         annotations:
-          summary: "Resident memory above 85% of the 512 MiB limit"
+          summary: "Resident memory above 85% of the 1 GiB limit"
           runbook_url: "https://github.com/PoliNetworkOrg/backend/blob/main/docs/operations/incident-runbook.md#memory"
           dashboard_url: "https://monitoring.polinetwork.org/d/pn-backend"
           owner: "backend on-call; fallback contacts in the runbook"
-          mitigation: "Compare with the last release; the pod limit is 512 MiB."
+          mitigation: "Compare with the last release; the pod limit is 1 GiB."
       - alert: BackendDeliveryUnknownOutcomes
         expr: pn_delivery_unknown_outcomes{job="polinetwork-backend"} > 0
         labels:
