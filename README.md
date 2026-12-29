@@ -113,6 +113,11 @@ The Progetti portal's outbox (`deliverProjectMail`, the `project-mail` cron job)
 `web_project_mail` keeps its attempts and delivery time, and is queued by a decision or an invitation that is itself
 recorded.
 
+The posts of the association promotions (`deliverAssociationPromotions`, the `association-promotions` cron job, see
+[Posts by the bot](docs/associations/README.md#posts-by-the-bot)) are not in the log: each row of
+`web_association_promotion_delivery` keeps the group's state, reason, attempts and link. Scheduling them, trying a group
+again and settling one in doubt are mutations, and are recorded.
+
 Values of the [switches](#switches) written with the incident runbook's SQL are not in the log either: the switch's row
 keeps the last one, with its reason.
 
@@ -264,8 +269,8 @@ exist. They are on or off for everyone. Settings that differ per deployment (URL
 - **Values** are in `common_switches`. A switch without a row has its default, and a row whose name left the registry is
   ignored. Each process reads them at startup, which fails if it can't, and again every 5 seconds.
 - **`switches.isOn(name)`** answers from memory, for work on a request. While the database is unreachable the last values
-  stay. **`await switches.isOnNow(name)`** asks the database, for jobs that delete data: if it can't answer, the switch
-  counts as off.
+  stay. **`await switches.isOnNow(name)`** asks the database, for jobs that delete data or post
+  messages: if it can't answer, the switch counts as off.
 - **`readSwitch(tx, name)`** (`src/switches/store-pg.ts`) reads the row in the caller's own transaction, for a check that
   must agree with what the transaction writes, such as [association credits](docs/associations/README.md#credits).
 - **`switches.list`** (`audit:read`) shows every switch with its last change. **`switches.set`** (`switches:manage`) changes

@@ -42,6 +42,37 @@ export type PressModerationButton = {
   actor: SocketActor
 }
 
+/**
+ * One promotion, to post in one Telegram group (see "Posts by the bot" in docs/associations/README.md). The bot keeps its
+ * whole wait under 45 seconds: the backend stops waiting after 60.
+ */
+export type PostPromotion = {
+  /** A UUID, new for each attempt: at most one message per ID, whatever happens. */
+  sendId: string
+  chatId: number
+  /** The final message, to send as plain text: its link, if any, is already its last line. */
+  text: string
+  /**
+   * The poster, to send with `text` as its caption. Always a file of the backend's own storage:
+   * `https://<AZURE_BLOB_STORAGE_ACCOUNT>.blob.core.windows.net/<AZURE_BLOB_STORAGE_CONTAINER>/<21 letters or digits>.(png|jpg)`.
+   */
+  posterUrl: string | null
+  /** ISO 8601, UTC: past it, the bot must not post. */
+  notAfter: string
+}
+
+export type PostPromotionAnswer =
+  /** `link`: the message's own, null in a group that has none. */
+  | { status: "sent"; messageId: number; link: string | null }
+  /** Certainly not posted. */
+  | {
+      status: "refused"
+      reason: "not_in_group" | "no_rights" | "rate_limited" | "late" | "invalid"
+      retryable: boolean
+    }
+  /** It may have been posted. */
+  | { status: "unknown" }
+
 // the backend ask the telegram bot to do something
 export interface ToClient {
   ban: (
@@ -84,6 +115,8 @@ export interface ToClient {
   ) => void
   /** Presses a button of one of the bot's moderation cards for a dashboard user (`tg.moderation.act`). */
   pressModerationButton: (data: PressModerationButton, cb: (answer: ActAnswer) => void) => void
+  /** Posts a promotion in one group: one call per group, the next only after the answer. */
+  postPromotion: (data: PostPromotion, cb: (answer: PostPromotionAnswer) => void) => void
 }
 
 // the telegram bot answers the backend

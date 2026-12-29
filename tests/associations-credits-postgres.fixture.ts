@@ -56,6 +56,7 @@ try {
     exams,
     groups: { search: async () => [], searchPublic: async () => [], read: async () => new Map() },
     credits: { pricing, bonusBalances: (ids) => creditStore.bonusBalances(ids) },
+    bot: { isOn: () => false, isOnNow: async () => false },
     isUpload: () => false,
     dashboardUrl,
   })

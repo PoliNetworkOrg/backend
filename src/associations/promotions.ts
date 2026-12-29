@@ -11,6 +11,7 @@ import {
   type Promotion,
   type PromotionCommand,
   type PromotionContent,
+  type PromotionDeliveryMode,
   type PromotionExam,
   type PromotionGroup,
   type PromotionGroupChoice,
@@ -38,6 +39,22 @@ import {
 } from "./credits"
 import { type CalendarEvent, consents, POLINETWORK, represents } from "./events"
 import {
+  applyOutcome,
+  type ClaimedDelivery,
+  cancelPending,
+  type DeliveryOutcome,
+  deliveryStarted,
+  deliveryTime,
+  expireDeliveries,
+  fitsTelegram,
+  inDoubt,
+  mayBePosted,
+  pendingDelivery,
+  retryDelivery,
+  type StoredDelivery,
+  settleDelivery,
+} from "./promotion-delivery"
+import {
   byGroup,
   chosenGroups,
   type DirectoryGroup,
@@ -49,7 +66,8 @@ import {
 import type { Mail, Record, Viewer } from "./service"
 
 // Promotion requests: an association asks PoliNetwork to post a message in its channels and groups (RRI reg. 4 art. 7;
-// see "Promotions" in docs/associations/README.md). Publication is manual: a reviewer posts, then says where.
+// see "Promotions" in docs/associations/README.md). A reviewer posts it and says where, or schedules the bot to post in
+// its Telegram groups (`promotion-delivery.ts`).
 
 const DAY_MS = 86_400_000
 export const GROUP_GAP_MS = PROMOTION_GROUP_GAP_DAYS * DAY_MS
@@ -71,6 +89,9 @@ export type StoredPromotion = {
   content: PromotionContent
   resolution: { groups: PromotionGroupChoice[] } | null
   scheduledAt: string | null
+  delivery: PromotionDeliveryMode
+  /** With `delivery: "bot"`, the state of each Telegram group. Empty in `forHome` and in the ledger. */
+  deliveries: StoredDelivery[]
   published: PromotionPublished | null
   /** What its approval charged; null with credits off, and before. */
   cost: FinalCost | null
@@ -124,7 +145,7 @@ export type PromotionStore = {
   /**
    * Changes a promotion under a shared lock on its association, then its own. `readGroups` first locks each group until
    * the transaction ends, so that two promotions cannot both find it free; the groups the promotion holds afterwards
-   * (`heldGroups`) are saved with it, and the emails returned are queued.
+   * (`bookings`) are saved with it, and the emails returned are queued.
    */
   change<T>(
     id: string,
@@ -138,7 +159,19 @@ export type PromotionStore = {
   ): Promise<T>
   /** What "Da fare" may show of these associations, without their history. */
   forHome(associationIds: string[], now: Date): Promise<StoredPromotion[]>
-  counts(now: Date): Promise<{ promotions: number; promotionsToSchedule: number; promotionsOverdue: number }>
+  counts(now: Date): Promise<{
+    promotions: number
+    promotionsToSchedule: number
+    promotionsOverdue: number
+    promotionsToCheck: number
+  }>
+  /** The promotions with a group that `expireDeliveries` would close at `now`. */
+  expiredDeliveries(now: Date): Promise<string[]>
+  /**
+   * Marks the first group due at `now` as `sending` with `sendId`, in a transaction of its own that skips what another
+   * process holds. Null when there is none.
+   */
+  claimDelivery(now: Date, sendId: string): Promise<ClaimedDelivery | null>
 }
 
 export type PromotionDependencies = {
@@ -168,6 +201,8 @@ export type PromotionDependencies = {
     pricing: LoadPricing
     bonusBalances(associationIds: string[]): Promise<Map<string, number>>
   }
+  /** The switch `association-promotions-bot`: in memory, to show what can be done, and from the database, to do it. */
+  bot: { isOn(): boolean; isOnNow(): Promise<boolean> }
   isUpload: (url: string) => boolean
   dashboardUrl: string
 }
@@ -177,6 +212,8 @@ function fail(code: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "BAD_REQUEST", mess
 }
 
 const UNKNOWN_GROUP = "Choose a Telegram group the bot knows for each group target"
+const TOO_LONG = "The message and its link are at most 4096 characters, or 1024 with a poster"
+const BOT_OFF = "The bot's posts are turned off"
 const UNKNOWN_WHATSAPP_GROUP = "Choose a WhatsApp group of the directory"
 const groupKinds = new Set<string>(PROMOTION_GROUP_KINDS)
 type GroupTarget = Extract<PromotionTarget, { kind: (typeof PROMOTION_GROUP_KINDS)[number] }>
@@ -216,9 +253,34 @@ const confirmedGroups = (targets: readonly PromotionTarget[], choices: readonly 
     choices.flatMap((choice) => (mayHoldGroup(targets[choice.targetIndex]) ? (confirmedGroup(choice) ?? []) : []))
   ).sort(byGroup)
 
-/** The groups a promotion keeps from the others, in `byGroup` order: confirmed ones, from approval until it is withdrawn. */
-export const heldGroups = (p: StoredPromotion) =>
-  HOLDS_GROUPS.includes(p.status) ? confirmedGroups(p.content.targets, p.resolution?.groups ?? []) : []
+/**
+ * The groups a promotion keeps from the others, in `byGroup` order: confirmed ones, from approval until it is withdrawn.
+ * Once published, only the ones it is in: an association that ended halfway leaves the rest free.
+ */
+export const heldGroups = (p: StoredPromotion) => {
+  if (!HOLDS_GROUPS.includes(p.status)) return []
+  const groups = confirmedGroups(p.content.targets, p.resolution?.groups ?? [])
+  if (!p.published) return groups
+  const published = new Set(
+    p.published.links.flatMap((link) => {
+      const group = confirmedGroup(link)
+      return group ? [groupKey(group)] : []
+    })
+  )
+  return groups.filter((group) => published.has(groupKey(group)))
+}
+/** The same groups with when the promotion is in each: the bot's own time where it posts, or may have. */
+export const bookings = (p: StoredPromotion): (GroupRef & { at: string })[] => {
+  const times = new Map(
+    p.deliveries.flatMap((d) => (d.state === "failed" ? [] : [[d.telegramId, deliveryTime(d)] as const]))
+  )
+  return heldGroups(p).map((group) => ({
+    ...group,
+    at: (group.platform === "tg" ? times.get(group.id) : undefined) ?? effectiveAt(p),
+  }))
+}
+/** The groups the bot posts in: the confirmed Telegram ones, each once. Channels are always by hand. */
+const botGroups = (p: StoredPromotion) => idsOn("tg", confirmedGroups(p.content.targets, p.resolution?.groups ?? []))
 
 const idsOn = (platform: GroupRef["platform"], groups: readonly GroupRef[]) =>
   groups.filter((group) => group.platform === platform).map(({ id }) => id)
@@ -299,9 +361,33 @@ async function releaseCredits(p: StoredPromotion, ledger: Pick<Ledger, "book" | 
   return { credits: outcome }
 }
 
+type Confirmed = PromotionGroupChoice & { delivery: StoredDelivery | null }
+/** The confirmed destinations, each with the bot's row for it: none for the ones by hand. */
+const destinations = (p: StoredPromotion): Confirmed[] =>
+  (p.resolution?.groups ?? []).map((choice) => ({
+    ...choice,
+    delivery:
+      choice.telegramId !== null && mayHoldGroup(p.content.targets[choice.targetIndex])
+        ? (p.deliveries.find((d) => d.telegramId === choice.telegramId) ?? null)
+        : null,
+  }))
+const isPosted = ({ delivery }: Confirmed) => delivery?.state === "sent"
+/** Where the bot posted, or may have, as a publication: its time is the last one's. */
+function publishedByBot(p: StoredPromotion): PromotionPublished | null {
+  const asked = p.deliveries.flatMap((d) => (mayBePosted(d) && d.askedAt ? [d.askedAt] : []))
+  const last = asked.sort().at(-1)
+  if (!last) return null
+  return {
+    at: last,
+    links: destinations(p).flatMap(({ delivery, targetIndex: _, ...group }) =>
+      delivery && mayBePosted(delivery) ? [{ ...group, url: delivery.link }] : []
+    ),
+  }
+}
+
 /**
  * The association was archived or deleted: the system withdraws a promotion still open, which frees its groups.
- * Restoring the association does not reopen it.
+ * Restoring the association does not reopen it. One the bot had begun to post is published where it is, or may be.
  */
 export async function withdrawForAssociation(
   p: StoredPromotion,
@@ -309,6 +395,24 @@ export async function withdrawForAssociation(
   at: string,
   ledger: Pick<Ledger, "book" | "post">
 ) {
+  const published = publishedByBot(p)
+  if (published) {
+    cancelPending(p, at)
+    p.published = published
+    record(p, "published", { body: reason, at, data: { at: published.at } })
+    return
+  }
+  p.deliveries = []
+  record(p, "withdrawn", { body: reason, at, data: await releaseCredits(p, ledger, SYSTEM) })
+}
+/**
+ * The bot's answer, or a reviewer's, on a group in doubt of a promotion published so: its link, or one group less. With
+ * none left it was never published, and is withdrawn as if the bot had not begun.
+ */
+async function correctPublication(p: StoredPromotion, at: string, ledger: Pick<Ledger, "book" | "post">) {
+  p.published = publishedByBot(p)
+  if (p.published) return
+  const reason = p.transitions.findLast((t) => t.to === "published")?.body ?? ""
   record(p, "withdrawn", { body: reason, at, data: await releaseCredits(p, ledger, SYSTEM) })
 }
 
@@ -390,6 +494,11 @@ export function createPromotionService(deps: PromotionDependencies) {
     const responsible = member?.role === "responsible"
     const reviewer = !!v.promotionReviewer
     const canEdit = !!member && r.status === "active" && EDITABLE.includes(p.status)
+    const titles = new Map(
+      p.resolution?.groups.flatMap((group) => (group.telegramId === null ? [] : [[group.telegramId, group.title]]))
+    )
+    const deliveries = p.deliveries.map((d) => ({ ...d, title: titles.get(d.telegramId) ?? String(d.telegramId) }))
+    const inState = (state: StoredDelivery["state"]) => p.deliveries.filter((d) => d.state === state).length
     return {
       id: p.id,
       associationId: p.associationId,
@@ -409,15 +518,46 @@ export function createPromotionService(deps: PromotionDependencies) {
       associationCourses: r.published?.courses ?? [],
       cost: costs && { ...estimateCost(p, r, costs.pricing, costs.bonus(p, r)), final: p.cost },
       unlinkedGroups: unlinked,
+      delivery: p.delivery,
+      posts: deliveries.map(({ telegramId, title, state, link }) => ({
+        telegramId,
+        title,
+        posted: state === "sent",
+        link: state === "sent" ? link : null,
+      })),
+      deliveries: reviewer ? deliveries.map(({ sendId: _, askedAt: __, nextAttemptAt: ___, ...d }) => d) : [],
+      // Once published, a group it was not posted in needs nothing more.
+      deliveryIssues: {
+        failed: reviewer && p.status === "scheduled" ? inState("failed") : 0,
+        unknown: reviewer ? inState("unknown") : 0,
+      },
+      canUseBot:
+        reviewer &&
+        deps.bot.isOn() &&
+        r.status === "active" &&
+        (p.status === "approved" || p.status === "scheduled") &&
+        !deliveryStarted(p) &&
+        !botRefusal(p),
       reviewer,
       canEdit,
       canSubmit: canEdit && responsible,
       canWithdraw:
         !!member &&
         BEFORE_PUBLICATION.includes(p.status) &&
+        !deliveryStarted(p) &&
         (responsible || (p.status === "draft" && p.authorSub === v.sub)),
       canComment: !!member || reviewer,
     }
+  }
+
+  /** Why the bot cannot post it, whatever the switch says. */
+  function botRefusal(p: StoredPromotion): string | null {
+    if (!botGroups(p).length) return "The bot posts only in Telegram groups, and none is confirmed"
+    if (!fitsTelegram(p.content)) return TOO_LONG
+    // Where the bot downloads it from. An old event's poster may be elsewhere.
+    if (p.content.poster && !deps.isUpload(p.content.poster))
+      return "The bot can only post a poster uploaded through the portal"
+    return null
   }
 
   async function references(c: PromotionContent, eventId: string | null): Promise<References> {
@@ -499,7 +639,13 @@ export function createPromotionService(deps: PromotionDependencies) {
    * To the author and the submitter, except whoever did it, while they represent the association. The outbox checks that
    * again when it sends, and reads their address then.
    */
-  function notify(p: StoredPromotion, r: Record, v: Viewer, status: PromotionStatus | null, note: string): Mail[] {
+  function notify(
+    p: StoredPromotion,
+    r: Record,
+    v: Pick<Viewer, "sub">,
+    status: PromotionStatus | null,
+    note: string
+  ): Mail[] {
     const recipients = new Map([[p.authorSub, p.authorName]])
     if (p.submittedBySub) recipients.set(p.submittedBySub, p.submittedByName ?? p.submittedBySub)
     return [...recipients].flatMap(([sub, recipientName]) =>
@@ -602,6 +748,8 @@ export function createPromotionService(deps: PromotionDependencies) {
           content,
           resolution: null,
           scheduledAt: null,
+          delivery: "manual",
+          deliveries: [],
           published: null,
           cost: null,
           createdAt: now,
@@ -618,7 +766,8 @@ export function createPromotionService(deps: PromotionDependencies) {
       const current = await store.get(c.id)
       if (!current) fail("NOT_FOUND", "Promotion not found")
       const checked = c.action === "save" ? c.content : c.action === "submit" ? current.content : null
-      const [refs, pricing] = await Promise.all([
+      const usesBot = c.action === "retryDelivery" || (c.action === "schedule" && c.delivery === "bot")
+      const [refs, pricing, botOn] = await Promise.all([
         checked && references(checked, current.eventId),
         // Another request the association sends in between is priced without its exams' courses, so in full.
         c.action === "submit" || c.action === "approve"
@@ -626,12 +775,13 @@ export function createPromotionService(deps: PromotionDependencies) {
               .list({ associationId: current.associationId, status: "submitted" })
               .then((others) => deps.credits.pricing([current, ...others].map((p) => p.content)))
           : null,
+        usesBot && deps.bot.isOnNow(),
       ])
       return store.change(c.id, v.sub, async (p, r, readGroups, ledger) => {
         if (r.deletedAt || !sees(r, v)) fail("NOT_FOUND", "Promotion not found")
         if (p.revision !== c.revision) fail("CONFLICT", "The promotion changed, reload it")
         const from = p.status
-        const mail = await apply(v, c, p, r, { refs, readGroups, pricing, ledger })
+        const mail = await apply(v, c, p, r, { refs, readGroups, pricing, ledger, botOn })
         const credits = p.transitions.at(-1)?.data?.credits
         const held = heldGroups(p)
         return {
@@ -648,6 +798,11 @@ export function createPromotionService(deps: PromotionDependencies) {
             credits:
               p.cost?.amount && p.status !== from && (p.status === "approved" || credits)
                 ? { amount: p.cost.amount, period: p.cost.period, outcome: credits ?? ("charged" as const) }
+                : null,
+            // The bot's groups, where the command chose, retried, settled or cancelled them.
+            deliveries:
+              usesBot || c.action === "settleDelivery" || (c.action === "markPublished" && p.delivery === "bot")
+                ? p.deliveries.map(({ telegramId, state }) => ({ telegramId, state }))
                 : null,
           },
         }
@@ -701,9 +856,45 @@ export function createPromotionService(deps: PromotionDependencies) {
       return deps.groups.search(query)
     },
     searchExams: (query: string, courseCode?: number) => deps.exams.search(query, courseCode),
+    /** What the bot answered to one attempt (see `deliverPromotions`). False: it no longer counts, and changed nothing. */
+    recordDelivery({ promotionId, sendId }: ClaimedDelivery, outcome: DeliveryOutcome): Promise<boolean> {
+      return store.change(promotionId, SYSTEM, async (p, r, _, ledger) => {
+        const now = new Date().toISOString()
+        const d = p.deliveries.find((row) => row.sendId === sendId)
+        if (!d || !applyOutcome(d, outcome, now, p.status === "scheduled")) return { mail: [], result: false }
+        return { mail: await afterDelivery(p, r, ledger, { actorSub: SYSTEM, at: now }), result: true }
+      })
+    },
+    /** Closes the groups past their hour, and the attempts nobody waits for any more. */
+    async expireDeliveries(id: string) {
+      await store.change(id, SYSTEM, async (p) => {
+        expireDeliveries(p, new Date().toISOString())
+        return { mail: [], result: undefined }
+      })
+    },
+    expiredDeliveries: store.expiredDeliveries,
+    claimDelivery: store.claimDelivery,
     /** For "Da fare" and its counters (see `createHomeService`). */
     forHome: store.forHome,
     counts: store.counts,
+  }
+
+  /** A group was settled: the promotion is published once the bot posted in every destination. */
+  async function afterDelivery(
+    p: StoredPromotion,
+    r: Record,
+    ledger: Ledger,
+    by: { actorSub: string; actorName?: string; at: string }
+  ): Promise<Mail[]> {
+    if (p.status === "published") {
+      await correctPublication(p, by.at, ledger)
+      return []
+    }
+    const published = destinations(p).every(isPosted) ? publishedByBot(p) : null
+    if (p.status !== "scheduled" || !published) return []
+    p.published = published
+    record(p, "published", { ...by, data: { at: published.at } })
+    return notify(p, r, { sub: by.actorSub }, "published", "")
   }
 
   /** Applies a command to `p`, already read under its lock, and returns the emails it causes. */
@@ -717,11 +908,14 @@ export function createPromotionService(deps: PromotionDependencies) {
       readGroups,
       pricing,
       ledger,
+      botOn,
     }: {
       refs: References | null
       readGroups: ReadGroups
       pricing: Pricing | null
       ledger: Ledger
+      /** The switch, read for the commands that need the bot. */
+      botOn: boolean
     }
   ): Promise<Mail[]> {
     const member = represents(r, v.sub)
@@ -746,10 +940,17 @@ export function createPromotionService(deps: PromotionDependencies) {
     const requireStatus = (statuses: PromotionStatus[], message: string) => {
       if (!statuses.includes(p.status)) fail("CONFLICT", message)
     }
-    const requireFree = async (choices: PromotionGroupChoice[], when: string) => {
+    // Or a group with the message would look free under the 15-day rule, and the credits would come back.
+    const requireNotStarted = () => {
+      if (deliveryStarted(p))
+        fail("CONFLICT", "The bot has already posted in a group, or may have: mark the promotion published instead")
+    }
+    /** `only`: the Telegram groups to check, of the ones confirmed. Each is locked anyway, always in the same order. */
+    const requireFree = async (choices: PromotionGroupChoice[], when: string, only?: number[]) => {
       const groups = confirmedGroups(p.content.targets, choices)
       if (!groups.length) return
-      const { rows, known } = await readGroups(groups, when)
+      const { rows: held, known } = await readGroups(groups, when)
+      const rows = only ? held.filter((row) => row.platform === "tg" && only.includes(row.id)) : held
       // Only an approval chooses the groups: one the bot has left since does not stop a new date.
       const unknown = c.action === "approve" && groups.find((group) => !known.has(groupKey(group)))
       if (unknown) fail("BAD_REQUEST", unknown.platform === "tg" ? UNKNOWN_GROUP : UNKNOWN_WHATSAPP_GROUP)
@@ -816,6 +1017,8 @@ export function createPromotionService(deps: PromotionDependencies) {
         if (refs) p.content = check(p.content, p.content.poster, refs)
         if (Date.parse(p.content.desiredAt) < Date.now() + PROMOTION_MIN_NOTICE_DAYS * DAY_MS)
           fail("BAD_REQUEST", "Choose a desired date at least 3 days ahead")
+        // Not when it is saved: a draft may be too long for now.
+        if (!fitsTelegram(p.content)) fail("BAD_REQUEST", TOO_LONG)
         await requireCredits()
         p.submittedBySub = v.sub
         p.submittedByName = v.name
@@ -825,6 +1028,8 @@ export function createPromotionService(deps: PromotionDependencies) {
         requireStatus(BEFORE_PUBLICATION, "This promotion can no longer be withdrawn")
         if (!responsible && !(p.status === "draft" && p.authorSub === v.sub))
           fail("FORBIDDEN", "Only a responsible can withdraw this promotion")
+        requireNotStarted()
+        p.deliveries = []
         return move("withdrawn", "", await releaseCredits(p, ledger, v.sub))
       case "comment":
         if (c.internal && !v.promotionReviewer) fail("FORBIDDEN", "Only reviewers can write internal notes")
@@ -865,17 +1070,53 @@ export function createPromotionService(deps: PromotionDependencies) {
       case "reject":
         requireReviewer(v)
         requireStatus(["submitted", "approved", "scheduled"], "This promotion can no longer be rejected")
+        requireNotStarted()
+        p.deliveries = []
         return move("rejected", c.reason, await releaseCredits(p, ledger, v.sub))
       case "schedule":
         requireReviewer(v)
         requireReactivated()
         requireStatus(["approved", "scheduled"], "Approve the promotion before scheduling it")
+        requireNotStarted()
+        if (c.delivery === "bot") {
+          if (!botOn) fail("CONFLICT", BOT_OFF)
+          const refusal = botRefusal(p)
+          if (refusal) fail("BAD_REQUEST", refusal)
+        }
         if (Date.parse(c.at) < Date.now() - 60_000) fail("BAD_REQUEST", "Choose a time in the future")
         if (p.content.deadlineAt && Date.parse(c.at) > Date.parse(p.content.deadlineAt))
           fail("BAD_REQUEST", "Schedule the promotion before its deadline")
         await requireFree(p.resolution?.groups ?? [], c.at)
         p.scheduledAt = c.at
+        p.delivery = c.delivery ?? "manual"
+        p.deliveries = p.delivery === "bot" ? botGroups(p).map((id) => pendingDelivery(id, c.at, at)) : []
         return move("scheduled", "", { at: c.at })
+      case "retryDelivery": {
+        requireReviewer(v)
+        requireReactivated()
+        requireStatus(["scheduled"], "The promotion is not scheduled")
+        const retried = p.deliveries.filter((d) => c.telegramIds.includes(d.telegramId))
+        if (retried.length !== new Set(c.telegramIds).size || retried.some((d) => d.state !== "failed"))
+          fail("CONFLICT", "Only a group the bot did not post in can be tried again")
+        if (!botOn) fail("CONFLICT", BOT_OFF)
+        if (p.content.deadlineAt && Date.parse(at) > Date.parse(p.content.deadlineAt))
+          fail("BAD_REQUEST", "The promotion's deadline has passed")
+        await requireFree(p.resolution?.groups ?? [], at, c.telegramIds)
+        for (const d of retried) retryDelivery(d, at)
+        // A page opened before must not settle or retry an attempt it did not see.
+        p.revision++
+        p.updatedAt = at
+        return []
+      }
+      case "settleDelivery": {
+        requireReviewer(v)
+        const d = p.deliveries.find(({ telegramId }) => telegramId === c.telegramId)
+        if (d?.state !== "unknown") fail("CONFLICT", "Only a group in doubt can be settled")
+        settleDelivery(d, at, c.posted, c.url ?? null)
+        p.revision++
+        p.updatedAt = at
+        return afterDelivery(p, r, ledger, by)
+      }
       case "markPublished": {
         requireReviewer(v)
         requireStatus(["approved", "scheduled"], "Approve the promotion before marking it published")
@@ -884,13 +1125,22 @@ export function createPromotionService(deps: PromotionDependencies) {
         const approvedAt = p.transitions.findLast((t) => t.to === "approved")?.at
         if (approvedAt && Date.parse(c.at) < Date.parse(approvedAt) - 60_000)
           fail("BAD_REQUEST", "The publication can't be before the approval")
+        if (p.deliveries.some(inDoubt)) fail("CONFLICT", "The bot is still posting, or a group has to be checked first")
         const urls = new Map(c.links.map((link) => [link.resolutionIndex, link.url]))
-        const groups = p.resolution?.groups ?? []
-        if (c.links.length !== groups.length || !groups.every((_, index) => urls.has(index)))
+        const groups = destinations(p)
+        if (
+          c.links.length !== urls.size ||
+          [...urls.keys()].some((index) => !groups[index]) ||
+          !groups.every((group, index) => urls.has(index) || isPosted(group))
+        )
           fail("BAD_REQUEST", "Give one link for each confirmed group")
+        cancelPending(p, at)
         p.published = {
           at: c.at,
-          links: groups.map(({ targetIndex: _, ...group }, index) => ({ ...group, url: urls.get(index) ?? null })),
+          links: groups.map(({ targetIndex: _, delivery, ...group }, index) => ({
+            ...group,
+            url: urls.get(index) ?? delivery?.link ?? null,
+          })),
         }
         return move("published", "", { at: c.at })
       }

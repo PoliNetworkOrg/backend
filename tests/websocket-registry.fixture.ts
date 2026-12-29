@@ -28,6 +28,7 @@ const wss = new WebSocketServer({
       ? { kind: "rejected", reason: "Only the Telegram bot may connect" }
       : { kind: "token", client: "bot", expiresAt: Date.now() + (token === "short" ? 400 : 60_000) },
   dashboards: { authenticate: async () => ({ kind: "rejected", reason: "Not in this test" }), can: () => false },
+  postPromotionTimeoutMs: 500,
 })
 const server = Bun.serve({ port: 0, ...engine.handler(), fetch: (req, srv) => engine.handleRequest(req, srv) })
 
@@ -68,6 +69,14 @@ try {
   await assert.rejects(telegramBot.postRegulation({} as never), /non è attivo/)
   const press = { itemId: "item-1", action: "ban" as const, actor }
   assert.equal((await telegramBot.pressModerationButton(press)).status, "offline")
+  const post = {
+    sendId: "0b6ff6d5-3f0e-4a86-9d0c-0c1b9f3a7f11",
+    chatId: -1001,
+    text: "Vieni",
+    posterUrl: null,
+    notAfter: "2026-11-02T10:00:00.000Z",
+  }
+  assert.deepEqual(await telegramBot.postPromotion(post), { status: "offline" })
   checked.push("without a registered server the best-effort commands return false and postRegulation throws")
 
   const unregister = registerTelegram(wss)
@@ -75,6 +84,7 @@ try {
   assert.equal(await telegramBot.leaveChat({ chatId: 1, performer: actor }), false)
   await assert.rejects(telegramBot.postRegulation({} as never), /non è connesso/)
   assert.equal((await telegramBot.pressModerationButton(press)).status, "offline")
+  assert.deepEqual(await telegramBot.postPromotion(post), { status: "offline" })
   checked.push("with the server registered and no bot connected the commands fail as before")
 
   const calls: string[] = []
@@ -97,6 +107,21 @@ try {
     item: { id: "item-1", openedAt: at },
   })
   checked.push("a moderation button gets the bot's answer")
+
+  const posts: unknown[] = []
+  for (const socket of sockets)
+    socket.on("postPromotion", (data, cb) => {
+      posts.push(data)
+      cb({ status: "sent", messageId: 5, link: null })
+    })
+  assert.deepEqual(await telegramBot.postPromotion(post), { status: "sent", messageId: 5, link: null })
+  assert.deepEqual(posts, [post])
+  // A bot that disconnects without an answer may have posted: in doubt, not offline.
+  const silent = await bot("silent", "t", calls)
+  silent.on("postPromotion", () => silent.close())
+  assert.deepEqual(await telegramBot.postPromotion(post), { status: "unknown" })
+  assert.equal(posts.length, 1)
+  checked.push("a promotion gets the bot's answer, or is in doubt without one")
 
   first.close()
   await sleep(50)

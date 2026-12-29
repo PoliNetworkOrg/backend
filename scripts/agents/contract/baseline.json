@@ -465,7 +465,7 @@
     "associationPromotions.command": {
       "audit": {
         "capture": "full",
-        "fields": ["action", "id", "internal"],
+        "fields": ["action", "delivery", "id", "internal", "posted", "telegramId"],
         "target": true
       },
       "input": null,

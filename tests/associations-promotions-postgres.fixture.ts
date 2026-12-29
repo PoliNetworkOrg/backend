@@ -72,6 +72,7 @@ try {
     exams,
     groups: { search: async () => [], searchPublic: async () => [], read: (groups) => readDirectoryGroups(db, groups) },
     credits: { pricing: async () => null, bonusBalances: async () => new Map() },
+    bot: { isOn: () => false, isOnNow: async () => false },
     isUpload: () => false,
     dashboardUrl: "https://admin.example.org",
   })
@@ -473,6 +474,7 @@ try {
     promotions: await count("submitted"),
     promotionsToSchedule: await count("approved"),
     promotionsOverdue: 1,
+    promotionsToCheck: 0,
   })
   checked.push("home and counters")
 

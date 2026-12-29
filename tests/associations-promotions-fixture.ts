@@ -20,13 +20,13 @@ import {
   type StoredCreditPeriod,
 } from "@/associations/credits"
 import { createHomeService } from "@/associations/home"
+import { claimDelivery, expireDeliveries } from "@/associations/promotion-delivery"
 import { type DirectoryGroup, groupKey } from "@/associations/promotion-groups"
 import {
+  bookings,
   confirmedGroup,
   createPromotionService,
-  effectiveAt,
   type GroupRow,
-  heldGroups,
   type PromotionStore,
   type StoredPromotion,
 } from "@/associations/promotions"
@@ -101,14 +101,14 @@ export function promotionHarness() {
     all().flatMap((p): GroupRow[] =>
       p.id === except
         ? []
-        : heldGroups(p)
+        : bookings(p)
             .filter((held) => asked.some((g) => groupKey(g) === groupKey(held)))
-            .map((held) => ({
+            .map(({ at, ...held }) => ({
               ...held,
               promotionId: p.id,
               title: p.resolution?.groups.find((g) => isDeepStrictEqual(confirmedGroup(g), held))?.title ?? "",
               associationName: t.h.rows.get(p.associationId)!.profile.name,
-              at: effectiveAt(p),
+              at,
             }))
     )
   // Credits, off until a test turns them on, over in-memory rows too.
@@ -242,10 +242,35 @@ export function promotionHarness() {
         promotions: of("submitted").length,
         promotionsToSchedule: of("approved").length,
         promotionsOverdue: of("scheduled").filter((p) => Date.parse(p.scheduledAt ?? "") < now.getTime()).length,
+        promotionsToCheck: all().filter((p) =>
+          p.deliveries.some((d) => d.state === "unknown" || (p.status === "scheduled" && d.state === "failed"))
+        ).length,
       }
+    },
+    expiredDeliveries: async (now) =>
+      all()
+        .filter((p) => expireDeliveries(p, now.toISOString()))
+        .map((p) => p.id),
+    async claimDelivery(now, sendId) {
+      const at = now.toISOString()
+      for (const p of rows.values()) {
+        const d = p.deliveries.find((row) => row.state === "pending" && row.nextAttemptAt <= at && row.notAfter > at)
+        if (p.status !== "scheduled" || !d) continue
+        claimDelivery(d, at, sendId)
+        return structuredClone({
+          promotionId: p.id,
+          telegramId: d.telegramId,
+          sendId,
+          content: p.content,
+          notAfter: d.notAfter,
+          associationActive: t.h.rows.get(p.associationId)!.status === "active",
+        })
+      }
+      return null
     },
   }
   const coursesAnswer = { down: false }
+  const botSwitch = { on: false }
   const promotions = createPromotionService({
     store,
     registry: t.h.store,
@@ -271,6 +296,7 @@ export function promotionHarness() {
         ),
     },
     credits: { pricing, bonusBalances: creditStore.bonusBalances },
+    bot: { isOn: () => botSwitch.on, isOnNow: async () => botSwitch.on },
     isUpload: uploaded,
     dashboardUrl: "https://admin.example.org",
   })
@@ -306,6 +332,7 @@ export function promotionHarness() {
     promotions,
     catalogue: coursesAnswer,
     promotionRows: rows,
+    botSwitch,
     mails,
     credits,
     credit,

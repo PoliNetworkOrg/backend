@@ -521,7 +521,7 @@ describe("Promotions in the home", () => {
     expect(await kinds(owner)).toEqual([forAll[0], ["promotion.draft", own], ...forAll.slice(1)])
     expect(await kinds(outsider)).toEqual([])
     await t.submitted(associationId)
-    const counters = { promotions: 1, promotionsToSchedule: 0, promotionsOverdue: 0 }
+    const counters = { promotions: 1, promotionsToSchedule: 0, promotionsOverdue: 0, promotionsToCheck: 0 }
     expect(await t.home.home(reviewer)).toEqual({ items: [], counters })
     expect((await t.home.home(staff)).counters).not.toHaveProperty("promotions")
     expect((await t.home.home({ ...staff, promotionReviewer: true })).counters).toMatchObject({

@@ -153,6 +153,20 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
       },
     },
     {
+      // The promotions scheduled with the bot. A run lasts as long as its groups take: one at a time, up to a minute each.
+      name: "association-promotions",
+      pattern: "0 * * * * *",
+      options: { protect: true },
+      run: async (signal) => {
+        try {
+          const { deliverAssociationPromotions } = await import("./associations")
+          await deliverAssociationPromotions(signal)
+        } catch (err) {
+          logger.error(err, "[CRON] Association promotions")
+        }
+      },
+    },
+    {
       // A run that takes longer than a minute (many role commands for Auth) is never overlapped by the next one.
       name: "people-mail",
       pattern: "0 * * * * *",

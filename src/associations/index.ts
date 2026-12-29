@@ -6,7 +6,9 @@ import { currentAcademicYear } from "@/groups/ranking"
 import { searchGroups } from "@/groups/search"
 import { idp } from "@/idp"
 import { logger } from "@/logger"
+import { switches } from "@/switches"
 import { withSpan } from "@/telemetry"
+import { telegramBot } from "@/websocket/registry"
 import type { RequesterIdentity } from "./contract"
 import { cachedCatalogue, pgCourseCatalogue } from "./courses"
 import { createCreditService, createPricing } from "./credits"
@@ -16,6 +18,7 @@ import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
 import { createEventService, ownUpcoming } from "./events"
 import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
+import { deliverPromotions } from "./promotion-delivery"
 import { groupTitle, readDirectoryGroups } from "./promotion-groups"
 import { pgPromotionExams } from "./promotion-sources"
 import { createPromotionService } from "./promotions"
@@ -102,9 +105,27 @@ export const associationPromotions = createPromotionService({
     read: (groups) => readDirectoryGroups(DB, groups),
   },
   credits: { pricing: creditPricing, bonusBalances: (ids) => creditStore.bonusBalances(ids) },
+  bot: {
+    isOn: () => switches.isOn("association-promotions-bot"),
+    isOnNow: () => switches.isOnNow("association-promotions-bot"),
+  },
   isUpload,
   dashboardUrl,
 })
+/** The job that has the bot post the scheduled promotions (`src/cron.ts`). */
+export const deliverAssociationPromotions = (signal?: AbortSignal) =>
+  deliverPromotions(
+    {
+      isOnNow: () => switches.isOnNow("association-promotions-bot"),
+      bot: telegramBot,
+      log: logger,
+      expired: associationPromotions.expiredDeliveries,
+      expire: associationPromotions.expireDeliveries,
+      claim: associationPromotions.claimDelivery,
+      record: associationPromotions.recordDelivery,
+    },
+    signal
+  )
 export const associationCredits = createCreditService({
   store: creditStore,
   registry: associationStore,
