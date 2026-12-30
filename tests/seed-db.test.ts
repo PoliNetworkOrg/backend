@@ -183,6 +183,27 @@ describe.skipIf(!testPort)("database seed", () => {
     ])
   }, 30_000)
 
+  it("keeps the blog's tags and reserved addresses without --force, even with no posts left", async () => {
+    await query(`INSERT INTO web_post_tags (slug, name_it, name_en, created_by_sub)
+        VALUES ('sessione', 'Sessione', 'Exams', 'someone');
+      INSERT INTO web_post_slugs (slug) VALUES ('articolo-eliminato')`)
+    const tags = async () => query("SELECT slug FROM web_post_tags ORDER BY slug")
+    const reserved = async () => query("SELECT slug FROM web_post_slugs WHERE slug = 'articolo-eliminato'")
+    const posts = async () => query("SELECT count(*)::int AS count FROM web_posts")
+
+    await seed()
+
+    expect(await tags()).toEqual([{ slug: "sessione" }])
+    expect(await reserved()).toEqual([{ slug: "articolo-eliminato" }])
+    expect(await posts()).toEqual([{ count: 0 }])
+
+    await seed(true)
+
+    expect(await tags()).toEqual([{ slug: "eventi" }, { slug: "guide" }])
+    expect(await reserved()).toEqual([])
+    expect(await posts()).toEqual([{ count: 4 }])
+  }, 30_000)
+
   it("preserves samples on reruns and replaces populated sample tables with --force", async () => {
     await seed()
     const counts = async () =>

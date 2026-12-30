@@ -1023,8 +1023,12 @@ else {
 }
 
 // The blog: two tags, a published post, one published and changed since, a scheduled one and a draft, by the same author.
+// Tags can come before the first post, and the addresses of deleted posts stay reserved: they count as data too.
 const [firstPost] = await DB.select({ id: SCHEMA.WEB.posts.id }).from(SCHEMA.WEB.posts).limit(1)
-if (firstPost && !force) console.log("SEED: web_posts already contains data, skipping")
+const [firstPostTag] = await DB.select({ id: SCHEMA.WEB.postTags.id }).from(SCHEMA.WEB.postTags).limit(1)
+const [firstPostSlug] = await DB.select({ slug: SCHEMA.WEB.postSlugs.slug }).from(SCHEMA.WEB.postSlugs).limit(1)
+if ((firstPost || firstPostTag || firstPostSlug) && !force)
+  console.log("SEED: the blog already contains data, skipping")
 else {
   await DB.transaction(async (tx) => {
     // Their versions, images, links and former addresses go with them; an address of a deleted post is free again here.
