@@ -243,6 +243,13 @@ export const postSummarySchema = z.object({
    */
   urlIt: z.url().nullable(),
   urlEn: z.url().nullable(),
+  /**
+   * Its short links on polinet.cc, one for each language: null until the shortener has them, and always while
+   * `shortLinksEnabled` is false. An unpublished post keeps them, though they lead to a page that isn't there.
+   */
+  shortUrlIt: z.url().nullable(),
+  shortUrlEn: z.url().nullable(),
+  shortLinksEnabled: z.boolean(),
   createdAt: at,
   updatedAt: at,
 })
@@ -302,6 +309,9 @@ export const publicPostSchema = publicPostSummarySchema.extend({
   id: z.uuid(),
   bodyIt: z.string(),
   bodyEn: z.string(),
+  /** Its short links, null while there are none. */
+  shortUrlIt: z.url().nullable(),
+  shortUrlEn: z.url().nullable(),
   /** The images of both bodies, by the id in their `image:<id>` addresses. The cover may be among them. */
   images: z.array(postImageSchema),
 })

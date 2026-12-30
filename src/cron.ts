@@ -236,6 +236,25 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
       },
     },
     {
+      // The same for the blog's articles, and for the scheduled ones whose date has come (README.md, "Blog").
+      name: "blog-short-links",
+      pattern: "0 */5 * * * *",
+      options: { protect: true },
+      run: async (signal) => {
+        const { postShortLinks } = await import("./posts")
+        await postShortLinks.pushScheduled(signal)
+      },
+    },
+    {
+      name: "blog-short-links-full",
+      pattern: "0 52 4 * * *",
+      options: { protect: true },
+      run: async (signal) => {
+        const { postShortLinks } = await import("./posts")
+        await postShortLinks.syncAll(signal)
+      },
+    },
+    {
       // Rebuilds the prepared group search text once writes have invalidated it (README.md, "Prepared search"). The
       // refresher never throws or overlaps itself, refreshes at most every 5 s and backs off after failures; processes
       // share the work through a try-lock.

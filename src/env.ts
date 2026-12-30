@@ -67,7 +67,7 @@ export const env = createEnv({
           )
           .refine((drives) => new Set(drives.map((d) => d.id)).size === drives.length, "Each drive needs its own id")
       ),
-    /** The public website's origin, for the addresses of the blog's posts and of the previews of their drafts. */
+    /** The public website's origin, for the addresses of the blog's posts, their short links and the previews of drafts. */
     WEBSITE_URL: z
       .url({ protocol: /^https?$/ })
       .refine((url) => URL.parse(url)?.href === `${URL.parse(url)?.origin}/`, "Only the origin, without a path")
@@ -126,10 +126,10 @@ export const env = createEnv({
     OAUTH_BACKEND_PRIVATE_JWK: z.string().min(1).optional(),
     IDP_SNAPSHOT_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
 
-    // Short links of the groups on polinet.cc (src/polinetcc). Off unless both the URL and the token are set.
+    // Short links on polinet.cc (src/polinetcc): the groups' and the blog's, each off unless the URL and its token are set.
     /** With the `/api` path. In production the in-cluster address, which Cloudflare's rules never reach. */
     POLINETCC_API_URL: z.url({ protocol: /^https?$/ }).optional(),
-    /** A polinet.cc service token (`pns_...`) of the namespace below. */
+    /** A polinet.cc service token (`pns_...`) of the groups' namespace. */
     POLINETCC_API_TOKEN: z.string().min(1).optional(),
     /** Only for building the URLs we hand out. */
     POLINETCC_PUBLIC_URL: z.url({ protocol: /^https?$/ }).default("https://polinet.cc"),
@@ -137,6 +137,12 @@ export const env = createEnv({
       .string()
       .regex(/^[a-z0-9]{1,8}$/, "1 to 8 lower-case letters or digits")
       .default("g"),
+    /** A service token of the blog's namespace: each one writes only in its own. */
+    POLINETCC_BLOG_TOKEN: z.string().min(1).optional(),
+    POLINETCC_BLOG_NAMESPACE: z
+      .string()
+      .regex(/^[a-z0-9]{1,8}$/, "1 to 8 lower-case letters or digits")
+      .default("b"),
 
     // env config
     NODE_ENV: NODE_ENV.default(nodeEnv),

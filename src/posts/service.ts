@@ -52,6 +52,7 @@ import {
 } from "./contract"
 import { type ImageFile, type PreparedImage, prepareImage } from "./images"
 import { MAX_ISSUES, readingMinutes, readMarkdown } from "./markdown"
+import { lockShortLinks, NO_SHORT_LINKS, type PostShortLinks } from "./short-links"
 
 /** Who is calling, with the posts permissions they hold. `manage` comes with the other two (see `contract.ts`). */
 export type Viewer = { sub: string; write: boolean; publish: boolean; manage: boolean }
@@ -84,6 +85,8 @@ export type PostsDependencies = {
   }
   /** The website's origin, for the addresses of its pages. */
   website: string
+  /** The posts' short links; none without it. */
+  shortLinks?: Pick<PostShortLinks, "enabled" | "urls" | "changed">
   now?: () => Date
 }
 
@@ -400,9 +403,11 @@ export function createPostsService({
   accounts,
   images,
   website,
+  shortLinks,
   now: clock = () => new Date(),
 }: PostsDependencies) {
   const page = (path: string) => new URL(path, website).href
+  const shortUrlsOf = async (id: string) => (await shortLinks?.urls([id]))?.get(id) ?? NO_SHORT_LINKS
 
   /** The viewer with every subject their posts may have: a merge in PoliNetwork Auth leaves the posts as they are. */
   async function identify(viewer: Viewer) {
@@ -443,6 +448,7 @@ export function createPostsService({
         [...new Set(rows.map((row) => row.authorSub))].map(async (sub) => [sub, await person(sub)] as const)
       )
     )
+    const shortUrls = await shortLinks?.urls(rows.map((row) => row.id))
     return rows.map(
       (row): PostSummary => ({
         id: row.id,
@@ -458,6 +464,8 @@ export function createPostsService({
         publication: publicationOf(row, now),
         urlIt: row.slug && page(`/blog/${row.slug}`),
         urlEn: row.slug && page(`/en/blog/${row.slug}`),
+        ...(shortUrls?.get(row.id) ?? NO_SHORT_LINKS),
+        shortLinksEnabled: shortLinks?.enabled ?? false,
         createdAt: row.createdAt.toISOString(),
         updatedAt: (row.updatedAt ?? row.createdAt).toISOString(),
       })
@@ -495,6 +503,8 @@ export function createPostsService({
       if (!after) throw new Error("The post disappeared under its lock")
       return { before, after: values ? after : null, tags: await tagsOf(tx, [id]), now }
     })
+    // It may be online now, or at another address. The job finds a scheduled one when its date comes.
+    if (after?.publishedAt) shortLinks?.changed()
     const [post] = await summarize(viewer, [after ?? before], tags, now)
     return {
       post,
@@ -843,6 +853,7 @@ export function createPostsService({
         const { row, now } = await lock(tx, viewer, id)
         if (!canDelete(viewer, row)) fail("NOT_ALLOWED")
         const uploaded = await tx.select(imageColumns).from(postImages).where(eq(postImages.postId, id))
+        await lockShortLinks(tx, id)
         await tx.delete(posts).where(eq(posts.id, id))
         if (row.slug && wasOnline(row, now)) {
           await lockSlugs(tx)
@@ -850,6 +861,7 @@ export function createPostsService({
         }
         return { row, files: uploaded.flatMap(imageFiles) }
       })
+      shortLinks?.changed()
       await images.remove(files)
       return { target: postTarget(row), before: auditState(row) }
     },
@@ -967,7 +979,7 @@ export function createPostsService({
       /** By the post's address, or by one it had before. */
       async get(slug: string): Promise<PublicPost> {
         if (!isSlug(slug)) fail("POST_NOT_FOUND")
-        return db.transaction(async (tx) => {
+        const post = await db.transaction(async (tx) => {
           const former = tx.select({ id: postSlugs.postId }).from(postSlugs).where(eq(postSlugs.slug, slug))
           const [row] = await publicQuery(tx).where(
             and(onlineAt(clock()), or(eq(posts.slug, slug), inArray(posts.id, former)))
@@ -980,6 +992,7 @@ export function createPostsService({
             .where(eq(postVersions.id, row.versionId))
           return { id: row.id, ...summary, ...bodies, images: await imagesOf(tx, row.id, imageIds) }
         }, SNAPSHOT)
+        return { ...post, ...(await shortUrlsOf(post.id)) }
       },
 
       async index() {
@@ -1043,6 +1056,7 @@ export function createPostsService({
           updatedAt: (row.updatedAt ?? row.createdAt).toISOString(),
           readingMinutesIt: readingMinutes(bodies[0].words),
           readingMinutesEn: readingMinutes(bodies[1].words),
+          ...(await shortUrlsOf(row.id)),
           images: shown,
           missing: missingTexts(draft),
           missingAlts: missingAlts(bodies),
