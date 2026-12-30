@@ -448,7 +448,8 @@ await withMigrationDatabase("posts", async (db) => {
           const blocked = sql`select 1 from pg_stat_activity
             where datname = current_database() and wait_event_type = 'Lock' and query ilike '%web_posts%for update%'`
           const deadline = performance.now() + 5_000
-          while (![...(await tx.execute(blocked))].length) {
+          // Outside the transaction, where every read of pg_stat_activity repeats the first one.
+          while (![...(await DB.execute(blocked))].length) {
             assert.ok(performance.now() < deadline, "the change never waited for the lock")
             await new Promise((resolve) => setTimeout(resolve, 20))
           }
