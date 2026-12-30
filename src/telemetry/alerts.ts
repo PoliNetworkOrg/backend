@@ -213,11 +213,11 @@ export function renderRules(options: { grafanaUrl?: string } = {}): string {
     },
     {
       alert: "BackendMemoryNearLimit",
-      expr: `process_resident_memory_bytes{job="${JOB}"} > 0.85 * 512 * 1024 * 1024`,
+      expr: `process_resident_memory_bytes{job="${JOB}"} > 0.85 * 1024 * 1024 * 1024`,
       for: "10m",
       ...withSummary(
-        common("warning", "memory", "Compare with the last release; the pod limit is 512 MiB."),
-        "Resident memory above 85% of the 512 MiB limit"
+        common("warning", "memory", "Compare with the last release; the pod limit is 1 GiB."),
+        "Resident memory above 85% of the 1 GiB limit"
       ),
     },
     {

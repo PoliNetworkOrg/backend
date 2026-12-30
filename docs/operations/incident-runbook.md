@@ -89,7 +89,7 @@ dependencies exceed 14.4× (1 h and 5 min) or 6× (6 h and 30 min) the 0.1% budg
 ## Backend down
 
 `BackendDown` (critical): Prometheus cannot scrape the backend for 2 minutes. Check the pod (`kubectl -n backend get
-pods`, events, last termination reason: OOMKilled at the 512 MiB limit, failed startup migration, crash loop). If the
+pods`, events, last termination reason: OOMKilled at the 1 GiB limit, failed startup migration, crash loop). If the
 last deploy introduced it, roll back. With one replica and `maxUnavailable: 0`, a failed new pod leaves the old one
 serving; a down alert therefore usually means the old pod died too.
 
@@ -130,7 +130,7 @@ waits behind it. Look for the procedures in `slow_call` logs during the window a
 
 ## Memory
 
-`BackendMemoryNearLimit` (warning): resident memory above 85% of the 512 MiB limit for 10 minutes. Compare with the
+`BackendMemoryNearLimit` (warning): resident memory above 85% of the 1 GiB limit for 10 minutes. Compare with the
 previous release; check for large result sets or uploads. The kernel kills the pod at the limit (`OOMKilled`).
 
 ## Delivery unknown

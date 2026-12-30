@@ -26,8 +26,8 @@ const SIGNATURES = {
 /** The last image being prepared by this process. */
 let turn: Promise<unknown> = Promise.resolve()
 /**
- * One image at a time: the largest take some 200 MiB, and the pod has 512 for everything. Measure a change here in the
- * Alpine image, with its memory limit: elsewhere sharp's memory behaves differently.
+ * One image at a time: with the rest of the server the largest took up to 825 MiB, and the pod has 1 GiB. Measure a
+ * change here in the Alpine image, with its memory limit: elsewhere sharp's memory behaves differently.
  */
 export function prepareImage(bytes: Buffer, mime: string) {
   const prepared = turn.then(() => prepare(bytes, mime))
