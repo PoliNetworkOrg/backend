@@ -18,7 +18,7 @@ import { messages } from "./db/schema/tg/messages"
 import { moderationItems } from "./db/schema/tg/moderation-items"
 import { removedUserDays } from "./db/schema/tg/removed-user-days"
 import { users } from "./db/schema/tg/users"
-import { postImages, posts } from "./db/schema/web/posts"
+import { postImages, postPreviewLinks, posts } from "./db/schema/web/posts"
 import { projectRequests } from "./db/schema/web/project-portal"
 import { env } from "./env"
 import { logger } from "./logger"
@@ -303,6 +303,18 @@ export async function cleanAuditEvents(options: CleanOptions) {
     orderBy: auditEvents.createdAt,
   }
   return clean("cleanAuditEvents", "audit event(s)", target, options)
+}
+
+/** Deletes the links to blog drafts that no longer work: they expire after `POST_PREVIEW_LINK_DAYS`. */
+export async function cleanPostPreviewLinks(options: CleanOptions) {
+  logger.info("[CRON] START(cleanPostPreviewLinks)")
+  const target = {
+    table: postPreviewLinks,
+    key: [postPreviewLinks.tokenHash],
+    where: lt(postPreviewLinks.expiresAt, options.now ?? new Date()),
+    orderBy: postPreviewLinks.expiresAt,
+  }
+  return clean("cleanPostPreviewLinks", "link(s) to blog drafts", target, options)
 }
 
 /**

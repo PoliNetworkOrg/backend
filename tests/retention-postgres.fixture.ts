@@ -728,6 +728,25 @@ try {
     checked.push("a batch of blog images that isn't committed deletes no file")
   }
 
+  {
+    const { cleanPostPreviewLinks } = await import("@/retention")
+    await client.unsafe(
+      `insert into web_post_preview_links (token_hash, post_id, expires_at)
+       select name, (select id from web_posts limit 1), $1::timestamptz + age from (values
+         ('expired-long-ago', interval '-1 year'), ('expired', interval '-1 second'), ('works', interval '1 second')
+       ) as links (name, age)`,
+      [NOW.toISOString()]
+    )
+    const run = await cleanPostPreviewLinks({ client, signal: new AbortController().signal, now: NOW, batchSize: 1 })
+    assert.equal(run?.deleted, 2)
+    const left = (await client.unsafe("select token_hash from web_post_preview_links")) as { token_hash: string }[]
+    assert.deepEqual(
+      left.map((row) => row.token_hash),
+      ["works"]
+    )
+    checked.push("expired links to blog drafts go")
+  }
+
   console.log(JSON.stringify({ checked }))
 } finally {
   await closeBackend?.()

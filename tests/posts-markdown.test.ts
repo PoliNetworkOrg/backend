@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { readMarkdown } from "@/posts/markdown"
+import { readingMinutes, readMarkdown } from "@/posts/markdown"
 
 const problems = (source: string) => readMarkdown(source).issues.map(({ problem, line }) => `${line} ${problem}`)
 
@@ -103,5 +103,20 @@ A [reference][ref].
     expect(problems("<b>\n\n".repeat(100))).toHaveLength(20)
     // The limits are for what has no blank line in it, not for a long article.
     expect(problems("Una **parola** e un [link](/progetti).\n\n".repeat(1_200))).toEqual([])
+  })
+})
+
+describe("the reading time", () => {
+  it("counts the words someone reads, not the Markdown", () => {
+    const words = (source: string) => readMarkdown(source).words
+    expect(words("## Two words\n\nThree **mo**re [words](https://example.org/a/b)")).toBe(5)
+    expect(words("- one\n- two\n\n> three\n\n---\n\nfour\\\nfive — six")).toBe(6)
+    expect(words("| a | b |\n| - | - |\n| c | d |\n\n![not text](image:1)\n\n```sh\nbun run test\n```")).toBe(7)
+    expect(words("L’università è `di tutti`")).toBe(4)
+    expect(words("")).toBe(0)
+  })
+
+  it("is never less than a minute", () => {
+    expect([0, 1, 299, 300, 2000].map(readingMinutes)).toEqual([1, 1, 1, 2, 10])
   })
 })

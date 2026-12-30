@@ -37,3 +37,5 @@ export const REGULATIONS_COMPILE_RETENTION_DAYS = 30
 
 /** How long an image that its blog post no longer shows is kept, so that removing it can be undone; see `cleanPostImages`. */
 export const POST_IMAGES_RETENTION_DAYS = 7
+/** How long a link to a blog post's draft works. The nightly job deletes it afterwards; see `cleanPostPreviewLinks`. */
+export const POST_PREVIEW_LINK_DAYS = 7

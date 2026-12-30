@@ -1,25 +1,57 @@
+import { createHash, randomBytes } from "node:crypto"
 import { TRPCError } from "@trpc/server"
-import { and, asc, count, desc, eq, exists, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm"
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  exists,
+  getTableColumns,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm"
 import type { AuditTarget } from "@/audit/option"
+import { POST_PREVIEW_LINK_DAYS } from "@/constants"
 import type { DB } from "@/db"
-import { postImages, postSlugs, posts, postTagLinks, postTags, postVersions } from "@/db/schema/web/posts"
+import {
+  postImages,
+  postPreviewLinks,
+  postSlugs,
+  posts,
+  postTagLinks,
+  postTags,
+  postVersions,
+} from "@/db/schema/web/posts"
 import { violatedUnique } from "@/utils/db"
 import { ReasonError } from "@/utils/reason"
-import { freeSlug, slugFromTitle } from "@/utils/slug"
+import { freeSlug, projectSlugSchema, slugFromTitle } from "@/utils/slug"
 import {
   type PostDetail,
   type PostDraft,
   type PostField,
   type PostImage,
   type PostIssue,
+  type PostPreview,
   type PostReason,
   type PostState,
   type PostSummary,
   type PostTag,
+  PREVIEW_SLUG,
+  type PublicPost,
+  type PublicPostSummary,
+  type PublishedContent,
   RESERVED_POST_SLUGS,
 } from "./contract"
 import { type ImageFile, type PreparedImage, prepareImage } from "./images"
-import { MAX_ISSUES, readMarkdown } from "./markdown"
+import { MAX_ISSUES, readingMinutes, readMarkdown } from "./markdown"
 
 /** Who is calling, with the posts permissions they hold. `manage` comes with the other two (see `contract.ts`). */
 export type Viewer = { sub: string; write: boolean; publish: boolean; manage: boolean }
@@ -50,8 +82,14 @@ export type PostsDependencies = {
     /** Deletes stored files. Never fails: their rows are gone already. */
     remove(urls: string[]): Promise<void>
   }
+  /** The website's origin, for the addresses of its pages. */
+  website: string
   now?: () => Date
 }
+
+/** Preview links of a post that work at the same time: one more takes the place of the first to expire. */
+export const MAX_PREVIEW_LINKS = 20
+const hashToken = (token: string) => createHash("sha256").update(token).digest("hex")
 
 const FAILURES: Record<
   PostReason,
@@ -168,11 +206,48 @@ const imagesOf = (tx: Pick<Tx, "select">, postId: string, ids: number[]) =>
     .where(and(eq(postImages.postId, postId), inArray(postImages.id, ids)))
     .orderBy(asc(postImages.id))
 
+/** What the website shows of a post, without its bodies. */
+const publicColumns = {
+  id: posts.id,
+  versionId: postVersions.id,
+  slug: posts.slug,
+  publishedAt: posts.publishedAt,
+  firstPublishedAt: posts.firstPublishedAt,
+  versionCreatedAt: postVersions.createdAt,
+  titleIt: postVersions.titleIt,
+  titleEn: postVersions.titleEn,
+  summaryIt: postVersions.summaryIt,
+  summaryEn: postVersions.summaryEn,
+  coverAltIt: postVersions.coverAltIt,
+  coverAltEn: postVersions.coverAltEn,
+  tagIds: postVersions.tagIds,
+  authorName: postVersions.authorName,
+  readingMinutesIt: postVersions.readingMinutesIt,
+  readingMinutesEn: postVersions.readingMinutesEn,
+  cover: imageColumns,
+}
+const publicQuery = (tx: Pick<Tx, "select">) =>
+  tx
+    .select(publicColumns)
+    .from(posts)
+    .innerJoin(postVersions, eq(posts.publishedVersionId, postVersions.id))
+    .leftJoin(postImages, eq(postImages.id, postVersions.coverImageId))
+type PublicRow = Awaited<ReturnType<typeof publicQuery>>[number]
+/** What makes a post public. A scheduled one becomes so by itself, once its date has passed. */
+const onlineAt = (now: Date) => and(isNotNull(posts.publishedVersionId), lte(posts.publishedAt, now))
+const NEWEST_FIRST = [desc(posts.firstPublishedAt), desc(posts.id)]
+const SNAPSHOT = { isolationLevel: "repeatable read", accessMode: "read only" } as const
+
 const tagColumns = { id: postTags.id, slug: postTags.slug, nameIt: postTags.nameIt, nameEn: postTags.nameEn }
 
-const isOnline = (row: Head, now: Date) => row.publishedAt !== null && row.publishedAt <= now
+type Dates = Pick<Head, "publishedAt" | "firstPublishedAt" | "versionCreatedAt">
+const isOnline = (row: Dates, now: Date) => row.publishedAt !== null && row.publishedAt <= now
 /** Whether its address has ever been public. A post scheduled for later has a first date, but not yet. */
-const wasOnline = (row: Head, now: Date) => row.firstPublishedAt !== null && row.firstPublishedAt <= now
+const wasOnline = (row: Dates, now: Date) => row.firstPublishedAt !== null && row.firstPublishedAt <= now
+
+/** When what is online was published: a scheduled post is new on the day it goes online, not when it was scheduled. */
+const contentDate = (publishedAt: Date, versionCreatedAt: Date) =>
+  versionCreatedAt > publishedAt ? versionCreatedAt : publishedAt
 
 function publicationOf(row: Head, now: Date): PostSummary["publication"] {
   if (!row.publishedAt || !row.firstPublishedAt || !row.versionCreatedAt) return null
@@ -180,9 +255,19 @@ function publicationOf(row: Head, now: Date): PostSummary["publication"] {
     online: isOnline(row, now),
     at: row.publishedAt.toISOString(),
     firstAt: row.firstPublishedAt.toISOString(),
-    // A scheduled post is new on the day it goes online, not on the day someone scheduled it.
-    updatedAt: (row.versionCreatedAt > row.publishedAt ? row.versionCreatedAt : row.publishedAt).toISOString(),
+    updatedAt: contentDate(row.publishedAt, row.versionCreatedAt).toISOString(),
     hasChanges: row.revision !== row.versionRevision,
+  }
+}
+
+/** The address and the dates of a post that is online. The table's check keeps them there with its version. */
+function onlineOf({ slug, publishedAt, firstPublishedAt, versionCreatedAt }: Dates & { slug: string | null }) {
+  if (!slug || !publishedAt || !firstPublishedAt || !versionCreatedAt)
+    throw new Error("A published post lacks its address or a date")
+  return {
+    slug,
+    publishedAt: firstPublishedAt.toISOString(),
+    updatedAt: contentDate(publishedAt, versionCreatedAt).toISOString(),
   }
 }
 
@@ -217,7 +302,8 @@ const missingAlts = (bodies: Bodies) =>
       .map(({ line }) => ({ field, line }))
   )
 
-const draftOf = (row: Full, tagIds: number[]): PostDraft => ({
+type DraftRow = Pick<Full, keyof typeof draftColumns>
+const draftOf = (row: DraftRow, tagIds: number[]): PostDraft => ({
   titleIt: row.titleIt,
   titleEn: row.titleEn,
   summaryIt: row.summaryIt,
@@ -275,8 +361,49 @@ async function slugFor(tx: Tx, post: { id: string; titleIt: string }) {
   return freeSlug(slugFromTitle(post.titleIt, "post"), taken, "post")
 }
 
-/** The blog's posts and tags for the dashboard; see README.md, "Blog". */
-export function createPostsService({ db, accounts, images, now: clock = () => new Date() }: PostsDependencies) {
+/** Tags by their ids, with the names they have today, in the order they are shown. A deleted one is left out. */
+const tagsById = (tx: Pick<Tx, "select">, ids: number[]) =>
+  tx.select(tagColumns).from(postTags).where(inArray(postTags.id, ids)).orderBy(asc(postTags.nameIt), asc(postTags.id))
+const publicTag = ({ id: _, ...tag }: PostTag) => tag
+
+/** Anything else is no address, and PostgreSQL refuses some of it. */
+const isSlug = (slug: string) => projectSlugSchema.safeParse(slug).success
+const hasTag = (tx: Pick<Tx, "select">, slug: string) =>
+  isSlug(slug)
+    ? exists(
+        tx
+          .select({ one: sql`1` })
+          .from(postTags)
+          .where(and(eq(postTags.slug, slug), sql`${postTags.id} = ANY(${postVersions.tagIds})`))
+      )
+    : sql`false`
+
+async function publicSummaries(tx: Pick<Tx, "select">, rows: PublicRow[]): Promise<PublicPostSummary[]> {
+  const tags = await tagsById(tx, [...new Set(rows.flatMap((row) => row.tagIds))])
+  return rows.map((row) => ({
+    ...onlineOf(row),
+    titleIt: row.titleIt,
+    titleEn: row.titleEn,
+    summaryIt: row.summaryIt,
+    summaryEn: row.summaryEn,
+    cover: row.cover && { image: row.cover, altIt: row.coverAltIt, altEn: row.coverAltEn },
+    tags: tags.filter((tag) => row.tagIds.includes(tag.id)).map(publicTag),
+    authorName: row.authorName,
+    readingMinutesIt: row.readingMinutesIt,
+    readingMinutesEn: row.readingMinutesEn,
+  }))
+}
+
+/** The blog's posts and tags, for the dashboard and for the website (`public`); see README.md, "Blog". */
+export function createPostsService({
+  db,
+  accounts,
+  images,
+  website,
+  now: clock = () => new Date(),
+}: PostsDependencies) {
+  const page = (path: string) => new URL(path, website).href
+
   /** The viewer with every subject their posts may have: a merge in PoliNetwork Auth leaves the posts as they are. */
   async function identify(viewer: Viewer) {
     const sub = await accounts.resolve(viewer.sub)
@@ -329,6 +456,8 @@ export function createPostsService({ db, accounts, images, now: clock = () => ne
         revision: row.revision,
         reviewRequestedAt: row.reviewRequestedAt?.toISOString() ?? null,
         publication: publicationOf(row, now),
+        urlIt: row.slug && page(`/blog/${row.slug}`),
+        urlEn: row.slug && page(`/en/blog/${row.slug}`),
         createdAt: row.createdAt.toISOString(),
         updatedAt: (row.updatedAt ?? row.createdAt).toISOString(),
       })
@@ -449,29 +578,26 @@ export function createPostsService({ db, accounts, images, now: clock = () => ne
         const pattern = `%${input.search.replace(/[\\%_]/g, (char) => `\\${char}`)}%`
         conditions.push(or(sql`${posts.titleIt} ILIKE ${pattern}`, sql`${posts.titleEn} ILIKE ${pattern}`))
       }
-      const { rows, total, tags } = await db.transaction(
-        async (tx) => {
-          const rows = await headQuery(tx, now)
-            .where(and(...conditions))
-            .orderBy(desc(sql`coalesce(${posts.updatedAt}, ${posts.createdAt})`), desc(posts.id))
-            .limit(input.limit)
-            .offset((input.page - 1) * input.limit)
-          const [{ total }] = await tx
-            .select({ total: count() })
-            .from(posts)
-            .leftJoin(postVersions, eq(posts.publishedVersionId, postVersions.id))
-            .where(and(...conditions))
-          return {
-            rows,
-            total,
-            tags: await tagsOf(
-              tx,
-              rows.map((row) => row.id)
-            ),
-          }
-        },
-        { isolationLevel: "repeatable read", accessMode: "read only" }
-      )
+      const { rows, total, tags } = await db.transaction(async (tx) => {
+        const rows = await headQuery(tx, now)
+          .where(and(...conditions))
+          .orderBy(desc(sql`coalesce(${posts.updatedAt}, ${posts.createdAt})`), desc(posts.id))
+          .limit(input.limit)
+          .offset((input.page - 1) * input.limit)
+        const [{ total }] = await tx
+          .select({ total: count() })
+          .from(posts)
+          .leftJoin(postVersions, eq(posts.publishedVersionId, postVersions.id))
+          .where(and(...conditions))
+        return {
+          rows,
+          total,
+          tags: await tagsOf(
+            tx,
+            rows.map((row) => row.id)
+          ),
+        }
+      }, SNAPSHOT)
       return { items: await summarize(viewer, rows, tags, now), total }
     },
 
@@ -479,19 +605,20 @@ export function createPostsService({ db, accounts, images, now: clock = () => ne
       const viewer = await identify(caller)
       const now = clock()
       // One snapshot, so that the revision is the one of these tags too.
-      const { row, tags, shown, suggestedSlug } = await db.transaction(
-        async (tx) => {
-          const [row] = await fullQuery(tx, now).where(eq(posts.id, id))
-          if (!row || !canOpen(viewer, row)) fail("POST_NOT_FOUND")
-          return {
-            row,
-            tags: await tagsOf(tx, [id]),
-            shown: row.imageIds.length ? await imagesOf(tx, id, row.imageIds) : [],
-            suggestedSlug: row.titleIt.trim() ? await slugFor(tx, row) : null,
-          }
-        },
-        { isolationLevel: "repeatable read", accessMode: "read only" }
-      )
+      const { row, tags, shown, suggestedSlug, previewLinks } = await db.transaction(async (tx) => {
+        const [row] = await fullQuery(tx, now).where(eq(posts.id, id))
+        if (!row || !canOpen(viewer, row)) fail("POST_NOT_FOUND")
+        return {
+          row,
+          tags: await tagsOf(tx, [id]),
+          shown: row.imageIds.length ? await imagesOf(tx, id, row.imageIds) : [],
+          suggestedSlug: row.titleIt.trim() ? await slugFor(tx, row) : null,
+          previewLinks: await tx.$count(
+            postPreviewLinks,
+            and(eq(postPreviewLinks.postId, id), gt(postPreviewLinks.expiresAt, now))
+          ),
+        }
+      }, SNAPSHOT)
       const [summary] = await summarize(viewer, [row], tags, now)
       const draft = draftOf(
         row,
@@ -509,6 +636,7 @@ export function createPostsService({ db, accounts, images, now: clock = () => ne
         // Only a draft that shows images is worth reading again.
         missingAlts: shown.length ? missingAlts(readBodies(draft)) : [],
         images: shown,
+        previewLinks,
         can: {
           edit: canEdit(viewer, row),
           publish: viewer.publish,
@@ -624,9 +752,10 @@ export function createPostsService({ db, accounts, images, now: clock = () => ne
         if (at && at <= now) fail("DATE_IN_PAST")
         const tagIds = ((await tagsOf(tx, [id])).get(id) ?? []).map((tag) => tag.id)
         const draft = draftOf(row, tagIds)
+        const bodies = readBodies(draft)
         const missing: PostIssue[] = [
           ...missingTexts(draft).map((field) => ({ field, problem: "missing" as const })),
-          ...(row.imageIds.length ? missingAlts(readBodies(draft)) : []).map((alt) => ({
+          ...missingAlts(bodies).map((alt) => ({
             ...alt,
             problem: "missingAlt" as const,
           })),
@@ -650,6 +779,8 @@ export function createPostsService({ db, accounts, images, now: clock = () => ne
             revision,
             authorName: authorName.name,
             publishedBySub: viewer.sub,
+            readingMinutesIt: readingMinutes(bodies[0].words),
+            readingMinutesEn: readingMinutes(bodies[1].words),
             createdAt: now,
           })
           .returning({ id: postVersions.id })
@@ -753,6 +884,170 @@ export function createPostsService({ db, accounts, images, now: clock = () => ne
     async pendingCount() {
       const [{ pending }] = await db.select({ pending: count() }).from(posts).where(isNotNull(posts.reviewRequestedAt))
       return pending
+    },
+
+    /** What is online or scheduled, for whoever can open the post. */
+    async published(caller: Viewer, id: string): Promise<PublishedContent> {
+      const viewer = await identify(caller)
+      return db.transaction(async (tx) => {
+        const [row] = await headQuery(tx, clock()).where(eq(posts.id, id))
+        if (!row || !canOpen(viewer, row)) fail("POST_NOT_FOUND")
+        const [version] = await tx
+          .select(getTableColumns(postVersions))
+          .from(postVersions)
+          .innerJoin(posts, eq(posts.publishedVersionId, postVersions.id))
+          .where(eq(posts.id, id))
+        if (!version) return null
+        const { tagIds, ...content } = draftOf(version, version.tagIds)
+        return {
+          ...content,
+          tags: await tagsById(tx, tagIds),
+          authorName: version.authorName,
+          images: await imagesOf(tx, id, version.imageIds),
+        }
+      }, SNAPSHOT)
+    },
+
+    /** A new link to the draft. Its token is only in the answer: the database has its hash. */
+    async createPreviewLink(caller: Viewer, id: string) {
+      const viewer = await identify(caller)
+      const token = randomBytes(32).toString("base64url")
+      const { row, expiresAt } = await db.transaction(async (tx) => {
+        const { row, now } = await lock(tx, viewer, id)
+        const expiresAt = new Date(now.getTime() + POST_PREVIEW_LINK_DAYS * 86_400_000)
+        // Expired ones are the first to go.
+        const surplus = tx
+          .select({ tokenHash: postPreviewLinks.tokenHash })
+          .from(postPreviewLinks)
+          .where(eq(postPreviewLinks.postId, id))
+          .orderBy(desc(postPreviewLinks.expiresAt), asc(postPreviewLinks.tokenHash))
+          .offset(MAX_PREVIEW_LINKS - 1)
+        await tx.delete(postPreviewLinks).where(inArray(postPreviewLinks.tokenHash, surplus))
+        await tx.insert(postPreviewLinks).values({ tokenHash: hashToken(token), postId: id, expiresAt })
+        return { row, expiresAt }
+      })
+      return {
+        link: { url: page(`/blog/${PREVIEW_SLUG}/${token}`), expiresAt: expiresAt.toISOString() },
+        target: postTarget(row),
+      }
+    },
+
+    /** Ends every link to the draft, and says how many still worked. */
+    async revokePreviewLinks(caller: Viewer, id: string) {
+      const viewer = await identify(caller)
+      return db.transaction(async (tx) => {
+        const { row, now } = await lock(tx, viewer, id)
+        const gone = await tx
+          .delete(postPreviewLinks)
+          .where(eq(postPreviewLinks.postId, id))
+          .returning({ expiresAt: postPreviewLinks.expiresAt })
+        return { revoked: gone.filter((link) => link.expiresAt > now).length, target: postTarget(row) }
+      })
+    },
+
+    /** The website's reads. Nothing here tells a post that isn't online from one that doesn't exist. */
+    public: {
+      async list(input: { tag?: string; page: number; limit: number }) {
+        const where = and(onlineAt(clock()), input.tag === undefined ? undefined : hasTag(db, input.tag))
+        return db.transaction(async (tx) => {
+          const rows = await publicQuery(tx)
+            .where(where)
+            .orderBy(...NEWEST_FIRST)
+            .limit(input.limit)
+            .offset((input.page - 1) * input.limit)
+          const [{ total }] = await tx
+            .select({ total: count() })
+            .from(posts)
+            .innerJoin(postVersions, eq(posts.publishedVersionId, postVersions.id))
+            .where(where)
+          return { items: await publicSummaries(tx, rows), total }
+        }, SNAPSHOT)
+      },
+
+      /** By the post's address, or by one it had before. */
+      async get(slug: string): Promise<PublicPost> {
+        if (!isSlug(slug)) fail("POST_NOT_FOUND")
+        return db.transaction(async (tx) => {
+          const former = tx.select({ id: postSlugs.postId }).from(postSlugs).where(eq(postSlugs.slug, slug))
+          const [row] = await publicQuery(tx).where(
+            and(onlineAt(clock()), or(eq(posts.slug, slug), inArray(posts.id, former)))
+          )
+          if (!row) fail("POST_NOT_FOUND")
+          const [summary] = await publicSummaries(tx, [row])
+          const [{ imageIds, ...bodies }] = await tx
+            .select({ bodyIt: postVersions.bodyIt, bodyEn: postVersions.bodyEn, imageIds: postVersions.imageIds })
+            .from(postVersions)
+            .where(eq(postVersions.id, row.versionId))
+          return { id: row.id, ...summary, ...bodies, images: await imagesOf(tx, row.id, imageIds) }
+        }, SNAPSHOT)
+      },
+
+      async index() {
+        const rows = await db
+          .select({
+            slug: posts.slug,
+            publishedAt: posts.publishedAt,
+            firstPublishedAt: posts.firstPublishedAt,
+            versionCreatedAt: postVersions.createdAt,
+          })
+          .from(posts)
+          .innerJoin(postVersions, eq(posts.publishedVersionId, postVersions.id))
+          .where(onlineAt(clock()))
+          .orderBy(...NEWEST_FIRST)
+        return rows.map((row) => {
+          const { slug, updatedAt } = onlineOf(row)
+          return { slug, updatedAt }
+        })
+      },
+
+      async tags() {
+        const rows = await db
+          .select({ ...tagColumns, posts: count(posts.id) })
+          .from(posts)
+          .innerJoin(postVersions, eq(posts.publishedVersionId, postVersions.id))
+          .innerJoin(postTags, sql`${postTags.id} = ANY(${postVersions.tagIds})`)
+          .where(onlineAt(clock()))
+          .groupBy(postTags.id)
+          .orderBy(asc(postTags.nameIt), asc(postTags.id))
+        return rows.map(({ id: _, ...tag }) => tag)
+      },
+
+      /** The draft as it is now, for whoever has a link to it. */
+      async preview(token: string): Promise<PostPreview> {
+        const now = clock()
+        const { row, tags, shown } = await db.transaction(async (tx) => {
+          const [link] = await tx
+            .select({ postId: postPreviewLinks.postId })
+            .from(postPreviewLinks)
+            .where(and(eq(postPreviewLinks.tokenHash, hashToken(token)), gt(postPreviewLinks.expiresAt, now)))
+          const [row] = link ? await fullQuery(tx, now).where(eq(posts.id, link.postId)) : []
+          if (!row) fail("POST_NOT_FOUND")
+          return {
+            row,
+            tags: (await tagsOf(tx, [row.id])).get(row.id) ?? [],
+            shown: await imagesOf(tx, row.id, row.imageIds),
+          }
+        }, SNAPSHOT)
+        const draft = draftOf(row, [])
+        const { tagIds: _, cover, ...texts } = draft
+        const bodies = readBodies(draft)
+        const image = shown.find(({ id }) => id === cover?.imageId)
+        return {
+          ...texts,
+          slug: row.slug,
+          cover: cover && image ? { image, altIt: cover.altIt, altEn: cover.altEn } : null,
+          tags: tags.map(publicTag),
+          authorName: (await person(row.authorSub)).name,
+          // A date that hasn't come yet would tell that the post is scheduled.
+          publishedAt: (wasOnline(row, now) && row.firstPublishedAt?.toISOString()) || null,
+          updatedAt: (row.updatedAt ?? row.createdAt).toISOString(),
+          readingMinutesIt: readingMinutes(bodies[0].words),
+          readingMinutesEn: readingMinutes(bodies[1].words),
+          images: shown,
+          missing: missingTexts(draft),
+          missingAlts: missingAlts(bodies),
+        }
+      },
     },
 
     tags: {

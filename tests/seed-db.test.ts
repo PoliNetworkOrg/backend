@@ -183,6 +183,27 @@ describe.skipIf(!testPort)("database seed", () => {
     ])
   }, 30_000)
 
+  it("keeps the blog's tags and reserved addresses without --force, even with no posts left", async () => {
+    await query(`INSERT INTO web_post_tags (slug, name_it, name_en, created_by_sub)
+        VALUES ('sessione', 'Sessione', 'Exams', 'someone');
+      INSERT INTO web_post_slugs (slug) VALUES ('articolo-eliminato')`)
+    const tags = async () => query("SELECT slug FROM web_post_tags ORDER BY slug")
+    const reserved = async () => query("SELECT slug FROM web_post_slugs WHERE slug = 'articolo-eliminato'")
+    const posts = async () => query("SELECT count(*)::int AS count FROM web_posts")
+
+    await seed()
+
+    expect(await tags()).toEqual([{ slug: "sessione" }])
+    expect(await reserved()).toEqual([{ slug: "articolo-eliminato" }])
+    expect(await posts()).toEqual([{ count: 0 }])
+
+    await seed(true)
+
+    expect(await tags()).toEqual([{ slug: "eventi" }, { slug: "guide" }])
+    expect(await reserved()).toEqual([])
+    expect(await posts()).toEqual([{ count: 4 }])
+  }, 30_000)
+
   it("preserves samples on reruns and replaces populated sample tables with --force", async () => {
     await seed()
     const counts = async () =>
@@ -192,6 +213,8 @@ describe.skipIf(!testPort)("database seed", () => {
         UNION ALL SELECT 'acknowledgements', count(*)::int FROM web_acknowledgement_credits
         UNION ALL SELECT 'document_versions', count(*)::int FROM web_document_versions
         UNION ALL SELECT 'grants', count(*)::int FROM tg_grants
+        UNION ALL SELECT 'posts_online', count(*)::int FROM web_posts WHERE published_at <= now()
+        UNION ALL SELECT 'posts', count(*)::int FROM web_posts
         ORDER BY name`)
     const expected = [
       { name: "acknowledgements", count: 25 },
@@ -200,6 +223,8 @@ describe.skipIf(!testPort)("database seed", () => {
       { name: "faqs", count: 9 },
       { name: "grants", count: 11 },
       { name: "messages", count: 60000 },
+      { name: "posts", count: 4 },
+      { name: "posts_online", count: 2 },
       { name: "users", count: 2000 },
     ]
     expect(await counts()).toEqual(expected)

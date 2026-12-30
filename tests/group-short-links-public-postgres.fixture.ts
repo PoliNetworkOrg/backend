@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import type { Context, Policy } from "@/trpc"
 import { procedureEntries } from "../scripts/agents/contract/inventory"
 import { withMigrationDatabase } from "./fixtures/migration-postgres"
 
 const checked: string[] = []
 const INVITE = /(t|telegram)\.me(:\d+)?\/(\+|joinchat\/)|chat\.whatsapp\.com(:\d+)?\//i
+const PREVIEW_TOKEN = "synthetic-preview-token"
 
 /**
  * An input for every procedure a token with only `backend:public:read` may call, chosen so that the groups below come
@@ -26,6 +28,11 @@ const PUBLIC_QUERIES: Record<string, unknown> = {
   "web.freshman.getContent": undefined,
   "web.guides_matricole.getAllGuides": undefined,
   "web.guides_matricole.getLatestGuide": undefined,
+  "web.posts.get": { slug: "articolo-di-prova" },
+  "web.posts.index": undefined,
+  "web.posts.list": {},
+  "web.posts.preview": { token: PREVIEW_TOKEN },
+  "web.posts.tags.published": undefined,
   "web.projects.getAllProjects": undefined,
   "web.projects.getProject": { id: 1 },
 }
@@ -51,6 +58,16 @@ await withMigrationDatabase("group_links_public", async (db) => {
   await sql`UPDATE web_freshman_cards SET telegram_group_id = -1, href = '' WHERE id = 'telegram-1'`
   await sql`UPDATE web_freshman_cards SET href = 'https://t.me:443/+porta' WHERE id = 'telegram-2'`
   await sql`UPDATE web_freshman_cards SET href = 'https://chat.whatsapp.com:443/risorsa' WHERE id = 'featured-1'`
+  // A post online, with a link to its draft.
+  const post = crypto.randomUUID()
+  await sql`INSERT INTO web_posts (id, author_sub, title_it) VALUES (${post}, 'usr_1', 'Articolo di prova')`
+  const [version] = await sql`INSERT INTO web_post_versions
+    (post_id, title_it, tag_ids, image_ids, revision, author_name, published_by_sub, created_at)
+    VALUES (${post}, 'Articolo di prova', '{}', '{}', 0, 'Autrice di prova', 'usr_1', now()) RETURNING id`
+  await sql`UPDATE web_posts SET slug = 'articolo-di-prova', published_version_id = ${version.id},
+    published_at = now(), first_published_at = now() WHERE id = ${post}`
+  await sql`INSERT INTO web_post_preview_links (token_hash, post_id, expires_at)
+    VALUES (${createHash("sha256").update(PREVIEW_TOKEN).digest("hex")}, ${post}, now() + interval '1 day')`
 
   Object.assign(process.env, {
     // Where the shortener is the in-memory one without any setting.

@@ -14,6 +14,7 @@ vi.mock("@/idp/merged-subjects", () => ({
   formerSubjects: async () => [],
 }))
 vi.mock("@/db", () => ({ DB: {} }))
+vi.mock("@/env", () => ({ env: { WEBSITE_URL: "https://polinetwork.org" } }))
 vi.mock("@/logger", () => ({ logger: { warn: vi.fn() } }))
 vi.mock("@/posts/image-files", () => ({ storeImageFile: vi.fn(), removeImageFiles: vi.fn() }))
 vi.mock("@/associations", () => ({
