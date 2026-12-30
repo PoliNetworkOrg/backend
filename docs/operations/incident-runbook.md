@@ -159,6 +159,10 @@ An error of the nightly run, "polinet.cc has many links that this database never
 groups or articles, for example because it was restored from an old backup. Nothing was deleted. Restore the missing rows
 of `common_group_join_links` or `web_post_short_links` first. Only if the links are really nobody's, delete them on polinet.cc.
 
+Restore missing articles, their versions and their rows of `web_post_short_links` in one transaction: an article that is
+back online without its rows gets two new codes at the next run, and then its old rows no longer fit. If that happened,
+set `post_id` to null on the new rows before adding the old ones: the next run takes the new links off polinet.cc.
+
 ## After the incident
 
 Within two working days, write a short record: detection time (alert fired), time to mitigation, time to recovery
