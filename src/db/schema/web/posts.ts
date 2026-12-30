@@ -8,8 +8,10 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
+  varchar,
 } from "drizzle-orm/pg-core"
 import { authorSubColumns, timeColumns } from "@/db/columns"
 import type { PostImageCopy } from "@/posts/contract"
@@ -188,5 +190,31 @@ export const postPreviewLinks = createTable.web(
   (t) => [
     index("web_post_preview_links_post_idx").on(t.postId),
     index("web_post_preview_links_expires_idx").on(t.expiresAt),
+  ]
+)
+
+/**
+ * The codes of the posts' short links, `polinet.cc/b/<code>`, one for each language (`src/posts/short-links.ts`). A row
+ * stays without a post once its post is deleted: never delete one, or its code could be given to another post.
+ */
+export const postShortLinks = createTable.web(
+  "post_short_links",
+  {
+    /** Five letters or digits, upper case, without the look-alikes 0, O, 1, I and L. */
+    code: varchar({ length: 5 }).primaryKey(),
+    postId: uuid("post_id").references(() => posts.id, { onDelete: "set null" }),
+    language: varchar({ length: 2 }).$type<"it" | "en">().notNull(),
+    /** The post's address when it was last seen online, which the link should lead to; null for no link. */
+    target: text(),
+    /** The address last pushed to the shortener: null for no link there, empty while the result of a write is unknown. */
+    syncedTarget: text("synced_target"),
+    /** When the shortener last took the link; null while it isn't known to have one. */
+    syncedAt: at("synced_at"),
+    createdAt: at("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("web_post_short_links_post_unique").on(t.postId, t.language),
+    check("web_post_short_links_code_check", sql`${t.code} ~ '^[2-9A-HJKMNP-Z]{5}$'`),
+    check("web_post_short_links_language_check", sql`${t.language} IN ('it', 'en')`),
   ]
 )

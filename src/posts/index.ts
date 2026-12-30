@@ -4,9 +4,13 @@ import { env } from "@/env"
 import { idp } from "@/idp"
 import { formerSubjects, resolveSubject } from "@/idp/merged-subjects"
 import { logger } from "@/logger"
+import { blogPolinetcc } from "@/polinetcc"
 import { removeImageFiles, storeImageFile } from "./image-files"
 import { createPostsRouter } from "./router"
 import { createPostsService, fail } from "./service"
+import { createPostShortLinks } from "./short-links"
+
+export const postShortLinks = createPostShortLinks({ client: blogPolinetcc, db: DB, websiteUrl: env.WEBSITE_URL })
 
 /** The blog, with the authors' names from PoliNetwork Auth's directory. */
 export const postsService = createPostsService({
@@ -31,5 +35,6 @@ export const postsService = createPostsService({
     remove: removeImageFiles,
   },
   website: env.WEBSITE_URL,
+  shortLinks: postShortLinks,
 })
 export const postsRouter = createPostsRouter(postsService)
