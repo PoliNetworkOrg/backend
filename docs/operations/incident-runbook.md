@@ -158,10 +158,13 @@ deleted one lead to a page that says it isn't there.
 An error of the nightly run, "polinet.cc has many links that this database never had", means that the database lost
 groups or articles, for example because it was restored from an old backup. Nothing was deleted. Restore the missing rows
 of `common_group_join_links` or `web_post_short_links` first. Only if the links are really nobody's, delete them on polinet.cc.
+Before deleting one of the blog, add its code to `web_post_short_links` with its language and `post_id` null: without a row
+the code is free, and an address already shared could later lead to another article.
 
 Restore missing articles, their versions and their rows of `web_post_short_links` in one transaction: an article that is
 back online without its rows gets two new codes at the next run, and then its old rows no longer fit. If that happened,
-set `post_id` to null on the new rows before adding the old ones: the next run takes the new links off polinet.cc.
+set `post_id` to null on the new rows first: the next run takes the new links off polinet.cc. A deleted article leaves its
+rows there with `post_id` null: where a code still exists, set its `post_id` to the article, and add only the missing rows.
 
 ## After the incident
 
