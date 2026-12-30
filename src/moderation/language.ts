@@ -3,8 +3,11 @@ const READ = ["it", "en"]
 /** How far another language must be ahead of Italian and English: slang and short texts score close to many. */
 const LEAD = 0.05
 
-/** Two in a row: a lone "α" is a formula, and a lone Cyrillic "а" is a disguised Latin one. */
-const OTHER_SCRIPT = /(?:(?!\p{Script=Latin})\p{L}\p{M}*){2}/u
+/**
+ * Two letters in a row, since a lone Cyrillic "а" is a disguised Latin one. Four in Greek, where "αβ" and "μΩ" are
+ * formulas.
+ */
+const OTHER_SCRIPT = /(?:(?![\p{Script=Latin}\p{Script=Greek}])\p{L}\p{M}*){2}|(?:\p{Script=Greek}\p{M}*){4}/u
 const NOT_WORDS = /https?:\/\/\S+|\b(?:www\.|t\.me\/)\S+|[@#/]\w+/giu
 
 /** Whether a language, as a BCP 47 tag, is one moderators read. */

@@ -51,11 +51,21 @@ const personSchema = z.object({
 /** As long as a Telegram message can be. */
 export const MAX_MESSAGE_LENGTH = 4096
 
+const languageNames = new Intl.DisplayNames("en", { type: "language" })
+
+/** The bot and the dashboard name a language this way, and it throws on what is not a tag. */
+function hasName(tag: string): boolean {
+  try {
+    return languageNames.of(tag) !== undefined
+  } catch {
+    return false
+  }
+}
+
 /** A message in English; `from` is the language it was in, as a BCP 47 tag such as "fr" or "zh-Hans". */
 export const translationSchema = z.object({
   text: z.string().max(MAX_MESSAGE_LENGTH),
-  /** The bot and the dashboard name it with `Intl.DisplayNames`, which throws on what is not a tag. */
-  from: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{4,8}|-[A-Za-z]{2})*$/),
+  from: z.string().max(35).refine(hasName, "Not a language tag"),
 })
 export type Translation = z.infer<typeof translationSchema>
 

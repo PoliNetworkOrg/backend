@@ -5,7 +5,7 @@ import { isForeign, isRead } from "./language"
 
 /** Azure Translator's Europe endpoint: the text is processed in Europe, wherever the resource is. */
 const ENDPOINT = "https://api-eur.cognitive.microsofttranslator.com/translate?api-version=3.0&to=en"
-/** The bot waits for the answer before it posts the card. */
+/** For the language check and Azure together: the bot waits for the answer before it posts the card. */
 const TIMEOUT_MS = 4_000
 
 const answerSchema = z.tuple([
@@ -26,7 +26,11 @@ export type TranslatorOptions = {
 
 /** Translates into English the messages in neither Italian nor English; only those leave this server. */
 export function createTranslator({ key, region, isOn, logger, fetch: send = fetch }: TranslatorOptions) {
-  async function ask(text: string, credentials: { key: string; region: string }): Promise<Translation> {
+  async function ask(
+    text: string,
+    credentials: { key: string; region: string },
+    signal: AbortSignal
+  ): Promise<Translation> {
     const response = await send(ENDPOINT, {
       method: "POST",
       headers: {
@@ -35,7 +39,7 @@ export function createTranslator({ key, region, isOn, logger, fetch: send = fetc
         "ocp-apim-subscription-region": credentials.region,
       },
       body: JSON.stringify([{ Text: text }]),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal,
     })
     // 403 is also what the free tier answers once the month's characters are used up.
     if (!response.ok) throw new Error(`Azure Translator answered ${response.status}`)
@@ -51,9 +55,10 @@ export function createTranslator({ key, region, isOn, logger, fetch: send = fetc
     /** Null when there is nothing to translate, or no way to. Never throws: a card must not wait for this. */
     async translate(text: string): Promise<Translation | null> {
       if (!key || !region || !isOn()) return null
+      const signal = AbortSignal.timeout(TIMEOUT_MS)
       try {
         if (!(await isForeign(text))) return null
-        const translation = await ask(text, { key, region })
+        const translation = await ask(text, { key, region }, signal)
         // Azure knows better than the check above.
         return isRead(translation.from) || translation.text.trim() === "" ? null : translation
       } catch (error) {

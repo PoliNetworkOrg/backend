@@ -303,8 +303,8 @@ grant) are also in `tg_moderation_items`, so that the dashboard can list the ope
   the card. The language is recognized here (`src/moderation/language.ts`); only a message in neither Italian nor
   English is sent to Azure Translator, at its Europe endpoint, and only with `AZURE_TRANSLATOR_KEY`,
   `AZURE_TRANSLATOR_REGION` and the switch `tg-moderation-translation`. The bot shows it on the card and sends it back
-  with the state, as `message.translation`, so it is encrypted and cleared with the message. Any failure answers null: a
-  card never waits more than 4 s for it.
+  with the state, as `message.translation`, so it is encrypted and cleared with the message. Any failure answers
+  null, and so does Azure's silence 4 s after the bot asked.
 - **Who sees the cards:** `admin:access` with `tg:moderate`, `tg:moderate:global`, `tg:messages:delete` or
   `tg:grants:manage`. Each item lists the `actions` its viewer may take.
 - **A card ends** when it is decided, when a newer review of the same person in the same group supersedes it, when a ban

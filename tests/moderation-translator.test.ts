@@ -8,6 +8,8 @@ describe("isForeign", () => {
     "PG电子",
     "Привет, есть работа",
     "ciao 你好",
+    "τι κάνεις",
+    "Καλημέρα σε όλους",
     "مرحبا بالجميع",
     "Hola a todos, alguien tiene los apuntes de ayer?",
     "eres un idiota",
@@ -33,6 +35,9 @@ describe("isForeign", () => {
     "Cheap iPhone 17, student price, today only",
     "𝐅𝐫𝐞𝐞 𝐜𝐫𝐲𝐩𝐭𝐨 𝐬𝐢𝐠𝐧𝐚𝐥𝐬 join now",
     "Come si calcola α se β è noto?",
+    "Quanto vale αβ se α=2 e β=3?",
+    "How much is αβ if α=2 and β=3?",
+    "La resistenza è di 5 μΩ, giusto?",
     "Guаdagna subito 500€ al giorno da casa", // a Cyrillic "а"
     "https://t.me/hola_amigos_todos @muchas_gracias",
   ])("finds nothing to translate in %j", async (text) => {
@@ -82,6 +87,24 @@ describe("the translator", () => {
     const { translate, send } = translator(() => answer("Never"), options)
     expect(await translate(text)).toBeNull()
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it("accepts the tags that can be named, and only those", async () => {
+    for (const tag of ["fr", "zh-Hans", "es-419", "mn-Mong"])
+      expect((await translator(() => answer("Hi", tag)).translate(SPANISH))?.from).toBe(tag)
+    for (const tag of ["", "fr-US-US", "fr-Latn-Latn", "en-x-a"])
+      expect(await translator(() => answer("Hi", tag)).translate(SPANISH)).toBeNull()
+  })
+
+  it("counts the language check in the time it gives Azure", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout")
+    const { translate, send } = translator(() => answer("Hello"))
+    const translating = translate(SPANISH)
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(4_000)
+    expect(send).not.toHaveBeenCalled()
+    await translating
+    expect(send.mock.calls[0]?.[1].signal).toBe(timeout.mock.results[0]?.value)
+    timeout.mockRestore()
   })
 
   it("drops a translation from a language moderators read", async () => {
