@@ -50,7 +50,7 @@ export default createTRPCRouter({
     .input(DaysSchema)
     .output(DayCountsSchema)
     .query(({ input }) =>
-      // As text: Bun's driver returns a `date` as a `Date`, whatever the column's mode.
+      // As text: in raw SQL, Bun's driver reads a `date` as a `Date`.
       DB.select({ date: sql<string>`to_char(${s.messageDays.day}, 'YYYY-MM-DD')`, count: s.messageDays.messages })
         .from(s.messageDays)
         .where(gte(s.messageDays.day, firstOfDays(new Date(), input.days)))

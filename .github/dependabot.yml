@@ -1,0 +1,35 @@
+# Dependabot configuration.
+# Docs: https://docs.github.com/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+#
+# Dependabot has no security updates for Bun: it raises the alerts, but its automatic fix runs as npm and fails on
+# bun.lock. These weekly version updates keep the dependencies close to the fixed releases instead. An urgent alert
+# still needs an update by hand.
+version: 2
+
+updates:
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Rome
+    # Wait a week before proposing a new release, so a hijacked one has time to be noticed and pulled.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    # Pinned to an exact version and updated by hand: tRPC's types reach the clients through @polinetwork/backend, so its
+    # update is coordinated with them; for Effect see docs/internals/effect.md.
+    ignore:
+      - dependency-name: "@trpc/*"
+      - dependency-name: effect
+    # One PR for everything minor or patch; each major gets its own. Drizzle has a PR of its own: a 0.x minor can change
+    # what queries return. A dependency goes into the first group it matches, so this one comes first.
+    groups:
+      drizzle:
+        patterns:
+          - "drizzle-*"
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch

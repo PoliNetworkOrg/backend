@@ -22,7 +22,7 @@ const lockPeople = (tx: Transaction) => tx.execute(sql`select pg_advisory_xact_l
 
 const iso = (value: Date | null) => value?.toISOString() ?? null
 const time = (value: string | null) => (value ? new Date(value) : null)
-/** Bun's driver returns `date` columns as a `Date` at UTC midnight, whatever the column's mode. */
+/** Bun's driver reads a `date` as a `Date` at UTC midnight. Drizzle turns its columns into text, raw SQL does not. */
 const day = (value: string | Date | null) => (value instanceof Date ? value.toISOString().slice(0, 10) : value)
 
 /** Leaves out the roles in a team that no longer exists, as `assignmentsOf` (src/people/model.ts) does. */

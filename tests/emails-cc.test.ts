@@ -38,3 +38,11 @@ describe("Graph sendMail CC", () => {
     expect(postedHeaders()).not.toMatch(/^Cc:/im)
   })
 })
+
+describe("Graph sendMail recipients", () => {
+  it("does not turn the text of a comment into another recipient", async () => {
+    await sendEmail("soci@polinetwork.org (a (b) , other@example.org)", "Oggetto", createElement("p", null, "Testo"))
+    // Graph takes the recipients from this header: one mailbox, with the comment as its quoted name.
+    expect(postedHeaders()).toMatch(/^To: "a \(b\) , other@example\.org" <soci@polinetwork\.org>$/m)
+  })
+})
