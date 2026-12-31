@@ -494,6 +494,18 @@
       },
       "type": "mutation"
     },
+    "associationPromotions.firstFreeDate": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
     "associationPromotions.get": {
       "audit": null,
       "input": null,
@@ -543,6 +555,18 @@
       "type": "query"
     },
     "associationPromotions.searchGroups": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": null,
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "associationPromotions.searchTargetGroups": {
       "audit": null,
       "input": null,
       "output": null,
@@ -1012,6 +1036,58 @@
       },
       "type": "mutation"
     },
+    "groups.exams.byCourse": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.exams.forGroup": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.exams.link": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.exams.unlink": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "groups.labels.create": {
       "audit": {
         "capture": "full"
@@ -1041,6 +1117,18 @@
       "type": "mutation"
     },
     "groups.labels.getAll": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.labels.missingCohorts": {
       "audit": null,
       "input": null,
       "output": null,
@@ -1094,6 +1182,111 @@
       },
       "type": "mutation"
     },
+    "groups.recommend.forContext": {
+      "audit": null,
+      "input": {
+        "context": {
+          "campus?": "string",
+          "cohort?": "number",
+          "course": {
+            "anyOf": ["number", "string"]
+          },
+          "lang?": "enum(en|it)",
+          "studyYear?": "number"
+        },
+        "limit?": "number"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "sections": {
+            "[]": "empty"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "groups.recommend.popular": {
+      "audit": null,
+      "input": {
+        "context?": {
+          "campus?": "string",
+          "cohort?": "number",
+          "course": {
+            "anyOf": ["number", "string"]
+          },
+          "lang?": "enum(en|it)",
+          "studyYear?": "number"
+        },
+        "limit?": "number",
+        "platform?": "enum(tg|wa)"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "groups": {
+            "[]": "empty"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "groups.recommend.related": {
+      "audit": null,
+      "input": {
+        "context?": {
+          "campus?": "string",
+          "cohort?": "number",
+          "course": {
+            "anyOf": ["number", "string"]
+          },
+          "lang?": "enum(en|it)",
+          "studyYear?": "number"
+        },
+        "groupId": "number",
+        "limit?": "number",
+        "platform": "enum(tg|wa)"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "groups": {
+            "[]": "empty"
+          }
+        }
+      },
+      "type": "query"
+    },
     "groups.search.getAll": {
       "audit": null,
       "input": null,
@@ -1139,6 +1332,27 @@
       },
       "type": "query"
     },
+    "groups.search.getByJoinCode": {
+      "audit": null,
+      "input": {
+        "code": "string"
+      },
+      "output": null,
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": "null"
+      },
+      "type": "query"
+    },
     "groups.search.search": {
       "audit": null,
       "input": {
@@ -1177,6 +1391,100 @@
         }
       },
       "type": "query"
+    },
+    "groups.shortLinks.status": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.suggestions.accept": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.suggestions.acceptMany": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.suggestions.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "groups.suggestions.reject": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.suggestions.rejectMany": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "groups.suggestions.run": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "groups:labels:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
     },
     "me.access": {
       "audit": null,
@@ -3698,6 +4006,37 @@
       },
       "type": "query"
     },
+    "soci.greetings.get": {
+      "audit": {
+        "capture": "minimal",
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "soci.greetings.send": {
+      "audit": {
+        "capture": "full",
+        "fields": ["retry"],
+        "target": true
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "soci.me.completeDetails": {
       "audit": {
         "capture": "minimal",
@@ -3888,6 +4227,45 @@
       "policy": {
         "user": {
           "permission": "soci:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "switches.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "audit:read",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "switches.preview": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "switches:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "switches.set": {
+      "audit": {
+        "capture": "full",
+        "fields": ["name", "on"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "switches:manage",
           "scope": ["backend:admin"]
         }
       },
@@ -4183,6 +4561,7 @@
           "[]": {
             "createdAt": "date",
             "hide": "boolean",
+            "joinUrl": "null",
             "link": "string",
             "tag": "string",
             "telegramId": "number",
@@ -4213,6 +4592,7 @@
         "service": {
           "createdAt": "date",
           "hide": "boolean",
+          "joinUrl": "null",
           "link": "string",
           "tag": "string",
           "telegramId": "number",
@@ -4242,6 +4622,7 @@
         "service": {
           "createdAt": "date",
           "hide": "boolean",
+          "joinUrl": "null",
           "link": "string",
           "tag": "string",
           "telegramId": "number",
@@ -4271,6 +4652,7 @@
         "service": {
           "createdAt": "date",
           "hide": "boolean",
+          "joinUrl": "null",
           "link": "string",
           "tag": "string",
           "telegramId": "number",
@@ -5773,6 +6155,7 @@
             "id": "string",
             "telegramGroup": {
               "hide": "boolean",
+              "joinUrl": "string",
               "link": "string",
               "telegramId": "number",
               "title": "string"
@@ -5944,6 +6327,574 @@
         }
       },
       "type": "query"
+    },
+    "web.posts.admin.create": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.createPreviewLink": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.delete": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.get": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.admin.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.admin.pendingCount": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:publish",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.admin.publish": {
+      "audit": {
+        "capture": "full",
+        "fields": ["at", "id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:publish",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.published": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.admin.requestReview": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.revokePreviewLinks": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.saveDraft": {
+      "audit": {
+        "capture": "none",
+        "why": "The editor saves every few seconds while someone writes; publishing is recorded"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.sendBack": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:publish",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.setSlug": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id", "revision", "slug"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.unpublish": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:publish",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.admin.withdrawReview": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.get": {
+      "audit": null,
+      "input": {
+        "slug": "string"
+      },
+      "output": {
+        "authorName": "string",
+        "bodyEn": "string",
+        "bodyIt": "string",
+        "cover": {
+          "altEn": "string",
+          "altIt": "string",
+          "image": {
+            "copies": {
+              "[]": {
+                "height": "number",
+                "url": "string",
+                "width": "number"
+              }
+            },
+            "height": "number",
+            "id": "number",
+            "linkPreviewUrl": "string",
+            "width": "number"
+          }
+        },
+        "id": "string",
+        "images": {
+          "[]": {
+            "copies": {
+              "[]": {
+                "height": "number",
+                "url": "string",
+                "width": "number"
+              }
+            },
+            "height": "number",
+            "id": "number",
+            "linkPreviewUrl": "string",
+            "width": "number"
+          }
+        },
+        "publishedAt": "string",
+        "readingMinutesEn": "number",
+        "readingMinutesIt": "number",
+        "shortUrlEn": "string",
+        "shortUrlIt": "string",
+        "slug": "string",
+        "summaryEn": "string",
+        "summaryIt": "string",
+        "tags": {
+          "[]": {
+            "nameEn": "string",
+            "nameIt": "string",
+            "slug": "string"
+          }
+        },
+        "titleEn": "string",
+        "titleIt": "string",
+        "updatedAt": "string"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.images.upload": {
+      "audit": {
+        "capture": "full",
+        "fields": ["id"]
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:write",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.index": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "[]": {
+          "slug": "string",
+          "updatedAt": "string"
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "[]": {
+            "slug": "string",
+            "updatedAt": "string"
+          }
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.list": {
+      "audit": null,
+      "input": {
+        "limit?": "number",
+        "page?": "number",
+        "tag?": "string"
+      },
+      "output": {
+        "items": {
+          "[]": {
+            "authorName": "string",
+            "cover": {
+              "altEn": "string",
+              "altIt": "string",
+              "image": {
+                "copies": {
+                  "[]": {
+                    "height": "number",
+                    "url": "string",
+                    "width": "number"
+                  }
+                },
+                "height": "number",
+                "id": "number",
+                "linkPreviewUrl": "string",
+                "width": "number"
+              }
+            },
+            "publishedAt": "string",
+            "readingMinutesEn": "number",
+            "readingMinutesIt": "number",
+            "slug": "string",
+            "summaryEn": "string",
+            "summaryIt": "string",
+            "tags": {
+              "[]": {
+                "nameEn": "string",
+                "nameIt": "string",
+                "slug": "string"
+              }
+            },
+            "titleEn": "string",
+            "titleIt": "string",
+            "updatedAt": "string"
+          }
+        },
+        "total": "number"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.preview": {
+      "audit": null,
+      "input": {
+        "token": "string"
+      },
+      "output": {
+        "authorName": "string",
+        "bodyEn": "string",
+        "bodyIt": "string",
+        "cover": {
+          "altEn": "string",
+          "altIt": "string",
+          "image": {
+            "copies": {
+              "[]": {
+                "height": "number",
+                "url": "string",
+                "width": "number"
+              }
+            },
+            "height": "number",
+            "id": "number",
+            "linkPreviewUrl": "string",
+            "width": "number"
+          }
+        },
+        "images": {
+          "[]": {
+            "copies": {
+              "[]": {
+                "height": "number",
+                "url": "string",
+                "width": "number"
+              }
+            },
+            "height": "number",
+            "id": "number",
+            "linkPreviewUrl": "string",
+            "width": "number"
+          }
+        },
+        "missing": {
+          "[]": "enum(bodyEn|bodyIt|coverAltEn|coverAltIt|summaryEn|summaryIt|titleEn|titleIt)"
+        },
+        "missingAlts": {
+          "[]": {
+            "field": "enum(bodyEn|bodyIt)",
+            "line": "number"
+          }
+        },
+        "publishedAt": "string",
+        "readingMinutesEn": "number",
+        "readingMinutesIt": "number",
+        "shortUrlEn": "string",
+        "shortUrlIt": "string",
+        "slug": "string",
+        "summaryEn": "string",
+        "summaryIt": "string",
+        "tags": {
+          "[]": {
+            "nameEn": "string",
+            "nameIt": "string",
+            "slug": "string"
+          }
+        },
+        "titleEn": "string",
+        "titleIt": "string",
+        "updatedAt": "string"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.tags.create": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.tags.delete": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
+    "web.posts.tags.list": {
+      "audit": null,
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.tags.published": {
+      "audit": null,
+      "input": null,
+      "output": {
+        "[]": {
+          "nameEn": "string",
+          "nameIt": "string",
+          "posts": "number",
+          "slug": "string"
+        }
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:public:read"]
+        },
+        "user": {
+          "permission": "admin:access",
+          "scope": ["backend:admin"]
+        }
+      },
+      "responses": {
+        "service": {
+          "error": "INTERNAL_SERVER_ERROR"
+        }
+      },
+      "type": "query"
+    },
+    "web.posts.tags.update": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "web:posts:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
     },
     "web.projectPortal.claim": {
       "audit": {

@@ -55,14 +55,14 @@ const msg = (text: string) => (line: Line) => line.msg === text
 const READY = JSON.stringify({ status: "ready", checks: [{ name: "db", ok: true }] })
 const released = (server: Running) =>
   server.lines.filter((line) => line.msg === "[PROCESS] released").map((line) => line.resource)
-const upload = (port: number) =>
+const upload = (port: number, procedure = "associationPortal.uploadLogo", length = 2000) =>
   rawRequest(
     port,
     [
-      "POST /api/trpc/associationPortal.uploadLogo HTTP/1.1",
+      `POST /api/trpc/${procedure} HTTP/1.1`,
       "Host: backend",
       "Content-Type: multipart/form-data; boundary=x",
-      "Content-Length: 2000",
+      `Content-Length: ${length}`,
       "Connection: close",
     ].join("\r\n"),
     "-".repeat(100)
@@ -128,6 +128,7 @@ describe.skipIf(!dbPort)("the server bundle", () => {
       "effect runtime",
       "telemetry",
       "redis",
+      "switches",
       "database",
     ])
     const messages = server.messages()
@@ -152,6 +153,8 @@ describe.skipIf(!dbPort)("the server bundle", () => {
       /pn_rpc_calls_total\{procedure="tg\.groups\.count",caller="unauthenticated",outcome="denied"/
     )
     expect((await get(port, "/internal/metrics")).status).toBe(401)
+    // An image over the limit is refused on its declared length, before its body arrives.
+    expect(await upload(port, "web.posts.images.upload", 11 * 1024 * 1024).response).toMatch(/^HTTP\/1\.1 413/)
     server.signal("SIGTERM")
     expect(await server.exit()).toBe(0)
     expect(released(server)).toContain("telemetry")
@@ -172,7 +175,7 @@ describe.skipIf(!dbPort)("the server bundle", () => {
     expect(await request.response).toBe("")
   }, 120_000)
 
-  it("ignores the switches of earlier releases, whatever their value", async () => {
+  it("ignores the settings of earlier releases, whatever their value", async () => {
     const { server, port } = await start({
       DB_MIGRATE_ON_START: "false",
       ASSOCIATION_DELIVERY_MODE: "efect",
@@ -181,6 +184,10 @@ describe.skipIf(!dbPort)("the server bundle", () => {
       UNCAUGHT_EXCEPTION_POLICY: "ignore",
       TELEMETRY_METRICS: "yes",
       TELEMETRY_RELEASE: "has spaces",
+      TG_DASHBOARD_ACTIONS: "off",
+      REGULATIONS_COMPILE_CLEANUP: "on",
+      TG_USERS_CLEANUP: "on",
+      GROUPS_CLICK_SIGNALS: "on",
     })
     await server.waitFor(msg("[PROCESS] ready"), 90_000)
     expect(await get(port, "/readyz")).toEqual({ status: 200, text: READY })
@@ -193,6 +200,10 @@ describe.skipIf(!dbPort)("the server bundle", () => {
       "UNCAUGHT_EXCEPTION_POLICY",
       "TELEMETRY_METRICS",
       "TELEMETRY_RELEASE",
+      "TG_DASHBOARD_ACTIONS",
+      "REGULATIONS_COMPILE_CLEANUP",
+      "TG_USERS_CLEANUP",
+      "GROUPS_CLICK_SIGNALS",
     ])
     expect(server.messages()).not.toContain("[TELEMETRY] invalid configuration, telemetry off")
     server.signal("SIGTERM")

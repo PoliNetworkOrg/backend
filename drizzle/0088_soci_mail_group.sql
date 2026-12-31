@@ -1,0 +1,1 @@
+ALTER TABLE "soci_mail" ALTER COLUMN "member_id" DROP NOT NULL;

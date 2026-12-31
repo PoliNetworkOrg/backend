@@ -4,6 +4,7 @@ export const EMAIL_HEADERS = {
   "fee-confirmed": "Quota pagata",
   "fee-rejected": "Ricevuta non accettata",
   "people-invite": "Collega il tuo account",
+  "season-greetings": "Buone Feste",
   welcome: "Benvenuto in PoliNetwork APS",
   "member-number-changed": "Il tuo numero socio è cambiato",
   "signature-request": "È richiesta la tua firma",

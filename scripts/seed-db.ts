@@ -6,8 +6,9 @@ import { runMigrations } from "@/db/migrations"
 import { ARRAY_AUDIT_TYPE, AUDIT_BASIS, AUDIT_REVIEW, AUDIT_TYPE } from "@/db/schema/tg/audit-log"
 import type { ProjectResourceKind } from "@/db/schema/web/projects"
 import { defaultFreshmanCards } from "@/routers/web/freshman/seed"
+import { addDays, romeDay } from "@/utils/calendar"
 import { messageContext, tgMessagesCipher } from "@/utils/messages"
-import { projectSlugFromTitle } from "@/utils/slug"
+import { projectSlugFromTitle, slugFromTitle } from "@/utils/slug"
 import { encryptUser } from "@/utils/users"
 
 const USERS_COUNT = 2000
@@ -450,6 +451,43 @@ console.log("SEED: course groups done", {
   tgGroups: tgCourseGroupRows.length,
   labels: categoryLabelNames.size + FACET_LABELS.length,
 })
+
+/**
+ * Made-up daily clicks on the groups' short links, for the switch `groups-click-signals`: 90 days up to yesterday, where
+ * a few groups get most of the clicks, weekends are quieter, and now and then a link is shared widely for a day.
+ */
+const CLICK_DAYS = 90
+const [firstClicks] = await DB.select().from(SCHEMA.COMMON.groupSignalsDaily).limit(1)
+if (firstClicks && !force) console.log("SEED: common_group_signals_daily already contains data, skipping")
+else {
+  const yesterday = addDays(romeDay(new Date()), -1)
+  const clickedGroups = [
+    ...(await DB.select({ id: SCHEMA.TG.groups.telegramId }).from(SCHEMA.TG.groups)).map(({ id }) => ({
+      platform: "tg" as const,
+      groupId: id,
+    })),
+    ...(await DB.select({ id: SCHEMA.WA.waGroups.id }).from(SCHEMA.WA.waGroups)).map(({ id }) => ({
+      platform: "wa" as const,
+      groupId: id,
+    })),
+  ]
+  const clicks = clickedGroups.flatMap((group) => {
+    const daily = 0.05 / (1 - Math.random() * 0.995)
+    return Array.from({ length: CLICK_DAYS }, (_, age) => {
+      const day = addDays(yesterday, -age)
+      const weekend = [0, 6].includes(new Date(day).getUTCDay())
+      const spike = Math.random() < 0.001 ? 200 : 0
+      return {
+        ...group,
+        day,
+        clicks: Math.floor(daily * (weekend ? 0.5 : 1) * 2 * Math.random() + Math.random()) + spike,
+      }
+    }).filter((row) => row.clicks > 0) // No row means no clicks.
+  })
+  if (firstClicks) await DB.delete(SCHEMA.COMMON.groupSignalsDaily)
+  for (const batch of chunk(clicks, CHUNK_SIZE)) await DB.insert(SCHEMA.COMMON.groupSignalsDaily).values(batch)
+  console.log(`SEED: common_group_signals_daily → ${clicks.length} rows`)
+}
 
 /**
  * Inserts `rows` only into an empty table, so re-running the seed never duplicates content; with
@@ -982,6 +1020,77 @@ else {
     }
   })
   console.log(`SEED: web_acknowledgement_projects → ${ACKNOWLEDGEMENT_PROJECTS.length} rows, with sections and people`)
+}
+
+// The blog: two tags, a published post, one published and changed since, a scheduled one and a draft, by the same author.
+// Tags can come before the first post, and the addresses of deleted posts stay reserved: they count as data too.
+const [firstPost] = await DB.select({ id: SCHEMA.WEB.posts.id }).from(SCHEMA.WEB.posts).limit(1)
+const [firstPostTag] = await DB.select({ id: SCHEMA.WEB.postTags.id }).from(SCHEMA.WEB.postTags).limit(1)
+const [firstPostSlug] = await DB.select({ slug: SCHEMA.WEB.postSlugs.slug }).from(SCHEMA.WEB.postSlugs).limit(1)
+if ((firstPost || firstPostTag || firstPostSlug) && !force)
+  console.log("SEED: the blog already contains data, skipping")
+else {
+  await DB.transaction(async (tx) => {
+    // Their versions, images, links and former addresses go with them; an address of a deleted post is free again here.
+    await tx.delete(SCHEMA.WEB.posts)
+    await tx.delete(SCHEMA.WEB.postSlugs)
+    await tx.delete(SCHEMA.WEB.postTags)
+    const tags = await tx
+      .insert(SCHEMA.WEB.postTags)
+      .values([
+        { slug: "guide", nameIt: "Guide", nameEn: "Guides", ...seedAuthor },
+        { slug: "eventi", nameIt: "Eventi", nameEn: "Events", ...seedAuthor },
+      ])
+      .returning({ id: SCHEMA.WEB.postTags.id })
+    const samples = [
+      { it: "Come trovare il gruppo del tuo corso", en: "How to find your course's group", days: -30, tags: [0] },
+      { it: "Una giornata con i volontari", en: "A day with the volunteers", days: -3, tags: [0, 1], changed: true },
+      { it: "Il programma della settimana prossima", en: "Next week's programme", days: 7, tags: [1] },
+      { it: "Appunti per un articolo", en: "", days: null, tags: [] },
+    ]
+    for (const { it: titleIt, en: titleEn, days, tags: used, changed } of samples) {
+      const content = {
+        titleIt,
+        titleEn,
+        summaryIt: "Un articolo di esempio.",
+        summaryEn: titleEn && "A sample article.",
+        bodyIt: "## Prima di iniziare\n\nUn testo con **grassetto**, un [link](/gruppi) e una lista:\n\n- uno\n- due\n",
+        bodyEn: titleEn && "## Before you start\n\nText with **bold**, a [link](/groups) and a list:\n\n- one\n- two\n",
+      }
+      const tagIds = used.map((index) => tags[index].id)
+      const revision = 1
+      const [{ id }] = await tx
+        .insert(SCHEMA.WEB.posts)
+        .values({ id: crypto.randomUUID(), authorSub: SEED_SUB, revision, ...content })
+        .returning({ id: SCHEMA.WEB.posts.id })
+      if (tagIds.length) await tx.insert(SCHEMA.WEB.postTagLinks).values(tagIds.map((tagId) => ({ postId: id, tagId })))
+      if (days === null) continue
+      const publishedAt = new Date(Date.now() + days * DAY)
+      const [version] = await tx
+        .insert(SCHEMA.WEB.postVersions)
+        .values({
+          postId: id,
+          ...content,
+          tagIds,
+          revision,
+          authorName: "Giulia Bianchi",
+          publishedBySub: SEED_SUB,
+          createdAt: new Date(Math.min(Date.now(), publishedAt.getTime())),
+        })
+        .returning({ id: SCHEMA.WEB.postVersions.id })
+      await tx
+        .update(SCHEMA.WEB.posts)
+        .set({
+          slug: slugFromTitle(titleIt, "post"),
+          publishedVersionId: version.id,
+          publishedAt,
+          firstPublishedAt: publishedAt,
+          ...(changed ? { summaryIt: "Un articolo di esempio, da pubblicare di nuovo.", revision: revision + 1 } : {}),
+        })
+        .where(eq(SCHEMA.WEB.posts.id, id))
+    }
+    console.log(`SEED: web_posts → ${samples.length} rows, with their tags and versions`)
+  })
 }
 
 const waGroupIds = (await DB.select({ id: SCHEMA.WA.waGroups.id }).from(SCHEMA.WA.waGroups)).map((g) => g.id)

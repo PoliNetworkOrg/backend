@@ -15,6 +15,9 @@ const state = vi.hoisted(() => ({
     oldestMailMs: null as number | null,
   },
   ticks: 0,
+  matcherRuns: 0,
+  shortLinks: [] as { name: string; signal: AbortSignal }[],
+  postShortLinks: [] as { name: string; signal: AbortSignal }[],
 }))
 
 vi.mock("@/db", () => ({ DB: { $client: state.client } }))
@@ -29,6 +32,23 @@ vi.mock("@/groups/search-refresh", () => ({
     },
   },
 }))
+vi.mock("@/groups/suggestion-run", () => ({
+  runMatchersNightly: async () => {
+    state.matcherRuns++
+  },
+}))
+vi.mock("@/groups/short-links", () => ({
+  shortLinks: {
+    pushScheduled: async (signal: AbortSignal) => void state.shortLinks.push({ name: "push", signal }),
+    syncAll: async (signal: AbortSignal) => void state.shortLinks.push({ name: "full", signal }),
+  },
+}))
+vi.mock("@/posts", () => ({
+  postShortLinks: {
+    pushScheduled: async (signal: AbortSignal) => void state.postShortLinks.push({ name: "push", signal }),
+    syncAll: async (signal: AbortSignal) => void state.postShortLinks.push({ name: "full", signal }),
+  },
+}))
 vi.mock("@/retention", () => {
   const record = (name: string) => async (options: { signal: AbortSignal; client: unknown }) =>
     void state.retention.push({ name, ...options })
@@ -37,9 +57,12 @@ vi.mock("@/retention", () => {
     cleanMessages: record("messages"),
     cleanAuditLog: record("auditLog"),
     cleanModerationItems: record("moderationItems"),
+    cleanTelegramUsers: record("telegramUsers"),
     cleanAuditEvents: record("auditEvents"),
     cleanProjectVerifications: record("projectVerifications"),
     cleanRegulationsCompiles: record("regulationsCompiles"),
+    cleanPostImages: record("postImages"),
+    cleanPostPreviewLinks: record("postPreviewLinks"),
   }
 })
 
@@ -174,6 +197,11 @@ describe("cron", () => {
       "people-mail",
       "soci-mail",
       "soci-daily",
+      "group-matchers",
+      "group-short-links",
+      "group-short-links-full",
+      "blog-short-links",
+      "blog-short-links-full",
       "group-search-refresh",
     ])
     expect(jobs.map((job) => [job.pattern, job.options])).toEqual([
@@ -186,6 +214,11 @@ describe("cron", () => {
       ["0 * * * * *", { protect: true }],
       ["0 * * * * *", {}],
       ["0 0 8 * * *", { timezone: "Europe/Rome" }],
+      ["0 11 5 * * *", { protect: true }],
+      ["0 */5 * * * *", { protect: true }],
+      ["0 47 4 * * *", { protect: true }],
+      ["0 */5 * * * *", { protect: true }],
+      ["0 52 4 * * *", { protect: true }],
       ["*/2 * * * * *", { protect: true }],
     ])
 
@@ -202,9 +235,12 @@ describe("cron", () => {
       "messages",
       "auditLog",
       "moderationItems",
+      "telegramUsers",
       "auditEvents",
       "projectVerifications",
       "regulationsCompiles",
+      "postImages",
+      "postPreviewLinks",
     ])
     expect(state.retention.every((call) => call.client === state.client && call.signal instanceof AbortSignal)).toBe(
       true
@@ -217,12 +253,36 @@ describe("wiring other lanes' jobs", () => {
   it("ticks the group search refresher every 2 s without overlap, in every server process", async () => {
     const { jobs, scheduler } = fakeScheduler()
     const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
-    expect(handle.jobs).toHaveLength(10)
+    expect(handle.jobs).toHaveLength(15)
     expect(handle.jobs.at(-1)).toBe("group-search-refresh")
     const refresh = jobs.at(-1)
     expect([refresh?.pattern, refresh?.options]).toEqual(["*/2 * * * * *", { protect: true }])
     await refresh?.run()
     expect(state.ticks).toBe(1)
+    handle.stop()
+  })
+
+  it("runs the group matchers each night", async () => {
+    const { jobs, scheduler } = fakeScheduler()
+    const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
+    await jobs[handle.jobs.indexOf("group-matchers")].run()
+    expect(state.matcherRuns).toBe(1)
+    handle.stop()
+  })
+
+  it("pushes the changed short links every five minutes, and all of them each night", async () => {
+    const { jobs, scheduler } = fakeScheduler()
+    const handle = cron({ work: new WorkTracker(), associationDelivery: async () => {}, scheduler })
+    await jobs[handle.jobs.indexOf("group-short-links")].run()
+    await jobs[handle.jobs.indexOf("group-short-links-full")].run()
+    await jobs[handle.jobs.indexOf("blog-short-links")].run()
+    await jobs[handle.jobs.indexOf("blog-short-links-full")].run()
+    const runs = [
+      { name: "push", signal: expect.any(AbortSignal) },
+      { name: "full", signal: expect.any(AbortSignal) },
+    ]
+    expect(state.shortLinks).toEqual(runs)
+    expect(state.postShortLinks).toEqual(runs)
     handle.stop()
   })
 

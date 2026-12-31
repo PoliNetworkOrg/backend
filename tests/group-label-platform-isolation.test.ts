@@ -22,6 +22,7 @@ const state = vi.hoisted(() => {
         return {
           where: () => ({
             limit: async () => selectResults.shift() ?? [],
+            for: async () => [],
           }),
         }
       },
@@ -30,7 +31,7 @@ const state = vi.hoisted(() => {
       insertedTables.push(table)
       return {
         values: (values: unknown) => ({
-          returning: async () => [values],
+          onConflictDoNothing: () => ({ returning: async () => [values] }),
         }),
       }
     },
@@ -42,14 +43,19 @@ const state = vi.hoisted(() => {
         }),
       }
     },
+    execute: async () => [],
+    transaction: (run: (tx: unknown) => unknown) => run(DB),
   }
 
   return { DB, deletedTables, insertedTables, selectResults, selectedTables, tables }
 })
 
+vi.mock("@/env", () => ({ env: { GROUPS_ACADEMIC_YEAR_SWITCH: "08-01" } }))
+vi.mock("@/groups/cohorts", () => ({ missingCohorts: vi.fn() }))
 vi.mock("drizzle-orm", () => ({
   and: () => undefined,
   eq: () => undefined,
+  inArray: () => undefined,
   sql: () => undefined,
 }))
 
@@ -68,8 +74,12 @@ vi.mock("@/trpc", () => {
     input: (schema: { parse: (input: unknown) => unknown }) => ({
       mutation: (handler: (args: { input: unknown; ctx: unknown }) => unknown) => ({
         execute: (input: unknown) =>
-          handler({ input: schema.parse(input), ctx: { audit: { set: () => {}, skip: () => {} } } }),
+          handler({
+            input: schema.parse(input),
+            ctx: { actor: { kind: "user", sub: "usr_a" }, audit: { set: () => {}, skip: () => {} } },
+          }),
       }),
+      query: (handler: () => unknown) => ({ handler }),
     }),
     query: (handler: () => unknown) => ({ handler }),
   }

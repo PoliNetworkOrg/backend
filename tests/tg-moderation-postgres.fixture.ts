@@ -295,12 +295,18 @@ try {
   assert.equal((await moderator.moderation.act({ id: report("report-d").id, action: "ban" })).error, "offline")
   checked.push("a refusal, a timeout and a missing bot leave the item open; one the bot lost expires")
 
-  const { env } = await import("@/env")
-  Object.assign(env, { TG_DASHBOARD_ACTIONS: "off" })
+  const { switches } = await import("@/switches")
+  const turn = (on: boolean) =>
+    switches.set({ name: "tg-dashboard-actions", on, expected: !on, reason: "Synthetic incident" }, "usr_master")
+  await turn(false)
   const off = await moderator.moderation.act({ id: report("report-d").id, action: "ban" })
-  assert.deepEqual([off.error, off.item.resolution], ["refused", null])
-  Object.assign(env, { TG_DASHBOARD_ACTIONS: "on" })
-  checked.push("the setting that turns dashboard actions off refuses them and leaves the item open")
+  assert.deepEqual(
+    [off.error, off.message, off.item.resolution],
+    ["refused", "Actions from the dashboard are off for now: act in Telegram", null]
+  )
+  await turn(true)
+  assert.equal((await moderator.moderation.act({ id: report("report-d").id, action: "ban" })).error, "offline")
+  checked.push("the switch that turns dashboard actions off refuses them and leaves the item open")
 
   // Paging, over items that ended in different ways.
   const all = (await owner.moderation.list({ state: "ended" })).items.map((item) => item.id)

@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest"
 import { DEFAULT_CREDIT_RULES } from "@/associations/credits"
 import type { Context } from "@/trpc"
 import { content, eventHarness, harness, owner, partner, profile, staff } from "./associations-fixture"
-import { infoGroup, manager, promotion, promotionHarness } from "./associations-promotions-fixture"
+import { infoGroup, manager, promotion, promotionHarness, WHATSAPP } from "./associations-promotions-fixture"
 
 const audited: Record<string, unknown>[] = []
 vi.mock("@/audit/store", () => ({
@@ -467,9 +467,41 @@ describe("Promotion API", () => {
     expect(t.promotionRows.get(id)?.status).toBe("rejected")
   })
 
+  it("lets representatives search groups of both platforms and ask when they are free, never with a link", async () => {
+    const { t, router, associationId } = await setup()
+    await t.approved(associationId)
+    const at = promotion().desiredAt
+    const groups = [{ platform: "wa" as const, id: WHATSAPP.exam }]
+    const caller = router.createCaller(as(owner.sub))
+    const found = await caller.searchTargetGroups({ associationId, query: "info" })
+    expect(found.map((g) => Object.keys(g).toSorted().join())).toEqual(found.map(() => "id,labels,platform,title"))
+    expect(new Set(found.map((g) => g.platform))).toEqual(new Set(["tg", "wa"]))
+    expect(await caller.firstFreeDate({ associationId, groups, at })).toEqual({
+      at,
+      groups: [{ ...groups[0], freeAt: at }],
+    })
+    const someone = router.createCaller(as("someone"))
+    await expect(someone.searchTargetGroups({ associationId, query: "info" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    })
+    await expect(someone.firstFreeDate({ associationId, groups, at })).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
+
+  it("records the confirmed WhatsApp groups apart from Telegram's", async () => {
+    const { t, router, associationId } = await setup()
+    const id = await t.submitted(associationId)
+    const reviewer = router.createCaller(as("reviewer", ["admin:access", "associations:promotions:review"]))
+    audited.length = 0
+    const groups = [{ targetIndex: 0, telegramId: null, whatsappId: WHATSAPP.info, title: "Informatica WA" }]
+    await reviewer.command({ id, revision: 1, action: "approve", groups })
+    await vi.waitFor(() => expect(audited).toHaveLength(1))
+    expect(audited[0].after).toMatchObject({ status: "approved", groups: [], whatsappGroups: [WHATSAPP.info] })
+    expect((await reviewer.get({ id })).resolution?.groups).toEqual(groups)
+  })
+
   it("records the credits an approval charged and a rejection gave back", async () => {
     const { t, router, associationId } = await setup()
-    await t.credits.saveRules(manager, { ...DEFAULT_CREDIT_RULES, enabled: true })
+    t.credit.rules = { ...DEFAULT_CREDIT_RULES, enabled: true }
     const { current } = await t.credits.overview(manager)
     await t.credits.openPeriod(manager, { period: current, dryRun: false })
     const id = await t.submitted(associationId, { targets: [{ kind: "levelGeneral", level: "bachelor" }] })
@@ -540,12 +572,14 @@ describe("Credit API", () => {
   }
 
   it("records what changed in which account, never the reasons, and not what changed nothing", async () => {
-    const { router, associationId } = await setup()
+    const { t, router, associationId } = await setup()
+    t.credit.rules = ON
+    const dearer = { ...ON, costs: { ...ON.costs, examGroup: 100 } }
     const direttivo = router.createCaller(as("manager", MANAGE))
     const { current } = await direttivo.overview()
     audited.length = 0
-    expect(await direttivo.saveRules({ rules: ON, from: DEFAULT_CREDIT_RULES })).toEqual(ON)
-    await direttivo.saveRules({ rules: ON, from: ON })
+    expect(await direttivo.saveRules({ rules: dearer, from: ON })).toEqual(dearer)
+    await direttivo.saveRules({ rules: dearer, from: dearer })
     await direttivo.openPeriod({ period: current, dryRun: true })
     // Opened again it gives nothing, and records nothing.
     for (const alreadyOpen of [false, true])
@@ -565,7 +599,7 @@ describe("Credit API", () => {
     for (let i = 0; i < 2; i++) expect(await direttivo.sanction(sanction)).toEqual({ associationId })
     await vi.waitFor(() => expect(audited).toHaveLength(5))
     expect(audited.map((e) => [e.action, e.targetType, e.targetId, e.input, e.before, e.after])).toEqual([
-      ["saveRules", "web.association.creditRules", null, {}, DEFAULT_CREDIT_RULES, ON],
+      ["saveRules", "web.association.creditRules", null, {}, ON, dearer],
       [
         "openPeriod",
         "web.association.creditPeriod",

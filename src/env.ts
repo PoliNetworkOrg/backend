@@ -67,6 +67,11 @@ export const env = createEnv({
           )
           .refine((drives) => new Set(drives.map((d) => d.id)).size === drives.length, "Each drive needs its own id")
       ),
+    /** The public website's origin, for the addresses of the blog's posts, their short links and the previews of drafts. */
+    WEBSITE_URL: z
+      .url({ protocol: /^https?$/ })
+      .refine((url) => URL.parse(url)?.href === `${URL.parse(url)?.origin}/`, "Only the origin, without a path")
+      .default("https://polinetwork.org"),
     /** Dashboard origin, for links in signature emails. */
     ESIGN_DASHBOARD_URL: z.url().default("https://admin.polinetwork.org"),
     /**
@@ -86,6 +91,8 @@ export const env = createEnv({
         }
       })
       .default(DEFAULT_YEAR_SWITCH),
+    /** Off leaves every exam the matchers find for a group in the suggestion queue, exact names included. */
+    GROUPS_EXAM_AUTO_ACCEPT: z.enum(["on", "off"]).default("on"),
     /** Where soci pay the association fee. Until both are set, no fee year is opened. */
     SOCI_IBAN: z
       .string()
@@ -101,12 +108,6 @@ export const env = createEnv({
 
     /** OCSP for CIE certificates: require (refuse when unknown), prefer (refuse only revoked), off. */
     ESIGN_REVOCATION: z.enum(["require", "prefer", "off"]).default("prefer"),
-
-    /** Off refuses the moderation buttons pressed from the dashboard; the cards stay visible, and work in Telegram. */
-    TG_DASHBOARD_ACTIONS: z.enum(["on", "off"]).default("on"),
-
-    /** On, the nightly retention job deletes the regulations editor's preview compiles unused for 30 days, with their PDFs. */
-    REGULATIONS_COMPILE_CLEANUP: z.enum(["on", "off"]).default("off"),
 
     // PoliNetwork IdP (RFC v3 §6, §12). Token authentication is enabled when IDP_PUBLIC_URL and
     // OAUTH_BACKEND_RESOURCE_URI are set; snapshot pulls also need the internal resource and the
@@ -124,6 +125,24 @@ export const env = createEnv({
     /** The backend client's private signing key as a JWK (JSON), with `kid` and `alg`. */
     OAUTH_BACKEND_PRIVATE_JWK: z.string().min(1).optional(),
     IDP_SNAPSHOT_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
+
+    // Short links on polinet.cc (src/polinetcc): the groups' and the blog's, each off unless the URL and its token are set.
+    /** With the `/api` path. In production the in-cluster address, which Cloudflare's rules never reach. */
+    POLINETCC_API_URL: z.url({ protocol: /^https?$/ }).optional(),
+    /** A polinet.cc service token (`pns_...`) of the groups' namespace. */
+    POLINETCC_API_TOKEN: z.string().min(1).optional(),
+    /** Only for building the URLs we hand out. */
+    POLINETCC_PUBLIC_URL: z.url({ protocol: /^https?$/ }).default("https://polinet.cc"),
+    POLINETCC_GROUPS_NAMESPACE: z
+      .string()
+      .regex(/^[a-z0-9]{1,8}$/, "1 to 8 lower-case letters or digits")
+      .default("g"),
+    /** A service token of the blog's namespace: each one writes only in its own. */
+    POLINETCC_BLOG_TOKEN: z.string().min(1).optional(),
+    POLINETCC_BLOG_NAMESPACE: z
+      .string()
+      .regex(/^[a-z0-9]{1,8}$/, "1 to 8 lower-case letters or digits")
+      .default("b"),
 
     // env config
     NODE_ENV: NODE_ENV.default(nodeEnv),

@@ -85,7 +85,7 @@ Each metric holds at most 2000 label sets; more fold into one `(overflow)` serie
 | `pn_error_events_total` | counter | destination: `log`, `sentry`, `suppressed`, `dropped` |
 | `pn_audit_write_failures_total` | counter | — |
 | `pn_auth_snapshot_age_seconds` | gauge | — |
-| `pn_job_oldest_age_seconds` | gauge | queue: `people_commands`, `people_mail`, `association_mail` |
+| `pn_job_oldest_age_seconds` | gauge | queue: `people_commands`, `people_mail`, `association_mail`, `group_short_links`, `blog_short_links` |
 | `pn_delivery_unknown_outcomes` | gauge | — |
 | `pn_ready`, `pn_draining`, `pn_readiness_check_ok` | gauge | check |
 | `pn_telemetry_dropped_total` | counter | pipeline (`traces`, `calls`), reason |

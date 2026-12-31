@@ -288,6 +288,25 @@ export const associationPromotionGroup = createTable.web(
     index("web_association_promotion_group_telegram_idx").on(t.telegramId, t.at),
   ]
 )
+// The same for WhatsApp groups, apart: a release that knows only Telegram's keeps reading and writing that table.
+export const associationPromotionWhatsappGroup = createTable.web(
+  "association_promotion_whatsapp_group",
+  {
+    promotionId: uuid("promotion_id")
+      .notNull()
+      .references(() => associationPromotion.id),
+    // `wa_groups.group_id`, without a foreign key: a group removed from the directory keeps its history.
+    whatsappId: bigint("whatsapp_id", { mode: "number" }).notNull(),
+    at: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({
+      name: "web_association_promotion_whatsapp_group_pk",
+      columns: [t.promotionId, t.whatsappId],
+    }),
+    index("web_association_promotion_whatsapp_group_idx").on(t.whatsappId, t.at),
+  ]
+)
 // Portal-wide settings the Direttivo writes, one row per key (`supportContacts`).
 export const associationSettings = createTable.web("association_settings", {
   key: varchar({ length: 64 }).primaryKey(),

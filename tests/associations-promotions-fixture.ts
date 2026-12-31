@@ -15,11 +15,14 @@ import {
   createPricing,
   DEFAULT_CREDIT_RULES,
   getsCredits,
+  rulesToSave,
   type StoredCreditEntry,
   type StoredCreditPeriod,
 } from "@/associations/credits"
 import { createHomeService } from "@/associations/home"
+import { type DirectoryGroup, groupKey } from "@/associations/promotion-groups"
 import {
+  confirmedGroup,
   createPromotionService,
   effectiveAt,
   type GroupRow,
@@ -35,8 +38,28 @@ export const inDays = (days: number) => new Date(Date.now() + days * DAY).toISOS
 export const manager: Viewer = { sub: "manager", name: "Manager", operator: false, creditsManager: true }
 export const reviewer: Viewer = { sub: "reviewer", name: "Reviewer", operator: false, promotionReviewer: true }
 
-/** Telegram groups the bot knows, and the courses and exams targets may name. */
+/** Telegram and WhatsApp groups of the directory, and the courses and exams targets may name. */
 export const GROUPS = { info: -1001, math: -1002, exam: -1003 }
+export const WHATSAPP = { info: 1, exam: 3, hidden: 9 }
+/** What the directory says of them: the first is the course's, the last the exam's. */
+const group = (platform: "tg" | "wa", id: number, title: string, about: Partial<DirectoryGroup> = {}) => ({
+  platform,
+  id,
+  title,
+  hide: false,
+  courses: [],
+  levels: [],
+  exams: [],
+  ...about,
+})
+export const DIRECTORY: DirectoryGroup[] = [
+  group("tg", GROUPS.info, "Informatica", { courses: [531], levels: ["bachelor"] }),
+  group("tg", GROUPS.math, "Matematica", { levels: ["master"] }),
+  group("tg", GROUPS.exam, "Fondamenti", { exams: [{ examCode: "088983", courseCode: null }] }),
+  group("wa", WHATSAPP.info, "Informatica WA", { courses: [358], levels: ["bachelor"] }),
+  group("wa", WHATSAPP.exam, "Fondamenti WA", { exams: [{ examCode: "088983", courseCode: 362 }] }),
+  group("wa", WHATSAPP.hidden, "Nascosto", { hide: true }),
+]
 export const course = (code: number, active = true, name = `Course ${code}`): CatalogueCourse => ({
   code,
   name,
@@ -74,16 +97,16 @@ export function promotionHarness() {
   const rows = new Map<string, StoredPromotion>()
   const mails: Mail[] = []
   const all = () => structuredClone([...rows.values()])
-  const groups: PromotionStore["groups"] = async (telegramIds, _at, except) =>
+  const groups: PromotionStore["groups"] = async (asked, _at, except) =>
     all().flatMap((p): GroupRow[] =>
       p.id === except
         ? []
         : heldGroups(p)
-            .filter((telegramId) => telegramIds.includes(telegramId))
-            .map((telegramId) => ({
+            .filter((held) => asked.some((g) => groupKey(g) === groupKey(held)))
+            .map((held) => ({
+              ...held,
               promotionId: p.id,
-              telegramId,
-              title: p.resolution?.groups.find((g) => g.telegramId === telegramId)?.title ?? "",
+              title: p.resolution?.groups.find((g) => isDeepStrictEqual(confirmedGroup(g), held))?.title ?? "",
               associationName: t.h.rows.get(p.associationId)!.profile.name,
               at: effectiveAt(p),
             }))
@@ -111,10 +134,9 @@ export function promotionHarness() {
     rules: async () => structuredClone(credit.rules),
     async saveRules(rules, _actor, from) {
       const before = credit.rules
-      if (from && !isDeepStrictEqual(before, rules) && !isDeepStrictEqual(before, from))
-        throw new TRPCError({ code: "CONFLICT", message: "The credit rules changed in the meantime" })
-      credit.rules = structuredClone(rules)
-      return { before, changed: JSON.stringify(before) !== JSON.stringify(rules) }
+      const saved = rulesToSave(before, rules, from)
+      credit.rules = structuredClone(saved)
+      return { rules: saved, before, changed: !isDeepStrictEqual(before, saved) }
     },
     book: async (associationId) => book(associationId),
     bonusBalances: async (ids) => new Map(ids.map((id) => [id, balance(id, "bonus")])),
@@ -198,7 +220,7 @@ export function promotionHarness() {
         owner,
         async (ids, at) => ({
           rows: await groups(ids, at, id),
-          known: new Set(ids.filter((telegramId) => Object.values(GROUPS).includes(telegramId))),
+          known: new Set(ids.map(groupKey).filter((key) => DIRECTORY.some((g) => groupKey(g) === key))),
         }),
         {
           book: async () => book(p.associationId),
@@ -241,6 +263,12 @@ export function promotionHarness() {
     },
     groups: {
       search: async () => [{ telegramId: GROUPS.info, title: "Informatica", tag: null, labels: [] }],
+      searchPublic: async () =>
+        DIRECTORY.filter((g) => !g.hide).map(({ platform, id, title }) => ({ platform, id, title, labels: [] })),
+      read: async (asked) =>
+        new Map(
+          DIRECTORY.filter((g) => asked.some((ref) => groupKey(ref) === groupKey(g))).map((g) => [groupKey(g), g])
+        ),
     },
     credits: { pricing, bonusBalances: creditStore.bonusBalances },
     isUpload: uploaded,

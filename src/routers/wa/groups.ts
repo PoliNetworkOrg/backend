@@ -1,7 +1,9 @@
-import { and, eq, inArray } from "drizzle-orm"
+import { and, eq, getTableColumns, inArray, type SQL } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
+import { joinLinkOf, syncedCode, withJoinUrl } from "@/groups/join-urls"
+import { shortLinks } from "@/groups/short-links"
 import { dashboard } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
 import { countVisibility, VisibilitySchema } from "@/utils/count"
@@ -9,6 +11,18 @@ import { announce } from "@/websocket/live"
 
 const GROUPS = SCHEMA.WA.waGroups
 const REPORTS = SCHEMA.WEB.groupLinkReports
+const JOIN_LINKS = SCHEMA.COMMON.groupJoinLinks
+
+/** The groups with their short URLs, once mapped with `withJoinUrl`. */
+const selectGroups = () =>
+  DB.select({ ...getTableColumns(GROUPS), joinCode: syncedCode(GROUPS.link) })
+    .from(GROUPS)
+    .leftJoin(JOIN_LINKS, joinLinkOf("wa", GROUPS.id))
+
+async function readGroup(where: SQL) {
+  const [group] = await selectGroups().where(where).limit(1)
+  return group ? withJoinUrl(group) : null
+}
 
 type Tx = Parameters<Parameters<typeof DB.transaction>[0]>[0]
 
@@ -25,7 +39,7 @@ function isSameInvite(a: string | null, b: string | null) {
 /** Resolves the open reports of a group's broken link, now replaced by `link`; one about `link` itself stays open. */
 async function resolveBrokenLinkReports(tx: Tx, groupId: number, link: string | null) {
   const open = await tx
-    .select({ id: REPORTS.id, reportedLink: REPORTS.reportedLink })
+    .select({ id: REPORTS.id, reportedLink: REPORTS.reportedLink, inviteLink: REPORTS.inviteLink })
     .from(REPORTS)
     .where(
       and(
@@ -37,7 +51,7 @@ async function resolveBrokenLinkReports(tx: Tx, groupId: number, link: string | 
     )
     .orderBy(REPORTS.id)
     .for("update")
-  const fixed = open.filter((report) => !isSameInvite(report.reportedLink, link))
+  const fixed = open.filter((report) => !isSameInvite(report.inviteLink ?? report.reportedLink, link))
   if (fixed.length > 0)
     await tx
       .update(REPORTS)
@@ -53,8 +67,8 @@ async function resolveBrokenLinkReports(tx: Tx, groupId: number, link: string | 
 
 export default createTRPCRouter({
   getAll: policy(dashboard("admin:access")).query(async () => {
-    const results = await DB.select().from(GROUPS)
-    return results
+    const results = await selectGroups()
+    return results.map(withJoinUrl)
   }),
 
   /** How many groups `getAll` lists, by whether students can find them. */
@@ -68,15 +82,7 @@ export default createTRPCRouter({
         id: z.number(),
       })
     )
-    .query(async ({ input }) => {
-      const res = await DB.select()
-        .from(GROUPS)
-        .limit(1)
-        .where((t) => eq(t.id, input.id))
-
-      if (res.length === 0) return null
-      return res[0]
-    }),
+    .query(({ input }) => readGroup(eq(GROUPS.id, input.id))),
 
   getByInviteLink: policy(dashboard("admin:access"))
     .input(
@@ -84,15 +90,7 @@ export default createTRPCRouter({
         inviteLink: z.url(),
       })
     )
-    .query(async ({ input }) => {
-      const res = await DB.select()
-        .from(GROUPS)
-        .limit(1)
-        .where((t) => eq(t.link, input.inviteLink))
-
-      if (res.length === 0) return null
-      return res[0]
-    }),
+    .query(({ input }) => readGroup(eq(GROUPS.link, input.inviteLink))),
 
   add: policy(dashboard("wa:groups:manage"))
     .meta(audit.full())
@@ -106,6 +104,7 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const [created] = await DB.insert(GROUPS).values(input).returning()
       ctx.audit.set({ target: { type: "wa.group", id: created.id, label: created.title }, after: created })
+      shortLinks.changed()
       return created
     }),
 
@@ -141,6 +140,7 @@ export default createTRPCRouter({
           target: { type: "web.report", id: report.id, label: report.reportedLink },
         })
       if (resolved.length > 0) announce("web.reports")
+      if (updated) shortLinks.changed()
       return updated
     }),
 
@@ -155,6 +155,7 @@ export default createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const rows = await DB.delete(GROUPS).where(eq(GROUPS.id, input.id)).returning()
       ctx.audit.set({ target: { type: "wa.group", id: input.id, label: rows[0]?.title }, before: rows[0] })
+      if (rows.length > 0) shortLinks.changed()
       return rows.length === 1
     }),
 

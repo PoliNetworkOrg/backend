@@ -1,7 +1,6 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { audit } from "@/audit/option"
-import { env } from "@/env"
 import { describeActor } from "@/idp/actor-info"
 import { dashboard, SCOPE } from "@/idp/policies"
 import {
@@ -14,6 +13,7 @@ import {
   itemViewSchema,
 } from "@/moderation/contract"
 import { countOpenItems, expireItem, findItem, listItems, mayAct, mayView, storeItem } from "@/moderation/items"
+import { switches } from "@/switches"
 import { createTRPCRouter, policy } from "@/trpc"
 import { ReasonError } from "@/utils/reason"
 import { telegramBot } from "@/websocket/registry"
@@ -81,7 +81,7 @@ export default createTRPCRouter({
         return { error: "ended", message: null, item: view }
       }
 
-      if (env.TG_DASHBOARD_ACTIONS === "off")
+      if (!switches.isOn("tg-dashboard-actions"))
         return { error: "refused", message: "Actions from the dashboard are off for now: act in Telegram", item: view }
 
       const by = await describeActor(actor)

@@ -29,6 +29,17 @@ other route.
 - [`tests/public-routes.test.ts`](../../tests/public-routes.test.ts) fails when a route is registered before the guard.
 - [`tests/agent-architecture.test.ts`](../../tests/agent-architecture.test.ts) tests each rule on seeded violations.
 
+## Switches
+
+Features that people turn on and off live in [`src/switches`](../../src/switches): declared in code, stored in PostgreSQL
+and changed through tRPC ([README](../../README.md#switches)). They replace on/off environment variables, whose change
+took a pull request to `polinetwork-cd` and a restart and recorded no reason. We don't use an external service (Unleash,
+Flagsmith): switches are on or off for everyone, and Admin, Auth and the audit log already give sign-in, permissions and
+history, while a service would be one more thing to run and to depend on. The registry imports nothing, so any module can
+read it; the counts of what a switch would delete are apart from it, and share their predicates
+([`src/retention-rules.ts`](../../src/retention-rules.ts)) with the code that deletes, which reads the switches.
+[`tests/switches.test.ts`](../../tests/switches.test.ts) checks the registry.
+
 ## Clients
 
 A change can reach six consumers. [Contracts](contracts.md#consumers) lists what each calls; check the ones yours

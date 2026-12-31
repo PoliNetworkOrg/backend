@@ -11,6 +11,9 @@ const admin = new SQL({ ...config, password, database: "postgres" })
 await admin.unsafe(`CREATE DATABASE ${database}`)
 const connection = new SQL({ ...config, password, database })
 const checked: string[] = []
+/** Set by the test, which runs everything with and without click signals and exam names. */
+const withClicks = process.env.SIGNALS === "on"
+const withExamNames = withClicks
 let closeBackend: (() => Promise<void>) | undefined
 try {
   Object.assign(process.env, {
@@ -22,8 +25,15 @@ try {
     DB_NAME: database,
     ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   })
-  const { DB } = await migratedDb() // Applies every migration first, the search one included.
+  const { DB, SCHEMA } = await migratedDb() // Applies every migration first, the search one included.
   closeBackend = () => DB.$client.close()
+  const { switches } = await import("@/switches")
+  const changed = { changedBy: "usr_ada", changedAt: new Date() }
+  await DB.insert(SCHEMA.COMMON.switches).values([
+    { name: "groups-click-signals", on: withClicks, ...changed },
+    { name: "groups-exam-name-search", on: withExamNames, ...changed },
+  ])
+  await switches.refresh()
   const { searchGroups } = await import("@/groups/search")
 
   // Synthetic groups modelled on the patterns of real titles: cohorts with their years written in several ways, exam
@@ -133,6 +143,27 @@ try {
   await label("tg", 1, "no-reco")
   await label("wa", 1, `${COURSE}.26-27`, "leonardo", "ita")
 
+  // Exam links stored either way, to exams of the catalogue the migrations load, and ignored when off.
+  const exam = async (platform: "tg" | "wa", groupId: number, nameIt: string) => {
+    const linked = await connection.unsafe(
+      `INSERT INTO ${platform}_group_exam_links (group_id, exam_code, source)
+       SELECT DISTINCT $1::bigint, exam_code, 'matcher' FROM polimi_exams WHERE name_it = $2 RETURNING 1`,
+      [groupId, nameIt]
+    )
+    assert.ok(linked.length > 0, `the catalogue has ${nameIt}`)
+  }
+  for (const id of [-1030, -1031, -1032]) await exam("tg", id, "ANALISI MATEMATICA 1")
+  await exam("tg", -1033, "ANALISI MATEMATICA 2")
+  await exam("tg", -1035, "ANALISI E GEOMETRIA 1")
+  await exam("tg", -1008, "FONDAMENTI DI INFORMATICA")
+  await exam("wa", 2, "BASI DI DATI")
+
+  // Clicks stored either way, and ignored when off. The more, the further down a group should be: past cohorts, no-reco
+  // copies and other sections get far more than the group each golden query puts first.
+  await connection`INSERT INTO common_group_signals_daily (platform, group_id, day, clicks)
+    SELECT 'tg', telegram_id, (now() AT TIME ZONE 'Europe/Rome')::date - n, 1 + abs(telegram_id) % 50
+    FROM tg_groups, generate_series(1, 40) n WHERE telegram_id NOT IN (-1001, -1006)`
+
   // The 2026/2027 academic year, whatever the date the tests run.
   const now = new Date("2026-12-11T12:00:00Z")
   const search = (query?: string, extra: Partial<Parameters<typeof searchGroups>[0]> = {}) =>
@@ -202,7 +233,9 @@ try {
   )
   assert.equal(analisi[0], "Analisi I", "the words in sequence, with the Roman numeral")
   const sectionA = analisi.indexOf("Analisi Matematica 1 - Sez. A-K")
-  assert.equal(analisi[sectionA + 1], "Analisi Matematica 1 - Sez. L-Z", JSON.stringify(analisi))
+  const sectionL = analisi.indexOf("Analisi Matematica 1 - Sez. L-Z")
+  // Together either way; which of two equal matches comes first is for the clicks to say, and L-Z has more.
+  assert.equal(sectionL - sectionA, withClicks ? -1 : 1, JSON.stringify(analisi))
   assert.equal(analisi.at(-1), "Analisi Matematica 1 2021/22", "the old cohort comes last")
   assert.deepEqual(await titles("analisi I"), analisi)
   checked.push("analisi 1: Analisi 1 and Analisi I, never Analisi 2")
@@ -238,6 +271,14 @@ try {
   assert.deepEqual(await titles("zzzz"), [])
   for (const symbols of ["???", "@", "-", "©"]) assert.deepEqual(await titles(symbols), [], `nothing for ${symbols}`)
   checked.push("accents, the tag, labels, typos and word order")
+
+  // The English name of a linked exam finds its groups, and never the next course's.
+  assert.deepEqual(await titles("calculus 1"), withExamNames ? ["Analisi e Geometria 1"] : [])
+  assert.deepEqual(
+    (await titles("mathematical analysis 1")).sort(),
+    withExamNames ? ["Analisi I", "Analisi Matematica 1 - Sez. A-K", "Analisi Matematica 1 - Sez. L-Z"] : []
+  )
+  checked.push("calculus 1: the groups linked to that exam, when the switch is on")
 
   // Ids collide across platforms: each group keeps its own labels.
   const ones = await search("", { limit: 100 })
@@ -294,8 +335,16 @@ try {
   const site = await website.search({ query: "informatica", limit: 20, showHidden: true })
   assert.equal(site.count, site.groups.length)
   assert.ok(site.count > 3 && site.count <= 20)
-  for (const group of site.groups)
-    assert.deepEqual(Object.keys(group).sort(), ["hide", "labels", "link", "telegramId", "title", "type"])
+  for (const { badges, ...group } of site.groups) {
+    assert.deepEqual(Object.keys(group).sort(), ["hide", "joinUrl", "labels", "link", "telegramId", "title", "type"])
+    // The mark only, when on; never the clicks or the score.
+    const popular = withClicks && group.telegramId < -1001 && group.telegramId !== -1006
+    assert.deepEqual(badges, popular && !group.labels.includes("no-reco") ? ["popular"] : undefined, group.title)
+  }
+  assert.equal(
+    site.groups.some((group) => "badges" in group),
+    withClicks
+  )
   assert.ok(site.groups.every((group) => !group.hide))
   assert.deepEqual(site.groups.find((group) => group.telegramId === -1001)?.labels, [`${COURSE}.26-27`, "leonardo"])
   assert.equal((await website.search({ query: "informatica" })).count, 6, "the default limit")

@@ -28,12 +28,40 @@ only that the process is up.
 | New release correlates with the errors | Roll the Deployment back to the previous image tag | Redeploy the new tag after the fix |
 | Group search returns wrong results | A process stops reading the prepared text by itself at the first difference its 1 % comparison sample finds. Otherwise roll back the image | Roll forward after the fix |
 | An Admin feature behind a switch fails | Set Admin's switch to the safe value (totals off) | Restore the value |
+| A backend feature behind a switch misbehaves | [Turn the switch off](#turn-a-backend-switch-off): it works within seconds, without a deploy | Turn it on again in Admin after the fix |
 | A worker repeats failing provider calls | Hold the association mail queue ([delivery-recovery.md](delivery-recovery.md#stop-delivery)). Never resend to "test" | Release the queue after reconciliation |
 | Database saturated or locked | Find the blocking session (`pg_stat_activity`, `pg_locks`); cancel the offending query (`pg_cancel_backend`) before terminating it | — |
 | A migration is the cause | Follow [migrations-and-rollback.md](migrations-and-rollback.md): roll the application back first, leave additive schema in place | — |
 | Telemetry itself misbehaves | Unset `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `SENTRY_DSN`; remove the scrape (`METRICS_PORT`) last. Requests never depend on telemetry | Set them again once the collector is healthy |
 
-Every configuration change goes through polinetwork-cd (a commit), so the change and its time are recorded.
+Every configuration change goes through polinetwork-cd (a commit), so the change and its time are recorded. Switches
+are the exception: the audit log records them.
+
+## Turn a backend switch off
+
+The switches are listed in [`src/switches/registry.ts`](../../src/switches/registry.ts) and explained in the
+[README](../../README.md#switches).
+
+**In Admin** (a Master Admin): open Switches, turn it off and write why. Every process follows within 5 seconds, and
+the audit log keeps who, when and why. A deleting job that is already running stops before its next batch.
+
+**If Admin is down or refuses the change** (it refuses everyone until Auth has the permission `switches:manage`,
+[auth#123](https://github.com/PoliNetworkOrg/auth/issues/123)), someone with access to the production database runs this, with the switch's name and their own
+name and reason. It works whether or not the switch was ever changed:
+
+```sql
+INSERT INTO common_switches (name, "on", reason, changed_by, changed_at)
+VALUES ('tg-dashboard-actions', false, 'Incident: what happened, and who ran this', 'database', now())
+ON CONFLICT (name) DO UPDATE SET
+  "on" = excluded."on", reason = excluded.reason, changed_by = excluded.changed_by, changed_at = excluded.changed_at;
+```
+
+Keep `changed_by` set: Admin shows it as who decided. The audit log doesn't record this change, so note the time in the
+incident record.
+
+**During a deploy or after a rollback**, a release from before the switch existed doesn't read it: it follows its old
+environment variable. Wait until no pod of that release serves, or set the variable in polinetwork-cd too, then check
+the feature itself.
 
 ## Contacts
 
@@ -61,7 +89,7 @@ dependencies exceed 14.4× (1 h and 5 min) or 6× (6 h and 30 min) the 0.1% budg
 ## Backend down
 
 `BackendDown` (critical): Prometheus cannot scrape the backend for 2 minutes. Check the pod (`kubectl -n backend get
-pods`, events, last termination reason: OOMKilled at the 512 MiB limit, failed startup migration, crash loop). If the
+pods`, events, last termination reason: OOMKilled at the 1 GiB limit, failed startup migration, crash loop). If the
 last deploy introduced it, roll back. With one replica and `maxUnavailable: 0`, a failed new pod leaves the old one
 serving; a down alert therefore usually means the old pod died too.
 
@@ -102,7 +130,7 @@ waits behind it. Look for the procedures in `slow_call` logs during the window a
 
 ## Memory
 
-`BackendMemoryNearLimit` (warning): resident memory above 85% of the 512 MiB limit for 10 minutes. Compare with the
+`BackendMemoryNearLimit` (warning): resident memory above 85% of the 1 GiB limit for 10 minutes. Compare with the
 previous release; check for large result sets or uploads. The kernel kills the pod at the limit (`OOMKilled`).
 
 ## Delivery unknown
@@ -114,9 +142,29 @@ association e-mails whose provider outcome is unknown. **Do not resend.** Follow
 
 ## Job age
 
-`BackendJobAgeGrowing` (warning): the oldest pending job of a queue (`people_commands`, `people_mail`, and
-`association_mail` once the delivery worker exports it) is older than 30 minutes and still growing. Check the worker's logs and the provider; if every claim fails, pause claims and
+`BackendJobAgeGrowing` (warning): the oldest pending job of a queue (`people_commands`, `people_mail`,
+`group_short_links`, `blog_short_links`, and `association_mail` once the delivery worker exports it) is older than 30 minutes and still growing. Check the worker's logs and the provider; if every claim fails, pause claims and
 open an incident rather than letting attempts run out.
+
+`group_short_links`: links of groups that polinet.cc has not taken yet; until it does, their `polinet.cc/g/<code>` URLs
+lead to an old invite. The `[groups] short links` log lines say why. `unavailable` passes by itself once the shortener is
+back; `rejected` with 401 or 403 means that the token in `POLINETCC_API_TOKEN` was revoked or is of another namespace.
+Nothing is lost: the next run pushes everything pending.
+
+`blog_short_links`: the same for the blog's articles, with `[posts] short links` and `POLINETCC_BLOG_TOKEN`. Meanwhile a
+new article has no `polinet.cc/b/<code>` URLs, one whose address changed redirects from the old one, and those of a
+deleted one lead to a page that says it isn't there.
+
+An error of the nightly run, "polinet.cc has many links that this database never had", means that the database lost
+groups or articles, for example because it was restored from an old backup. Nothing was deleted. Restore the missing rows
+of `common_group_join_links` or `web_post_short_links` first. Only if the links are really nobody's, delete them on polinet.cc.
+Before deleting one of the blog, add its code to `web_post_short_links` with its language and `post_id` null: without a row
+the code is free, and an address already shared could later lead to another article.
+
+Restore missing articles, their versions and their rows of `web_post_short_links` in one transaction: an article that is
+back online without its rows gets two new codes at the next run, and then its old rows no longer fit. If that happened,
+set `post_id` to null on the new rows first: the next run takes the new links off polinet.cc. A deleted article leaves its
+rows there with `post_id` null: where a code still exists, set its `post_id` to the article, and add only the missing rows.
 
 ## After the incident
 

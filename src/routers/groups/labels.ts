@@ -1,7 +1,11 @@
-import { and, eq, sql } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
+import { env } from "@/env"
+import { tagGroup, untagGroup } from "@/groups/changes"
+import { missingCohorts } from "@/groups/cohorts"
+import { currentAcademicYear } from "@/groups/ranking"
 import { authorOf } from "@/idp/author"
 import { dashboard } from "@/idp/policies"
 import { createTRPCRouter, policy } from "@/trpc"
@@ -9,21 +13,11 @@ import { createTRPCRouter, policy } from "@/trpc"
 const GROUP_LABELS = SCHEMA.COMMON.groupLabels
 const TG_RELATIONS = SCHEMA.TG.tgGroupLabelRelations
 const WA_RELATIONS = SCHEMA.WA.waGroupLabelRelations
-const TG_GROUPS = SCHEMA.TG.groups
-const WA_GROUPS = SCHEMA.WA.waGroups
 
 export const groupLabel = z.string().min(1).max(128)
 const label = groupLabel
 const groupType = z.enum(["tg", "wa"])
 // type GroupLabel = z.infer<typeof groupLabel>
-
-async function assertGroupExists(groupId: number, type: z.infer<typeof groupType>) {
-  const groups =
-    type === "tg"
-      ? await DB.select({ id: TG_GROUPS.telegramId }).from(TG_GROUPS).where(eq(TG_GROUPS.telegramId, groupId)).limit(1)
-      : await DB.select({ id: WA_GROUPS.id }).from(WA_GROUPS).where(eq(WA_GROUPS.id, groupId)).limit(1)
-  if (!groups.length) throw new Error("Group not found")
-}
 
 export default createTRPCRouter({
   getAll: policy(dashboard("admin:access")).query(async () => {
@@ -31,6 +25,13 @@ export default createTRPCRouter({
 
     return results
   }),
+
+  /** The courses without a visible group for a cohort, this academic year's unless given (README.md, "Rollover"). */
+  missingCohorts: policy(dashboard("admin:access"))
+    .input(z.object({ academicYear: z.int().min(2000).max(2098).optional() }).optional())
+    .query(({ input }) =>
+      missingCohorts(DB, input?.academicYear ?? currentAcademicYear(new Date(), env.GROUPS_ACADEMIC_YEAR_SWITCH))
+    ),
 
   create: policy(dashboard("groups:labels:write"))
     .meta(audit.full())
@@ -148,22 +149,14 @@ export default createTRPCRouter({
       const { groupId, type, label } = input
       ctx.audit.set({ target: { type: `${type}.group`, id: groupId } })
 
-      await assertGroupExists(groupId, type)
-      const labelIdResult = await DB.select({ id: GROUP_LABELS.id })
-        .from(GROUP_LABELS)
-        .where(eq(GROUP_LABELS.label, label))
-        .limit(1)
-      if (!labelIdResult.length) throw new Error("Label not found")
-      const labelId = labelIdResult[0].id
-
-      const result =
-        type === "tg"
-          ? await DB.insert(TG_RELATIONS).values({ groupId, labelId }).returning()
-          : await DB.insert(WA_RELATIONS).values({ groupId, labelId }).returning()
-      ctx.audit.set({ after: { label } })
+      const result = await tagGroup(DB, { platform: type, groupId }, label)
+      // The group may have had the label: then nothing changed.
+      if (result.length === 0) ctx.audit.skip()
+      else ctx.audit.set({ after: { label } })
       return result
     }),
 
+  /** Also rejects the label for this group, even if nothing suggested it, so the matchers don't bring it back. */
   untagGroup: policy(dashboard("groups:labels:write"))
     .meta(audit.full())
     .input(
@@ -177,23 +170,8 @@ export default createTRPCRouter({
       const { groupId, type, label } = input
       ctx.audit.set({ target: { type: `${type}.group`, id: groupId } })
 
-      await assertGroupExists(groupId, type)
-
-      const labelIdResult = await DB.select({ id: GROUP_LABELS.id })
-        .from(GROUP_LABELS)
-        .where(eq(GROUP_LABELS.label, label))
-        .limit(1)
-      if (!labelIdResult.length) throw new Error("Label not found")
-      const labelId = labelIdResult[0].id
-
-      const result =
-        type === "tg"
-          ? await DB.delete(TG_RELATIONS)
-              .where(and(eq(TG_RELATIONS.groupId, groupId), eq(TG_RELATIONS.labelId, labelId)))
-              .returning()
-          : await DB.delete(WA_RELATIONS)
-              .where(and(eq(WA_RELATIONS.groupId, groupId), eq(WA_RELATIONS.labelId, labelId)))
-              .returning()
+      const { sub } = authorOf(ctx.actor)
+      const result = await DB.transaction((tx) => untagGroup(tx, { platform: type, groupId }, label, sub))
       // The group may not have had the label: then nothing changed.
       if (result.length === 0) ctx.audit.skip()
       else ctx.audit.set({ before: { label } })

@@ -441,3 +441,19 @@ export const accountSocioSchema = z.object({
   currentFee: z.object({ year: z.number(), label: z.string(), status: z.enum(FEE_STATUSES) }).nullable(),
 })
 export type AccountSocio = z.infer<typeof accountSocioSchema>
+
+/** `unsent` until someone sends them, then `queued` for up to a minute, then the delivery's outcome. */
+export const GREETINGS_STATUSES = ["unsent", "queued", "sent", "failed"] as const
+/** The season's greetings to the Soci group. `sent` means Microsoft 365 accepted the email. */
+export const greetingsSchema = z.object({
+  /** The December the season starts in. */
+  season: z.number(),
+  status: z.enum(GREETINGS_STATUSES),
+  /** Why the delivery failed. */
+  error: z.string().nullable(),
+})
+export type SeasonGreetings = z.infer<typeof greetingsSchema>
+
+/** `retry` queues a failed email again; without it a failure is refused, since the soci may have got that email. */
+export const sendGreetingsInputSchema = z.object({ retry: z.boolean().default(false) })
+export type SendGreetingsInput = z.output<typeof sendGreetingsInputSchema>

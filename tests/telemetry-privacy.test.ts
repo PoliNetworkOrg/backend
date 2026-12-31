@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { trpcServer } from "@hono/trpc-server"
@@ -25,11 +26,14 @@ vi.mock("@/logger", async () => {
 vi.mock("@/audit/store", () => ({ writeAuditEvent: async () => {} }))
 
 import { audit } from "@/audit"
+import type { DB } from "@/db"
 import { logger } from "@/logger"
+import { createPostsRouter } from "@/posts/router"
+import { createPostsService } from "@/posts/service"
 import { flushTelemetry, metricsHandler, shutdown, startTelemetry } from "@/telemetry"
 import { DISABLED } from "@/telemetry/config"
 import { traceHttp } from "@/telemetry/http"
-import { createTRPCRouter, policy } from "@/trpc"
+import { type Context, createTRPCRouter, policy } from "@/trpc"
 
 // Distinctive values that must never leave through telemetry.
 const SEED = {
@@ -47,6 +51,7 @@ const SEED = {
   raw: "SEEDRAWINPUT-free-text",
   ciphertext: "v2:SEEDCIPHERTEXTaGVsbG8=",
   plaintext: "SEEDPLAINTEXT message body",
+  previewToken: "SEEDPREVIEWTOKENq8Rk3n0Zt5Vw7Yb2Ld4Mf6Hj9Pc1Xs",
   tracestate: "vendor=SEEDTRACESTATE",
   baggage: "user=SEEDBAGGAGE",
   userAgent: "SEEDUSERAGENT/1.0",
@@ -55,10 +60,46 @@ const SEED = {
 const SCOPE = "backend:admin"
 const user: Actor = { kind: "user", client: "admin-dashboard", sub: SEED.actorSub, telegramId: SEED.telegramId }
 const auth: RequestAuth = { kind: "token", actor: user, scopes: new Set([SCOPE]) }
+/** Enough for the public reads; `denied` asks for more. */
+const access: Context["access"] = {
+  has: (_, permission) => permission === "admin:access",
+  current: () => null,
+  subjectBySub: () => undefined,
+  subjectByTelegramId: () => undefined,
+  status: () => ({ lastSyncAt: 1, fresh: true, generation: 1, subjects: 1 }),
+}
 const p = policy({ user: { scope: SCOPE } })
 const anyInput = (value: unknown) => value as Record<string, string>
 
+/** The blog's real procedures on a database that fails with everything it was asked. */
+const brokenDb = {
+  transaction: async (work: (tx: unknown) => Promise<unknown>) => {
+    const { drizzle } = await import("drizzle-orm/pg-proxy")
+    return work(
+      drizzle(async (sql, params) => {
+        previewQueries.push(params)
+        throw new Error(`cannot run ${sql} with ${params.join()} for ${SEED.previewToken}`)
+      })
+    )
+  },
+} as unknown as typeof DB
+const previewQueries: unknown[][] = []
+const posts = createPostsRouter(
+  createPostsService({
+    db: brokenDb,
+    accounts: {
+      resolve: async (sub) => sub,
+      former: async () => [],
+      name: async () => null,
+      currentName: async () => null,
+    },
+    images: { reserve: async () => true, store: async () => "", remove: async () => {} },
+    website: "https://polinetwork.example",
+  })
+)
+
 const router = createTRPCRouter({
+  posts,
   search: p.input(anyInput).query(() => {
     try {
       throw new Error(`select * from groups where name ilike '%${SEED.search}%' and ctx = '${SEED.searchContext}'`)
@@ -96,7 +137,7 @@ app.use(
   trpcServer({
     router,
     endpoint: "/api/trpc",
-    createContext: () => ({ auth, access: null, requestId: crypto.randomUUID() }),
+    createContext: () => ({ auth, access, requestId: crypto.randomUUID() }),
   })
 )
 
@@ -123,6 +164,7 @@ const input = {
   ciphertext: SEED.ciphertext,
   plaintext: SEED.plaintext,
   actor: SEED.actorSub,
+  token: SEED.previewToken,
 }
 
 let server: Server
@@ -167,13 +209,15 @@ afterAll(async () => {
 
 describe("telemetry privacy", () => {
   it("keeps every seeded value out of logs, spans, metrics, error events and export bytes", async () => {
-    const queries = ["search", "sqlFails", "decrypt", "invite", "echo", "denied"]
+    const queries = ["search", "sqlFails", "decrypt", "invite", "echo", "denied", "posts.preview"]
     const batch = Object.fromEntries(queries.map((_, i) => [i, { json: input }]))
     const url = `http://backend/api/trpc/${queries.join(",")}?batch=1&input=${encodeURIComponent(JSON.stringify(batch))}&q=${SEED.query}`
     const response = await app.request(url, { headers })
     const body = await response.text()
     // The response itself carries the inputs back: the seeds did reach the handlers.
     expect(body).toContain(SEED.raw)
+    // So did the preview link's token, of which the database only gets the hash.
+    expect(previewQueries.flat()).toContain(createHash("sha256").update(SEED.previewToken).digest("hex"))
 
     const mutation = await app.request("http://backend/api/trpc/create?batch=1", {
       method: "POST",
@@ -198,6 +242,7 @@ describe("telemetry privacy", () => {
     expect(traces[1]?.body).toBe(traces[0]?.body)
     expect(envelopes.length).toBeGreaterThanOrEqual(2)
     expect(metrics).toContain('procedure="sqlFails"')
+    expect(metrics).toContain('procedure="posts.preview"')
     expect(captured.lines.some((line) => line.includes('"event":"unexpected_error"'))).toBe(true)
     expect(captured.lines.some((line) => line.includes('"event":"slow_call"'))).toBe(true)
     expect(traces.map((t) => t.body).join("")).toContain('"pn.caller"')

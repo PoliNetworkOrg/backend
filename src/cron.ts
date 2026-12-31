@@ -7,8 +7,11 @@ import {
   cleanAuditLog,
   cleanMessages,
   cleanModerationItems,
+  cleanPostImages,
+  cleanPostPreviewLinks,
   cleanProjectVerifications,
   cleanRegulationsCompiles,
+  cleanTelegramUsers,
   countMessageDays,
 } from "./retention"
 import type { OpenWork, WorkTracker } from "./runtime/work"
@@ -86,9 +89,13 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
         await cleanMessages(options)
         await cleanAuditLog(options)
         await cleanModerationItems(options)
+        // After the moderation records, which keep the profiles of the people they name.
+        await cleanTelegramUsers(options)
         await cleanAuditEvents(options)
         await cleanProjectVerifications(options)
         await cleanRegulationsCompiles(options)
+        await cleanPostImages(options)
+        await cleanPostPreviewLinks(options)
         logger.info("[CRON] end")
       },
     },
@@ -195,6 +202,56 @@ export function backendJobs(deps: BackendJobDeps): ScheduledJob[] {
         } catch (err) {
           logger.error(err, "[CRON] Soci birthday emails")
         }
+      },
+    },
+    {
+      // Proposes exams for groups and courses for labels (README.md, "Suggestions"): what a new group or a new catalogue
+      // adds is found the next night. One process at a time runs it, and running it again changes nothing.
+      name: "group-matchers",
+      pattern: "0 11 5 * * *",
+      options: { protect: true },
+      run: async () => {
+        const { runMatchersNightly } = await import("./groups/suggestion-run")
+        await runMatchersNightly()
+      },
+    },
+    {
+      // Pushes the groups' links that changed to polinet.cc: what the mutations could not (README.md, "Short links").
+      name: "group-short-links",
+      pattern: "0 */5 * * * *",
+      options: { protect: true },
+      run: async (signal) => {
+        const { shortLinks } = await import("./groups/short-links")
+        await shortLinks.pushScheduled(signal)
+      },
+    },
+    {
+      // Every link again, and none besides them. Off the minutes of the job above, though they wait for each other.
+      name: "group-short-links-full",
+      pattern: "0 47 4 * * *",
+      options: { protect: true },
+      run: async (signal) => {
+        const { shortLinks } = await import("./groups/short-links")
+        await shortLinks.syncAll(signal)
+      },
+    },
+    {
+      // The same for the blog's articles, and for the scheduled ones whose date has come (README.md, "Blog").
+      name: "blog-short-links",
+      pattern: "0 */5 * * * *",
+      options: { protect: true },
+      run: async (signal) => {
+        const { postShortLinks } = await import("./posts")
+        await postShortLinks.pushScheduled(signal)
+      },
+    },
+    {
+      name: "blog-short-links-full",
+      pattern: "0 52 4 * * *",
+      options: { protect: true },
+      run: async (signal) => {
+        const { postShortLinks } = await import("./posts")
+        await postShortLinks.syncAll(signal)
       },
     },
     {

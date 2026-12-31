@@ -21,3 +21,21 @@ export async function withRetry<T>(fn: () => Promise<T>, maxRetries = 5): Promis
   }
   throw new Error("unreachable")
 }
+
+/** `work`'s answer, or an error after `ms`, also when it ignores the abort (e.g. while it waits for a connection). */
+export async function withinLimit<T>(work: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
+  const limit = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`no answer in ${ms} ms`)
+      reject(error)
+      limit.abort(error)
+    }, ms)
+  })
+  try {
+    return await Promise.race([work(limit.signal), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}

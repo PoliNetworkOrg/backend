@@ -67,6 +67,11 @@ describe.skipIf(!testPort)("database seed", () => {
     expect(await query("SELECT DISTINCT author_id FROM tg_messages")).toEqual([{ author_id: "100000001" }])
     expect(await query("SELECT count(*)::int AS count FROM tg_messages")).toEqual([{ count: 30 }])
     expect(await query("SELECT * FROM tg_grants")).toEqual([])
+    // Made-up clicks, on complete days only.
+    expect(
+      await query(`SELECT count(DISTINCT group_id) > 900 AS spread, min(clicks) AS least,
+        max(day) = (now() AT TIME ZONE 'Europe/Rome')::date - 1 AS complete FROM common_group_signals_daily`)
+    ).toEqual([{ spread: true, least: 1, complete: true }])
     expect(await query("SELECT DISTINCT target_id FROM tg_audit_log")).toEqual([{ target_id: "100000001" }])
   }, 30_000)
 
@@ -178,6 +183,27 @@ describe.skipIf(!testPort)("database seed", () => {
     ])
   }, 30_000)
 
+  it("keeps the blog's tags and reserved addresses without --force, even with no posts left", async () => {
+    await query(`INSERT INTO web_post_tags (slug, name_it, name_en, created_by_sub)
+        VALUES ('sessione', 'Sessione', 'Exams', 'someone');
+      INSERT INTO web_post_slugs (slug) VALUES ('articolo-eliminato')`)
+    const tags = async () => query("SELECT slug FROM web_post_tags ORDER BY slug")
+    const reserved = async () => query("SELECT slug FROM web_post_slugs WHERE slug = 'articolo-eliminato'")
+    const posts = async () => query("SELECT count(*)::int AS count FROM web_posts")
+
+    await seed()
+
+    expect(await tags()).toEqual([{ slug: "sessione" }])
+    expect(await reserved()).toEqual([{ slug: "articolo-eliminato" }])
+    expect(await posts()).toEqual([{ count: 0 }])
+
+    await seed(true)
+
+    expect(await tags()).toEqual([{ slug: "eventi" }, { slug: "guide" }])
+    expect(await reserved()).toEqual([])
+    expect(await posts()).toEqual([{ count: 4 }])
+  }, 30_000)
+
   it("preserves samples on reruns and replaces populated sample tables with --force", async () => {
     await seed()
     const counts = async () =>
@@ -187,6 +213,8 @@ describe.skipIf(!testPort)("database seed", () => {
         UNION ALL SELECT 'acknowledgements', count(*)::int FROM web_acknowledgement_credits
         UNION ALL SELECT 'document_versions', count(*)::int FROM web_document_versions
         UNION ALL SELECT 'grants', count(*)::int FROM tg_grants
+        UNION ALL SELECT 'posts_online', count(*)::int FROM web_posts WHERE published_at <= now()
+        UNION ALL SELECT 'posts', count(*)::int FROM web_posts
         ORDER BY name`)
     const expected = [
       { name: "acknowledgements", count: 25 },
@@ -195,6 +223,8 @@ describe.skipIf(!testPort)("database seed", () => {
       { name: "faqs", count: 9 },
       { name: "grants", count: 11 },
       { name: "messages", count: 60000 },
+      { name: "posts", count: 4 },
+      { name: "posts_online", count: 2 },
       { name: "users", count: 2000 },
     ]
     expect(await counts()).toEqual(expected)
@@ -210,6 +240,8 @@ describe.skipIf(!testPort)("database seed", () => {
           FROM web_acknowledgement_credits a
         UNION ALL SELECT 'web_faqs', md5(string_agg(row_to_json(f)::text, ',' ORDER BY id)) FROM web_faqs f
         UNION ALL SELECT 'tg_grants', md5(string_agg(row_to_json(g)::text, ',' ORDER BY id)) FROM tg_grants g
+        UNION ALL SELECT 'common_group_signals_daily',
+          md5(string_agg(row_to_json(c)::text, ',' ORDER BY platform, group_id, day)) FROM common_group_signals_daily c
       ) t ORDER BY tablename`)
     const before = await fingerprints()
 

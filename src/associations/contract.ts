@@ -592,7 +592,7 @@ export type EventTransition = z.infer<typeof eventTransitionSchema>
 export type EventCommand = z.infer<typeof eventCommandSchema>
 
 // Promotion credits (RRI reg. 4 art. 7 c. 4–7 and 10). Every amount is an integer in hundredths of a credit
-// (0.25 = 25). Off until the Direttivo turns them on.
+// (0.25 = 25). On or off with the switch `association-credits`.
 /** The general credits, and the bonus spendable only in the small courses the rules list (c. 7). */
 export const creditBuckets = ["general", "bonus"] as const
 export const creditBucket = z.enum(creditBuckets)
@@ -615,6 +615,7 @@ export const creditCostKinds = [
   "poliassociazioni",
 ] as const
 export const creditRulesSchema = z.object({
+  /** The switch `association-credits`. Read only: saving rules that change it is refused. */
   enabled: z.boolean(),
   /** What every registered association gets each semester (c. 4): it doesn't accumulate. */
   semesterGrant: credits,
@@ -646,7 +647,7 @@ export const creditRulesSchema = z.object({
   /** The grants a sanction skips (c. 10). */
   sanctionSemesters: z.number().int().min(0).max(10),
 })
-/** `from`: the rules the change was made on, refused when they are no longer the ones in force. */
+/** `from`: the rules the change was made on, refused when they are no longer the ones in force, whatever `enabled` is. */
 export const creditSaveRulesSchema = z.object({ rules: creditRulesSchema, from: creditRulesSchema })
 /** A semester, named by its first day: `2027-02-01`. */
 export const creditPeriod = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -778,9 +779,14 @@ export const PROMOTION_CAPTION_MAX = 1024
 export const PROMOTION_TITLE_MAX = 120
 /** At submission, the desired date is at least this far ahead. */
 export const PROMOTION_MIN_NOTICE_DAYS = 3
-/** RRI c. 8: two promotions in the same Telegram group at least this far apart, whichever association sent them. */
+/** RRI c. 8: two promotions in the same Telegram or WhatsApp group at least this far apart, whichever association sent them. */
 export const PROMOTION_GROUP_GAP_DAYS = 15
 export const MAX_PROMOTION_TARGETS = 10
+/** The groups one request may choose, over all its targets. */
+export const MAX_PROMOTION_GROUPS = 100
+/** What a reviewer confirms at most: every chosen group, and a name for each target without groups. */
+const MAX_CONFIRMED_GROUPS = MAX_PROMOTION_GROUPS + MAX_PROMOTION_TARGETS
+export const PROMOTION_GROUP_TITLE_MAX = 200
 export const promotionLevels = ["bachelor", "master", "single-cycle", "bachelor-master"] as const
 /** The channel types of c. 5, in the order the form offers them. */
 export const promotionTargetKinds = [
@@ -792,20 +798,34 @@ export const promotionTargetKinds = [
   "other",
 ] as const
 /**
- * The target kinds that always name a Telegram group. The 15-day rule covers their groups, and the one confirmed for an
+ * The target kinds that always name a Telegram or WhatsApp group. The 15-day rule covers their groups, and the one confirmed for an
  * "other", if any; never channels.
  */
 export const PROMOTION_GROUP_KINDS = ["courseAll", "levelGeneral", "examGroup"] as const
+export const promotionPlatform = z.enum(["tg", "wa"])
+const promotionGroupRef = {
+  platform: promotionPlatform,
+  /** The chat's ID on Telegram, the directory's own ID on WhatsApp. */
+  id: z.number().int(),
+}
+/** A group the association asks for. The backend saves its own title of the group, never the client's. */
+export const promotionTargetGroupSchema = z.object({
+  ...promotionGroupRef,
+  title: storedText(z.string().trim().max(PROMOTION_GROUP_TITLE_MAX)),
+})
+/** The groups chosen for a target; none leaves the choice to the reviewer. */
+const targetGroups = z.array(promotionTargetGroupSchema).max(MAX_PROMOTION_GROUPS).default([])
 export const promotionTargetSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("poliassociazioni") }),
   z.object({ kind: z.literal("courseBroadcast"), courseCode: z.number().int() }),
-  z.object({ kind: z.literal("courseAll"), courseCode: z.number().int() }),
-  z.object({ kind: z.literal("levelGeneral"), level: z.enum(promotionLevels) }),
+  z.object({ kind: z.literal("courseAll"), courseCode: z.number().int(), groups: targetGroups }),
+  z.object({ kind: z.literal("levelGeneral"), level: z.enum(promotionLevels), groups: targetGroups }),
   /** An exam's code in `polimi_exams` (six digits), optionally narrowed to one course's tracks. */
   z.object({
     kind: z.literal("examGroup"),
     examCode: z.string().regex(/^[0-9]{6}$/),
     courseCode: z.number().int().nullable(),
+    groups: targetGroups,
   }),
   z.object({ kind: z.literal("other"), description: storedText(z.string().trim().min(1).max(300)) }),
 ])
@@ -829,11 +849,16 @@ export const promotionContentSchema = z
     message: "A message with a poster is at most 1024 characters",
     path: ["text"],
   })
-/** A confirmed destination: for a group target, a Telegram group the bot knows; for "other", one or just a name; for a channel, a name. */
+/**
+ * A confirmed destination: for a group target, a Telegram group the bot knows or a WhatsApp group of the directory; for
+ * "other", one or just a name; for a channel, a name.
+ */
 export const promotionGroupChoiceSchema = z.object({
   targetIndex: z.number().int().nonnegative(),
   telegramId: z.number().int().nullable(),
-  title: storedText(z.string().trim().min(1).max(200)),
+  /** `wa_groups.group_id`, instead of `telegramId`, which is then null. */
+  whatsappId: z.number().int().positive().optional(),
+  title: storedText(z.string().trim().min(1).max(PROMOTION_GROUP_TITLE_MAX)),
 })
 export const promotionTransitionSchema = z.object({
   id: z.string(),
@@ -859,7 +884,14 @@ export const promotionTransitionSchema = z.object({
 export const promotionPublishedSchema = z.object({
   at: z.string(),
   /** One per confirmed group: the message's link (`t.me/...`), or null when the group has none. */
-  links: z.array(z.object({ telegramId: z.number().int().nullable(), title: z.string(), url: httpUrl.nullable() })),
+  links: z.array(
+    z.object({
+      telegramId: z.number().int().nullable(),
+      whatsappId: z.number().int().optional(),
+      title: z.string(),
+      url: httpUrl.nullable(),
+    })
+  ),
 })
 export const promotionSchema = z.object({
   id: z.uuid(),
@@ -886,6 +918,11 @@ export const promotionSchema = z.object({
   associationCourses: z.array(z.number()).default([]),
   /** With credits on: the estimate, and the final cost once approved. Null with credits off. */
   cost: promotionCostSchema.nullable().default(null),
+  /**
+   * For a reviewer reading one promotion: the chosen groups that no exam link or label ties to their target's exam,
+   * course or level. A warning to look at them, as links and labels are incomplete. Empty in the lists.
+   */
+  unlinkedGroups: z.array(z.object({ targetIndex: z.number().int(), ...promotionGroupRef })).default([]),
   /** The viewer reviews promotions (`admin:access` and `associations:promotions:review`). */
   reviewer: z.boolean().default(false),
   /** The viewer's own commands as a representative, as the backend allows them now. */
@@ -919,7 +956,7 @@ export const promotionCommandSchema = z.discriminatedUnion("action", [
   z.object({
     ...promotionBase,
     action: z.literal("approve"),
-    groups: z.array(promotionGroupChoiceSchema).min(1).max(100),
+    groups: z.array(promotionGroupChoiceSchema).min(1).max(MAX_CONFIRMED_GROUPS),
     /** With credits on: the reviewer's price of every "other" target, in hundredths. Ignored with credits off. */
     otherPrices: z
       .array(z.object({ targetIndex: z.number().int().nonnegative(), amount: credits }))
@@ -932,13 +969,15 @@ export const promotionCommandSchema = z.discriminatedUnion("action", [
     ...promotionBase,
     action: z.literal("markPublished"),
     at: promotionInstant,
-    links: z.array(z.object({ resolutionIndex: z.number().int().nonnegative(), url: httpUrl.nullable() })).max(100),
+    links: z
+      .array(z.object({ resolutionIndex: z.number().int().nonnegative(), url: httpUrl.nullable() }))
+      .max(MAX_CONFIRMED_GROUPS),
   }),
 ])
 /** Before approving or scheduling: the conflicts the 15-day rule would refuse, changing nothing. */
 export const promotionCheckGroupsSchema = z.object({
   promotionId: commandUuid,
-  groups: z.array(promotionGroupChoiceSchema).max(100),
+  groups: z.array(promotionGroupChoiceSchema).max(MAX_CONFIRMED_GROUPS),
   at: promotionInstant,
 })
 export const promotionConflictSchema = z.object({
@@ -951,7 +990,34 @@ export const promotionConflictSchema = z.object({
   /** The first time at or after the requested one with no promotion in that group within 15 days. */
   nextFreeAt: z.string(),
 })
-export const promotionCheckResultSchema = z.object({ conflicts: z.array(promotionConflictSchema) })
+export const promotionCheckResultSchema = z.object({
+  conflicts: z.array(promotionConflictSchema),
+  /** The same for WhatsApp groups, apart: a client that reads only `conflicts` finds a Telegram group in each. */
+  whatsappConflicts: z
+    .array(promotionConflictSchema.omit({ telegramId: true }).extend({ whatsappId: z.number().int() }))
+    .default([]),
+})
+/** Telegram and WhatsApp groups a representative may choose for this association's promotions. */
+export const promotionTargetGroupSearchSchema = z.object({
+  associationId: commandUuid,
+  query: storedText(z.string().trim().min(2).max(100)),
+})
+/** Never hidden ones, and without their link: labels say what a group is about. */
+export const promotionTargetGroupListSchema = z.array(
+  promotionTargetGroupSchema.extend({ labels: z.array(z.string()).default([]) })
+)
+/** When the chosen groups are free for a promotion (the 15-day rule), at or after `at`. */
+export const promotionFreeDateInputSchema = z.object({
+  associationId: commandUuid,
+  groups: z.array(z.object(promotionGroupRef)).min(1).max(MAX_PROMOTION_GROUPS),
+  at: promotionInstant,
+})
+/** Without who holds a group: another association's request is not public. */
+export const promotionFreeDateSchema = z.object({
+  /** The first time all of them are free. */
+  at: z.string(),
+  groups: z.array(z.object({ ...promotionGroupRef, freeAt: z.string() })),
+})
 export const promotionGroupSearchSchema = z.object({ query: storedText(z.string().trim().min(2).max(100)) })
 export const promotionGroupSchema = z.object({
   telegramId: z.number().int(),
@@ -973,14 +1039,20 @@ export const promotionExamSchema = z.object({
 })
 export const promotionExamListSchema = z.array(promotionExamSchema)
 export type PromotionStatus = z.infer<typeof promotionStatus>
-export type PromotionTarget = z.infer<typeof promotionTargetSchema>
-export type PromotionContent = z.infer<typeof promotionContentSchema>
+export type PromotionPlatform = z.infer<typeof promotionPlatform>
+export type PromotionTargetGroup = z.infer<typeof promotionTargetGroupSchema>
+/** As stored: requests saved before groups could be chosen have no `groups`. */
+export type PromotionTarget = z.input<typeof promotionTargetSchema>
+export type PromotionContent = Omit<z.infer<typeof promotionContentSchema>, "targets"> & { targets: PromotionTarget[] }
 export type PromotionGroupChoice = z.infer<typeof promotionGroupChoiceSchema>
 export type PromotionTransition = z.infer<typeof promotionTransitionSchema>
 export type PromotionPublished = z.infer<typeof promotionPublishedSchema>
-export type Promotion = z.infer<typeof promotionSchema>
+export type Promotion = Omit<z.infer<typeof promotionSchema>, "content"> & { content: PromotionContent }
 export type PromotionQueueFilter = z.infer<typeof promotionQueueSchema>
-export type PromotionCommand = z.infer<typeof promotionCommandSchema>
+type ParsedPromotionCommand = z.infer<typeof promotionCommandSchema>
+export type PromotionCommand =
+  | Exclude<ParsedPromotionCommand, { action: "save" }>
+  | (Omit<Extract<ParsedPromotionCommand, { action: "save" }>, "content"> & { content: PromotionContent })
 export type PromotionConflict = z.infer<typeof promotionConflictSchema>
 export type PromotionGroup = z.infer<typeof promotionGroupSchema>
 export type PromotionExam = z.infer<typeof promotionExamSchema>

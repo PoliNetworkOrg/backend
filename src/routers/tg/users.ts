@@ -1,4 +1,5 @@
 import { count, eq, sql } from "drizzle-orm"
+import { unionAll } from "drizzle-orm/pg-core"
 import { z } from "zod"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
@@ -93,17 +94,27 @@ export default createTRPCRouter({
 
   /**
    * How many Telegram users were first stored on each day, from `created_at`, oldest day first. Days without new users
-   * are omitted. Only dates and counts leave the database: the dashboard charts user growth without loading or
+   * are omitted. Those deleted since for not being seen (`cleanTelegramUsers`) still count, from `tg_removed_user_days`,
+   * so the days can add up to more than `storedCount`; someone who came back after that counts on both days. Only dates and counts leave the database: the dashboard charts user growth without loading or
    * decrypting the users themselves.
    */
   getCreationHistory: policy(dashboard("tg:users:read"))
     .output(CreationHistorySchema)
     .query(async () => {
       try {
-        const days = await DB.select({ date: creationDay, count: count() })
-          .from(s.users)
-          .groupBy(creationDay)
-          .orderBy(creationDay)
+        const added = unionAll(
+          DB.select({ date: creationDay.as("date"), count: count().as("count") })
+            .from(s.users)
+            .groupBy(creationDay),
+          DB.select({
+            date: sql<string>`to_char(${s.removedUserDays.day}, 'YYYY-MM-DD')`.as("date"),
+            count: s.removedUserDays.users,
+          }).from(s.removedUserDays)
+        ).as("added")
+        const days = await DB.select({ date: added.date, count: sql<number>`sum(${added.count})::int` })
+          .from(added)
+          .groupBy(added.date)
+          .orderBy(added.date)
 
         return { days, error: null }
       } catch (error) {

@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server"
 import { asc, eq, inArray, sql } from "drizzle-orm"
 import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
+import { isInviteLink, joinLinkOf, joinUrlOf, linksFor, syncedCode } from "@/groups/join-urls"
 import { authorOf, modifiedByColumns } from "@/idp/author"
 import { dashboard, publicData } from "@/idp/policies"
 import { freshmanFaqCount, freshmanSlots } from "@/routers/web/freshman/constants"
@@ -18,11 +19,13 @@ const CARDS = SCHEMA.WEB.freshmanCards
 const FEATURED = SCHEMA.WEB.freshmanFaqs
 const FAQS = SCHEMA.WEB.faqs
 const GROUPS = SCHEMA.TG.groups
+const JOIN_LINKS = SCHEMA.COMMON.groupJoinLinks
 
 export default createTRPCRouter({
+  /** The website gets the linked groups' short URLs, the dashboard their invite links (README.md, "Links for clients"). */
   getContent: policy(publicData)
     .output(freshmanContentOutput)
-    .query(async () => {
+    .query(async ({ ctx }) => {
       // A repeatable snapshot prevents a multi-row swap from appearing partially applied.
       return DB.transaction(
         async (tx) => {
@@ -30,9 +33,11 @@ export default createTRPCRouter({
             .select({
               card: CARDS,
               group: { telegramId: GROUPS.telegramId, title: GROUPS.title, link: GROUPS.link, hide: GROUPS.hide },
+              joinCode: syncedCode(GROUPS.link),
             })
             .from(CARDS)
             .leftJoin(GROUPS, eq(CARDS.telegramGroupId, GROUPS.telegramId))
+            .leftJoin(JOIN_LINKS, joinLinkOf("tg", GROUPS.telegramId))
           const featured = await tx
             .select({
               faqId: FAQS.id,
@@ -53,6 +58,8 @@ export default createTRPCRouter({
               })
             return { slot, ...row }
           })
+          // A link typed by hand has no short URL, so an invite follows the rule of a group without one.
+          const typed = (href: string) => (isInviteLink(href) ? (linksFor(ctx, href, null).link ?? "") : href)
           const resources = rows
             .filter(({ slot }) => slot.section === "resources")
             .map(({ slot, card }) => ({
@@ -63,24 +70,27 @@ export default createTRPCRouter({
               titleEn: card.titleEn,
               descriptionEn: card.descriptionEn,
               icon: card.icon,
-              href: card.href,
+              href: typed(card.href),
             }))
           const telegram = rows
             .filter(({ slot }) => slot.section === "telegram")
-            .map(({ slot, card, group }) => ({
-              id: slot.id,
-              group: slot.group,
-              title: card.title || (group?.title ?? ""),
-              description: card.description,
-              // Empty without an English name: the website shows `title`
-              titleEn: card.titleEn,
-              descriptionEn: card.descriptionEn,
-              icon: card.icon,
-              // A linked group is the only source of the slot's link; the stored one is a legacy fallback.
-              href: group ? (group.link ?? "") : card.href,
-              customTitle: card.title,
-              telegramGroup: group,
-            }))
+            .map(({ slot, card, group: linked, joinCode }) => {
+              const group = linked && { ...linked, ...linksFor(ctx, linked.link, joinUrlOf(joinCode)) }
+              return {
+                id: slot.id,
+                group: slot.group,
+                title: card.title || (group?.title ?? ""),
+                description: card.description,
+                // Empty without an English name: the website shows `title`
+                titleEn: card.titleEn,
+                descriptionEn: card.descriptionEn,
+                icon: card.icon,
+                // A linked group is the only source of the slot's link; the stored one is a legacy fallback.
+                href: group ? (group.link ?? "") : typed(card.href),
+                customTitle: card.title,
+                telegramGroup: group,
+              }
+            })
           return { resources, telegram, faqs: featured }
         },
         { isolationLevel: "repeatable read", accessMode: "read only" }

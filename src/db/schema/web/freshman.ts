@@ -18,7 +18,7 @@ export const freshmanCards = createTable.web(
     icon: text("icon", { enum: freshmanIcons }).notNull(),
     /** Telegram slots only: a legacy link, shown while the slot links no group (see `telegramGroupId`). */
     href: text("href").notNull(),
-    /** Telegram slots only: the linked group, whose invite link the website shows. */
+    /** Telegram slots only: the linked group, whose short URL the website shows. */
     telegramGroupId: bigint("telegram_group_id", { mode: "number" }).references(() => groups.telegramId, {
       onDelete: "set null",
     }),

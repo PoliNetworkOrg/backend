@@ -610,6 +610,97 @@
       "when": 1798130954335,
       "tag": "0086_dashboard_favorites",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1798221042940,
+      "tag": "0087_group_join_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1798228274691,
+      "tag": "0088_soci_mail_group",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1798231726387,
+      "tag": "0089_tg_removed_user_days",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1798271706502,
+      "tag": "0090_group_signals",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1798280139452,
+      "tag": "0091_group_suggestions",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1798294126990,
+      "tag": "0092_switches",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1798468830060,
+      "tag": "0093_group_report_invite_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1798567531366,
+      "tag": "0094_association_credits_switch",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1798569855518,
+      "tag": "0095_blog_posts",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1798570758541,
+      "tag": "0096_promotion_whatsapp_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1798581236286,
+      "tag": "0097_blog_post_images",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798581237328,
+      "tag": "0098_blog_public_reads",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1798581238422,
+      "tag": "0099_blog_short_links",
+      "breakpoints": true
     }
   ]
 }

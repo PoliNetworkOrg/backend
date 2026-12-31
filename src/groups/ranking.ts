@@ -1,6 +1,6 @@
 /**
- * How group search ranks its results: pure functions, shared by the website's and the bot's search (see `./search.ts`)
- * and by the recommendation surfaces that will follow. README.md, "Groups", describes the rules.
+ * How groups are ranked: pure functions, shared by the website's and the bot's search (see `./search.ts`) and by the
+ * recommendations (`./recommend.ts`). README.md, "Groups", describes the rules.
  */
 
 /** A flat label: the group is left out of recommendations and demoted in search. */
@@ -23,18 +23,19 @@ export type RankableGroup = {
   similarity: number
   /** The textual fields as PostgreSQL matched them, when the group comes from a search. */
   searchText?: { title: string; otherWords: string[] }
+  /** The best `examNameScore` of the exams it is linked to, when the search looked for them. */
+  examText?: number
 }
 
 /**
- * Optional per-group features, from future data sources (member counts, activity, link clicks). Each is neutral when
- * missing, so ranking works without any and improves as each is added.
+ * What is known of how much a group is used, from the clicks on its short link (`./clicks.ts`). Nothing comes from
+ * Telegram: docs/groups-privacy.md rules it out. Neutral when missing, so ranking works without it.
  */
 export type GroupFeatures = {
-  members?: number
-  /** Messages a day, averaged over a recent window. */
-  activity?: number
-  /** Link clicks in a recent window. */
+  /** Clicks a day, smoothed. Internal, like the score: never returned to a client. */
   clicks?: number
+  /** Enough clicks for the `popular` badge. */
+  popular?: boolean
 }
 
 export interface GroupSignals {
@@ -42,7 +43,7 @@ export interface GroupSignals {
   features(groups: readonly GroupKey[]): Promise<ReadonlyMap<GroupKey, GroupFeatures>>
 }
 
-/** No signals yet: every group is neutral. */
+/** No signals: every group is neutral. */
 export const noSignals: GroupSignals = {
   features: async () => new Map(),
 }
@@ -128,7 +129,7 @@ export function queryTokens(query: string): QueryToken[] {
   })
 }
 
-const words = (text: string) => normalizeText(text).split(" ").filter(Boolean)
+export const words = (text: string) => normalizeText(text).split(" ").filter(Boolean)
 /** A Telegram tag's words: `PoliInformatica_2526` reads as "poli informatica 2526". */
 const tagWords = (tag: string | null) => (tag ? words(tag.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")) : [])
 /** A label path's words: `didattica.ing.lt.ingegneria-informatica` reads as "didattica ing lt ingegneria informatica". */
@@ -205,7 +206,7 @@ export function groupAcademicYear(group: Pick<RankableGroup, "title" | "labels">
 }
 
 /** Removes the years from a title, so that "Informatica 26/27" is "Informatica" for an exact match. */
-const withoutYears = (title: string) => title.replace(TITLE_YEARS, " ")
+export const withoutYears = (title: string) => title.replace(TITLE_YEARS, " ")
 
 // --- Score ---
 
@@ -224,6 +225,9 @@ export const WEIGHTS = {
   /** Every word found, some only in the tag or the labels; plus a share of `inTitle` for the ones in the title. */
   allWords: 55,
   inTitle: 10,
+  /** The query is the name of an exam the group is for; or the name has every word, plus a share of `wholeWords`. */
+  exactExam: 78,
+  examWords: 60,
   /** Not every word found: trigram similarity times this. */
   similarity: 50,
   /** The current academic year, the next one, and each year back. */
@@ -235,9 +239,12 @@ export const WEIGHTS = {
   contextCourse: 20,
   contextCampus: 6,
   contextLanguage: 4,
-  /** Each signal adds up to this, on a log scale up to `signalSaturation`. */
+  /**
+   * Clicks add up to this, on a log scale up to `signalSaturation` a day. Kept low: clicks aren't joins, and groups listed
+   * first get more of them.
+   */
   signal: 5,
-  signalSaturation: 10_000,
+  signalSaturation: 100,
 } as const
 
 export type ScoreOptions = {
@@ -249,8 +256,28 @@ export type ScoreOptions = {
 
 export type Score = { total: number; text: number; year: number; curation: number; context: number; signals: number }
 
-/** How relevant a group's words are to the query's tokens, from 0 to 100; 0 without tokens. */
-export function textScore(group: RankableGroup, tokens: readonly QueryToken[]): number {
+/** How well an exam's name, as words, answers the query's tokens: 0 unless it has every one that must be found. */
+export function examNameScore(name: readonly string[], tokens: readonly QueryToken[]): number {
+  if (tokens.length === 0) return 0
+  if (name.length === tokens.length && tokens.every((token, i) => token.exact.includes(name[i])))
+    return WEIGHTS.exactExam
+  let whole = 0
+  let required = 0
+  for (const token of tokens) {
+    if (!token.required) continue
+    const match = tokenMatch(token, name)
+    if (match === 0) return 0
+    required++
+    if (match === 1) whole++
+  }
+  return WEIGHTS.examWords + WEIGHTS.wholeWords * (whole / required)
+}
+
+/** How relevant a group is to the query's tokens, by its own words or its exams' names, from 0 to 100; 0 without tokens. */
+export const textScore = (group: RankableGroup, tokens: readonly QueryToken[]): number =>
+  Math.max(ownTextScore(group, tokens), tokens.length > 0 ? (group.examText ?? 0) : 0)
+
+function ownTextScore(group: RankableGroup, tokens: readonly QueryToken[]): number {
   if (tokens.length === 0) return 0
   const searchTitle = group.searchText?.title ?? group.title
   const title = words(searchTitle)
@@ -322,7 +349,7 @@ const logShare = (value: number | undefined) =>
 
 export function signalsScore(features: GroupFeatures | undefined): number {
   if (!features) return 0
-  return WEIGHTS.signal * (logShare(features.members) + logShare(features.activity) + logShare(features.clicks))
+  return WEIGHTS.signal * logShare(features.clicks)
 }
 
 export function scoreGroup(group: RankableGroup, tokens: readonly QueryToken[], options: ScoreOptions): Score {
@@ -334,6 +361,17 @@ export function scoreGroup(group: RankableGroup, tokens: readonly QueryToken[], 
     signals: signalsScore(options.features),
   }
   return { ...score, total: score.text + score.year + score.curation + score.context + score.signals }
+}
+
+/** What a client may show next to a group: a coarse mark, never a number. */
+export type GroupBadge = "popular"
+
+/** The group's badges, or undefined without any. A `no-reco` group has none, since it is not to be recommended. */
+export function groupBadges(
+  group: Pick<RankableGroup, "labels">,
+  features: GroupFeatures | undefined
+): GroupBadge[] | undefined {
+  return features?.popular && isRecommendable(group) ? ["popular"] : undefined
 }
 
 // --- Order ---
@@ -401,12 +439,18 @@ function clusterBy<T>(list: readonly T[], key: (item: T) => string): T[][] {
   return [...clusters.values()]
 }
 
-/** For recommendation lists: one group per duplicate title, the best-scoring one, and none labelled `no-reco`. */
-export function collapseDuplicates<T extends Ranked<RankableGroup>>(ranked: readonly T[]): T[] {
+/**
+ * For recommendation lists: one group per duplicate title, the best-scoring one, and none labelled `no-reco`. With
+ * `perPlatform`, a Telegram and a WhatsApp group of one title both stay: they are one group's two places to join.
+ */
+export function collapseDuplicates<T extends Ranked<RankableGroup>>(
+  ranked: readonly T[],
+  { perPlatform = false }: { perPlatform?: boolean } = {}
+): T[] {
   const bestByTitle = new Map<string, number>()
   ranked.forEach((group, index) => {
     if (!isRecommendable(group)) return
-    const key = duplicateKey(group.title)
+    const key = (perPlatform ? `${group.type}:` : "") + duplicateKey(group.title)
     const best = bestByTitle.get(key)
     if (best === undefined || group.score.total > ranked[best].score.total) bestByTitle.set(key, index)
   })

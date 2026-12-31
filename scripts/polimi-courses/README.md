@@ -149,6 +149,10 @@ Things to know:
   diversificata"). `offersUndiversifiedTrack` tells from a track's page whether to read it too.
 - **Duplicates are real.** The same code can be listed twice in a table (once per period), in a year table and in a
   group, and AUIC gives each section of a lab its own code under the same name.
+- **A group can differ between tracks.** A group is stored once, so when tracks list the same `idGruppo` differently the
+  first listing is kept and the run says so: compare the pages before accepting it. The only case so far is 2024/25's
+  group 4925 (course 479): the exams are the same, and one track gives 059411 a campus (`BV`) where the other 13 show
+  `--`. `BV` is what's stored.
 - Tables that point to an exam (the planned group links) store its `exam_code` without a foreign key, so a year can be
   replaced.
 

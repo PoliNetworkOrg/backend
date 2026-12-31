@@ -59,6 +59,7 @@ was merged since lands on the user it became.
     is `into`'s once; where both have a claim waiting on the same project, `into`'s stays and `from`'s closes. A claim
     waiting on a project the other account managed closes. Emails not sent yet go to `into`, and an invitation `from`
     accepted counts as accepted by `into`.
+  - **Blog posts** are not repointed: they keep the subject they were written under, and belong to the account it is now.
   - **Dashboard favorites:** what `from` starred is added to `into`'s favorites, once each (`src/favorites/merge.ts`).
 - **Columns recording who did something** (`*_by`, `actor_sub`, `created_by_sub`, …) keep the old subject. `from` is
   kept in `common_merged_subjects` (a chain of merges points at the last user): names shown for it resolve to `into`,
@@ -87,7 +88,8 @@ without one, like its policy:
   under its own retention rules.
 
 Handlers call `ctx.audit.skip()` when a call changed nothing, and `ctx.audit.add({ action, target, error })` for one more
-event next to the call's own, with only that action, target and outcome: a bulk call records each row this way. Inputs and states are stored without secrets
+event next to the call's own, with only that action, target and outcome, and the states before and after if given: a bulk
+call records each row this way. Inputs and states are stored without secrets
 (`password`, `token`, `ticket`, `code`, `*Key`, `*Secret` fields) or file contents, and are cut when too large. Denied
 calls keep no input.
 
@@ -110,6 +112,19 @@ resolution and whether it is sent again, with the state before and after, never 
 The Progetti portal's outbox (`deliverProjectMail`, the `project-mail` cron job) runs outside tRPC too: each row of
 `web_project_mail` keeps its attempts and delivery time, and is queued by a decision or an invitation that is itself
 recorded.
+
+Values of the [switches](#switches) written with the incident runbook's SQL are not in the log either: the switch's row
+keeps the last one, with its reason.
+
+The nightly run of the group matchers (`runMatchersNightly`, the `group-matchers` cron job, see
+[Suggestions](#suggestions)) is not in the log. The exams it linked and the labels it gave by itself are the accepted
+rows of `common_group_suggestions` without a `decided_by`. The same run started from the dashboard,
+`groups.suggestions.run`, is recorded with each link and label.
+
+The sync of the groups' short links (`src/groups/short-links.ts`, see [Short links](#short-links)) is not in the log
+either: it only passes on to polinet.cc the invite links that recorded mutations have changed, and notes in
+`common_group_join_links` what it pushed and when. Nor is that of the blog's (`src/posts/short-links.ts`), which also
+gives the codes, in `web_post_short_links`.
 
 ## Dashboard counts
 
@@ -140,6 +155,11 @@ replaces needs, and counts only what the caller would see in it. Days and months
   deleted before it came from the audit log, so the ones deleted before the log began are missing from past months.
 - **Messages.** `tg_messages` keeps a week. The nightly retention job first writes each day's count to `tg_message_days`,
   which keeps no chat, author or text, so the series starts six days before that table was added.
+- **Telegram users.** `tg.users.getCreationHistory` counts the users stored now, plus those the retention job deleted
+  since, from `tg_removed_user_days`: a count for each day, without IDs or names. Someone deleted who comes back counts
+  again, as new. `tg.users.storedCount` counts only the users stored now. A backend from before that table leaves the
+  deleted users out of the past days; after a rollback the counts are still in the table, and the chart is whole again
+  with the next version that reads them.
 - **Volunteers.** The history comes from the dates of the roles. A role in a team that no longer exists counts in no month,
   as it does not count today. The register is read as last saved, without its lock and without asking Auth.
 
@@ -166,7 +186,7 @@ backups.
 
 `src/server.ts` starts the backend one resource at a time and stops it in reverse order: the database (it applies the
 pending migrations under the migration lock, building a release's new indexes online first, checks that the schema has
-every migration of this build, then checks a query), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
+every migration of this build, then checks a query), the [switches](#switches), Redis (optional: it waits up to 2 s, then keeps retrying in the background),
 telemetry ([docs/operations/telemetry.md](docs/operations/telemetry.md)), the Effect runtime, the IdP client, the bot's
 socket server, HTTP and the cron jobs. When a step fails, what was already started is released and the process exits
 with code 1. It never serves requests or schedules jobs against a database it could not reach, nor against one that
@@ -203,19 +223,70 @@ process: two replicas run every job twice (the group search refresh shares its w
 | 124       | the stop exceeded its 25 s budget          |
 
 The scaling release's rollout switches (`DB_MIGRATE_ON_START`, `ASSOCIATION_DELIVERY_MODE`, `GROUP_SEARCH_*`,
-`SHUTDOWN_*`, `*_EXCEPTION_POLICY`, `*_REJECTION_POLICY`, `TELEMETRY_*`) are gone: a deployment that still sets one
-starts normally, and logs `[PROCESS] ignoring settings of earlier releases` with their names.
+`SHUTDOWN_*`, `*_EXCEPTION_POLICY`, `*_REJECTION_POLICY`, `TELEMETRY_*`) are gone, and so are the variables that became
+[switches](#switches) (`TG_DASHBOARD_ACTIONS`, `REGULATIONS_COMPILE_CLEANUP`, `TG_USERS_CLEANUP`,
+`GROUPS_CLICK_SIGNALS`): a deployment that still sets one starts normally, and logs
+`[PROCESS] ignoring settings of earlier releases` with their names.
 
 The nightly retention job counts the last six days of Telegram messages by day (see [Dashboard counts](#dashboard-counts)),
-then deletes expired Telegram messages, moderation records and audit events in batches of 5,000
+then deletes expired Telegram messages, moderation records, audit events and links to blog drafts in batches of 5,000
 rows, at most 200 batches per table each night, with a 30 s statement timeout and a 5 s lock timeout. In the same way it
 clears the contact details of project requests decided more than 30 days ago (`docs/projects/README.md`) and what the
 bot's moderation cards said (see [Telegram moderation](#telegram-moderation)). It skips rows
 that another transaction holds, logs how many it deleted, and leaves the rest for the next night.
 
-With `REGULATIONS_COMPILE_CLEANUP=on` (default `off`) it also deletes the regulations editor's preview compiles that nobody
-used for 30 days, with their PDFs, in batches of 200. A draft's current and last good compile stay, like any PDF that a
-version or a diff uses.
+With the [switch](#switches) `regulations-compile-cleanup` on (off by default) it also deletes the regulations editor's
+preview compiles that nobody used for 30 days, with their PDFs, in batches of 200. A draft's current and last good
+compile stay, like any PDF that a version or a diff uses.
+
+With the switch `post-images-cleanup` on (off by default) it also deletes the [blog](#blog)'s images that no draft has shown
+for 7 days and no version shows, with their files, in batches of 100.
+
+With the switch `tg-users-cleanup` on (off by default) it also deletes the profiles in `tg_users` (ID, name, username,
+language) of the Telegram users the bot has not seen for 365 days (`TG_USERS_RETENTION_DAYS`). The bot saves a profile
+again when its owner writes a message with text or a caption in a group, and that starts the 365 days over; joining,
+reading, reactions and stickers don't. A profile stays while a moderation record names its owner, as the target or the moderator, and while a
+grant of theirs is active or scheduled; a record or grant committed while a batch runs may come too late to keep it. After
+that the dashboard and the bot show the ID, until the person writes again.
+
+The published privacy policy states this period. `tg_removed_user_days` keeps the past days of
+[new Telegram users](#dashboard-counts) whole.
+
+These three cleanups read their switch in the database before each batch: turning it off stops a run after the batch in progress,
+and none runs while it can't be read. `src/retention-rules.ts` says what they delete, for them and for the count that
+Admin shows before one is turned on.
+
+## Switches
+
+Master Admins turn some backend features on and off in Admin, without a deploy. The switches are declared in
+`src/switches/registry.ts`, each with a description, a safe default and a review date; Admin can only change those that
+exist. They are on or off for everyone. Settings that differ per deployment (URLs, secrets, sizes) stay in `src/env.ts`.
+
+- **Values** are in `common_switches`. A switch without a row has its default, and a row whose name left the registry is
+  ignored. Each process reads them at startup, which fails if it can't, and again every 5 seconds.
+- **`switches.isOn(name)`** answers from memory, for work on a request. While the database is unreachable the last values
+  stay. **`await switches.isOnNow(name)`** asks the database, for jobs that delete data: if it can't answer, the switch
+  counts as off.
+- **`readSwitch(tx, name)`** (`src/switches/store-pg.ts`) reads the row in the caller's own transaction, for a check that
+  must agree with what the transaction writes, such as [association credits](docs/associations/README.md#credits).
+- **`switches.list`** (`audit:read`) shows every switch with its last change. **`switches.set`** (`switches:manage`) changes
+  one: it needs a reason and the state the caller saw, on or off, and answers `CONFLICT` if it is in the other one by then
+  (not if it was changed and changed back). Turning on a
+  switch with `deletes: true` also needs its name in `confirm`, and is refused when what it would delete can't be counted;
+  **`switches.preview`** gives that count beforehand. `error.data.reason` says why a call was refused (`SwitchRefusal` in
+  `src/switches/service.ts`).
+- **History** is the [audit log](#audit-log), with the target `switches.switch`.
+
+**To add one:** add it to `SWITCHES`, with the value that is safe when nothing is stored as its default, and a `reviewBy`
+date unless it is `permanent`. Test both values. If turning it on starts deleting data, set `deletes: true`, add its count
+to `src/switches/deletions.ts` (it doesn't compile without one), from the same predicate as the deletion, and read it with
+`isOnNow` before each batch.
+
+**To remove one,** when its review date comes: delete it from `SWITCHES` together with the path that lost, and add its name
+to `RETIRED_SWITCHES`. A name is never used again, because its row and its history stay.
+
+If Admin is down, the [incident runbook](docs/operations/incident-runbook.md#turn-a-backend-switch-off) has the SQL that
+turns a switch off.
 
 ## Telegram moderation
 
@@ -230,8 +301,8 @@ grant) are also in `tg_moderation_items`, so that the dashboard can list the ope
   `pressModerationButton` on the bot's socket; the bot checks it again and runs the same code as in Telegram, in the
   same queue, as the moderator's Telegram account. An account without Telegram is refused (`telegram_not_linked`).
   `error` tells a refusal from a bot that is offline or did not answer in 30 s, in which case the action may still have
-  run. A card that already ended is not sent to the bot. `TG_DASHBOARD_ACTIONS=off` refuses every press, and leaves the
-  cards visible.
+  run. A card that already ended is not sent to the bot. The switch `tg-dashboard-actions` (see
+  [Switches](#switches)), when off, refuses every press and leaves the cards visible.
 - **Who sees the cards:** `admin:access` with `tg:moderate`, `tg:moderate:global`, `tg:messages:delete` or
   `tg:grants:manage`. Each item lists the `actions` its viewer may take.
 - **A card ends** when it is decided, when a newer review of the same person in the same group supersedes it, when a ban
@@ -427,8 +498,9 @@ rows, My area's contacts and roster, and the Capo area carry `telegram: { id, us
   with a permission. An account with neither (e.g. one whose roles wait for approval) shows `null`, and the
   `not_linked` filter below lists it.
 - **`username`** comes from `tg_users`, which the bot keeps current: a user it knows without a username has none. For
-  a user the bot never saw it comes from Auth, which saw it when the account was linked, for the accounts
-  `people-roles` lists: the snapshot carries no username. Without a username,
+  a user the bot never saw, or whose profile the [retention job](#process-lifecycle) deleted, it comes from Auth, which saw
+  it when the account was linked and may have an old one, for the accounts `people-roles` lists: the snapshot carries no
+  username. Without a username,
   `tg://user?id=<id>` still opens the chat. `tg_users` is read once People's transaction is over, so a read never
   holds People's lock while it waits for another database connection.
 - **`null`** for a record not linked to an account, and for an account without Telegram linked.
@@ -577,6 +649,12 @@ MB, judged by content, never expired).
   opens a fee the year hasn't opened yet.
 - **Birthdays:** at 08:00 `sendBirthdays` greets every active socio born that day (29 February: the 28th in years
   without one), whatever the bank details.
+- **Season's greetings:** from 24 December to 6 January the Direttivo (`soci:write`) can send one email to
+  `soci@polinetwork.org` with `greetings.send`; nothing sends it by itself. The outbox keeps `greetings:<year>`, so each
+  season sends it once. `greetings.get` says whether it was sent. It is one Graph request with
+  a one-minute limit and no automatic retry. A failure can still mean that Microsoft accepted it, so before `send` with
+  `retry` (until 6 January) check noreply's Sent Items or the message trace: an empty Soci inbox is no proof. Don't
+  roll back to a version without this email while it is queued: the old worker can't finish the batch it is in.
 - **Emails** (Italian React Email templates, `bun run email` to preview) go to the socio's PoliNetwork mailbox through
   the `soci_mail` outbox, drained every minute. Each email's id is its idempotency key, e.g. `reminder:2026:dec-1:12`,
   so a job that runs twice never sends twice.
@@ -646,13 +724,122 @@ Other labels are flat: a campus (`leonardo`), a language (`ita`, `eng`) or a res
 
 Giving a WhatsApp group another invite link (`wa.groups.modify`) also resolves the open reports of its broken link, in the
 same transaction, each recorded in the audit log as `web.reports.resolve`. A link with the same invite code is not a new
-one, and a report about the new link itself stays open.
+one, and a report about the new link itself stays open. The website reports the link it showed, usually the group's
+[short URL](#links-for-clients), which stays the same whatever the invite is. So `web.reports.create` also saves the invite
+it led to, and `web.reports.list` returns both, as `reportedLink` and `inviteLink`.
+
+### Join codes
+
+Every group of both platforms has a permanent code, such as `K7MX3P`, in `common_group_join_links`. It is the last part of
+the group's public URL (`polinet.cc/g/K7MX3P`), so it never changes when the invite link does. Clients get it inside
+`joinUrl` ([Links for clients](#links-for-clients)), and `groups.search.getByJoinCode` finds a group by it, for the bot and
+the dashboard. `groups_view` has it as `code`.
+
+- **Format.** Six random characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, which leaves out 0, O, 1, I and L. Stored in
+  upper case. With 2,000 groups, a random guess finds one about every 440,000 tries.
+- **Unique across platforms**, and never given to another group: the row stays when its group is deleted, with
+  `removed_at` and the invite the group had.
+- **Assigned by triggers** on `tg_groups` and `wa_groups` (migration `0087_group_join_links`), whoever writes the group.
+  A Telegram group that comes back has its old code. So does a group added under a new id with the invite link of a
+  deleted one: a chat that migrated to a supergroup, or a WhatsApp group added again. The query and a trailing slash
+  don't count, as in `wa.groups.modify`. There is no time limit.
+- **One code per group.** If a group that already has a code takes the link of another one, it keeps its own, and the
+  other code is marked as removed.
+- **Backfill.** The migration gives a code to every existing group. `SELECT common_group_join_links_backfill()` does it
+  again for any group without one and returns how many it assigned, so 0 means that none was missing.
+- **Shortener.** `synced_target` and `synced_at` belong to the sync with polinet.cc ([Short links](#short-links)): the link
+  the shortener has for the code, null for none, and when it last took it.
+
+`tests/group-join-links-postgres.fixture.ts` checks this in PostgreSQL, from the previous release's schema on.
+
+### Short links
+
+`src/polinetcc` is the client of [polinet.cc](https://github.com/PoliNetworkOrg/polinet.cc), PoliNetwork's URL shortener,
+where every group with an invite link has a permanent short URL, `polinet.cc/g/<code>` (backend#145).
+`src/groups/short-links.ts` keeps those URLs pointing at the current invite links. The [blog](#blog)'s articles have theirs
+at `polinet.cc/b/<code>`, by the same engine (`src/polinetcc/sync.ts`): what is said here of failures, pending links, the
+nightly run and its limits is true of both.
+
+| Variable | Meaning |
+| --- | --- |
+| `POLINETCC_API_URL` | The shortener's API, with the `/api` path. In production the in-cluster address, `http://polinetcc-service.polinetcc.svc.cluster.local:6111/api`. |
+| `POLINETCC_API_TOKEN` | A service token (`pns_...`) of the groups' namespace, created by an admin in the shortener's dashboard. |
+| `POLINETCC_PUBLIC_URL` | The base of the URLs handed out, default `https://polinet.cc`. The backend never calls it. |
+| `POLINETCC_GROUPS_NAMESPACE` | The namespace of the groups' links, default `g`. |
+| `POLINETCC_BLOG_TOKEN` | A service token of the blog's namespace. Without it, the blog's short links are off. |
+| `POLINETCC_BLOG_NAMESPACE` | The namespace of the blog's links, default `b`. |
+
+- **Off by default.** `polinetcc`, from `@/polinetcc`, is `null` unless both the URL and the token are set; with only one
+  it also logs a warning. In development, with neither, it is an in-memory shortener (`createMemoryPolinetcc`, also for
+  tests), empty from a restart to the next nightly run, whose URLs lead nowhere. `blogPolinetcc` is the same with the
+  blog's token, except that the URL alone is no reason for a warning. It is also `null`, with a warning, if the two
+  namespaces are the same: each nightly run would delete the other's links.
+- **Methods.** `upsert`, `remove`, `sync` and `list` work on the namespace, and `joinUrl(code)` is the only place that
+  builds a public URL. `sync` with `prune` deletes every link that isn't in the list.
+- **Failures.** An attempt lasts at most 5 seconds (30 for `sync`). Network errors, timeouts and 5xx are tried three
+  times in all, which is safe because every call can be repeated; a 4xx never is. The call then rejects with a
+  `PolinetccError`, whose `kind` says whether trying later can help. Logs have the operation and the status, never the
+  token.
+- **What is pushed.** Each group's invite link under its [join code](#join-codes), tagged `tg` or `wa`. Only `t.me` and
+  `chat.whatsapp.com` links are ever sent. A group that is deleted, or has no such link, has no short URL; a hidden one
+  keeps its own, since `hide` only controls listing.
+- **What is pending** is never queued: it is every code whose group's link differs from `synced_target`. A failure or a
+  change halfway is found again by the next run, and the first run after the shortener is configured pushes every group.
+  Each write first empties `synced_target`: if its result is lost, the code stays pending, whatever link the group has by
+  then.
+- **When.** Each group mutation starts a push in the background after it commits, and neither waits for it nor fails with
+  it. The `group-short-links` job pushes what is still pending every 5 minutes, in requests of 500 links. At 04:47
+  `group-short-links-full` sends the whole list with `prune`, which repairs what was changed on the shortener and
+  **deletes every link of the namespace that isn't a group's**. One request takes at most 5,000 links.
+- **What the nightly run never deletes.** A deleted link loses its clicks for good, and a database restored from an old
+  backup lacks the newest groups. Join codes are never deleted here, so when polinet.cc has more than 10 links whose code
+  this database never gave, the run leaves them all and logs an error. With no group left it removes only the codes it
+  knows, so an empty database doesn't empty the namespace.
+- **One run at a time**, across processes too (an advisory lock), so that an older link never overwrites a newer one.
+- **State.** `groups.shortLinks.status` (`admin:access`) gives the dashboard `enabled`, `pending` and `lastSyncedAt`: when
+  the shortener last took a change or the nightly list. Each run that did something logs its counts. When links stay
+  pending for more than an hour, the log has an error every hour, and `pn_job_oldest_age_seconds{queue="group_short_links"}`
+  has their age, both counted from when this process first saw them pending
+  ([runbook](docs/operations/incident-runbook.md#job-age)).
+- **Contract.** Requests and answers follow `@polinetwork/polinet.cc`, published by the shortener's repository. It needs
+  the release candidate of `@ts-rest/core` 3.53, the first version with zod 4.
+
+`tests/group-short-links-postgres.fixture.ts` checks the sync with the real routers and the in-memory shortener.
+
+### Links for clients
+
+Raw invite links are only for the bot (`backend:tg:read`) and the dashboard. A client with nothing but
+`backend:public:read`, such as the website, gets the short URLs instead (`src/groups/join-urls.ts`).
+
+| Field | Bot and dashboard | Public scope only |
+| --- | --- | --- |
+| `link` | The invite link | The short URL, the same as `joinUrl` |
+| `joinUrl` | The short URL | The short URL |
+
+- **Where.** `tg.groups` (`getAll`, `getById`, `getByTag`, `getByInviteLink`, `search`), `wa.groups` (`getAll`, `getById`,
+  `getByInviteLink`), `groups.search` and `web.freshman.getContent`. `groups.recommend` returns only
+  `joinUrl`. What `wa.groups.add` and `modify` return has no `joinUrl`: the new invite isn't on polinet.cc yet.
+- **`joinUrl` is null** until polinet.cc has the group's current invite, also for the moments after it changes, and always
+  while the shortener is off. A group with a `link` and no `joinUrl` is one still to push.
+- **A group without a short URL.** The switch `groups-short-links-only` decides what the public scope gets as `link`. Off,
+  the default, it is the invite link, so no group disappears while the short links are filled in. On, it is null, and the
+  website leaves the group out until its link is pushed. Turn it on when `groups.shortLinks.status` is
+  `enabled` with nothing `pending`: while the shortener is off nothing is pending either, and every group would disappear.
+- **Freshmen's links typed by hand**, in the resource cards and in the Telegram slots without a group: the switch hides
+  those too, if they are invites.
+  Public usernames such as `t.me/polinetwork` always stay.
+- **Not covered:** links that editors and associations write in their own content (FAQs, projects, association profiles
+  and events) are returned as written.
+
+`tests/group-short-links-public-postgres.fixture.ts` calls every procedure of the public scope and looks for invite links. A
+new public procedure fails it until it is added there.
 
 ### Search
 
 The website's `groups.search.search` (both platforms, with labels, at most 20 results) and the bot's
 `tg.groups.search` (Telegram only, with the `@tag`; the bot asks for 9) share one search, `searchGroups` in
-`src/groups/search.ts`. Their inputs and outputs are unchanged, plus an optional `context`.
+`src/groups/search.ts`. Their inputs and outputs are unchanged, plus an optional `context`. With a
+[switch](#switches) on, they also find groups by the [names of their exams](#exam-names).
 
 - **Matching.** Every word of the query must be found, in any order, in the title, the `@tag` (`PoliInformatica_2526`
   reads as "poli informatica 2526") or the labels' words (`ingegneria-informatica`), ignoring case and accents. A word
@@ -664,7 +851,8 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
 - **Ranking**, in `src/groups/ranking.ts`, as a sum of points (`WEIGHTS`):
   - text: the title without years is the query (100), every word in the title (80, plus up to 18 for the words in
     sequence, the title starting with the first word and whole words), every word found with some only in the tag or
-    labels (55 to 65), otherwise the trigram similarity (up to 50);
+    labels (55 to 65), otherwise the trigram similarity (up to 50). An [exam's name](#exam-names) gives 60 to 78, when that
+    is more;
   - academic year, read from titles (`24/25`, `2024/2025`, `2024-25`) and cohort labels (`.24-25`): the current
     cohort +20, the next one +8, each year back −8 down to −40, groups without a year 0. The year changes on
     `GROUPS_ACADEMIC_YEAR_SWITCH` (`MM-DD`, UTC, default `08-01`). Use a date that occurs every year.
@@ -672,8 +860,8 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
   - `context`: the course label or a prefix of it +20, the campus label +6, the language (`it`/`en`, from the labels
     `ita`/`eng` or the title) +4. The context comes from the caller (the website reads it from the browser), only
     reorders results, and is neither stored nor logged;
-  - signals: `GroupSignals` gives optional per-group features (members, activity, clicks), up to +5 each on a log
-    scale. A missing feature counts 0, so ranking works without any. None is connected yet (`noSignals`).
+  - signals: the clicks on the group's short link, up to +5 on a log scale. Off by default; see
+    [Click signals](#click-signals). Nothing may come from Telegram: [docs/groups-privacy.md](docs/groups-privacy.md).
 - **Order.** Best first; ties by title, platform and id. Groups of one family are listed together where the best of
   them is: duplicates (equal normalised titles) and sections of one exam ("Basi di Dati - Sez. A-L", "… (Sezione
   Cremona)", "Informatica B"). The cohort year used for ranking also identifies the family. It can come from the title
@@ -686,6 +874,65 @@ The website's `groups.search.search` (both platforms, with labels, at most 20 re
 on synthetic groups against PostgreSQL (`informatica` puts the current cohort first, `basi di dati` keeps its sections
 together even when a context boost scores them apart, `analisi 1` excludes Analisi 2, `fisica` keeps cross-platform
 duplicates together and a past cohort's section down): run it after changing a weight or the clustering.
+
+### Exam names
+
+A group is often known by another name than its title: "Calculus 1" is the English name of "Analisi e Geometria 1". With the
+[switch](#switches) `groups-exam-name-search` on (off by default), both searches also return the groups
+[linked](#exam-links) to an exam whose Italian or English name has every word of the query, by the same rules as titles but
+without typos. Turn it on once the links have been reviewed: a wrong link becomes a wrong result.
+
+- **Score.** 78 when the query is the exam's whole name, otherwise 60 to 65. So a title with every word comes first, and a
+  group found by both its title and its exam keeps the higher score.
+- **How it's read.** Each process keeps the names of every loaded year in memory (`src/groups/exam-names.ts`) and reads
+  them again every hour. Only a query that matches a name costs one more statement. It is apart from the search's own, so
+  [prepared search](#prepared-search) and its comparison don't change.
+- **Failures.** A search never fails or waits long for exams. If the names can't be read again, the last ones stay and the
+  process tries again a minute later. Without any names yet, or when the exams' groups take more than a second, search goes
+  on without exams.
+- The filters (hidden groups, platforms, labels) are the search's.
+
+`tests/group-exam-names.test.ts` covers the matching, and `tests/groups-search-postgres.fixture.ts` both positions of the
+switch.
+
+### Click signals
+
+The only sign of how much a group is used is the number of clicks on its own short link: nothing comes from Telegram,
+and nothing describes who clicked ([rules](docs/groups-privacy.md)). `common_group_signals_daily` has one row per group and day (Europe/Rome)
+with the day's total, and is kept without expiry because a total identifies nobody. Never add a column about visitors.
+Nothing fills it yet: the nightly job that reads polinet.cc is issue #214.
+
+The [switch](#switches) `groups-click-signals` (off by default) turns the signals on. Off, what is stored is ignored.
+The published privacy policy already describes the counts.
+
+**Score** (`src/groups/clicks.ts`, with its constants in `CLICKS`): the group's clicks a day over the last 30 complete days.
+
+- A click counts half after 10 days.
+- A day counts at most 5 clicks, or three times the group's median on its other days if that is more. A script, or a link
+  shared once and clicked for a few days, buys almost no rank. A real rise counts in full once it has lasted for more than
+  half of the days. In a group's first days, or just after counting starts, there is little to compare with: from the third
+  day, clicks that were high on most days count in full.
+- The result is pulled towards the average of the groups found by the same search, as if each had 5 more days like that.
+  A group listed a few days ago, which has few days of its own, moves the most. Days before a group was listed, or before
+  the first stored total, don't count as days without clicks.
+- A new cohort's group (label `….27-28`) starts from what the previous cohort's groups of that course (`….26-27`) get now
+  or got in the same days a year earlier, whichever is more, if that beats the average. This head start halves every 10
+  days from the day the group was listed.
+
+Clicks aren't joins, and groups listed first get more of them, so they weigh at most 5 points. They order groups that
+match about equally well, and can outweigh a small difference: a title that starts with the word (3 points), an exact
+title of several words over a longer one that starts with them (2), or the `context`'s language (4). They never outweigh
+the cohort year, a word missing from the title, or `no-reco`.
+
+**Badge.** With at least 10 clicks in those 30 days, after the daily cap and on 5 different days or more, a group has
+`badges: ["popular"]` in the results of `groups.search.search` and `tg.groups.search`. The field is missing on the
+others, on `no-reco` groups and when the signals are off. The numbers and the score are never returned.
+
+Each process keeps the clicks in memory and reads them again every 10 minutes. Only the searches made before the first read
+wait for it, for at most 2 seconds. If the clicks can't be read in that time, search goes on with the last ones, or without
+signals, and the process tries again a minute later. When a Telegram group migrates to a supergroup, its rows move to the
+new id (`moveGroupClicks`) and it keeps the date it was listed. A deleted group's rows stay, and count again if it comes
+back with the same id. `bun seed:db` fills the table with made-up clicks.
 
 ### Prepared search
 
@@ -759,13 +1006,223 @@ as `variant="prepared"`, about 1 % as `compare`, and the others as `live`. `scri
 ### Reserved labels
 
 - `no-reco`: the group stays searchable but is demoted (−50) and never pulled up next to a group with its title or
-  family, and is left out of recommendation lists (`collapseDuplicates`, for the recommendation surfaces to come). Use
+  family, and is left out of the [recommendations](#recommendations). Use
   it for groups people may still look for but that shouldn't be suggested: cohorts older than their course, or an
   old group that still has members after a new one replaced it.
+
+The matchers propose it for both ([Suggestions](#suggestions)), and accepting the first one creates the label.
 
 Junk is **hidden**, not labelled `no-reco`: test groups and closed, duplicated or superseded groups
 (`TEST …`, `[Gruppo chiuso] …`, `… (duplicated)`, `[use the other group]`). Hiding a group needs `tg:groups:manage`
 or `wa:groups:manage`.
+
+### Exam links
+
+`tg_group_exam_links` and `wa_group_exam_links` say which exams a group is for, by `exam_code`. A group can have several
+and an exam can have several groups. There is one table per platform, like the labels, because ids can be equal; a link
+goes when its group is deleted, and follows a Telegram group that migrates to a supergroup.
+
+- **A group that migrates** keeps what people decided on either row, over what the matcher did by itself. Where people
+  decided differently on the two, the new row's decision stays.
+- **`exam_code` has no foreign key**, because each year's import replaces that year's exams. A link to an exam that no
+  loaded year has any more stays, without names.
+- **`course_code`** is set only when the group is one course's edition of an exam that others share, such as
+  "Fisica Tecnica [Gestionale]".
+- **`source`** is `manual`, `matcher` or `llm`. `created_by_sub` is null when the matcher linked the group by itself.
+
+`groups.exams.byCourse` returns a course's exams by track, study year and elective group, each with its groups, and
+`groups.exams.forGroup` a group's exams. `link` and `unlink` need `groups:labels:write`. Linking by hand accepts the
+suggestions for the same exam, and turns a link that the matcher made by itself into that person's. Accepting a
+suggestion never changes a link that a person made. Unlinking rejects them, or writes a rejected one if nothing had
+suggested the exam, so the matchers don't bring the link back.
+
+### Suggestions
+
+`common_group_suggestions` is a queue of proposed changes for a person to accept or reject. Accepting makes the change
+through the code that the direct change uses, and is recorded in the audit log as that change.
+
+| Kind | Accepting it | Needs |
+| --- | --- | --- |
+| `exam` | links the group to an exam | `groups:labels:write` |
+| `label`, `no_reco` | gives the group a label, and creates it if it is a new cohort's or `no-reco` | `groups:labels:write` |
+| `label_course` | links a course label to a Politecnico course (`common_group_label_courses`) | `groups:labels:write` |
+| `hide` | hides the group | `tg:groups:manage` or `wa:groups:manage` |
+
+- `groups.suggestions.list` returns only what the caller could accept, so its policy asks only for the dashboard.
+  `accept`, `reject`, `acceptMany` and `rejectMany` check the permission of each suggestion. In a bulk call each one is
+  its own transaction, and one that fails doesn't stop the others.
+- An `exam` suggestion says where the exam is taught (`examProgrammes`): each course with its study years, CFU, campuses
+  and languages, in the newest loaded year, and the tables open to many courses that list it.
+- A decided suggestion stays: a source never proposes the same thing twice (`common_group_suggestions_once`).
+- `platform` and `group_id` are null for `label_course`, and `label_id` for the others. `tg_group_id` and `wa_group_id`
+  are computed from them only for the foreign keys, which delete a group's suggestions with it.
+
+The matchers fill the queue (`src/groups/matchers`). They compare names, with no model or network, and run each night
+(the `group-matchers` cron job, 05:11) and on `groups.suggestions.run`. A lock lets one run at a time, and a run and
+people's decisions wait for each other (`holdOffMatchers` in `src/groups/changes.ts`).
+
+- **Exams.** Each visible group's title against the names of every loaded year, in Italian and English. Titles and names
+  are first written the same way: case, accents, articles, abbreviations ("Fond.", "Info"), Roman numerals, "Analisi 1"
+  for "Analisi Matematica 1", sections ("~ A-CM"), academic years. Groups labelled `extra` are left out, and a group
+  with a course's label only gets exams with exactly its title.
+- **Which course an exam is for.** Many exams share a name. A title can name its courses ("[Gestionale]",
+  "[Aut – Info]"): then only their exams match, and if none has that name, the one of theirs with every word of the title
+  is proposed ("Elettronica [Informatica]" is "Fondamenti di Elettronica"). With an abbreviation of several courses in
+  the list ("Mat" is Matematica and Materiali) a person checks. Otherwise a range of surnames can tell: a
+  course splits all its exams by the same ranges, which are learned from the links that people made
+  (`matchers/sections.ts`). These matches are at most `high`, since the ranges change over the years.
+- **Courses.** Each `didattica.*` label against the courses' names, level and campuses. A label can be several courses:
+  the same one under the old and the new regulation. A cohort label follows its course's label.
+- **Course and cohort labels** (`course-titles.ts`). Each unlabelled group whose title is a course's name and nothing
+  else, apart from the level ("LT", "Magistrale", "MSc"), the campus, the years and words like "Polimi", gets that
+  course's label: `….ingegneria-aerospaziale`, or `….ingegneria-aerospaziale.24-25` when it names a cohort. The course
+  leads to its labels through the crosswalk above; until a person confirms a label's courses, the matcher's guess at the
+  label's own level and campus is used, and nothing is `exact`. A group that has a course's label can only get its
+  cohort. "Polimi Matricole 2026/27" gets `didattica`, which puts it on every course page, while its year is the current
+  one or the next.
+- **Campus and language tags** (`leonardo`, `online`, `ita`, `eng`…), if the label exists and the group has none of its
+  kind: the course's, if it has only one, or else what the title says ("[ENG]", "Bovisa").
+- **Cohorts that are over.** `no-reco` for a group whose last cohort began at least as many academic years ago as its
+  course lasts: 3 for a bachelor, 2 for a master, 5 for a single-cycle course. Not for an exam's group, unless it has a
+  course's label.
+- **Junk** (`hygiene.ts`). `hide` for tests, closed groups and copies, by their title. Groups of one platform with the
+  same title get `no-reco`, or `hide` without an invite link: **all of them do, so accept all but the one to keep**. If
+  their labels differ they are not copies, but one without labels can be a copy of each of them: then keep every group
+  whose labels set it apart, and set aside the one without. Groups labelled `extra` are checked for junk only. A
+  group that a person refused to hide is read like any other, whatever its title says.
+
+A pending suggestion of any kind but `exam` is withdrawn by the next run when it no longer holds: the title changed, a
+person chose the label, the other copy is gone, the matcher reads a label better. One that still holds gets the run's
+confidence and reason, so a label becomes `exact` once a person has confirmed its courses, and goes on waiting for a
+person.
+
+Taking a label off a group (`groups.labels.untagGroup`) rejects its suggestion, or writes a rejected one if nothing had
+suggested it, so the matchers don't bring the label back.
+
+| Confidence | Exams, and courses for labels |
+| --- | --- |
+| `exact` | the title is the exam's name. Every code with that name is linked, unless the title names a course |
+| `high` | the name with typos or with something else next to it, such as "(VENDO)" |
+| `medium` | an acronym, a small part of the name, a title that can also be a course's, or an activity that every course has ("Tirocinio", "Workshop") |
+| `low` | courses only: the slug shares some of the name's words |
+
+**Automatic links.** With `GROUPS_EXAM_AUTO_ACCEPT=on`, the default, `exact` exam matches become links at once. A person
+decides on everything else, and also on `exact` matches for a group with a course's label, with an exam linked by hand
+or with one already rejected. Set it to `off` to leave every match in the queue.
+
+**Automatic labels.** Off by default, because labels decide what the website shows. The [switch](#switches)
+`groups-label-auto-accept` gives a group its course's or cohort's label at once when the match is `exact`: the course's
+name, only one label that fits, and a crosswalk that a person confirmed. A person still decides on a cohort whose label
+doesn't exist yet or that is over, for a group with a label they refused, and on every suggestion that was already
+waiting.
+
+| Confidence | Labels for groups |
+| --- | --- |
+| `exact` | the course's whole name, or the name without "Ingegneria" next to "Polimi", a level or "Matricole" ("Polimi Aerospaziale"); only one label fits |
+| `high` | the same, through a crosswalk nobody confirmed; the name without "Ingegneria" and nothing next to it; a name that an exam has too ("Polimi Chimica"); tags, tests, closed groups, past cohorts |
+| `medium` | several labels fit (two campuses, two schools, bachelor and master), part of a name, an acronym; groups with the same title |
+
+`tests/group-label-suggester.test.ts` lists the titles, and `tests/group-label-suggestions-postgres.fixture.ts` checks
+the queue, the switch and the audit events in PostgreSQL. For exams and the crosswalk,
+`tests/group-matchers.test.ts` lists the titles and labels the matchers must read, and
+`tests/group-suggestions-postgres.fixture.ts` checks the queue, the permissions and the audit events in PostgreSQL.
+
+### Rollover
+
+Once a year, after `GROUPS_ACADEMIC_YEAR_SWITCH` (1 August by default). It is a review: nothing has to be relabelled.
+
+1. **Check the courses.** The [yearly course update](scripts/polimi-courses/README.md) should be in: a new course has no
+   label until somebody creates it.
+2. **Run the matchers**: `groups.suggestions.run`, or wait for the night. If there are `label_course` suggestions, decide
+   on them first and run the matchers again, since the labels of the groups follow them.
+3. **Accept the new cohort's labels** (`kinds: ["label"]`). The first one accepted for a course creates its label
+   (`….27-28`).
+4. **See what is missing** with `groups.labels.missingCohorts`:
+   - `unconfirmed`: the labels whose courses are still the matcher's guess. Go back to step 2 for these first, because a
+     wrong guess can hide a course from the other two lists.
+   - `labels`: the course labels without a visible group for the new cohort. Create the group, or give the label to the
+     one that exists under another title. When `courses` is empty no course of the catalogue is linked to the label, so
+     check whether it is still taught.
+   - `unlabelled`: the courses that take first-year students and have no label. Create the label with
+     `groups.labels.create` and start again from step 2, which proposes its course.
+5. **Accept `no-reco` for the past cohorts** (`kinds: ["no_reco"], confidence: ["high"]`). Rejecting one is for good.
+   `medium` ones are groups with the same title: decide on those one by one, and keep every group that is really a
+   different one.
+6. **Take `didattica` off last year's freshmen's group.** Nothing proposes to remove a label.
+
+`missingCohorts` takes an `academicYear`, to prepare the next one before the switch date.
+
+### Recommendations
+
+`groups.recommend` has three public queries (`backend:public:read`), for the website's course pages and the bot. They keep
+no state: what the caller says of the student is never stored, logged or counted, and a failure logs its SQLSTATE only.
+They use the public catalogue, the groups' labels and [exam links](#exam-links), and the [clicks](#click-signals); nothing
+from Telegram ([rules](docs/groups-privacy.md)).
+
+A `context` has a `course` (a course label or a Politecnico code) and optionally `campus` (its label), `lang`, `studyYear`
+and `cohort`, the first calendar year of the academic year of enrolment.
+
+**`forContext`** returns a course's sections in the order to show them. Each has a `reason` with a code, for clients to
+write in their language; an empty section is left out. `limit` applies to each section.
+
+| Reason | What is in it |
+| --- | --- |
+| `course` | the course's groups that name no academic year |
+| `school`, `level` | the groups labelled with exactly the course's school, then its level |
+| `everyCourse` | the groups labelled `didattica`, for the whole university, such as the freshmen's |
+| `cohort` | the groups of the cohort's year. While the current year has none, the previous year's: `academicYear` says which |
+| `examsOfYear` | the exams of one study year, in the catalogue's order, one section a year |
+| `electives` | the exams listed only in elective groups. Those open to every course are left out |
+| `popular` | the groups of all these with the `popular` badge, most clicked first. Only with the click signals on |
+
+- **Tracks are merged.** `tracks` is null when all of them list the exam, and otherwise says which do. With a campus, or a
+  label that is only at one, tracks taught only elsewhere are left out.
+- **An exam without a group** stays, with `groups: []` and the course's first group in `courseGroup`.
+- **Another course's edition** of an exam (the link's `course_code`) is never shown.
+- **Old and new regulation.** A label reads the newest catalogue of the current one; a code reads its own. Labels are matched
+  to codes by `common_group_label_courses`: a label without a row there gets no exams.
+- **`studyYear`** keeps only that year's exams and the electives open to it.
+
+**`related`** returns the groups next to one, each with its reason. Groups of the same exam (`sameExam`, such as other
+sections) come first. The others follow by how specific the relation is, whatever its reason: an exam that a course lists
+in the same study year and track (`sameYear`), or a course that lists the exam (`course`, `cohort`). The fewer courses list
+the exams, the higher the group. With a context whose course lists the exam, only that course counts, and so it is for a
+group that is one course's edition. A group without exams, hidden or unknown gets none.
+
+**`popular`** returns the groups with the most clicks in a context, or labelled `extra` without one, optionally of one
+platform. Only groups that earned the badge are listed, never the numbers. It is empty while the click signals are off.
+
+In all three, hidden and `no-reco` groups are left out, and so are duplicates: one group per title on each platform, or
+one in all for popular lists. Of two groups with one title `related` keeps the closer, `forContext` the one with the best
+score, and popular lists the most clicked. A group has its platform, id, title, labels, badges and `joinUrl`, its
+[short link](#short-links). `joinUrl` is null until the group's current invite has been pushed to polinet.cc, also after it
+changes, and always while the shortener isn't configured. The invite link itself is never returned.
+
+Exam links count whoever made them, the matcher's [automatic ones](#suggestions) included.
+
+The rules are pure functions in `src/groups/recommend.ts`, over what `src/groups/recommend-store.ts` reads in a fixed number
+of statements. `tests/group-recommendations-postgres.fixture.ts` checks them on a made-up catalogue in PostgreSQL.
+
+### Exam catalogue
+
+`polimi_exams` and the tables around it (`src/db/schema/polimi/index.ts`) hold the exams of each Politecnico course,
+from the public manifesti: Italian and English names, tracks, study year or elective group, campus, period, CFU and
+languages. Two academic years are loaded: 2026/27, and 2024/25 for the last full catalogue of the old `270` courses,
+whose names groups made years ago still use. Association promotions read them to target exam groups
+(`src/associations/promotion-sources.ts`), and [recommendations](#recommendations) and [search](#exam-names) read them too.
+
+The import is run by hand once a year. Its runbook is
+["Yearly exam update"](scripts/polimi-courses/README.md#yearly-exam-update):
+
+- **When:** after Polimi publishes the next year's manifesti, in spring, and after the course list's own yearly update.
+  Course pages need the new year by September.
+- **Run time:** about 1.5 hours for a year, one page every 5 seconds or so. A cache lets a stopped run continue.
+- **Review:** the run prints what to check and the exams added, removed and renamed. It compares with the year's own
+  file when it replaces one, or else with the newest earlier year that covers mostly the same courses; a first run may
+  have none to compare with. The year's file and the migration that loads it go in one pull request. Only that academic
+  year's rows are replaced.
+- **Groups:** the next nightly run of the matchers proposes the new exams to the groups that have their names (see
+  [Suggestions](#suggestions)).
 
 ## Acknowledgements
 
@@ -787,13 +1244,121 @@ Stop accepting acknowledgements writes on the old backend and let in-flight writ
 the new dashboard to restore any project links you want to keep before directing public traffic to the new website.
 The migrated links start empty.
 
+## Blog
+
+`web.posts` ([`src/posts`](src/posts)) is the blog's articles: written and reviewed in the dashboard, in Italian and
+English, and shown by the website (PoliNetworkOrg/admin#298). [docs/blog.md](docs/blog.md) has the Markdown a body can
+contain.
+
+**Who.** Every call needs `admin:access` and one of three permissions, created by hand in PoliNetwork Auth:
+
+| Permission | What it allows |
+| --- | --- |
+| `web:posts:write` | Create posts. On one's own: edit, ask for a review, set the address and delete, until it is published or scheduled for the first time |
+| `web:posts:publish` | On every post: open, publish, schedule, unpublish, send back, set the address once it is published or scheduled. No text |
+| `web:posts:manage` | Everything on every post, and the tags. In Auth it must imply the other two |
+
+A post belongs to the account that created it. Another writer's post is `POST_NOT_FOUND`. `admin.get` says in `can` what
+the caller can do to it. Scheduling counts as publishing here: from then on a publisher sets the address and a manager
+deletes. Cancelling the schedule before its date gives both back to the author.
+
+**Draft and versions.** `web_posts` has the working draft, `web_post_versions` a copy of what was published each time,
+never changed afterwards. Saving changes only the draft, so the website keeps the published version until the next
+`publish`. The state is not stored: `review` (a review was asked for, whether or not the post is online), `draft`,
+`scheduled`, `published`, or `changed` (online, with a draft that isn't published).
+
+- **`revision`** goes up with every change to the draft, and to the address until the first publication. `saveDraft`,
+  `requestReview`, `setSlug` and `publish` take the one the caller read, and answer `STALE_REVISION` (a `CONFLICT`) if it
+  has changed: nobody writes over somebody else's text, and what was reviewed is what goes online. Saving the same draft
+  again always succeeds, so a lost answer can be retried.
+- **`publish`** refuses a draft with something missing (`INCOMPLETE`), and names every missing text in `error.data.issues`:
+  title, summary and body in both languages, and the cover's alternative text if there is a cover. An English text that is
+  the same as the Italian one counts as missing. It names the images without alternative text too, by their line.
+- **Dates.** `at` schedules a post that isn't online. No job is needed: a version is online once `published_at` has passed,
+  and the public reads check it. `first_published_at` never changes once it has passed. A post that is online
+  changes at once and keeps both dates.
+- **Author's name.** `publish` reads it from Auth's directory and saves it in the version, so a public read never waits for
+  Auth. An account without a name can't have a post published (`AUTHOR_WITHOUT_NAME`).
+
+**Images.** `images.upload` takes a PNG or JPEG up to 10 MiB for a post the caller can edit, 20 an hour for each account.
+Its content decides what it is, not its name. The file itself is never stored: only WebP copies up to 1920 pixels wide and
+a JPEG for link previews, in the public Blob container, without the metadata (a photo says where it was taken). An
+image belongs to one post, and is deleted with it.
+
+- **`image_ids`** has every image that a draft or a version shows, cover included, read from the bodies when the draft is
+  saved. `admin.get` finds the draft's `images` by it.
+- **Unused ones** go at night, 7 days after the draft stopped showing them, or after the upload if it never did
+  (`POST_IMAGES_RETENTION_DAYS`, so that removing one can be undone), with the [switch](#switches)
+  `post-images-cleanup` on (off by default). One that any version ever published shows stays, even if the post is offline or
+  shows it no more. Each batch holds up the blog's writes while it deletes its rows, so a draft can't start showing an
+  image that is going. The files are deleted after the rows: one that can't be is logged with its address
+  (`[posts] could not delete an image's file`), and nothing shows it. A process that stops in between leaves the files
+  without a log line.
+
+**Addresses.** `/blog/<slug>`, the same in both languages, by the projects' rule. A post without one gets it from its
+Italian title when it is published (`suggestedSlug` shows it before). An address that was online stays in `web_post_slugs`,
+so no other post ever gets it. While its post is online, `web.posts.get` answers to it with the post, whose `slug` is the
+current one: the website redirects. Once the post is deleted it leads nowhere (`post_id` is null). `anteprima` is the
+website's.
+
+**What the website reads.** These take `backend:public:read`, or `admin:access` in the dashboard. A post that isn't online
+is the same `POST_NOT_FOUND` as one that never existed, and nothing says that one is scheduled. No answer has an account's
+subject, an email address or a reviewer's note.
+
+| Procedure | What it gives |
+| --- | --- |
+| `web.posts.list` | A page of posts without their bodies, by first publication, the newest first. An unknown `tag` gives none |
+| `web.posts.get` | One post, by its address or by one it had, with the `id` that never changes |
+| `web.posts.index` | Every address with its last change, for the sitemap |
+| `web.posts.tags.published` | The tags of the published posts, and how many each has |
+| `web.posts.preview` | The draft that a preview link shows |
+
+- **`publishedAt`** is the first publication, **`updatedAt`** the date of what is online.
+- **Tags** are those the published version had, with the names they have today. A deleted one disappears.
+- **Reading time.** 200 words a minute, without the Markdown, and never less than one. `publish` counts it and the version
+  keeps it, so the list reads no body.
+
+`admin.published` gives the dashboard what is online or scheduled, to compare the draft with.
+
+**Preview links.** Whoever can open a post in the dashboard can make a link to its draft (`admin.createPreviewLink`) and
+end all of the post's links (`admin.revokePreviewLinks`). A link shows the draft as it is at each visit, without an
+account.
+
+- **The token** has 256 random bits and is only in that answer: `web_post_preview_links` has its SHA-256. The audit log
+  names the post and the expiry, never the link. Logs, traces and error events never have inputs or query strings, and
+  `tests/telemetry-privacy.test.ts` checks it with a token.
+- **A link lasts 7 days** (`POST_PREVIEW_LINK_DAYS`) or until its post is deleted. An unknown, expired or revoked one is
+  `POST_NOT_FOUND`. The nightly retention job deletes the expired rows.
+- **20 for each post** can work at the same time: one more ends the oldest.
+
+`WEBSITE_URL` (default `https://polinetwork.org`) is the origin of these links, of the posts' `urlIt` and `urlEn`,
+and of the pages their short links lead to.
+
+**Short links.** Each published post has two, `polinet.cc/b/<code>`, one for each language, since `/blog/<slug>` is the
+Italian page and `/en/blog/<slug>` the English one. `src/posts/short-links.ts` keeps them, as
+[Short links](#short-links) says for the groups, with the job `blog-short-links` every 5 minutes and
+`blog-short-links-full` at 04:52, which deletes nothing when polinet.cc has more than 4 links that this database never
+had.
+
+- **Codes** have five characters of the groups' alphabet. Each run gives them to the posts that are online without any, so
+  a scheduled post gets its links within 5 minutes of its date, and turning the shortener on covers every post. They never
+  change, and `web_post_short_links` keeps those of a deleted post (`post_id` is null) so that no other gets them.
+- **Only online posts** are sent. The links of a post taken offline stay as they were, whatever its address becomes, and
+  follow it again when it is back. A deleted post loses them, at the next run if the shortener is down.
+- **What clients get.** `shortUrlIt` and `shortUrlEn` are null until the shortener has the link, and always while it is
+  off (`shortLinksEnabled` in `admin.list` and `admin.get` says so). They stay after a change of address: until the next
+  push they lead to the old one, which redirects.
+
+**Audit log.** `saveDraft` is not recorded, since the editor saves every few seconds. Everything else is, without the
+texts or the reviewer's note. The target's label is the title.
+
 ## Freshman content
 
 `web.freshman` exposes fixed-slot content for the website and authorized admin editors. Migration
 `0026_freshman_content` initializes 10 resources, 8 Telegram links and 5 existing/new FAQs, preserving matching
 catalog entries. Selected FAQs/categories must be replaced in Freshman before deleting them from the catalog.
-Each Telegram slot links a group from `tg_groups` (`updateTelegramCard`): the website gets the group's current invite
-link, and the group's title unless the editor set a display name. A slot whose group is deleted has no link until an
+Each Telegram slot links a group from `tg_groups` (`updateTelegramCard`): the website gets the group's
+[short URL](#links-for-clients), and the group's title unless the editor set a display name. A slot whose group is deleted has no link until an
 editor picks another. Migration `0046_freshman_telegram_groups` linked the slots whose link matched a group's invite
 link or public tag; the others keep their old link until an editor picks a group.
 Cards keep their Italian texts in `title` and `description` and the English ones in `titleEn` and `descriptionEn` (a

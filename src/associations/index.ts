@@ -16,6 +16,7 @@ import { createDeliveryOperator, readDeliveryQueue } from "./delivery/operator"
 import { createEventService, ownUpcoming } from "./events"
 import { createEventStore } from "./events-pg"
 import { createHomeService } from "./home"
+import { groupTitle, readDirectoryGroups } from "./promotion-groups"
 import { pgPromotionExams } from "./promotion-sources"
 import { createPromotionService } from "./promotions"
 import { createPromotionStore } from "./promotions-pg"
@@ -91,6 +92,14 @@ export const associationPromotions = createPromotionService({
         tag: g.tag,
         labels: g.labels,
       })),
+    searchPublic: async (query) =>
+      (await searchGroups({ query, limit: 20, includeHidden: false, platforms: ["tg", "wa"] })).map((g) => ({
+        platform: g.type,
+        id: g.id,
+        title: groupTitle(g.title),
+        labels: g.labels,
+      })),
+    read: (groups) => readDirectoryGroups(DB, groups),
   },
   credits: { pricing: creditPricing, bonusBalances: (ids) => creditStore.bonusBalances(ids) },
   isUpload,
@@ -219,7 +228,7 @@ export async function associationFreshAddress(sub: string) {
 }
 
 /** An account's address, and its name if it has one, as the portal shows them when it is read. */
-export async function associationContact(sub: string, { wait = true }: { wait?: boolean } = {}) {
+export async function associationContact(sub: string, { wait = true }: { wait?: boolean | "first" } = {}) {
   const account = await directoryAccount(sub, wait)
   return { email: account?.email ?? undefined, name: account?.name || undefined }
 }
@@ -246,8 +255,8 @@ export async function associationAccount(email: string) {
   return matches.length ? { sub: matches[0].sub, name: matches[0].name, email: matches[0].email } : null
 }
 
-/** Logos and posters share one rolling window per account (the key keeps its first name), across every replica. */
-const reserveImageUpload = (unavailable: string) => async (sub: string) => {
+/** 20 uploads an hour per account, across every replica, in the rolling window that `key` names. */
+export const reserveImageUpload = (key: string, unavailable: string) => async (sub: string) => {
   const { redis } = await import("@/redis")
   if (!redis.isReady) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: unavailable })
   const result = await redis.eval(
@@ -260,9 +269,11 @@ const reserveImageUpload = (unavailable: string) => async (sub: string) => {
       redis.call('PEXPIRE', KEYS[1], 3600000)
       return 1
     `,
-    { keys: [`association:logo-upload:${sub}`], arguments: [crypto.randomUUID()] }
+    { keys: [`${key}:${sub}`], arguments: [crypto.randomUUID()] }
   )
   return result === 1
 }
-export const reserveLogoUpload = reserveImageUpload("Logo upload is temporarily unavailable")
-export const reservePosterUpload = reserveImageUpload("Poster upload is temporarily unavailable")
+// Logos and posters share one window: the key keeps its first name.
+const ASSOCIATION_UPLOADS = "association:logo-upload"
+export const reserveLogoUpload = reserveImageUpload(ASSOCIATION_UPLOADS, "Logo upload is temporarily unavailable")
+export const reservePosterUpload = reserveImageUpload(ASSOCIATION_UPLOADS, "Poster upload is temporarily unavailable")

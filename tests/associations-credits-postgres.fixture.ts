@@ -54,7 +54,7 @@ try {
     event: async () => null,
     catalogue,
     exams,
-    groups: { search: async () => [] },
+    groups: { search: async () => [], searchPublic: async () => [], read: async () => new Map() },
     credits: { pricing, bonusBalances: (ids) => creditStore.bonusBalances(ids) },
     isUpload: () => false,
     dashboardUrl,
@@ -186,6 +186,32 @@ try {
   const waiting = [await submitted(alfa), await submitted(alfa), await submitted(alfa)]
   checked.push("seeded rules, off")
 
+  // The switch decides, read from its row by every call: no restart, and nothing kept in memory.
+  const turn = (on: boolean) => sql`INSERT INTO common_switches (name, "on", reason, changed_by, changed_at)
+    VALUES ('association-credits', ${on}, 'Test', 'master', now())
+    ON CONFLICT (name) DO UPDATE SET "on" = excluded."on"`
+  const costs = { ...DEFAULT_CREDIT_RULES.costs, levelGeneral: 250 }
+  await credits.saveRules(manager, { ...DEFAULT_CREDIT_RULES, costs }, DEFAULT_CREDIT_RULES)
+  const refused = /Turn credits on and off in Switches/
+  await assert.rejects(credits.saveRules(manager, { ...DEFAULT_CREDIT_RULES, costs, enabled: true }), refused)
+  await turn(true)
+  assert.deepEqual(await credits.rules(), { ...DEFAULT_CREDIT_RULES, costs, enabled: true })
+  assert.equal((await creditStore.book(alfa)).rules.enabled, true)
+  assert.deepEqual(await entries(alfa), [])
+  await assert.rejects(credits.saveRules(manager, { ...DEFAULT_CREDIT_RULES, costs }), refused)
+  // A page opened before the switch was turned on saves prices, and the rules stay on.
+  const stale = { ...DEFAULT_CREDIT_RULES, costs }
+  assert.deepEqual(await credits.saveRules(manager, { ...stale, sanctionSemesters: 3 }, stale), {
+    rules: { ...stale, enabled: true, sanctionSemesters: 3 },
+    before: { ...stale, enabled: true },
+    changed: true,
+  })
+  assert.deepEqual(await credits.rules(), { ...stale, enabled: true, sanctionSemesters: 3 })
+  await turn(false)
+  assert.equal((await credits.rules()).enabled, false)
+  await turn(true)
+  checked.push("the switch turns credits on and off")
+
   const on: CreditRules = {
     ...DEFAULT_CREDIT_RULES,
     enabled: true,
@@ -195,10 +221,10 @@ try {
   assert.deepEqual(saved.map((s) => s.changed).toSorted(), [false, true])
   assert.deepEqual(await credits.rules(), on)
   await assert.rejects(
-    credits.saveRules(manager, { ...on, enabled: false }, DEFAULT_CREDIT_RULES),
+    credits.saveRules(manager, { ...on, sanctionSemesters: 1 }, { ...DEFAULT_CREDIT_RULES, enabled: true }),
     /changed in the meantime/
   )
-  assert.equal((await sql`SELECT count(*)::int AS n FROM web_association_credit_rules`)[0].n, 2)
+  assert.equal((await sql`SELECT count(*)::int AS n FROM web_association_credit_rules`)[0].n, 4)
   checked.push("rules saved once")
 
   // A semester opened by several managers at once grants once; opening it again grants nothing.
@@ -395,7 +421,7 @@ try {
     (SELECT count(*) FROM web_association_credit_rules WHERE actor_sub = 'manager')::int AS rules,
     (SELECT count(*) FROM web_association_credit_period WHERE opened_by = 'manager')::int AS periods`
   assert.deepEqual({ ...left }, { entries: 0, sanctions: 0, rules: 0, periods: 0 })
-  await assert.rejects(credits.saveRules(manager, { ...on, enabled: false }), /merged/)
+  await assert.rejects(credits.saveRules(manager, { ...on, sanctionSemesters: 1 }), /merged/)
   const survivor: Viewer = { ...manager, sub: "survivor" }
   checked.push("account merge")
 

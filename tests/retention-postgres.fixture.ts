@@ -3,6 +3,7 @@ import { SQL } from "bun"
 import { sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sql"
 import { migrate } from "drizzle-orm/bun-sql/migrator"
+import type { CancellableClient } from "@/runtime/sql"
 
 // A disposable database on the integration server, with the fixed test credentials used in CI.
 const config = { hostname: "127.0.0.1", port: Number(process.env.SEED_TEST_DB_PORT), username: "seed_test" }
@@ -13,13 +14,16 @@ Object.assign(process.env, {
   LOG_LEVEL: "silent",
   ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   DB_HOST: config.hostname,
+  DB_PORT: String(config.port),
   DB_USER: config.username,
   DB_PASS: password,
+  DB_NAME: database,
 })
 const admin = new SQL({ ...config, password, database: "postgres" })
 await admin.unsafe(`CREATE DATABASE ${database}`)
 const client = new SQL({ ...config, password, database, max: 4 })
 const checked: string[] = []
+let closeBackend: (() => Promise<void>) | undefined
 
 const NOW = new Date("2026-10-14T12:00:00Z")
 const DAY = 86_400_000
@@ -194,6 +198,9 @@ const reasons = async () =>
 
 try {
   await migrate(drizzle({ client }), { migrationsFolder: "./drizzle" })
+  // The cleanups read their switches on the backend's own connections.
+  const { DB } = await import("@/db")
+  closeBackend = () => DB.$client.close()
   const { cleanAuditEvents, cleanAuditLog, cleanMessages, cleanProjectVerifications } = await import("@/retention")
   const { runCancellable } = await import("@/runtime/sql")
   const { auditLog } = await import("@/db/schema/tg/audit-log")
@@ -319,7 +326,6 @@ try {
   {
     // Regulations preview compiles: what goes after 30 days unused, and what must stay.
     const { cleanRegulationsCompiles } = await import("@/retention")
-    const { env } = await import("@/env")
     const { schema } = await import("@/db/schema")
     const r = await import("@/db/schema/regulations")
     const { createCompileStore } = await import("@/regulations/compile/store-pg")
@@ -424,11 +430,12 @@ try {
       .values({ hash: "pdf-again", contentType: "application/pdf", content: pdf("pdf-again") })
       .onConflictDoUpdate(storedAgain)
     const rows = async (query: string) => ((await client.unsafe(query)) as { hash: string }[]).map((row) => row.hash)
-    // Off unless the deployment turns it on: nothing goes.
-    assert.equal(env.REGULATIONS_COMPILE_CLEANUP, "off")
+    // Off until someone turns it on: nothing goes.
     assert.equal(await cleanRegulationsCompiles({ client, signal: live(), now: NOW }), null)
     assert.equal((await rows("select hash from regulations_compiles")).length, seeded.length)
-    Object.assign(env, { REGULATIONS_COMPILE_CLEANUP: "on" })
+    await client.unsafe(
+      `insert into common_switches (name, "on", changed_by, changed_at) values ('regulations-compile-cleanup', true, 'usr_ada', now())`
+    )
     // Writers busy while the cleanup runs: one holds a compile it is reusing, one is storing a PDF the cleanup wants and
     // commits once the cleanup waits for it.
     const reused = await hold("update regulations_compiles set created_at = now() where hash = 'in-use'")
@@ -554,8 +561,195 @@ try {
     checked.push("two cleanups at once leave no PDF behind when each deletes one of the compiles that share it")
   }
 
+  {
+    // The count shown before the switch is turned on: what the next complete run deletes, not counting as kept the
+    // compiles whose references go first.
+    const { cleanRegulationsCompiles } = await import("@/retention")
+    const { createDeletions } = await import("@/switches/deletions")
+    const count = createDeletions(client, () => NOW)["regulations-compile-cleanup"]
+    const clean = (from: CancellableClient = client) =>
+      cleanRegulationsCompiles({ client: from, signal: live(), now: NOW, batchSize: 2 })
+    const turn = (on: boolean) =>
+      client.unsafe(`update common_switches set "on" = ${on} where name = 'regulations-compile-cleanup'`)
+    const OLD = new Date(NOW.getTime() - 60 * DAY)
+    const RECENT = new Date(NOW.getTime() - 5 * DAY)
+    await clean()
+    assert.deepEqual(await count(), { count: 0, unit: "preview compiles" })
+    const names = ["no-ref", "old-ref", "two-old-refs", "old-and-recent-ref", "shown", "good", "five", "six"]
+    for (const name of names)
+      await client.unsafe(
+        `insert into regulations_compiles (hash, ok, pdf_blob, errors, log, duration_ms, created_at)
+         values ($1, false, null, '[]', '', 1, $2)`,
+        [`count-${name}`, OLD]
+      )
+    for (const [draft, name, at] of [
+      ["d1", "old-ref", OLD],
+      ["d1", "two-old-refs", OLD],
+      ["d2", "two-old-refs", OLD],
+      ["d1", "old-and-recent-ref", OLD],
+      ["d2", "old-and-recent-ref", RECENT],
+      ["d1", "shown", OLD],
+      ["d2", "good", OLD],
+    ] as const)
+      await client.unsafe("insert into regulations_compile_refs (draft_id, hash, created_at) values ($1, $2, $3)", [
+        draft,
+        `count-${name}`,
+        at,
+      ])
+    // `current` and `last-good`, kept until now, go too.
+    await client.unsafe("update regulations_draft_compiles set hash = 'count-shown' where draft_id = 'd1'")
+    await client.unsafe("update regulations_draft_compiles set last_good_hash = 'count-good' where draft_id = 'd2'")
+    const [{ others }] = (await client.unsafe(
+      "select count(*)::int as others from regulations_compiles where hash not like 'count-%'"
+    )) as [{ others: number }]
+    const { count: counted } = await count()
+    assert.ok(counted >= 5, `${counted}`)
+
+    await turn(false)
+    assert.equal(await clean(), null)
+    await client.unsafe("alter table common_switches rename to switches_away")
+    assert.equal(await clean(), null)
+    await client.unsafe("alter table switches_away rename to common_switches")
+    assert.equal((await count()).count, counted)
+    checked.push("compiles stay while the switch is off or can't be read")
+
+    // Turned off while the first batch of compiles is deleted.
+    await turn(true)
+    let compileBatches = 0
+    const turnedOff: CancellableClient = {
+      begin: async (work) => {
+        const result = await client.begin(work)
+        const [row] = result as { pdfs?: number }[]
+        if (row?.pdfs !== undefined && ++compileBatches === 1) await turn(false)
+        return result
+      },
+    }
+    const stopped = await clean(turnedOff)
+    assert.equal(stopped?.refs?.complete, true)
+    assert.deepEqual(stopped?.compiles, { deleted: 2, batches: 1, complete: false, stopped: true })
+    assert.equal((await count()).count, counted - 2)
+    checked.push("turning the switch off between two batches of compiles stops the run before the next one")
+
+    await turn(true)
+    const rest = await clean()
+    assert.deepEqual([rest?.compiles?.complete, rest?.compiles?.deleted], [true, counted - 2])
+    const left = (await client.unsafe(
+      "select hash from regulations_compiles where hash like 'count-%' order by hash"
+    )) as { hash: string }[]
+    assert.deepEqual(
+      left.map((row) => row.hash),
+      ["count-good", "count-old-and-recent-ref", "count-shown"]
+    )
+    const [{ now: othersLeft }] = (await client.unsafe(
+      "select count(*)::int as now from regulations_compiles where hash not like 'count-%'"
+    )) as [{ now: number }]
+    assert.equal(names.length - left.length + others - othersLeft, counted)
+    checked.push("the count equals the compiles the next complete run deletes")
+  }
+
+  {
+    // The blog's images: what no draft and no version shows, after 7 days.
+    const { cleanPostImages } = await import("@/retention")
+    const { createDeletions } = await import("@/switches/deletions")
+    const count = createDeletions(client, () => NOW)["post-images-cleanup"]
+    const removed: string[] = []
+    const remove = async (urls: string[]) => void removed.push(...urls)
+    const clean = (from: CancellableClient = client) =>
+      cleanPostImages({ client: from, signal: live(), now: NOW, batchSize: 2, remove })
+    const post = "00000000-0000-4000-8000-000000000001"
+    await client.unsafe("insert into web_posts (id, author_sub) values ($1, 'usr_ada')", [post])
+    const ids: Record<string, number> = {}
+    for (const [name, days] of [
+      ["draft", 60],
+      ["older-version", 60],
+      ["current-version", 60],
+      ["recent", 6],
+      ["unused-1", 8],
+      ["unused-2", 60],
+      ["unused-3", 60],
+      ["being-saved", 60],
+    ] as const) {
+      const [row] = (await client.unsafe(
+        `insert into web_post_images (post_id, width, height, copies, link_preview_url, uploaded_by_sub, unused_since, created_at)
+         values ($1, 700, 350, jsonb_build_array(jsonb_build_object('url', $2 || '-640'), jsonb_build_object('url', $2 || '-700')),
+           $2 || '-preview', 'usr_ada', $3, '2026-01-01') returning id`,
+        [post, name, new Date(NOW.getTime() - days * DAY)]
+      )) as [{ id: number }]
+      ids[name] = row.id
+    }
+    const left = async () =>
+      (
+        (await client.unsafe("select link_preview_url as url from web_post_images order by id")) as { url: string }[]
+      ).map((row) => row.url.replace("-preview", ""))
+    const draftShows = (...names: string[]) => `update web_posts set image_ids = '{${names.map((name) => ids[name])}}'`
+    await client.unsafe(draftShows("draft"))
+    for (const [index, name] of ["older-version", "current-version"].entries())
+      await client.unsafe(
+        `insert into web_post_versions (post_id, revision, author_name, published_by_sub, tag_ids, created_at, image_ids)
+         values ($1, $2, 'Ada', 'usr_ada', '{}', now(), $3::int[])`,
+        [post, index + 1, `{${ids[name]}}`]
+      )
+
+    // Off until someone turns it on.
+    assert.equal(await clean(), null)
+    assert.equal((await left()).length, 8)
+    assert.deepEqual(await count(), { count: 4, unit: "blog images" })
+    await client.unsafe(
+      `insert into common_switches (name, "on", changed_by, changed_at) values ('post-images-cleanup', true, 'usr_ada', now())`
+    )
+    // A draft is being saved with an old image when the cleanup starts: it waits, then finds the image in use.
+    const saved = await hold(draftShows("draft", "being-saved"))
+    const running = clean()
+    await waitingForLock(1)
+    await saved()
+    const run = await running
+    assert.deepEqual([run?.deleted, run?.complete], [3, true])
+    assert.deepEqual(await left(), ["draft", "older-version", "current-version", "recent", "being-saved"])
+    assert.deepEqual(
+      removed.sort(),
+      ["unused-1", "unused-2", "unused-3"].flatMap((name) => ["640", "700", "preview"].map((end) => `${name}-${end}`))
+    )
+    assert.equal((await count()).count, 0)
+    checked.push("blog images go with their files, except recent ones and those a draft or any version shows")
+
+    // No file goes when its row stays.
+    await client.unsafe(draftShows("draft"))
+    removed.length = 0
+    const failing: CancellableClient = {
+      begin: (work) =>
+        client.begin(async (tx) => {
+          await work(tx)
+          throw new Error("commit failed")
+        }),
+    }
+    await clean(failing).catch(() => null)
+    assert.deepEqual(removed, [])
+    assert.ok((await left()).includes("being-saved"))
+    checked.push("a batch of blog images that isn't committed deletes no file")
+  }
+
+  {
+    const { cleanPostPreviewLinks } = await import("@/retention")
+    await client.unsafe(
+      `insert into web_post_preview_links (token_hash, post_id, expires_at)
+       select name, (select id from web_posts limit 1), $1::timestamptz + age from (values
+         ('expired-long-ago', interval '-1 year'), ('expired', interval '-1 second'), ('works', interval '1 second')
+       ) as links (name, age)`,
+      [NOW.toISOString()]
+    )
+    const run = await cleanPostPreviewLinks({ client, signal: new AbortController().signal, now: NOW, batchSize: 1 })
+    assert.equal(run?.deleted, 2)
+    const left = (await client.unsafe("select token_hash from web_post_preview_links")) as { token_hash: string }[]
+    assert.deepEqual(
+      left.map((row) => row.token_hash),
+      ["works"]
+    )
+    checked.push("expired links to blog drafts go")
+  }
+
   console.log(JSON.stringify({ checked }))
 } finally {
+  await closeBackend?.()
   await client.close()
   await admin.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
   await admin.close()

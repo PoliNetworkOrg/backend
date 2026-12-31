@@ -81,9 +81,16 @@ const telegramCard = publicCard.extend({
   title: z.string(),
   /** The editor's name for the group; empty when `title` is the group's own title. */
   customTitle: z.string(),
-  /** The linked group, whose invite link is `href`; null while the slot shows a legacy link (or none). */
+  /** The linked group, whose `link` is `href`; null while the slot shows a legacy link (or none). */
   telegramGroup: z
-    .object({ telegramId: z.number().int(), title: z.string(), link: z.string().nullable(), hide: z.boolean() })
+    .object({
+      telegramId: z.number().int(),
+      title: z.string(),
+      link: z.string().nullable(),
+      /** Its short URL; null until polinet.cc has the group's current invite. */
+      joinUrl: z.string().nullable(),
+      hide: z.boolean(),
+    })
     .nullable(),
 })
 export const freshmanContentOutput = z.object({
