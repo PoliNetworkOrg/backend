@@ -18,8 +18,17 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
-    # One PR for everything minor or patch; each major gets its own.
+    # Pinned to an exact version and updated by hand: tRPC's types reach the clients through @polinetwork/backend, so its
+    # update is coordinated with them; for Effect see docs/internals/effect.md.
+    ignore:
+      - dependency-name: "@trpc/*"
+      - dependency-name: effect
+    # One PR for everything minor or patch; each major gets its own. Drizzle has a PR of its own: a 0.x minor can change
+    # what queries return. A dependency goes into the first group it matches, so this one comes first.
     groups:
+      drizzle:
+        patterns:
+          - "drizzle-*"
       minor-and-patch:
         update-types:
           - minor

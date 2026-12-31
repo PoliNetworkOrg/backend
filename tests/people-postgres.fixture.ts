@@ -349,8 +349,7 @@ try {
   assert.equal(kept.accountSub, "elena")
   const keptAdmins = await db.select().from(assignments).where(eq(assignments.personId, elena))
   assert.deepEqual(
-    // Bun's driver returns `date` columns as a `Date` at UTC midnight.
-    keptAdmins.map((a) => [a.kind, new Date(a.since).toISOString().slice(0, 10), a.status, a.assignedBy]),
+    keptAdmins.map((a) => [a.kind, a.since, a.status, a.assignedBy]),
     [["admin", "2026-10-01", "applied", "auth"]]
   )
   assert.deepEqual(
