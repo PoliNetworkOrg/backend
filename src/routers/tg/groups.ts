@@ -5,6 +5,13 @@ import { audit } from "@/audit/option"
 import { DB, SCHEMA } from "@/db"
 import { holdOffMatchers, isAutomatic, lockGroup } from "@/groups/changes"
 import { moveGroupClicks } from "@/groups/clicks-store"
+import {
+  countGroups,
+  describeLinkResults,
+  linkResults,
+  regenerateLinksInput,
+  regenerateLinksOutput,
+} from "@/groups/invite-links"
 import { joinLinkOf, joinUrlsOf, linksFor, syncedCode, withJoinUrl } from "@/groups/join-urls"
 import { groupKey } from "@/groups/ranking"
 import { searchContextSchema, searchGroups } from "@/groups/search"
@@ -481,5 +488,56 @@ export default createTRPCRouter({
       shortLinks.changed()
 
       return { error: null }
+    }),
+
+  /**
+   * Replaces the bot's invite links of some groups: the old ones stop working for good, and the short URLs follow the new
+   * ones. The bot saves those with `create` before it answers, so this call only reports what happened to each group.
+   */
+  regenerateLinks: policy(dashboard("tg:groups:manage"))
+    .meta(audit.full())
+    .input(regenerateLinksInput)
+    .output(regenerateLinksOutput)
+    .mutation(async ({ input, ctx, path }) => {
+      const asked = input.telegramIds
+      const found = await DB.select({ telegramId: GROUPS.telegramId, title: GROUPS.title })
+        .from(GROUPS)
+        .where(inArray(GROUPS.telegramId, asked))
+      const titles = new Map(found.map((group) => [group.telegramId, group.title]))
+      ctx.audit.set({
+        target:
+          asked.length === 1
+            ? { type: "tg.group", id: asked[0], label: titles.get(asked[0]) }
+            : { type: "tg.group", id: null, label: countGroups(asked.length) },
+      })
+
+      const telegramIds = asked.filter((id) => titles.has(id))
+      const answer =
+        telegramIds.length > 0
+          ? await telegramBot.regenerateGroupLinks({ telegramIds, performer: await describeActor(ctx.actor) })
+          : { error: null, results: [] }
+      // One event for each group, so its history has who asked for the new link, also when the bot didn't answer: after a
+      // timeout it may still replace the links. Then the call's own, with the counts.
+      const record = (telegramId: number, status: string, error: string | null) =>
+        ctx.audit.add({
+          action: path.replace(/[^.]+$/, "regenerateLink"),
+          target: { type: "tg.group", id: telegramId, label: titles.get(telegramId) },
+          after: { status },
+          error,
+        })
+      if (answer.error) {
+        for (const id of asked) {
+          const status = titles.has(id) ? answer.error : "not_found"
+          record(id, status, status)
+        }
+        ctx.audit.set({ target: { type: "tg.group", id: null, label: countGroups(asked.length) } })
+        return { error: answer.error, groups: [] }
+      }
+
+      const groups = linkResults(asked, new Set(telegramIds), answer.results)
+      for (const { telegramId, status, reason } of groups)
+        record(telegramId, status, status === "regenerated" ? null : reason ? `${status}: ${reason}` : status)
+      ctx.audit.set({ target: { type: "tg.group", id: null, label: describeLinkResults(groups) } })
+      return { error: null, groups }
     }),
 })

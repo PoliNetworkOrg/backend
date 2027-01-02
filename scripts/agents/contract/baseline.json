@@ -4688,6 +4688,20 @@
       },
       "type": "mutation"
     },
+    "tg.groups.regenerateLinks": {
+      "audit": {
+        "capture": "full"
+      },
+      "input": null,
+      "output": null,
+      "policy": {
+        "user": {
+          "permission": "tg:groups:manage",
+          "scope": ["backend:admin"]
+        }
+      },
+      "type": "mutation"
+    },
     "tg.groups.search": {
       "audit": null,
       "input": {

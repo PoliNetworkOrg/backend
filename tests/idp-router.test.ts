@@ -190,9 +190,8 @@ describe("app router", () => {
     // About the caller's own account alone, so any signed-in dashboard account may call them.
     for (const path of ["me.access", "me.favorites.list", "me.favorites.set"])
       expect(policyOf(path)?.policy, path).toEqual({ user: { scope: "backend:admin" } })
-    expect(policyOf("tg.groups.leaveChat")?.policy).toEqual({
-      user: { scope: "backend:admin", permission: "tg:groups:manage" },
-    })
+    for (const path of ["tg.groups.leaveChat", "tg.groups.regenerateLinks"])
+      expect(policyOf(path)?.policy, path).toEqual({ user: { scope: "backend:admin", permission: "tg:groups:manage" } })
     expect(policyOf("web.projects.getProject")?.policy).toEqual(policyOf("web.projects.getAllProjects")?.policy)
     for (const path of [
       "web.projects.addProjectResource",

@@ -1,4 +1,5 @@
 import type { Socket } from "socket.io-client"
+import type { BotLinkResult } from "@/groups/invite-links"
 import type { ActAnswer, ItemAction } from "@/moderation/contract"
 
 /** Who performed an action: the IdP subject when known, and a name for the log message. */
@@ -42,6 +43,12 @@ export type PressModerationButton = {
   actor: SocketActor
 }
 
+export type RegenerateGroupLinks = {
+  /** At most `MAX_REGENERATED_LINKS`, all different. */
+  telegramIds: number[]
+  performer: SocketActor
+}
+
 // the backend ask the telegram bot to do something
 export interface ToClient {
   ban: (
@@ -82,6 +89,11 @@ export interface ToClient {
     },
     cb: (ok: boolean) => void
   ) => void
+  /**
+   * Replaces the bot's invite link of each group, which revokes the old one (`tg.groups.regenerateLinks`). The bot saves
+   * the new links with `tg.groups.create` before it answers, with a result for each group.
+   */
+  regenerateGroupLinks: (data: RegenerateGroupLinks, cb: (results: BotLinkResult[]) => void) => void
   /** Presses a button of one of the bot's moderation cards for a dashboard user (`tg.moderation.act`). */
   pressModerationButton: (data: PressModerationButton, cb: (answer: ActAnswer) => void) => void
 }

@@ -2,6 +2,7 @@ import { Server as Engine } from "@socket.io/bun-engine"
 import * as parser from "@socket.io/devalue-parser"
 import { type Namespace, type Socket, Server as SocketIOServer } from "socket.io"
 import { DASHBOARD_NAMESPACE } from "@/constants"
+import type { RegenerateAnswer } from "@/groups/invite-links"
 import type { DashboardAuth, SocketAuth } from "@/idp/socket-auth"
 import { logger } from "@/logger"
 import type { FromDashboard, LiveTopic, ToDashboard } from "./dashboard"
@@ -36,6 +37,8 @@ export type WebSocketServerOptions = {
 const ACK_TIMEOUT_MS = 10_000
 /** A press waits for the other actions on the same person, and a network ban for its queue. */
 const PRESS_TIMEOUT_MS = 30_000
+/** Up to 25 links, after the batch that the bot may be replacing already, and within the 100 s that Cloudflare waits. */
+const REGENERATE_TIMEOUT_MS = 60_000
 
 export const engine = new Engine()
 
@@ -216,6 +219,24 @@ export class WebSocketServer {
           res({ status: "timeout", message: null, item: null })
         } else {
           res(answer)
+        }
+      })
+    })
+  }
+
+  async regenerateGroupLinks(
+    data: Parameters<ServerToClientEvents["regenerateGroupLinks"]>[0]
+  ): Promise<RegenerateAnswer> {
+    const tgSocket = this.telegramSocket("regenerateGroupLinks")
+    if (!tgSocket) return { error: "offline", results: null }
+
+    return new Promise((res) => {
+      tgSocket.timeout(REGENERATE_TIMEOUT_MS).emit("regenerateGroupLinks", data, (timeout, results) => {
+        if (timeout) {
+          logger.error({ err: timeout, telegramIds: data.telegramIds }, "[WS] No answer about the new group links")
+          res({ error: "timeout", results: null })
+        } else {
+          res({ error: null, results })
         }
       })
     })

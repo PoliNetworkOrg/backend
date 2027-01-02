@@ -806,6 +806,22 @@ nightly run and its limits is true of both.
 
 `tests/group-short-links-postgres.fixture.ts` checks the sync with the real routers and the in-memory shortener.
 
+### Replacing invite links
+
+`tg.groups.regenerateLinks` (`tg:groups:manage`) asks the bot, on its socket, to replace its invite links of up to 25
+groups, the size of one of the bot's own batches. The old links stop working for good, and the short URLs follow the new
+ones. The bot saves those with `tg.groups.create` before it answers.
+
+- **One result for each group** (`src/groups/invite-links.ts`): replaced, refused by Telegram, replaced but not saved yet
+  (the bot keeps trying), not reached, or unknown. Only `refused` and `skipped` mean that the old link still works. With
+  an `error` there are no results: `groups` is empty.
+- **`error`** tells a bot that is offline, which was asked nothing, from one that did not answer in 60 seconds, which may
+  still replace the links. A bot too old to know the request never answers it.
+- **Audit log:** one event for each group, `tg.groups.regenerateLink`, also with an `error`, and the call's own with the
+  counts. The links themselves are in the bot's `tg.groups.create`.
+
+`tests/group-invite-links-postgres.fixture.ts` checks it with a fake bot.
+
 ### Links for clients
 
 Raw invite links are only for the bot (`backend:tg:read`) and the dashboard. A client with nothing but
