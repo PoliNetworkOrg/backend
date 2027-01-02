@@ -20,7 +20,7 @@ Within these rules the maintainers decide, one feature at a time. Changing rule 
 | Data | Allowed | Notes |
 | --- | --- | --- |
 | Polimi's public catalogue (courses, exams) | Yes | No personal data |
-| Titles, tags, links and labels of the groups we list | Yes | What the directory already stores to work |
+| Titles, tags, links and labels of the groups we list | Yes | What the directory already stores to work. Titles may also go to a language model, [within limits](#titles-sent-to-a-language-model) |
 | Clicks on `polinet.cc/g/<code>` | Yes, as a daily total per group | See [Clicks](#clicks-on-polinetcc) |
 | Use of the website | Yes, as anonymous counts | Counts approved, how to collect them still open; see [Website](#website-usage) |
 | The course a student picks on the website | Yes, in their browser | See [Remembered course](#remembered-course) |
@@ -117,6 +117,20 @@ counter of our own:
 | Country, device, browser, hour | Split small numbers into identifiable ones; the audience and the design don't depend on them |
 | Where visitors come from | A separate polinet.cc link per poster or post answers it better |
 | Which courses students remember | Close to profiling, and clicks per group already show demand |
+
+### Titles sent to a language model
+
+`scripts/group-suggestions/llm.ts` (PoliNetworkOrg/backend#210) sends titles of listed groups to the provider of a language
+model, to find which exam or course they are about. A maintainer runs it by hand.
+
+- **Only titles without personal data go**, with our campus and language labels and Polimi's catalogue. So the provider is
+  not a recipient of personal data, and the policy doesn't name it.
+- **The filter fails closed**: a title with a word that isn't in the catalogue or on a short fixed list stays here, because
+  it can be a name. Only two or three capitals next to a known word may go, as in "Economia PJ-ZZZ". The maintainer reads
+  the exact payload right before the requests, and lists what else must stay. A group added or renamed in between has only
+  the filter.
+- **Sending anything more** (titles that may name people, descriptions, messages) makes the provider a processor. It needs
+  a contract, a basis for the transfer to the US and a change to the policy first, through the Direttivo.
 
 ### Remembered course
 

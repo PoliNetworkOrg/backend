@@ -51,10 +51,11 @@ export const AREAS: readonly Area[] = [
   },
   {
     name: "group search",
-    paths: ["src/groups/**", "src/routers/groups/**"],
+    paths: ["src/groups/**", "src/routers/groups/**", "scripts/group-suggestions/**"],
     tests: [
       "tests/groups-*.test.ts",
       "tests/group-label-*.test.ts",
+      "tests/group-llm-*.test.ts",
       "tests/group-matchers.test.ts",
       "tests/group-clicks*.test.ts",
       "tests/group-exam-names.test.ts",

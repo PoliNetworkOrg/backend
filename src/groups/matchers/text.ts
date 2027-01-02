@@ -7,7 +7,7 @@ import { normalizeText } from "@/groups/ranking"
  */
 
 /** Words that say nothing about which exam or course a name is. */
-const STOP_WORDS = new Set(
+export const STOP_WORDS = new Set(
   "a ad ai al all alla alle and by con d da dal dall dalla de degli dei del dell della delle di e ed for from gli i il in l la le lo nel nell nella nelle of on per su sul sulla the to with".split(
     " "
   )
@@ -16,7 +16,7 @@ const STOP_WORDS = new Set(
 const ROMAN: Record<string, string> = { i: "1", ii: "2", iii: "3", iv: "4", v: "5" }
 
 /** Abbreviations admins write in titles, with or without the full stop. */
-const ABBREVIATIONS: Record<string, string> = {
+export const ABBREVIATIONS: Record<string, string> = {
   alg: "algebra",
   arch: "architettura",
   autom: "automatica",
