@@ -1,5 +1,6 @@
+import type { RegenerateAnswer } from "@/groups/invite-links"
 import type { ActAnswer } from "@/moderation/contract"
-import type { PostRegulation, PressModerationButton, SocketActor } from "./telegram"
+import type { PostRegulation, PressModerationButton, RegenerateGroupLinks, SocketActor } from "./telegram"
 
 /**
  * The bot's socket server, registered by `server.ts` while it runs, for modules that would otherwise import the server
@@ -19,6 +20,7 @@ export type TelegramCommands = {
   /** Throws with the reason when the bot does not post it. */
   postRegulation(data: PostRegulation): Promise<{ messageIds: number[] }>
   pressModerationButton(data: PressModerationButton): Promise<PressAnswer>
+  regenerateGroupLinks(data: RegenerateGroupLinks): Promise<RegenerateAnswer>
 }
 
 /** The bot's answer, or why there is none: `offline`, nothing was asked; `timeout`, it may still act. */
@@ -53,4 +55,6 @@ export const telegramBot: TelegramCommands = {
   logGrantInterrupt: async (data) => (server ? server.logGrantInterrupt(data) : false),
   postRegulation: async (data) => telegram().postRegulation(data),
   pressModerationButton: async (data) => (server ? server.pressModerationButton(data) : OFFLINE),
+  regenerateGroupLinks: async (data) =>
+    server ? server.regenerateGroupLinks(data) : { error: "offline", results: null },
 }

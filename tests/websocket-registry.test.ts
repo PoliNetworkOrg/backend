@@ -13,5 +13,5 @@ it("runs tests/websocket-registry.fixture.ts with Bun", async () => {
       .split("\n")
       .findLast((line) => line.startsWith('{"checked"')) ?? "{}"
   )
-  expect(result.checked).toHaveLength(8)
+  expect(result.checked).toHaveLength(9)
 }, 65_000)

@@ -68,6 +68,9 @@ try {
   await assert.rejects(telegramBot.postRegulation({} as never), /non è attivo/)
   const press = { itemId: "item-1", action: "ban" as const, actor }
   assert.equal((await telegramBot.pressModerationButton(press)).status, "offline")
+  const regenerate = { telegramIds: [-1, -2], performer: actor }
+  const offline = { error: "offline", results: null }
+  assert.deepEqual(await telegramBot.regenerateGroupLinks(regenerate), offline)
   checked.push("without a registered server the best-effort commands return false and postRegulation throws")
 
   const unregister = registerTelegram(wss)
@@ -75,6 +78,7 @@ try {
   assert.equal(await telegramBot.leaveChat({ chatId: 1, performer: actor }), false)
   await assert.rejects(telegramBot.postRegulation({} as never), /non è connesso/)
   assert.equal((await telegramBot.pressModerationButton(press)).status, "offline")
+  assert.deepEqual(await telegramBot.regenerateGroupLinks(regenerate), offline)
   checked.push("with the server registered and no bot connected the commands fail as before")
 
   const calls: string[] = []
@@ -97,6 +101,15 @@ try {
     item: { id: "item-1", openedAt: at },
   })
   checked.push("a moderation button gets the bot's answer")
+
+  const results = regenerate.telegramIds.map((telegramId) => ({ telegramId, status: "regenerated", reason: null }))
+  for (const socket of sockets)
+    socket.on("regenerateGroupLinks", (data, cb) => {
+      assert.deepEqual(data, regenerate)
+      cb(results)
+    })
+  assert.deepEqual(await telegramBot.regenerateGroupLinks(regenerate), { error: null, results })
+  checked.push("a request for new group links gets the bot's result for each group")
 
   first.close()
   await sleep(50)
