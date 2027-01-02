@@ -48,9 +48,32 @@ const personSchema = z.object({
   username: z.string().max(64).nullable(),
 })
 
+/** As long as a Telegram message can be. */
+export const MAX_MESSAGE_LENGTH = 4096
+
+const languageNames = new Intl.DisplayNames("en", { type: "language" })
+
+/** The bot and the dashboard name a language this way, and it throws on what is not a tag. */
+function hasName(tag: string): boolean {
+  try {
+    return languageNames.of(tag) !== undefined
+  } catch {
+    return false
+  }
+}
+
+/** A message in English; `from` is the language it was in, as a BCP 47 tag such as "fr" or "zh-Hans". */
+export const translationSchema = z.object({
+  text: z.string().max(MAX_MESSAGE_LENGTH),
+  from: z.string().max(35).refine(hasName, "Not a language tag"),
+})
+export type Translation = z.infer<typeof translationSchema>
+
 export const itemMessageSchema = z.object({
   /** The text or the caption; null for a message without one. */
-  text: z.string().max(4096).nullable(),
+  text: z.string().max(MAX_MESSAGE_LENGTH).nullable(),
+  /** What `tg.moderation.translate` answered; null when it needs no translation or has none. */
+  translation: translationSchema.nullable().default(null),
   /** What it carries besides the text, e.g. "photo"; the dashboard links to Telegram to see it. */
   media: z.string().max(32).nullable(),
   sentAt: z.date(),

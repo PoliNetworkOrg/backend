@@ -4966,6 +4966,10 @@
           "media": "string",
           "sentAt": "date",
           "text": "string",
+          "translation?": {
+            "from": "string",
+            "text": "string"
+          },
           "url": "string"
         },
         "openedAt": "date",
@@ -5014,6 +5018,28 @@
       },
       "output": {
         "stored": "boolean"
+      },
+      "policy": {
+        "service": {
+          "permission": null,
+          "scope": ["backend:tg:audit"]
+        }
+      },
+      "type": "mutation"
+    },
+    "tg.moderation.translate": {
+      "audit": {
+        "capture": "none",
+        "why": "Changes nothing: the bot sends the result with the card's state"
+      },
+      "input": {
+        "text": "string"
+      },
+      "output": {
+        "translation": {
+          "from": "string",
+          "text": "string"
+        }
       },
       "policy": {
         "service": {

@@ -1,8 +1,10 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { audit } from "@/audit/option"
+import { env } from "@/env"
 import { describeActor } from "@/idp/actor-info"
 import { dashboard, SCOPE } from "@/idp/policies"
+import { logger } from "@/logger"
 import {
   type ActReason,
   actResultSchema,
@@ -11,12 +13,22 @@ import {
   itemCursorSchema,
   itemSnapshotSchema,
   itemViewSchema,
+  MAX_MESSAGE_LENGTH,
+  translationSchema,
 } from "@/moderation/contract"
 import { countOpenItems, expireItem, findItem, listItems, mayAct, mayView, storeItem } from "@/moderation/items"
+import { createTranslator } from "@/moderation/translator"
 import { switches } from "@/switches"
 import { createTRPCRouter, policy } from "@/trpc"
 import { ReasonError } from "@/utils/reason"
 import { telegramBot } from "@/websocket/registry"
+
+const translator = createTranslator({
+  key: env.AZURE_TRANSLATOR_KEY,
+  region: env.AZURE_TRANSLATOR_REGION,
+  isOn: () => switches.isOn("tg-moderation-translation"),
+  logger,
+})
 
 /** Any one of the permissions behind the cards' buttons opens the list; the policy itself can only name one. */
 function assertViewer(can: (permission: string) => boolean) {
@@ -31,6 +43,16 @@ export default createTRPCRouter({
     .input(itemSnapshotSchema)
     .output(z.object({ stored: z.boolean() }))
     .mutation(async ({ input }) => ({ stored: await storeItem(input) })),
+
+  /**
+   * A message in English, for the bot to put on the card and in the state it then syncs. Null for one in
+   * Italian or English, and when it can't be translated. A mutation, to keep the text out of addresses and their logs.
+   */
+  translate: policy({ service: { scope: SCOPE.tgAudit } })
+    .meta(audit.none("Changes nothing: the bot sends the result with the card's state"))
+    .input(z.object({ text: z.string().max(MAX_MESSAGE_LENGTH) }))
+    .output(z.object({ translation: translationSchema.nullable() }))
+    .mutation(async ({ input }) => ({ translation: await translator.translate(input.text) })),
 
   /** `open`: waiting for a moderator. `ended`: decided, superseded or expired. Newest first, paged by `cursor`. */
   list: policy(dashboard("admin:access"))
