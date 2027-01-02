@@ -52,3 +52,20 @@ export function linkResults(asked: readonly number[], known: ReadonlySet<number>
     return byId.get(telegramId) ?? { telegramId, status: "unknown", reason: null }
   })
 }
+
+export const countGroups = (count: number) => (count === 1 ? "1 group" : `${count} groups`)
+
+/** The counts for the audit log. Those `unsaved` have lost the old link, and those `unknown` may have. */
+export function describeLinkResults(groups: readonly LinkResult[]): string {
+  const count = (...statuses: LinkResult["status"][]) =>
+    groups.filter((group) => statuses.includes(group.status)).length
+  return [
+    [count("regenerated"), "replaced"],
+    [count("unsaved"), "replaced but not saved yet"],
+    [count("unknown"), "unknown"],
+    [count("refused", "skipped", "not_found"), "not replaced"],
+  ]
+    .filter(([groupCount]) => groupCount !== 0)
+    .map(([groupCount, outcome]) => `${groupCount} ${outcome}`)
+    .join(", ")
+}

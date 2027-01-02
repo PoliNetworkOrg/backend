@@ -89,7 +89,7 @@ await withMigrationDatabase("group_invite_links", async (db) => {
       {
         action: "tg.groups.regenerateLinks",
         id: null,
-        label: "1 replaced, 0 not",
+        label: "1 replaced",
         outcome: "success",
         error: null,
       },
@@ -104,18 +104,20 @@ await withMigrationDatabase("group_invite_links", async (db) => {
         { telegramId: -3, status: "refused", reason: "not enough rights" },
         { telegramId: -2, status: "regenerated", reason: null },
         { telegramId: -9, status: "regenerated", reason: null },
+        { telegramId: -7, status: "unsaved", reason: null },
       ],
     })
-    assert.deepEqual(await user.regenerateLinks({ telegramIds: [-2, -3, -4, -999] }), {
+    assert.deepEqual(await user.regenerateLinks({ telegramIds: [-2, -3, -4, -999, -7] }), {
       error: null,
       groups: [
         { telegramId: -2, status: "regenerated", reason: null },
         { telegramId: -3, status: "refused", reason: "not enough rights" },
         { telegramId: -4, status: "unknown", reason: null },
         { telegramId: -999, status: "not_found", reason: null },
+        { telegramId: -7, status: "unsaved", reason: null },
       ],
     })
-    assert.deepEqual(asked.pop()?.telegramIds, [-2, -3, -4])
+    assert.deepEqual(asked.pop()?.telegramIds, [-2, -3, -4, -7])
     const rows = await events()
     assert.deepEqual(
       rows.map(({ id, outcome, error }) => [id, outcome, error]),
@@ -125,8 +127,10 @@ await withMigrationDatabase("group_invite_links", async (db) => {
         ["-3", "failure", "refused: not enough rights"],
         ["-4", "failure", "unknown"],
         ["-999", "failure", "not_found"],
+        ["-7", "failure", "unsaved"],
       ]
     )
+    assert.equal(rows[0].label, "1 replaced, 1 replaced but not saved yet, 1 unknown, 2 not replaced")
     checked.push("every group asked gets a result, in order, and an event of its own")
 
     answer = async () => ({ error: null, results: "nonsense" })
@@ -141,12 +145,16 @@ await withMigrationDatabase("group_invite_links", async (db) => {
 
     for (const error of ["offline", "timeout"] as const) {
       answer = async () => ({ error, results: null })
-      assert.deepEqual(await user.regenerateLinks({ telegramIds: [-6] }), { error, groups: [] })
+      assert.deepEqual(await user.regenerateLinks({ telegramIds: [-6, -8, -999] }), { error, groups: [] })
+      const action = "tg.groups.regenerateLink"
       assert.deepEqual(await events(), [
-        { action: "tg.groups.regenerateLinks", id: "-6", label: "Group 6", outcome: "failure", error },
+        { action: "tg.groups.regenerateLinks", id: null, label: "3 groups", outcome: "failure", error },
+        { action, id: "-6", label: "Group 6", outcome: "failure", error },
+        { action, id: "-8", label: "Group 8", outcome: "failure", error },
+        { action, id: "-999", label: null, outcome: "failure", error: "not_found" },
       ])
     }
-    checked.push("a bot that is offline or doesn't answer is a failure on the group")
+    checked.push("a bot that is offline or doesn't answer is a failure in the history of every group")
 
     asked.length = 0
     await assert.rejects(user.regenerateLinks({ telegramIds: [] }))
